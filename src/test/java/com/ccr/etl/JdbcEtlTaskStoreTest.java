@@ -76,4 +76,42 @@ class JdbcEtlTaskStoreTest {
         assertEquals("短消息", JdbcEtlTaskStore.truncate("短消息", 100));
         assertNull(JdbcEtlTaskStore.truncate(null, 100));
     }
+
+    /**
+     * SQL 常量里不得出现具体的 schema 名。
+     * <p>
+     * README 铁律 1：代码与镜像内不允许出现医院名、IP、schema 名。
+     * 这里守的具体故障是：把 {@code ICU_STG} 写死后，换一家医院改了
+     * {@code datasources.research.schemas.stg}，所有 ETL 队列操作都会以
+     * 「表不存在」失败——而 ETL 夜间运行，要到第二天早上才被发现。
+     */
+    @Test
+    @DisplayName("SQL 常量不得写死 schema 名，必须走占位符")
+    void sqlTemplatesCarryNoSchemaName() {
+        String[] templates = {
+                JdbcEtlTaskStore.SQL_NEXT_READY_ID,
+                JdbcEtlTaskStore.SQL_CLAIM_CAS,
+                JdbcEtlTaskStore.SQL_FIND_BY_ID,
+                JdbcEtlTaskStore.SQL_RECLAIM_EXPIRED,
+                JdbcEtlTaskStore.SQL_MARK_SUCCESS,
+                JdbcEtlTaskStore.SQL_MARK_FAILED,
+                JdbcEtlTaskStore.SQL_ENQUEUE,
+        };
+
+        for (String sql : templates) {
+            assertFalse(sql.contains("ICU_STG"),
+                    "SQL 常量写死了 ICU_STG，换医院改配置后会以「表不存在」失败：" + sql);
+            assertTrue(sql.contains("{schema}"),
+                    "SQL 常量应带 {schema} 占位符，由构造时按配置填入：" + sql);
+        }
+    }
+
+    @Test
+    @DisplayName("占位符按配置替换，换一家医院的 schema 名也能用")
+    void bindUsesConfiguredSchema() {
+        String bound = JdbcEtlTaskStore.bind("ccr_stg_x", JdbcEtlTaskStore.SQL_ENQUEUE);
+
+        assertTrue(bound.contains("INTO ccr_stg_x.job_etl_task"), bound);
+        assertFalse(bound.contains("{schema}"), "占位符必须被完全替换掉：" + bound);
+    }
 }

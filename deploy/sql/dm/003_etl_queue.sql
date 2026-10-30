@@ -2,12 +2,12 @@
 -- 命名遵循《表与字段命名规范》：全小写、主键 id、时间字段 _time 结尾、审计字段全套。
 --
 -- 为什么用数据库表而不是 MQ：单容器部署没有第二个中间件（方案 §638）。
--- 为什么放 ICU_STG 而不是 ICU_RESEARCH：研究者对 ICU_RESEARCH 有读权限，
+-- 为什么放 icu_stg 而不是 icu_research：研究者对 icu_research 有读权限，
 --   调度状态属内部运行信息，不该出现在研究者可见的 schema 里。
 --
 -- 状态取值用小写（'ready'/'running'/...），与既有 map_patient.match_status
 -- 的 'matched' 保持同一风格。
-CREATE TABLE ICU_STG.job_etl_task (
+CREATE TABLE icu_stg.job_etl_task (
     id                 BIGINT IDENTITY(1,1) NOT NULL,
     task_code          VARCHAR(64)   NOT NULL,
     load_batch         VARCHAR(32)   NOT NULL,
@@ -36,7 +36,7 @@ CREATE TABLE ICU_STG.job_etl_task (
     -- 同一通道同一批次只能有一条任务：重跑是「重置这条任务」，不是再插一条
     CONSTRAINT uq_job_etl_task_key UNIQUE (task_code, load_batch)
 );
-COMMENT ON TABLE ICU_STG.job_etl_task IS 'ETL 任务队列（抢占式领取，防重入）';
+COMMENT ON TABLE icu_stg.job_etl_task IS 'ETL 任务队列（抢占式领取，防重入）';
 
 -- 领取任务的检索路径：按状态找 ready，或按租约到期找可回收的 running
-CREATE INDEX idx_job_etl_task_status ON ICU_STG.job_etl_task (run_status, lease_expire_time);
+CREATE INDEX idx_job_etl_task_status ON icu_stg.job_etl_task (run_status, lease_expire_time);

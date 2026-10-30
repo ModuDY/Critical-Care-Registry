@@ -10,7 +10,7 @@
 
 -- ============ dim_patient ============
 -- 患者维度。patient_hash = HMAC(in_hospital_no)，患者稳定标识。
-CREATE TABLE ICU_CORE.dim_patient (
+CREATE TABLE icu_core.dim_patient (
     id           BIGINT IDENTITY(1,1) NOT NULL,
     patient_hash CHAR(64)    NOT NULL,
     gender       VARCHAR(24),
@@ -29,15 +29,15 @@ CREATE TABLE ICU_CORE.dim_patient (
     CONSTRAINT pk_dim_patient PRIMARY KEY (id),
     CONSTRAINT uq_dim_patient_hash UNIQUE (patient_hash)
 );
-COMMENT ON TABLE ICU_CORE.dim_patient IS '患者维度（HMAC 脱敏）';
-COMMENT ON COLUMN ICU_CORE.dim_patient.patient_hash IS 'HMAC-SHA256(in_hospital_no)；不可用裸 SHA-256，连续整数可整表反查';
-COMMENT ON COLUMN ICU_CORE.dim_patient.is_deceased IS '是否死亡 0否1是；跨库统一 CHAR(1)';
+COMMENT ON TABLE icu_core.dim_patient IS '患者维度（HMAC 脱敏）';
+COMMENT ON COLUMN icu_core.dim_patient.patient_hash IS 'HMAC-SHA256(in_hospital_no)；不可用裸 SHA-256，连续整数可整表反查';
+COMMENT ON COLUMN icu_core.dim_patient.is_deceased IS '是否死亡 0否1是；跨库统一 CHAR(1)';
 
 -- ============ dim_encounter ============
 -- 住院维度。唯一键 (patient_id, in_hospital_no)。
 -- 不用 serial_no 生成住院标识：§1.4 结论四实测它一半 UUID 一半数字，
 -- 按它 join 只能匹配上新格式那一半（3,606 / 6,615）。
-CREATE TABLE ICU_CORE.dim_encounter (
+CREATE TABLE icu_core.dim_encounter (
     id                    BIGINT IDENTITY(1,1) NOT NULL,
     patient_id            BIGINT       NOT NULL,
     in_hospital_no        VARCHAR(192) NOT NULL,
@@ -58,13 +58,13 @@ CREATE TABLE ICU_CORE.dim_encounter (
     CONSTRAINT pk_dim_encounter PRIMARY KEY (id),
     CONSTRAINT uq_dim_encounter_no UNIQUE (patient_id, in_hospital_no)
 );
-COMMENT ON TABLE ICU_CORE.dim_encounter IS '住院维度（一次住院）';
-COMMENT ON COLUMN ICU_CORE.dim_encounter.in_hospital_serial_no IS '源住院流水号，格式不统一（一半 UUID 一半数字），仅作追溯不用于关联';
+COMMENT ON TABLE icu_core.dim_encounter IS '住院维度（一次住院）';
+COMMENT ON COLUMN icu_core.dim_encounter.in_hospital_serial_no IS '源住院流水号，格式不统一（一半 UUID 一半数字），仅作追溯不用于关联';
 
 -- ============ dim_stay ============
 -- ICU 停留维度。行粒度是「一次 ICU 停留」，不是一次住院（§1.1 注 4）。
 -- encounter_id 非空：§4.7 要求未匹配/一对多不进入停留事实。
-CREATE TABLE ICU_CORE.dim_stay (
+CREATE TABLE icu_core.dim_stay (
     id               BIGINT IDENTITY(1,1) NOT NULL,
     patient_id       BIGINT       NOT NULL,
     encounter_id     BIGINT       NOT NULL,
@@ -95,19 +95,19 @@ CREATE TABLE ICU_CORE.dim_stay (
     -- 靠应用层「先查再插」挡不住并发与中断重试，只有唯一约束能保证
     CONSTRAINT uq_dim_stay_src UNIQUE (src_stay_id)
 );
-COMMENT ON TABLE ICU_CORE.dim_stay IS 'ICU 停留维度（行粒度=一次 ICU 停留）';
-COMMENT ON COLUMN ICU_CORE.dim_stay.outcome IS '转归 death/hospice/transfer_ward/discharge/transfer_hospital/unknown；只由 out_vest_type 映射';
-COMMENT ON COLUMN ICU_CORE.dim_stay.is_finalized IS '结局是否已结算 0否1是；未结算不得计为存活';
-COMMENT ON COLUMN ICU_CORE.dim_stay.src_stay_id IS '源 patient_info.id，用于回溯';
-CREATE INDEX idx_dim_stay_encounter ON ICU_CORE.dim_stay (encounter_id);
-CREATE INDEX idx_dim_stay_patient ON ICU_CORE.dim_stay (patient_id);
+COMMENT ON TABLE icu_core.dim_stay IS 'ICU 停留维度（行粒度=一次 ICU 停留）';
+COMMENT ON COLUMN icu_core.dim_stay.outcome IS '转归 death/hospice/transfer_ward/discharge/transfer_hospital/unknown；只由 out_vest_type 映射';
+COMMENT ON COLUMN icu_core.dim_stay.is_finalized IS '结局是否已结算 0否1是；未结算不得计为存活';
+COMMENT ON COLUMN icu_core.dim_stay.src_stay_id IS '源 patient_info.id，用于回溯';
+CREATE INDEX idx_dim_stay_encounter ON icu_core.dim_stay (encounter_id);
+CREATE INDEX idx_dim_stay_patient ON icu_core.dim_stay (patient_id);
 
 -- ============ dim_item ============
 -- 项目维度：各模块 config_* 字典的合并视图。
 -- source_module 区分来源（observe / measure / crrt / ecmo / tube / lab）。
 -- 唯一键 (source_module, item_code)：不同模块允许有同名 item_code，
 -- 拼在一起会串味（observe 的 HR 与 measure 的 HR 不是一回事）。
-CREATE TABLE ICU_CORE.dim_item (
+CREATE TABLE icu_core.dim_item (
     id            BIGINT IDENTITY(1,1) NOT NULL,
     source_module VARCHAR(48)  NOT NULL,
     item_code     VARCHAR(192) NOT NULL,
@@ -132,7 +132,7 @@ CREATE TABLE ICU_CORE.dim_item (
     CONSTRAINT pk_dim_item PRIMARY KEY (id),
     CONSTRAINT uq_dim_item_code UNIQUE (source_module, item_code)
 );
-COMMENT ON TABLE ICU_CORE.dim_item IS '项目维度（各模块 config_* 字典合并）';
-COMMENT ON COLUMN ICU_CORE.dim_item.source_module IS '来源模块，与 item_code 共同构成唯一键';
-COMMENT ON COLUMN ICU_CORE.dim_item.item_name IS '项目名称；A 院 record.item_name 实测全 NULL，名称须从字典取';
-CREATE INDEX idx_dim_item_sign ON ICU_CORE.dim_item (sign_code);
+COMMENT ON TABLE icu_core.dim_item IS '项目维度（各模块 config_* 字典合并）';
+COMMENT ON COLUMN icu_core.dim_item.source_module IS '来源模块，与 item_code 共同构成唯一键';
+COMMENT ON COLUMN icu_core.dim_item.item_name IS '项目名称；A 院 record.item_name 实测全 NULL，名称须从字典取';
+CREATE INDEX idx_dim_item_sign ON icu_core.dim_item (sign_code);

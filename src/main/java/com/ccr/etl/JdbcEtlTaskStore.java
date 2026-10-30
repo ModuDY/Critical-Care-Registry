@@ -1,5 +1,6 @@
 package com.ccr.etl;
 
+import com.ccr.config.DataSourceProperties;
 import com.ccr.db.DataSourceRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -36,12 +37,23 @@ public class JdbcEtlTaskStore implements EtlTaskStore {
     /** 单次 claim 最多尝试的候选数：防止大量 CAS 失败时把线程拖死 */
     private static final int CLAIM_ROUNDS = 20;
 
+    /**
+     * 表名的 schema 前缀占位符。
+     * <p>
+     * 不能写死 {@code ICU_STG}：README 铁律 1 要求「代码与镜像内不允许出现
+     * 医院名、IP、schema 名」，而目标 schema 是配置项
+     * （{@code datasources.research.schemas.stg}）。写死会让换一家医院改名后
+     * 所有 ETL 队列操作以「表不存在」失败——而 ETL 是夜间跑的，
+     * 问题要到第二天早上才会被发现。
+     */
+    private static final String SCHEMA_PLACEHOLDER = "{schema}";
+
     static final String SQL_NEXT_READY_ID =
-            "SELECT MIN(id) FROM ICU_STG.job_etl_task "
+            "SELECT MIN(id) FROM " + SCHEMA_PLACEHOLDER + ".job_etl_task "
                     + "WHERE run_status = 'ready' AND del_flag = '0'";
 
     static final String SQL_CLAIM_CAS =
-            "UPDATE ICU_STG.job_etl_task "
+            "UPDATE " + SCHEMA_PLACEHOLDER + ".job_etl_task "
                     + "SET run_status = 'running', lease_owner = ?, lease_expire_time = ?, "
                     + "    attempt_count = attempt_count + 1, start_time = ?, update_time = ? "
                     + "WHERE id = ? AND run_status = 'ready'";
@@ -49,37 +61,65 @@ public class JdbcEtlTaskStore implements EtlTaskStore {
     static final String SQL_FIND_BY_ID =
             "SELECT id, task_code, load_batch, run_status, lease_owner, lease_expire_time, "
                     + "       attempt_count, last_error "
-                    + "FROM ICU_STG.job_etl_task WHERE id = ?";
+                    + "FROM " + SCHEMA_PLACEHOLDER + ".job_etl_task WHERE id = ?";
 
     static final String SQL_RECLAIM_EXPIRED =
-            "UPDATE ICU_STG.job_etl_task "
+            "UPDATE " + SCHEMA_PLACEHOLDER + ".job_etl_task "
                     + "SET run_status = 'ready', lease_owner = NULL, lease_expire_time = NULL, "
                     + "    update_time = ? "
                     + "WHERE run_status = 'running' AND lease_expire_time IS NOT NULL "
                     + "  AND lease_expire_time < ?";
 
     static final String SQL_MARK_SUCCESS =
-            "UPDATE ICU_STG.job_etl_task "
+            "UPDATE " + SCHEMA_PLACEHOLDER + ".job_etl_task "
                     + "SET run_status = 'success', end_time = ?, lease_owner = NULL, "
                     + "    lease_expire_time = NULL, update_time = ? "
                     + "WHERE id = ? AND run_status = 'running' AND lease_owner = ?";
 
     static final String SQL_MARK_FAILED =
-            "UPDATE ICU_STG.job_etl_task "
+            "UPDATE " + SCHEMA_PLACEHOLDER + ".job_etl_task "
                     + "SET run_status = 'failed', end_time = ?, last_error = ?, "
                     + "    lease_owner = NULL, lease_expire_time = NULL, update_time = ? "
                     + "WHERE id = ? AND run_status = 'running' AND lease_owner = ?";
 
     static final String SQL_ENQUEUE =
-            "INSERT INTO ICU_STG.job_etl_task "
+            "INSERT INTO " + SCHEMA_PLACEHOLDER + ".job_etl_task "
                     + "(task_code, load_batch, window_start_time, window_end_time, run_status, "
                     + " attempt_count, del_flag, create_time, update_time) "
                     + "VALUES (?, ?, ?, ?, 'ready', 0, '0', ?, ?)";
 
     private final DataSourceRegistry registry;
 
-    public JdbcEtlTaskStore(DataSourceRegistry registry) {
+    /** 按配置填好 schema 名的最终 SQL，构造时替换一次 */
+    private final String sqlNextReadyId;
+    private final String sqlClaimCas;
+    private final String sqlFindById;
+    private final String sqlReclaimExpired;
+    private final String sqlMarkSuccess;
+    private final String sqlMarkFailed;
+    private final String sqlEnqueue;
+
+    public JdbcEtlTaskStore(DataSourceRegistry registry, DataSourceProperties props) {
         this.registry = registry;
+        String schema = props.getResearch().getSchemas().getStg();
+        if (schema == null || schema.isBlank()) {
+            // 空值留到执行期会变成 "{schema}.job_etl_task" 这样的语法错误，
+            // 报错信息完全不指向「配置少填了一项」
+            throw new IllegalStateException(
+                    "datasources.research.schemas.stg 未配置，无法定位 ETL 任务队列表");
+        }
+        this.sqlNextReadyId = bind(schema, SQL_NEXT_READY_ID);
+        this.sqlClaimCas = bind(schema, SQL_CLAIM_CAS);
+        this.sqlFindById = bind(schema, SQL_FIND_BY_ID);
+        this.sqlReclaimExpired = bind(schema, SQL_RECLAIM_EXPIRED);
+        this.sqlMarkSuccess = bind(schema, SQL_MARK_SUCCESS);
+        this.sqlMarkFailed = bind(schema, SQL_MARK_FAILED);
+        this.sqlEnqueue = bind(schema, SQL_ENQUEUE);
+    }
+
+    /** 把模板里的 schema 占位符换成实际值 */
+    static String bind(String schema, String template) {
+        return template.replace(SCHEMA_PLACEHOLDER, schema);
     }
 
     @Override
@@ -87,7 +127,7 @@ public class JdbcEtlTaskStore implements EtlTaskStore {
                            Instant windowStart, Instant windowEnd, Instant now) {
         DataSource ds = registry.getResearch();
         try (Connection c = ds.getConnection();
-             PreparedStatement ps = c.prepareStatement(SQL_ENQUEUE)) {
+             PreparedStatement ps = c.prepareStatement(sqlEnqueue)) {
             ps.setString(1, taskCode);
             ps.setString(2, loadBatch);
             ps.setTimestamp(3, Timestamp.from(windowStart));
@@ -116,7 +156,7 @@ public class JdbcEtlTaskStore implements EtlTaskStore {
                 return Optional.empty();
             }
             try (Connection c = ds.getConnection();
-                 PreparedStatement ps = c.prepareStatement(SQL_CLAIM_CAS)) {
+                 PreparedStatement ps = c.prepareStatement(sqlClaimCas)) {
                 ps.setString(1, worker);
                 ps.setTimestamp(2, Timestamp.from(expire));
                 ps.setTimestamp(3, Timestamp.from(now));
@@ -139,7 +179,7 @@ public class JdbcEtlTaskStore implements EtlTaskStore {
     public int reclaimExpired(Instant now) {
         DataSource ds = registry.getResearch();
         try (Connection c = ds.getConnection();
-             PreparedStatement ps = c.prepareStatement(SQL_RECLAIM_EXPIRED)) {
+             PreparedStatement ps = c.prepareStatement(sqlReclaimExpired)) {
             ps.setTimestamp(1, Timestamp.from(now));
             ps.setTimestamp(2, Timestamp.from(now));
             int n = ps.executeUpdate();
@@ -154,12 +194,12 @@ public class JdbcEtlTaskStore implements EtlTaskStore {
 
     @Override
     public boolean markSuccess(long id, String worker, Instant now) {
-        return finish(SQL_MARK_SUCCESS, id, worker, null, now);
+        return finish(sqlMarkSuccess, id, worker, null, now);
     }
 
     @Override
     public boolean markFailed(long id, String worker, String error, Instant now) {
-        return finish(SQL_MARK_FAILED, id, worker, truncate(error, LAST_ERROR_MAX), now);
+        return finish(sqlMarkFailed, id, worker, truncate(error, LAST_ERROR_MAX), now);
     }
 
     private boolean finish(String sql, long id, String worker, String error, Instant now) {
@@ -188,7 +228,7 @@ public class JdbcEtlTaskStore implements EtlTaskStore {
 
     private Long nextReadyId(DataSource ds) {
         try (Connection c = ds.getConnection();
-             PreparedStatement ps = c.prepareStatement(SQL_NEXT_READY_ID);
+             PreparedStatement ps = c.prepareStatement(sqlNextReadyId);
              ResultSet rs = ps.executeQuery()) {
             if (!rs.next()) {
                 return null;
@@ -202,7 +242,7 @@ public class JdbcEtlTaskStore implements EtlTaskStore {
 
     private Optional<EtlTask> findById(DataSource ds, long id) {
         try (Connection c = ds.getConnection();
-             PreparedStatement ps = c.prepareStatement(SQL_FIND_BY_ID)) {
+             PreparedStatement ps = c.prepareStatement(sqlFindById)) {
             ps.setLong(1, id);
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) {

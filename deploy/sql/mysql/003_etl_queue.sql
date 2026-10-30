@@ -2,7 +2,7 @@
 -- 与 dm/003_etl_queue.sql 逐列一致，仅自增写法与表选项不同。
 -- 命名遵循《表与字段命名规范》：全小写、主键 id、时间字段 _time 结尾、审计字段全套。
 
-CREATE TABLE ICU_STG.job_etl_task (
+CREATE TABLE icu_stg.job_etl_task (
     id                 BIGINT AUTO_INCREMENT NOT NULL,
     task_code          VARCHAR(64)   NOT NULL,
     load_batch         VARCHAR(32)   NOT NULL,

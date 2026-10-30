@@ -1,9 +1,9 @@
 -- MariaDB/MySQL：患者—住院—ICU 停留 crosswalk。
 -- 命名遵循《表与字段命名规范》：全小写、主键 id、关联键 xxx_id、审计字段全套。
--- 原始键仅保存在受控的 ICU_CORE；研究者不直接访问本层。
+-- 原始键仅保存在受控的 icu_core；研究者不直接访问本层。
 
 -- 患者映射：源侧"患者"就是 patient_info 所属的自然人，没有 subject 概念
-CREATE TABLE ICU_CORE.map_patient (
+CREATE TABLE icu_core.map_patient (
     id               BIGINT AUTO_INCREMENT NOT NULL,
     src_patient_key  VARCHAR(128) NOT NULL,
     src_hash         CHAR(64)     NOT NULL,
@@ -24,7 +24,7 @@ CREATE TABLE ICU_CORE.map_patient (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='患者标识映射（HMAC 脱敏）';
 
 -- 住院映射：源侧住院标识是 in_hospital_no（+ in_hospital_serial_no）
-CREATE TABLE ICU_CORE.map_encounter (
+CREATE TABLE icu_core.map_encounter (
     id                BIGINT AUTO_INCREMENT NOT NULL,
     patient_id        BIGINT       NOT NULL,
     in_hospital_no    VARCHAR(128) NOT NULL,
@@ -47,11 +47,11 @@ CREATE TABLE ICU_CORE.map_encounter (
     PRIMARY KEY (id),
     CONSTRAINT uq_map_encounter_src UNIQUE (patient_id, in_hospital_no)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='住院标识映射';
-CREATE INDEX idx_map_encounter_no ON ICU_CORE.map_encounter (in_hospital_no);
+CREATE INDEX idx_map_encounter_no ON icu_core.map_encounter (in_hospital_no);
 
 -- 停留映射：源侧停留主键是 patient_info.id
 -- 未匹配/一对多源停留可留痕，但 encounter_id 为空时不得进入 dim_stay。
-CREATE TABLE ICU_CORE.map_stay (
+CREATE TABLE icu_core.map_stay (
     id             BIGINT AUTO_INCREMENT NOT NULL,
     encounter_id   BIGINT,
     patient_id     BIGINT,
@@ -72,5 +72,5 @@ CREATE TABLE ICU_CORE.map_stay (
     PRIMARY KEY (id),
     CONSTRAINT uq_map_stay_src UNIQUE (src_stay_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='ICU 停留映射（src_stay_id = patient_info.id）';
-CREATE INDEX idx_map_stay_encounter ON ICU_CORE.map_stay (encounter_id);
-CREATE INDEX idx_map_stay_status ON ICU_CORE.map_stay (match_status);
+CREATE INDEX idx_map_stay_encounter ON icu_core.map_stay (encounter_id);
+CREATE INDEX idx_map_stay_status ON icu_core.map_stay (match_status);

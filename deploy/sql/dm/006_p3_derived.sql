@@ -13,7 +13,7 @@
 -- derived_* 不享受 fact_* 的例外（命名规范 §3.1）：
 -- 必须有 id 代理主键 + 审计字段全套。
 
-CREATE TABLE ICU_DERIVED.derived_sofa (
+CREATE TABLE icu_derived.derived_sofa (
     id                 BIGINT IDENTITY(1,1) NOT NULL,
     stay_id            BIGINT       NOT NULL,
     score_time         TIMESTAMP    NOT NULL,
@@ -66,13 +66,13 @@ CREATE TABLE ICU_DERIVED.derived_sofa (
         UNIQUE (stay_id, score_time, algorithm_version, window_rule, baseline_rule, load_batch)
 );
 
-COMMENT ON TABLE ICU_DERIVED.derived_sofa IS 'SOFA 评分（按算法版本并行保留，不覆盖历史）';
-COMMENT ON COLUMN ICU_DERIVED.derived_sofa.sofa_total IS '总分；分项缺失时不做 0 填充';
-COMMENT ON COLUMN ICU_DERIVED.derived_sofa.missing_item_count IS '缺失项数，DQ 6 判据（>=2 告警）';
-COMMENT ON COLUMN ICU_DERIVED.derived_sofa.algorithm_version IS 'sofa_1996 / sofa2_2025，同一停留可并存';
-COMMENT ON COLUMN ICU_DERIVED.derived_sofa.window_rule IS '如 24h-worst / first-24h / daily-worst，学术上不等价';
-COMMENT ON COLUMN ICU_DERIVED.derived_sofa.baseline_rule IS '基线取值规则，肾项依赖肌酐基线定义';
+COMMENT ON TABLE icu_derived.derived_sofa IS 'SOFA 评分（按算法版本并行保留，不覆盖历史）';
+COMMENT ON COLUMN icu_derived.derived_sofa.sofa_total IS '总分；分项缺失时不做 0 填充';
+COMMENT ON COLUMN icu_derived.derived_sofa.missing_item_count IS '缺失项数，DQ 6 判据（>=2 告警）';
+COMMENT ON COLUMN icu_derived.derived_sofa.algorithm_version IS 'sofa_1996 / sofa2_2025，同一停留可并存';
+COMMENT ON COLUMN icu_derived.derived_sofa.window_rule IS '如 24h-worst / first-24h / daily-worst，学术上不等价';
+COMMENT ON COLUMN icu_derived.derived_sofa.baseline_rule IS '基线取值规则，肾项依赖肌酐基线定义';
 
 -- 派生层最常按停留+版本取数，DQ 6 扫全表
-CREATE INDEX idx_derived_sofa_stay ON ICU_DERIVED.derived_sofa (stay_id, score_time);
-CREATE INDEX idx_derived_sofa_ver ON ICU_DERIVED.derived_sofa (algorithm_version, load_batch);
+CREATE INDEX idx_derived_sofa_stay ON icu_derived.derived_sofa (stay_id, score_time);
+CREATE INDEX idx_derived_sofa_ver ON icu_derived.derived_sofa (algorithm_version, load_batch);

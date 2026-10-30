@@ -8,7 +8,7 @@
 --
 -- derived_* 不享受 fact_* 例外（命名规范 §3.1）：必须有 id 主键 + 审计字段全套。
 
-CREATE TABLE ICU_DERIVED.derived_sofa (
+CREATE TABLE icu_derived.derived_sofa (
     id                 BIGINT AUTO_INCREMENT NOT NULL,
     stay_id            BIGINT       NOT NULL,
     score_time         TIMESTAMP    NOT NULL,

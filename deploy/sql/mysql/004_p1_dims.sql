@@ -3,7 +3,7 @@
 -- 依据《工程方案》§5 的 DDL 与 §4.5 结局规则。
 
 -- ============ dim_patient ============
-CREATE TABLE ICU_CORE.dim_patient (
+CREATE TABLE icu_core.dim_patient (
     id           BIGINT AUTO_INCREMENT NOT NULL,
     patient_hash CHAR(64)    NOT NULL,
     gender       VARCHAR(8),
@@ -26,7 +26,7 @@ CREATE TABLE ICU_CORE.dim_patient (
 -- ============ dim_encounter ============
 -- 不用 serial_no 生成住院标识：§1.4 结论四实测它一半 UUID 一半数字，
 -- 按它 join 只能匹配上新格式那一半（3,606 / 6,615）。
-CREATE TABLE ICU_CORE.dim_encounter (
+CREATE TABLE icu_core.dim_encounter (
     id                    BIGINT AUTO_INCREMENT NOT NULL,
     patient_id            BIGINT       NOT NULL,
     in_hospital_no        VARCHAR(64)  NOT NULL,
@@ -50,7 +50,7 @@ CREATE TABLE ICU_CORE.dim_encounter (
 
 -- ============ dim_stay ============
 -- 行粒度是「一次 ICU 停留」，不是一次住院（§1.1 注 4）。
-CREATE TABLE ICU_CORE.dim_stay (
+CREATE TABLE icu_core.dim_stay (
     id               BIGINT AUTO_INCREMENT NOT NULL,
     patient_id       BIGINT       NOT NULL,
     encounter_id     BIGINT       NOT NULL,
@@ -86,7 +86,7 @@ CREATE TABLE ICU_CORE.dim_stay (
 -- ============ dim_item ============
 -- 唯一键 (source_module, item_code)：不同模块允许同名 item_code，
 -- 拼在一起会串味（observe 的 HR 与 measure 的 HR 不是一回事）。
-CREATE TABLE ICU_CORE.dim_item (
+CREATE TABLE icu_core.dim_item (
     id            BIGINT AUTO_INCREMENT NOT NULL,
     source_module VARCHAR(16)  NOT NULL,
     item_code     VARCHAR(64)  NOT NULL,

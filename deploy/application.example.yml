@@ -32,10 +32,15 @@ datasources:
     username: "<RESEARCH_RW_USER>"
     password: "${RESEARCH_PWD}"
     schemas:
-      stg: ICU_STG
-      core: ICU_CORE
-      derived: ICU_DERIVED
-      research: ICU_RESEARCH
+      # 必须全小写（方案 §11 方言铁律⑤）。
+      # A 院 MariaDB 在 lower_case_table_names=0 下对对象名大小写敏感，
+      # 配置写 icu_stg 而库对象叫 ICU_STG 时，查询报 1146「表不存在」。
+      # 建库脚本用双引号钉死小写（DM 不加引号会把标识符折叠成大写），
+      # 这三处——配置文件、建库脚本、DDL——必须完全一致。
+      stg: icu_stg
+      core: icu_core
+      derived: icu_derived
+      research: icu_research
     readonly: false                   # 目标库必须为 false，为 true 则拒绝启动
 
 # ETL 资源闸门（方案 §16.1.5）
