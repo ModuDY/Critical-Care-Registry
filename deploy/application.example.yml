@@ -1,0 +1,56 @@
+# 重症医学临床科研数据平台 · 单容器部署配置样例
+# 用法：复制为 application.yml，按当前医院实际情况填写，挂载到容器 /app/config（只读）
+# 铁律：代码与镜像内不允许出现医院名、IP、schema 名，全部来自本文件（方案 §3.4.1）
+#
+# 注意：本样例中的地址与库名均为占位符，实施时必须替换为本院真实值。
+
+deployment:
+  # colocated（同机，默认）| separated（分机）
+  # 启动时会用 server 指纹交叉校验，不符则拒绝启动（方案 §3.4.3）
+  mode: colocated
+
+datasources:
+  # ① 重症系统库（源，只读）
+  icu:
+    url: "jdbc:dm://<ICU_HOST>:<ICU_PORT>"
+    username: "<ICU_READONLY_USER>"
+    password: "${ICU_PWD}"            # 口令走环境变量，不落配置文件
+    schema: "<ICU_SCHEMA>"            # 各院不同，如 zing_icu_db_prod
+    readonly: true                    # 源库必须为 true，为 false 则拒绝启动
+
+  # ② 医生系统库（源，只读）
+  doctor:
+    url: "jdbc:dm://<DOC_HOST>:<DOC_PORT>"   # 同机时与 icu 相同
+    username: "<DOC_READONLY_USER>"
+    password: "${DOC_PWD}"
+    schema: "<DOC_SCHEMA>"
+    readonly: true
+
+  # ③ 本系统科研库（目标，唯一可写）
+  research:
+    url: "jdbc:dm://<RESEARCH_HOST>:<RESEARCH_PORT>"   # 同机时与源相同；分机时填另一台
+    username: "<RESEARCH_RW_USER>"
+    password: "${RESEARCH_PWD}"
+    schemas:
+      stg: ICU_STG
+      core: ICU_CORE
+      derived: ICU_DERIVED
+      research: ICU_RESEARCH
+    readonly: false                   # 目标库必须为 false，为 true 则拒绝启动
+
+# ETL 资源闸门（方案 §16.1.5）
+# 同机部署时容器与院方数据库抢同一台机器，这是最容易拖垮临床业务的地方
+etl:
+  concurrency: 1              # 固定为 1，并发 2 会显著抬高源库负担
+  batch-size: 50000           # 单批行数上限
+  statement-timeout: 60s
+  transaction-timeout: 10m
+  window:                     # 抽取时间窗，避开临床高峰
+    start: "01:00"
+    end: "06:00"
+
+logging:
+  file:
+    name: /app/logs/app.log
+  level:
+    root: INFO

@@ -1,0 +1,95 @@
+/* 共享工具：鉴权跳转、数据加载、骨架渲染、占位标识 */
+
+(function () {
+    'use strict';
+
+    const CCR = {};
+
+    /** 统一的 API 请求：401 自动跳登录页 */
+    CCR.api = async function (path, options) {
+        const resp = await fetch(path, Object.assign({ credentials: 'same-origin' }, options));
+        if (resp.status === 401) {
+            location.href = '/login.html';
+            throw new Error('未登录');
+        }
+        if (!resp.ok) {
+            throw new Error('请求失败 HTTP ' + resp.status);
+        }
+        return resp.json();
+    };
+
+    /** 渲染左侧导航 + 用户区，返回当前会话 */
+    CCR.shell = async function (activeKey) {
+        const session = await CCR.api('/api/auth/status');
+
+        const nav = [
+            ['dashboard', '数据概览'],
+            ['cohort', '队列检索'],
+            ['datasets', '数据集'],
+            ['variables', '变量字典'],
+            ['projects', '科研课题'],
+            ['quality', '数据质量'],
+            ['settings', '系统设置']
+        ];
+
+        const side = document.createElement('aside');
+        side.className = 'side';
+        side.innerHTML =
+            '<div class="side-brand">重症科研数据平台</div>' +
+            '<nav class="side-nav">' +
+            nav.map(function (n) {
+                const active = n[0] === activeKey ? ' active' : '';
+                return '<a class="' + active.trim() + '" href="/app/' + n[0] + '">' +
+                    '<i class="dot"></i>' + n[1] + '</a>';
+            }).join('') +
+            '</nav>' +
+            '<div class="side-user">' +
+            '<span class="who">' + session.displayName + '（' + CCR.roleName(session.role) + '）</span>' +
+            '<button class="link-btn" id="logout">退出登录</button>' +
+            '</div>';
+
+        // 必须插入 .shell 容器内部，而不是 body.firstChild：
+        // 页面的 flex 横向布局由 .shell 承担，插到 .shell 外面会让侧栏与内容上下堆叠。
+        var shell = document.querySelector('.shell');
+        if (!shell) {
+            // 页面缺 .shell 属实现错误，直接报出来而不是悄悄降级成错布局
+            throw new Error('页面缺少 .shell 容器，无法挂载侧栏');
+        }
+        shell.insertBefore(side, shell.firstChild);
+
+        side.querySelector('#logout').addEventListener('click', async function () {
+            await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
+            location.href = '/login.html';
+        });
+
+        return session;
+    };
+
+    CCR.roleName = function (role) {
+        return { ADMIN: '管理员', RESEARCHER: '科研人员', VIEWER: '只读' }[role] || role;
+    };
+
+    /** 占位数据提示条：绝不让人把演示数据误当真实结果 */
+    CCR.placeholderNotice = function (text) {
+        const d = document.createElement('div');
+        d.className = 'notice';
+        d.innerHTML = '<span>●</span><span><b>演示数据</b>　' +
+            (text || '当前页面尚未接入真实数据，仅用于流程验证。') + '</span>';
+        return d;
+    };
+
+    CCR.el = function (tag, cls, html) {
+        const e = document.createElement(tag);
+        if (cls) e.className = cls;
+        if (html != null) e.innerHTML = html;
+        return e;
+    };
+
+    CCR.escape = function (s) {
+        return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+            return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+        });
+    };
+
+    window.CCR = CCR;
+})();

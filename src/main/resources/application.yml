@@ -1,0 +1,59 @@
+# 开发期默认配置 —— 生产环境由 /app/config/application.yml 外挂覆盖（方案 §16.1.2）
+# 铁律：本文件不得提交真实 IP / 库名 / 口令
+server:
+  port: 2003
+
+spring:
+  application:
+    name: zing-ccr-platform
+  main:
+    # 启动自检失败时直接退出，不要保留 Web 容器半可用
+    web-application-type: servlet
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: always
+
+logging:
+  level:
+    com.ccr: INFO
+
+deployment:
+  mode: colocated
+
+# 开发期占位：真实值由外挂配置提供；此处留空以便自检给出明确报错
+datasources:
+  icu:
+    url: ""
+    username: ""
+    password: ""
+    schema: ""
+    readonly: true
+  doctor:
+    url: ""
+    username: ""
+    password: ""
+    schema: ""
+    readonly: true
+  research:
+    url: ""
+    username: ""
+    password: ""
+    readonly: false
+    schemas:
+      stg: ICU_STG
+      core: ICU_CORE
+      derived: ICU_DERIVED
+      research: ICU_RESEARCH
+
+etl:
+  concurrency: 1
+  batch-size: 50000
+  window:
+    start: "01:00"
+    end: "06:00"

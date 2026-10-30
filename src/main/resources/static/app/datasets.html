@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>数据集 · 重症科研数据平台</title>
+    <link rel="stylesheet" href="/css/app.css">
+</head>
+<body>
+
+<div class="shell">
+    <main class="main">
+        <div class="page-head">
+            <div>
+                <h1 class="page-title">数据集</h1>
+                <p class="page-desc">已构建的科研数据集与四层数据资产</p>
+            </div>
+        </div>
+
+        <div id="noticeSlot"></div>
+
+        <div class="card">
+            <h2 class="card-title">分层数据资产</h2>
+            <div id="layerSlot"></div>
+        </div>
+
+        <div class="card">
+            <h2 class="card-title">可用数据集</h2>
+            <div id="dsSlot"></div>
+        </div>
+    </main>
+</div>
+
+<script src="/js/app.js"></script>
+<script>
+    (function () {
+        (async function () {
+            await CCR.shell('datasets');
+            document.getElementById('noticeSlot').appendChild(
+                CCR.placeholderNotice('数据集清单为占位数据，尚未接入真实统计。')
+            );
+
+            // 四层资产：结构真实（对应方案 ICU_STG/CORE/DERIVED/RESEARCH），数字为占位
+            var layers = [
+                ['ICU_STG', '落地层', '源表原样落地，保留全部字段', '1,642 行'],
+                ['ICU_CORE', '核心层', '规范化事实与维表，统一口径', '6,609 停留'],
+                ['ICU_DERIVED', '派生层', 'SOFA / APACHE II / KDIGO 等评分', '12 项指标'],
+                ['ICU_RESEARCH', '研究层', '按课题构建的分析宽表', '38 个数据集']
+            ];
+
+            var html = '<table><thead><tr><th>Schema</th><th>层级</th><th>说明</th>' +
+                '<th>规模</th><th>状态</th></tr></thead><tbody>';
+            layers.forEach(function (l) {
+                html += '<tr>' +
+                    '<td><span class="num">' + l[0] + '</span></td>' +
+                    '<td>' + l[1] + '</td>' +
+                    '<td>' + l[2] + '</td>' +
+                    '<td><span class="num">' + l[3] + '</span></td>' +
+                    '<td><span class="tag tag-gray">未创建</span></td>' +
+                    '</tr>';
+            });
+            html += '</tbody></table>';
+            document.getElementById('layerSlot').innerHTML = html;
+
+            document.getElementById('dsSlot').innerHTML =
+                '<div class="empty"><div class="icon">据</div>' +
+                '<div class="t">暂无已构建的数据集</div>' +
+                '<div class="d">四个目标 schema 尚未创建，需先执行建库脚本</div></div>';
+        })();
+    })();
+</script>
+</body>
+</html>

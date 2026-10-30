@@ -1,0 +1,28 @@
+# 换行符统一由仓库决定，不依赖各人 core.autocrlf 设置。
+# 背景：Windows 下 core.autocrlf=true 会把 .sh 检出成 CRLF，
+# 而 entrypoint.sh / run.sh 在 Linux 容器内执行，CRLF 会导致
+# `bad interpreter: /bin/sh^M` 而启动失败。
+
+* text=auto eol=lf
+
+# 容器内执行的脚本必须是 LF
+*.sh          text eol=lf
+*.sql         text eol=lf
+*.yml         text eol=lf
+*.yaml        text eol=lf
+*.java        text eol=lf
+*.md          text eol=lf
+*.js          text eol=lf
+*.html        text eol=lf
+*.css         text eol=lf
+Dockerfile    text eol=lf
+
+# 二进制：不做换行转换
+*.jar         binary
+*.zip         binary
+*.png         binary
+*.jpg         binary
+*.docx        binary
+*.xlsx        binary
+*.pptx        binary
+*.pdf         binary

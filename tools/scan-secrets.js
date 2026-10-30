@@ -1,0 +1,88 @@
+/**
+ * 上传前涉密扫描。
+ *
+ * 本项目含院内真实库连接信息与患者数据路径，一旦推送到公开仓库即构成泄露。
+ * 该脚本在 git init / push 前必须跑通，是《打包与版本管理规范》之外的独立红线。
+ *
+ * 用法：node tools/scan-secrets.js
+ * 退出码：0 干净，1 命中敏感内容
+ */
+
+const fs = require('fs');
+const path = require('path');
+
+const ROOT = path.resolve(__dirname, '..');
+const SKIP_DIRS = /^(target|\.git|node_modules|dist|\.idea|\.codebuddy)$/;
+
+// 按危害程度分级：BLOCK 必须处理，WARN 需人工确认
+const RULES = [
+    // 不写死具体口令，只匹配其格式，避免扫描器自身成为泄露点
+    { name: '数据库口令', re: /Sa_\d{8}/g, level: 'BLOCK' },
+    // 只认 Sa_ 格式会漏掉别的口令（实测漏过 root 的口令）；这里查「PWD 直接赋字面量」这一形态
+    { name: '代码内硬编码口令', re: /\b(?:MY_|DM_|DB_)?PWD\s*=\s*"[^"]{4,}"/g, level: 'BLOCK' },
+    { name: '代码内硬编码账号', re: /\b(?:MY_|DM_|DB_)?USER\s*=\s*"(?:root|sysdba|sa|admin|zing)\s*"[,;]/gi, level: 'BLOCK' },
+    { name: '内网 IP', re: /\b(?:172|10|192\.168)\.\d{1,3}\.\d{1,3}\.\d{1,3}\b/g, level: 'BLOCK' },
+    { name: '明文本地密码字段', re: /password\s*[:=]\s*["']?([A-Za-z0-9_@#$%^&*!]{6,})["']?/gi, level: 'WARN' },
+    { name: '达梦端口+主机串', re: /jdbc:dm:\/\/[^\s"']+/gi, level: 'WARN' },
+    { name: '身份证/姓名样例', re: /(idcard|id_card|patient_name)\s*[:=]\s*["'][^"']{2,}["']/gi, level: 'WARN' },
+];
+
+const hits = [];
+
+function walk(dir) {
+    for (const f of fs.readdirSync(dir)) {
+        if (SKIP_DIRS.test(f)) continue;
+        const p = path.join(dir, f);
+        let st;
+        try { st = fs.statSync(p); } catch { continue; }
+        if (st.isDirectory()) { walk(p); continue; }
+        if (!/\.(md|yml|yaml|java|js|sh|sql|html|css|xml|properties|txt|json)$/.test(f)) continue;
+        if (st.size > 3 * 1024 * 1024) continue;
+
+        let text;
+        try { text = fs.readFileSync(p, 'utf8'); } catch { continue; }
+
+        for (const rule of RULES) {
+            const lines = text.split(/\r?\n/);
+            for (let i = 0; i < lines.length; i++) {
+                rule.re.lastIndex = 0;
+                if (!rule.re.test(lines[i])) continue;
+                hits.push({
+                    level: rule.level,
+                    rule: rule.name,
+                    file: path.relative(ROOT, p).replace(/\\/g, '/'),
+                    line: i + 1,
+                    text: lines[i].trim().slice(0, 100),
+                });
+            }
+        }
+    }
+}
+
+walk(ROOT);
+
+const blocks = hits.filter(h => h.level === 'BLOCK');
+const warns = hits.filter(h => h.level === 'WARN');
+
+console.log('上传前涉密扫描');
+console.log('  根目录: ' + ROOT);
+console.log('');
+
+if (blocks.length) {
+    console.log('【阻断】' + blocks.length + ' 处，必须处理后才能推送：');
+    blocks.forEach(h => console.log('  - [' + h.rule + '] ' + h.file + ':' + h.line));
+    console.log('');
+}
+
+if (warns.length) {
+    console.log('【确认】' + warns.length + ' 处，需人工判断是否可为公开内容：');
+    warns.slice(0, 20).forEach(h => console.log('  - [' + h.rule + '] ' + h.file + ':' + h.line + '  ' + h.text));
+    if (warns.length > 20) console.log('  ... 另有 ' + (warns.length - 20) + ' 处');
+    console.log('');
+}
+
+if (!blocks.length && !warns.length) {
+    console.log('结果：未发现敏感内容');
+}
+
+process.exit(blocks.length ? 1 : 0);

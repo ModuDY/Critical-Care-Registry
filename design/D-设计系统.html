@@ -1,0 +1,293 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>方案 D · 设计系统预览</title>
+<style>
+:root{
+  --primary:#0F1419; --primary-hover:#252B33; --primary-active:#000;
+  --accent:#0E9F6E; --accent-text:#0B7550; --accent-light:#E8F7F1;
+  --warn:#B45309; --warn-l:#FEF7EC; --danger:#DC2626; --danger-l:#FDECEC;
+  --text:#0F1419; --text-2:#4B5563; --sub:#6B7280; --muted:#9CA3AF;
+  --line:#ECEEF2; --line-strong:#DDE1E7; --bg:#FFF; --bg2:#F7F8FA;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--text);font-family:"PingFang SC","Microsoft YaHei",system-ui,sans-serif;padding:44px 48px 90px}
+.num{font-variant-numeric:tabular-nums;font-feature-settings:"tnum"}
+.wrap{max-width:1180px;margin:0 auto}
+h1{font-size:26px;font-weight:600;letter-spacing:-.3px}
+.lead{font-size:14px;color:var(--sub);line-height:1.85;margin-top:12px;max-width:720px}
+section{margin-top:40px}
+h2{font-size:16px;font-weight:600;margin-bottom:18px;padding-bottom:12px;border-bottom:1px solid var(--line)}
+h2 span{font-weight:400;color:var(--muted);font-size:12px;margin-left:10px;letter-spacing:0}
+.g{display:grid;gap:16px}
+.g4{grid-template-columns:repeat(4,1fr)}
+.g5{grid-template-columns:repeat(5,1fr)}
+.g3{grid-template-columns:repeat(3,1fr)}
+
+/* 色卡（无卡片语言） */
+.sw{border-top:1px solid var(--line);padding-top:12px}
+.sw .c{height:64px;margin-bottom:10px}
+.sw .m{font-size:11px;line-height:1.7;color:var(--sub)}
+.sw .m b{display:block;font-size:12px;font-weight:600;color:var(--text-2)}
+.sw .m code{font-family:Consolas,monospace}
+
+/* 字号 */
+.type .r{display:flex;align-items:baseline;gap:22px;padding:14px 0;border-bottom:1px solid var(--line)}
+.type .r:last-child{border:none}
+.type .r em{font-style:normal;width:86px;flex:none;font-size:11px;color:var(--muted);font-family:Consolas,monospace}
+
+/* 按钮 */
+.btn{height:36px;padding:0 16px;border-radius:8px;font-size:13px;cursor:pointer;border:1px solid transparent;font-family:inherit}
+.btn.pri{background:var(--primary);color:#fff;font-weight:500}
+.btn.pri:hover{background:var(--primary-hover)}
+.btn.pri:active{background:var(--primary-active)}
+.btn.sec{background:#fff;border-color:var(--line);color:var(--text)}
+.btn.sec:hover{background:var(--bg2)}
+.btn.txt{background:none;border:none;color:var(--sub);padding:0 4px}
+.btn.dis{background:var(--line);color:var(--muted);cursor:not-allowed;border:none}
+.btn.big{height:46px;width:100%;font-size:14px}
+.rowline{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+
+/* 输入（底线式） */
+.fld{margin-bottom:4px}
+.fld span{display:block;font-size:12px;color:var(--sub);margin-bottom:8px}
+input[type=text]{width:100%;height:42px;border:none;border-bottom:1px solid var(--line-strong);background:transparent;
+  font-size:14px;color:var(--text);outline:none;font-family:inherit}
+input[type=text]:focus{box-shadow:0 1px 0 var(--primary)}
+input.err{border-bottom-color:var(--danger)}
+.errtip{font-size:12px;color:var(--danger);margin-top:8px}
+input:disabled{border-bottom-color:var(--line);color:var(--muted);background:var(--bg2)}
+.searchbox{position:relative}
+.searchbox input{background:var(--bg2);border:1px solid transparent;border-radius:8px;padding:0 14px 0 36px;height:36px}
+.searchbox input:focus{background:#fff;border-color:var(--line-strong);box-shadow:none}
+.searchbox::before{content:"⌕";position:absolute;left:13px;top:8px;color:var(--muted);font-size:14px}
+
+/* 标签 */
+.tag{font-size:11px;padding:2px 8px;border-radius:5px;display:inline-block}
+.t-pos{background:var(--accent-light);color:var(--accent-text)}
+.t-neu{background:#F1F2F5;color:#4B5563}
+.t-warn{background:var(--warn-l);color:var(--warn)}
+.t-dan{background:var(--danger-l);color:var(--danger)}
+
+/* KPI 行（无卡片） */
+.kpis{display:grid;grid-template-columns:repeat(4,1fr);border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+.cell{padding:22px 0 22px 22px;border-right:1px solid var(--line)}
+.cell:first-child{padding-left:0}
+.cell:last-child{border-right:none}
+.cell .t{font-size:12px;color:var(--sub)}
+.cell .v{font-size:32px;font-weight:600;letter-spacing:-1.2px;margin:10px 0 6px}
+.cell .d{font-size:12px;color:var(--accent-text)}
+.cell .d.dn{color:var(--danger)}
+
+/* 列表 */
+.lst{list-style:none}
+.lst li{display:flex;align-items:center;gap:14px;padding:15px 0;border-bottom:1px solid var(--line);font-size:14px}
+.lst .tt{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lst li:hover .tt{color:var(--primary);font-weight:500}
+.lst .mm{font-size:12px;color:var(--sub);white-space:nowrap}
+.lst:first-of-type li:last-child{border-bottom:none}
+
+/* 表格 */
+table{width:100%;border-collapse:collapse;font-size:14px}
+th{text-align:left;font-size:12px;font-weight:400;color:var(--sub);padding:0 0 12px;border-bottom:1px solid var(--line)}
+td{padding:15px 0;border-bottom:1px solid var(--line);color:var(--text-2)}
+td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
+tbody tr:hover td{color:var(--text)}
+
+/* 图表 */
+.chart{display:flex;align-items:flex-end;gap:20px;height:160px;padding-top:10px}
+.chart .b{flex:1;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;gap:9px}
+.chart i{width:100%;max-width:32px;border-radius:2px;display:block;background:var(--primary)}
+.chart .b.cur i{background:var(--accent)}
+.chart span{font-size:11px;color:var(--muted)}
+
+/* 评分 */
+.score{display:flex;align-items:center;gap:20px}
+.score .n{font-size:32px;font-weight:600;letter-spacing:-1px}
+.score .bar{flex:1;height:3px;background:#EDEEF1;position:relative}
+.score .bar i{position:absolute;left:0;top:0;height:3px;width:82%;background:var(--accent)}
+.score s{text-decoration:none;font-size:12px;color:var(--sub)}
+
+.demo{border-top:1px solid var(--line);padding-top:20px}
+.note{font-size:12px;color:var(--sub);line-height:1.9;margin-top:14px}
+.note b{color:var(--danger)}
+.kv{font-size:12px;color:var(--sub);line-height:2.1}
+.kv code{font-family:Consolas,monospace;color:var(--text-2)}
+footer{margin-top:48px;border-top:1px solid var(--line);padding-top:20px;font-size:12px;color:var(--muted);line-height:2}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>方案 D · 设计系统预览</h1>
+  <p class="lead">《视觉设计规范 v2.0》的可视化对照。核心差异：<b style="color:#0F1419">全站没有卡片</b>，层级靠 36px 留白、字号和 1px 分隔线建立；只有一种彩色（<code>#0E9F6E</code>）。</p>
+  <div style="margin-top:16px;padding:14px 18px;background:#FDECEC;border-left:3px solid #C0363B;font-size:13px;line-height:1.9;color:#C0363B">
+    <b>本页已废止，仅供追溯。</b>2026-10-29 视觉方案由 D 改回 B，现行规范为《视觉设计规范 v3.0》（<code>B-设计系统.html</code>）。
+    本页的"无卡片 / 单彩色 / 底线输入框"三条与 B 直接冲突，<b>不得用于本项目开发</b>。
+  </div>
+
+  <section>
+    <h2>主色 <span>近黑 · 不是蓝</span></h2>
+    <div class="g g3">
+      <div class="sw"><div class="c" style="background:#0F1419"></div><div class="m"><b>primary</b><code>#0F1419</code></div></div>
+      <div class="sw"><div class="c" style="background:#252B33"></div><div class="m"><b>primary-hover</b><code>#252B33</code></div></div>
+      <div class="sw"><div class="c" style="background:#000000"></div><div class="m"><b>primary-active</b><code>#000000</code></div></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>强调色 <span>全站唯一彩色 · 面积 ≤5%</span></h2>
+    <div class="g g3">
+      <div class="sw"><div class="c" style="background:#0E9F6E"></div><div class="m"><b>accent</b><code>#0E9F6E</code>（仅图形/大号）</div></div>
+      <div class="sw"><div class="c" style="background:#0B7550"></div><div class="m"><b>accent-text</b><code>#0B7550</code>（浅底绿字必须用它）</div></div>
+      <div class="sw"><div class="c" style="background:#E8F7F1"></div><div class="m"><b>accent-light</b><code>#E8F7F1</code></div></div>
+    </div>
+    <p class="note">#0E9F6E 在白底只有 3.4:1，<b>不能直接做小字颜色</b>；浅底绿字必须用 #0B7550（5.1:1）。</p>
+  </section>
+
+  <section>
+    <h2>语义与中性 <span>不引入蓝色</span></h2>
+    <div class="g g5">
+      <div class="sw"><div class="c" style="background:#B45309"></div><div class="m"><b>warning</b><code>#B45309</code></div></div>
+      <div class="sw"><div class="c" style="background:#DC2626"></div><div class="m"><b>danger</b><code>#DC2626</code></div></div>
+      <div class="sw"><div class="c" style="background:#4B5563"></div><div class="m"><b>text-2</b><code>#4B5563</code></div></div>
+      <div class="sw"><div class="c" style="background:#9CA3AF"></div><div class="m"><b>muted</b><code>#9CA3AF</code>（仅装饰）</div></div>
+      <div class="sw"><div class="c" style="background:#ECEEF2"></div><div class="m"><b>line</b><code>#ECEEF2</code></div></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>字号阶梯 <span>9 级，无半像素</span></h2>
+    <div class="type">
+      <div class="r"><em>40 / 600</em><span style="font-size:40px;font-weight:600;letter-spacing:-1.5px;line-height:1.15">把临床瞬间变成证据</span></div>
+      <div class="r"><em>26 / 600</em><span style="font-size:26px;font-weight:600;letter-spacing:-.3px">下午好，张医生</span></div>
+      <div class="r"><em>32 / 600</em><span class="num" style="font-size:32px;font-weight:600;letter-spacing:-1.2px">6,609<span style="font-size:12px;color:#6B7280;font-weight:400;letter-spacing:0;margin-left:10px">ICU 停留</span></span></div>
+      <div class="r"><em>20 / 600</em><span style="font-size:20px;font-weight:600">登录</span></div>
+      <div class="r"><em>16 / 600</em><span style="font-size:16px;font-weight:600">我关注的课题</span></div>
+      <div class="r"><em>14 / 400</em><span style="font-size:14px">俯卧位通气时机与 28 天病死率的多因素分析</span></div>
+      <div class="r"><em>13 / 400</em><span style="font-size:13px">Sepsis-3 队列液体复苏量与 AKI 发生的关联</span></div>
+      <div class="r"><em>12 / 400</em><span style="font-size:12px;color:#6B7280">数据质量综合评分，含 6 项检查</span></div>
+      <div class="r"><em>11 / 400</em><span style="font-size:11px;color:#9CA3AF">2026-10-29 14:30</span></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>按钮 <span>无阴影 · 禁用不用 opacity</span></h2>
+    <div class="demo">
+      <div class="rowline">
+        <button class="btn pri">新建课题</button>
+        <button class="btn sec">导出</button>
+        <button class="btn txt">查看全部 ›</button>
+        <button class="btn dis">不可用</button>
+        <button class="btn pri" style="background:#ECEEF2;color:#9CA3AF;cursor:progress">处理中…</button>
+      </div>
+      <div class="rowline" style="margin-top:20px">
+        <div style="width:220px"><button class="btn pri big">登录</button></div>
+        <span style="font-size:12px;color:#6B7280">表单主按钮 46px / 页头主按钮 36px</span>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>输入框 <span>底线式 · 无边框盒子</span></h2>
+    <div class="g g4">
+      <div><div class="fld"><span>默认</span><input type="text" placeholder="请输入工号"></div></div>
+      <div><div class="fld"><span>聚焦</span><input type="text" value="20231" style="box-shadow:0 1px 0 #0F1419"></div></div>
+      <div><div class="fld"><span>错误</span><input type="text" value="2023" class="err"><div class="errtip">工号应为 8 位数字</div></div></div>
+      <div><div class="fld"><span>禁用</span><input type="text" value="由管理员维护" disabled></div></div>
+    </div>
+    <div class="g g3" style="margin-top:26px">
+      <div class="searchbox"><input type="text" placeholder="搜索课题、数据集、指标"></div>
+      <span style="font-size:12px;color:#6B7280;align-self:center">搜索框是唯一例外：允许浅底 + 圆角</span>
+    </div>
+  </section>
+
+  <section>
+    <h2>标签 <span>一屏彩色标签 ≤3 个</span></h2>
+    <div class="demo rowline">
+      <span class="tag t-pos">当前</span>
+      <span class="tag t-neu">ARDS</span>
+      <span class="tag t-neu">脓毒症</span>
+      <span class="tag t-warn">待确认</span>
+      <span class="tag t-dan">阻断</span>
+    </div>
+  </section>
+
+  <section>
+    <h2>KPI 行 <span>不是四张卡片，是一行四格</span></h2>
+    <div class="kpis">
+      <div class="cell"><div class="t">在研课题</div><div class="v num">12</div><div class="d">本月 +2</div></div>
+      <div class="cell"><div class="t">可用数据集</div><div class="v num">38</div><div class="d">本月 +5</div></div>
+      <div class="cell"><div class="t">ICU 停留</div><div class="v num">6,609</div><div class="d">近 30 天 +214</div></div>
+      <div class="cell"><div class="t">数据质量</div><div class="v num">82</div><div class="d dn">较上周 −3</div></div>
+    </div>
+    <p class="note">只有上下两条分隔线界定，<b>禁止加背景、圆角、阴影</b>——加了就退化成 B 方案。</p>
+  </section>
+
+  <section>
+    <h2>列表 <span>悬停不加底色，改字色</span></h2>
+    <ul class="lst">
+      <li><span class="tag t-neu">ARDS</span><span class="tt">俯卧位通气时机与 28 天病死率的多因素分析</span><span class="mm">214 / 300</span></li>
+      <li><span class="tag t-neu">脓毒症</span><span class="tt">Sepsis-3 队列液体复苏量与 AKI 发生的关联</span><span class="mm">486 / 500</span></li>
+      <li><span class="tag t-pos">最新</span><span class="tt">CRRT 启动时机对肾功能恢复的影响</span><span class="mm">96 / 200</span></li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>表格 <span>表头无底色</span></h2>
+    <table>
+      <thead><tr><th>课题名称</th><th>主题</th><th class="n">入组</th><th class="n">目标</th><th>状态</th><th>最近更新</th></tr></thead>
+      <tbody>
+        <tr><td>俯卧位通气时机与 28 天病死率</td><td>ARDS</td><td class="n">214</td><td class="n">300</td><td><span class="tag t-neu">进行中</span></td><td>2026-10-29 14:30</td></tr>
+        <tr><td>液体复苏量与 AKI 发生的关联</td><td>脓毒症</td><td class="n">486</td><td class="n">500</td><td><span class="tag t-warn">待确认</span></td><td>2026-10-28 09:12</td></tr>
+        <tr><td>CRRT 启动时机对肾功能恢复</td><td>AKI</td><td class="n">96</td><td class="n">200</td><td><span class="tag t-pos">已冻结</span></td><td>2026-10-21 17:40</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>图表 <span>单系列全黑，只把"当前"染绿</span></h2>
+    <div class="chart">
+      <div class="b"><i style="height:38%"></i><span>W1</span></div>
+      <div class="b"><i style="height:52%"></i><span>W2</span></div>
+      <div class="b"><i style="height:44%"></i><span>W3</span></div>
+      <div class="b"><i style="height:71%"></i><span>W4</span></div>
+      <div class="b cur"><i style="height:88%"></i><span>W5</span></div>
+    </div>
+    <p class="note">多系列时按 黑 → 绿 → 靛 → 琥珀 → 灰 取色；禁止红绿并置作主要区分。柱圆角 2px，柱宽 ≤32px，只有横向网格线。</p>
+  </section>
+
+  <section>
+    <h2>评分 <span>数字 + 3px 线，不用圆环</span></h2>
+    <div class="demo">
+      <div class="score"><div class="n num">82</div><div class="bar"><i></i></div><s>/ 100</s></div>
+      <p class="note">圆环是 B 方案的重装饰语言，D 方案一律用"数字 + 细线 + 一句话结论"。</p>
+    </div>
+  </section>
+
+  <section>
+    <h2>空状态 <span>说明 + 原因 + 下一步</span></h2>
+    <div class="demo" style="padding:48px 0;text-align:center">
+      <p style="font-size:14px;color:#4B5563">当前筛选条件下没有符合条件的 ICU 停留</p>
+      <p style="font-size:12px;color:#6B7280;margin-top:8px">可尝试放宽时间范围，或检查数据集版本是否为最新</p>
+      <button class="btn txt" style="margin-top:18px;text-decoration:underline;text-underline-offset:3px">调整筛选条件</button>
+    </div>
+  </section>
+
+  <section>
+    <h2>骨架与间距 <span>36px 区块 / 40px 页边距</span></h2>
+    <div class="kv">
+      间距：<code>4 / 8 / 12 / 16 / 20 / 24 / 28 / 32 / 36 / 40</code><br>
+      圆角：按钮 <code>8px</code>　标签 <code>5px</code>　输入框 <code>0</code>　头像 <code>50%</code>　卡片 <code>不使用</code><br>
+      骨架：侧栏 <code>212px</code>　顶栏 <code>68px</code>　页边距 <code>40px</code>　内容最大 <code>1360px</code>　最小支持 <code>1280px</code><br>
+      阴影：仅浮层 <code>0 8px 24px rgba(16,24,40,.10)</code>
+    </div>
+  </section>
+
+  <footer>
+    依据《视觉设计规范 v2.0》· 方案 D 青灰极简 · 2026-10-29<br>
+    开发前核对规范第 11 节验收清单；新增 Token 须先补规范。
+  </footer>
+</div>
+</body>
+</html>

@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>A · 深空蓝 · 数据驾驶舱</title>
+<style>
+:root{
+  --bg:#0B1220; --panel:#131C2E; --panel2:#182338; --line:#24334C;
+  --text:#E6EDF7; --sub:#8FA3BF; --primary:#22D3EE; --primary2:#0EA5E9;
+  --ok:#34D399; --warn:#FBBF24;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--text);font-family:"Microsoft YaHei","PingFang SC",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+.num{font-family:"JetBrains Mono",Consolas,monospace}
+.hidden{display:none!important}
+
+/* ---------- 登录 ---------- */
+.login{display:grid;grid-template-columns:1.15fr 1fr;min-height:100vh}
+.brand{position:relative;display:flex;flex-direction:column;justify-content:center;padding:0 72px;overflow:hidden;
+  background:radial-gradient(900px 600px at 18% 22%,rgba(34,211,238,.16),transparent 60%),
+             radial-gradient(700px 500px at 80% 78%,rgba(14,165,233,.14),transparent 60%),
+             linear-gradient(160deg,#0A1120,#0E1A2E 55%,#0A1524)}
+.brand::after{content:"";position:absolute;inset:0;background-image:linear-gradient(var(--line) 1px,transparent 1px),linear-gradient(90deg,var(--line) 1px,transparent 1px);
+  background-size:56px 56px;opacity:.28;mask-image:linear-gradient(to bottom,transparent,#000 30%,#000 70%,transparent)}
+.mark{width:56px;height:56px;border-radius:14px;border:1px solid rgba(34,211,238,.45);display:grid;place-items:center;
+  font-weight:700;letter-spacing:1px;color:var(--primary);background:rgba(34,211,238,.08);box-shadow:0 0 34px rgba(34,211,238,.18)}
+.brand h1{font-size:34px;letter-spacing:2px;margin:26px 0 14px;font-weight:600}
+.brand .slogan{color:var(--sub);font-size:15px;line-height:1.9;max-width:440px}
+.feat{list-style:none;margin-top:42px;display:grid;gap:16px}
+.feat li{display:flex;gap:12px;align-items:flex-start;color:#B8C9DE;font-size:14px}
+.feat b{display:block;color:var(--primary);font-weight:600;font-size:13px;letter-spacing:1px}
+.dot{width:6px;height:6px;border-radius:50%;background:var(--primary);margin-top:7px;box-shadow:0 0 10px var(--primary)}
+.brand .foot{position:absolute;bottom:34px;left:72px;color:#5C7188;font-size:12px;letter-spacing:1px}
+.formwrap{display:grid;place-items:center;background:#0D1626;padding:40px}
+.card{width:380px}
+.card h2{font-size:22px;font-weight:600;letter-spacing:1px}
+.card .hint{color:var(--sub);font-size:13px;margin:10px 0 34px}
+label.f{display:block;margin-bottom:20px}
+label.f span{display:block;font-size:12px;color:var(--sub);margin-bottom:8px;letter-spacing:.5px}
+input[type=text],input[type=password]{width:100%;height:44px;background:var(--panel);border:1px solid var(--line);
+  border-radius:8px;color:var(--text);padding:0 14px;font-size:14px;outline:none;transition:.2s}
+input:focus{border-color:var(--primary);box-shadow:0 0 0 3px rgba(34,211,238,.12)}
+.row{display:flex;justify-content:space-between;align-items:center;font-size:12px;color:var(--sub);margin:4px 0 26px}
+.row a{color:var(--primary);text-decoration:none}
+.chk{display:flex;align-items:center;gap:6px}
+.btn{width:100%;height:46px;border:none;border-radius:8px;cursor:pointer;font-size:15px;letter-spacing:4px;font-weight:600;
+  color:#04121C;background:linear-gradient(135deg,var(--primary),var(--primary2));box-shadow:0 8px 26px rgba(34,211,238,.22)}
+.btn:hover{filter:brightness(1.08)}
+.sso{text-align:center;color:var(--sub);font-size:12px;margin-top:22px}
+.sso a{color:#7DD3FC;text-decoration:none}
+
+/* ---------- 首页 ---------- */
+.app{min-height:100vh;display:grid;grid-template-columns:224px 1fr}
+.side{background:#0A1322;border-right:1px solid var(--line);padding:22px 14px;display:flex;flex-direction:column}
+.logo{display:flex;gap:10px;align-items:center;padding:0 8px 22px}
+.logo .m{width:30px;height:30px;border-radius:8px;background:rgba(34,211,238,.12);border:1px solid rgba(34,211,238,.4);
+  display:grid;place-items:center;color:var(--primary);font-size:12px;font-weight:700}
+.logo span{font-size:13px;letter-spacing:1px;color:#CBD9E8}
+.nav{list-style:none;display:grid;gap:4px}
+.nav li{padding:11px 14px;border-radius:8px;color:#9DB0C7;font-size:13.5px;cursor:pointer;display:flex;justify-content:space-between}
+.nav li:hover{background:var(--panel)}
+.nav li.on{background:linear-gradient(90deg,rgba(34,211,238,.16),rgba(34,211,238,.02));color:#E8F6FF;border-left:2px solid var(--primary)}
+.nav em{font-style:normal;color:#5C7188;font-size:11px}
+.side .ver{margin-top:auto;color:#4C6076;font-size:11px;padding:10px 8px}
+
+.main{display:grid;grid-template-columns:1fr 312px;gap:0}
+.top{grid-column:1/-1;height:62px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:18px;padding:0 26px;background:#0C1524}
+.search{flex:1;max-width:520px;position:relative}
+.search input{width:100%;height:36px;border-radius:18px;background:var(--panel);border:1px solid var(--line);color:var(--text);padding:0 16px 0 38px;font-size:13px;outline:none}
+.search::before{content:"⌕";position:absolute;left:14px;top:7px;color:#6C82A0;font-size:16px}
+.top .right{margin-left:auto;display:flex;align-items:center;gap:16px}
+.bell{position:relative;width:34px;height:34px;border-radius:50%;background:var(--panel);display:grid;place-items:center;color:#9DB0C7;font-size:15px}
+.bell i{position:absolute;top:5px;right:6px;width:6px;height:6px;border-radius:50%;background:#F87171}
+.avatar{width:32px;height:32px;border-radius:50%;background:linear-gradient(135deg,#22D3EE,#0EA5E9);display:grid;place-items:center;font-size:12px;color:#04121C;font-weight:700}
+
+.body{padding:26px;display:grid;gap:22px;align-content:start}
+.hi{font-size:20px;font-weight:600;letter-spacing:.5px}
+.hi small{display:block;font-weight:400;color:var(--sub);font-size:12.5px;margin-top:8px;letter-spacing:0}
+.kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:16px}
+.kpi{background:linear-gradient(160deg,var(--panel),#101A2B);border:1px solid var(--line);border-radius:12px;padding:18px 18px 16px;position:relative;overflow:hidden}
+.kpi::after{content:"";position:absolute;right:-30px;top:-30px;width:90px;height:90px;border-radius:50%;background:rgba(34,211,238,.07)}
+.kpi .t{color:var(--sub);font-size:12px;letter-spacing:.5px}
+.kpi .v{font-size:30px;margin:10px 0 6px;letter-spacing:-.5px}
+.kpi .d{font-size:11.5px;color:var(--ok)}
+.kpi .d.dn{color:#FB7185}
+
+.sec{background:var(--panel);border:1px solid var(--line);border-radius:12px}
+.sec h3{font-size:14px;padding:16px 18px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:8px;font-weight:600}
+.sec h3::before{content:"";width:3px;height:12px;background:var(--primary);border-radius:2px}
+.sec h3 a{margin-left:auto;color:var(--sub);font-size:12px;text-decoration:none;font-weight:400}
+.list{list-style:none}
+.list li{display:flex;gap:12px;padding:13px 18px;border-bottom:1px solid rgba(36,51,76,.6);font-size:13px;align-items:center}
+.list li:last-child{border:none}
+.list li:hover{background:var(--panel2)}
+.tag{font-size:11px;padding:2px 8px;border-radius:4px;background:rgba(34,211,238,.12);color:var(--primary);white-space:nowrap}
+.list .tt{flex:1;color:#D5E2F0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.list .mm{color:#6C82A0;font-size:11.5px;white-space:nowrap}
+
+.chart{padding:18px;display:flex;align-items:flex-end;gap:14px;height:186px}
+.bar{flex:1;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;gap:8px}
+.bar i{width:100%;border-radius:4px 4px 0 0;background:linear-gradient(180deg,var(--primary),rgba(34,211,238,.15));display:block}
+.bar span{font-size:11px;color:#6C82A0}
+
+.rail{padding:26px 26px 26px 0;display:grid;gap:22px;align-content:start}
+.ring{display:grid;place-items:center;padding:24px}
+.ring .c{width:132px;height:132px;border-radius:50%;display:grid;place-items:center;
+  background:conic-gradient(var(--primary) 0 82%,#1E2C42 82% 100%)}
+.ring .c div{width:104px;height:104px;border-radius:50%;background:var(--panel);display:grid;place-items:center;text-align:center}
+.ring .c b{font-size:26px;display:block;letter-spacing:-1px}
+.ring .c s{text-decoration:none;font-size:11px;color:var(--sub)}
+.todo{list-style:none;padding:6px 0}
+.todo li{padding:12px 18px;font-size:12.5px;color:#B8C9DE;display:flex;gap:10px;align-items:flex-start}
+.todo li b{color:var(--warn);font-weight:600;font-size:11px;display:block;margin-bottom:4px}
+
+.switch{position:fixed;right:22px;bottom:22px;z-index:99;border:1px solid var(--primary);background:rgba(11,18,32,.9);
+  color:var(--primary);padding:10px 18px;border-radius:20px;cursor:pointer;font-size:12.5px;letter-spacing:1px;backdrop-filter:blur(8px)}
+</style>
+</head>
+<body>
+
+<!-- 登录页 -->
+<section class="login" id="v-login">
+  <aside class="brand">
+    <div class="mark">ICU</div>
+    <h1>重症医学临床科研数据平台</h1>
+    <p class="slogan">从监护仪到论文。<br>统一接入、受控口径、可复现的数据集市。</p>
+    <ul class="feat">
+      <li><i class="dot"></i><div><b>自动接入</b>8 类临床模块零代码归集，配置即确认</div></li>
+      <li><i class="dot"></i><div><b>指标可信</b>SOFA / APACHE II 算法版本化，差异逐例可追</div></li>
+      <li><i class="dot"></i><div><b>研究可复现</b>数据集版本快照，同一课题两次运行结果一致</div></li>
+    </ul>
+    <div class="foot">v3.0 · 院内私有化部署 · 数据不出平台</div>
+  </aside>
+  <main class="formwrap">
+    <div class="card">
+      <h2>账号登录</h2>
+      <p class="hint">请使用院内统一账号登录科研平台</p>
+      <label class="f"><span>工号 / 账号</span><input type="text" placeholder="请输入工号"></label>
+      <label class="f"><span>密码</span><input type="password" placeholder="请输入密码"></label>
+      <div class="row"><label class="chk"><input type="checkbox"> 记住账号</label><a href="#">忘记密码？</a></div>
+      <button class="btn">登 录</button>
+      <p class="sso">或使用 <a href="#">院内单点登录</a>　·　<a href="#">申请账号</a></p>
+    </div>
+  </main>
+</section>
+
+<!-- 首页 -->
+<section class="app hidden" id="v-home">
+  <aside class="side">
+    <div class="logo"><div class="m">ICU</div><span>重症科研平台</span></div>
+    <ul class="nav">
+      <li class="on">首页</li>
+      <li>科研项目 <em>12</em></li>
+      <li>科研主题</li>
+      <li>数据集 <em>38</em></li>
+      <li>数据接入</li>
+      <li>质控指标</li>
+      <li>权限管理</li>
+      <li>系统设置</li>
+    </ul>
+    <div class="ver">v3.0 · 生产环境</div>
+  </aside>
+
+  <div class="main">
+    <div class="top">
+      <div class="search"><input type="text" placeholder="搜索课题、数据集、指标、文献…"></div>
+      <div class="right">
+        <div class="bell">◔<i></i></div>
+        <div class="avatar">张</div>
+      </div>
+    </div>
+
+    <div class="body">
+      <div class="hi">下午好，张医生<small>今天有 3 个课题里程碑到期，2 个数据集待确认映射</small></div>
+
+      <div class="kpis">
+        <div class="kpi"><div class="t">在研课题</div><div class="v num">12</div><div class="d">+2 本月</div></div>
+        <div class="kpi"><div class="t">可用数据集</div><div class="v num">38</div><div class="d">+5 本月</div></div>
+        <div class="kpi"><div class="t">ICU 停留数</div><div class="v num">6,609</div><div class="d">+214 近30天</div></div>
+        <div class="kpi"><div class="t">数据质量分</div><div class="v num">82</div><div class="d dn">-3 上周</div></div>
+      </div>
+
+      <div class="sec">
+        <h3>我关注的课题 <a href="#">全部 5 个 ›</a></h3>
+        <ul class="list">
+          <li><span class="tag">ARDS</span><span class="tt">俯卧位通气时机与 28 天病死率的多因素分析</span><span class="mm">入组 214 / 300</span></li>
+          <li><span class="tag">脓毒症</span><span class="tt">Sepsis-3 队列液体复苏量与 AKI 发生的关联</span><span class="mm">入组 486 / 500</span></li>
+          <li><span class="tag">AKI</span><span class="tt">CRRT 启动时机对肾功能恢复的影响</span><span class="mm">入组 96 / 200</span></li>
+        </ul>
+      </div>
+
+      <div class="sec">
+        <h3>近 30 天入组趋势 <a href="#">导出</a></h3>
+        <div class="chart">
+          <div class="bar"><i style="height:38%"></i><span>W1</span></div>
+          <div class="bar"><i style="height:52%"></i><span>W2</span></div>
+          <div class="bar"><i style="height:44%"></i><span>W3</span></div>
+          <div class="bar"><i style="height:71%"></i><span>W4</span></div>
+          <div class="bar"><i style="height:88%"></i><span>W5</span></div>
+          
+        </div>
+      </div>
+    </div>
+
+    <div class="rail">
+      <div class="sec">
+        <h3>热点课题推荐 <a href="#">换一批</a></h3>
+        <ul class="list">
+          <li><span class="tt">脓毒症早期乳酸清除率与预后</span><span class="mm">引用 42</span></li>
+          <li><span class="tt">机械通气患者镇静深度与脱机失败</span><span class="mm">引用 31</span></li>
+          <li><span class="tt">ICU 获得性衰弱与营养支持</span><span class="mm">引用 27</span></li>
+        </ul>
+      </div>
+
+      <div class="sec">
+        <h3>数据质量</h3>
+        <div class="ring">
+          <div class="c"><div><b class="num">82</b><s>综合评分 / 100</s></div></div>
+        </div>
+      </div>
+
+      <div class="sec">
+        <h3>待办提醒</h3>
+        <ul class="todo">
+          <li><b>今天 18:00</b>ARDS 课题中期数据冻结</li>
+          <li><b>明天</b>数据集「体征-2024Q4」映射待确认 12 项</li>
+          <li><b>10-31</b>伦理批件续期材料提交</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<button class="switch" onclick="go()" id="sw">切换：首页 ›</button>
+<script>
+let home=false;
+function go(){
+  home=!home;
+  document.getElementById('v-login').classList.toggle('hidden',home);
+  document.getElementById('v-home').classList.toggle('hidden',!home);
+  document.getElementById('sw').textContent = home ? '‹ 切换：登录页' : '切换：首页 ›';
+}
+</script>
+</body>
+</html>

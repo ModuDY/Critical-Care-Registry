@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>科研课题 · 重症科研数据平台</title>
+    <link rel="stylesheet" href="/css/app.css">
+</head>
+<body>
+
+<div class="shell">
+    <main class="main">
+        <div class="page-head">
+            <div>
+                <h1 class="page-title">科研课题</h1>
+                <p class="page-desc">在研与已结题课题的进度跟踪</p>
+            </div>
+        </div>
+
+        <div id="noticeSlot"></div>
+
+        <div class="card">
+            <h2 class="card-title">课题列表</h2>
+            <div id="tableSlot"></div>
+        </div>
+    </main>
+</div>
+
+<script src="/js/app.js"></script>
+<script>
+    (function () {
+        (async function () {
+            await CCR.shell('projects');
+            document.getElementById('noticeSlot').appendChild(
+                CCR.placeholderNotice('课题信息为占位数据，尚未接入课题管理模块。')
+            );
+
+            var data = await CCR.api('/api/projects');
+
+            var html = '<table><thead><tr><th>课题名称</th><th>负责人</th><th>当前阶段</th>' +
+                '<th style="width:160px">进度</th><th>状态</th></tr></thead><tbody>';
+
+            data.rows.forEach(function (p) {
+                var cls = p.status === '已结题' ? 'tag-green' : 'tag-blue';
+                html += '<tr>' +
+                    '<td>' + CCR.escape(p.name) + '</td>' +
+                    '<td>' + CCR.escape(p.owner) + '</td>' +
+                    '<td>' + CCR.escape(p.stage) + '</td>' +
+                    '<td><div class="bar"><i style="width:' + p.progress + '%"></i></div>' +
+                    '<span class="num" style="font-size:11px;color:var(--sub-dark)">' +
+                    p.progress + '%</span></td>' +
+                    '<td><span class="tag ' + cls + '">' + CCR.escape(p.status) + '</span></td>' +
+                    '</tr>';
+            });
+
+            html += '</tbody></table>';
+            document.getElementById('tableSlot').innerHTML = html;
+        })();
+    })();
+</script>
+</body>
+</html>

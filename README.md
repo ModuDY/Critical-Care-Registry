@@ -1,0 +1,140 @@
+# 重症科研数据库（CCR）
+
+重症医学科研数据平台。**一套程序 + 一份配置，装到一家医院只连该院的库。**
+
+- 工程方案（唯一设计依据）：[重症科研数据库工程方案.md](重症科研数据库工程方案.md)
+- 视觉规范：[design/视觉设计规范.md](design/视觉设计规范.md)
+- **打包与版本管理**：[打包与版本管理规范.md](打包与版本管理规范.md)
+- **表与字段命名**：[表与字段命名规范.md](表与字段命名规范.md)
+- 课题储备：[科研课题储备清单.md](科研课题储备清单.md)
+- 单容器部署：[deploy/README.md](deploy/README.md)
+- 数据探针：[tools/dm-probe/README.md](tools/dm-probe/README.md)
+
+## 打包速查
+
+```bash
+node tools/check-version.js              # 开发期校验
+node tools/check-version.js --release    # 出包校验（禁止 -SNAPSHOT）
+node tools/check-naming.js               # 表/字段命名校验（对照 308 张源表规律）
+```
+
+交付包名固定为 **`zing-ccr-platform-v1.0.0.zip`**（版本取自 `pom.xml`）。
+当前 `pom.xml` 为 `1.0.0-SNAPSHOT`，**开发期不升版本、不出包**；交付院方前须定版并升号，规则见规范 §1.4、§3.2。
+
+## 当前进度
+
+| 模块 | 状态 | 实测证据 |
+|---|---|---|
+| 配置驱动三数据源 | ✅ | MariaDB / DM8 两套配置同一份代码均通过 |
+| 方言识别（`ProductName`） | ✅ | `MariaDB`→`mysql`，`DM DBMS`→`dm` |
+| 同机/分机指纹判定 | ✅ | 同实例判「是」，跨库判「否」并拒绝启动 |
+| 启动自检（9 项） | ✅ | 缺配置/只读错/占位符/指纹不符均拒绝启动 |
+| 目标 schema 命名约束 | ✅ | 「误填存量库」事故已拦 |
+| **登录 + 服务端鉴权** | ✅ | 浏览器实测：未登录 302、API 401 |
+| **7 个功能页面** | ✅ | 浏览器逐页导航 43 项通过 |
+| **视觉规范 B 落地** | ✅ | 字号/主色/字体实测符合 |
+| 单容器部署产物 | ⚠️ | 本机无 Docker，仅静态检查 |
+| 页面接入真实数据 | ⬜ | 现有页面为占位数据（界面已标注） |
+| ETL / 事实层 / 派生层 | ⬜ | 阻塞于 `ICU_*` schema 未创建 |
+
+## 构建与测试
+
+```bash
+mvn clean package            # 产出 target/app.jar
+mvn test                     # 24 项单测
+
+# 以下需先启动服务（见「演示模式」）
+node e2e-test.js             # 61 项：登录→7 页→鉴权→退出
+node e2e-dom-test.js         # 62 项：脚本语法、页面结构、规范符合性
+node browser-verify.js       # 43 项：真实 Chrome 逐页导航
+```
+
+前置：JDK 21、Maven 3.9+。达梦驱动不在 Maven 中央仓库，首次需装入本地仓库：
+
+```bash
+mvn install:install-file \
+  -Dfile=/path/to/DmJdbcDriver18-8.1.3.140.jar \
+  -DgroupId=com.dameng -DartifactId=DmJdbcDriver18 \
+  -Dversion=8.1.3.140 -Dpackaging=jar
+```
+
+## 运行
+
+```bash
+java -jar target/app.jar --spring.config.additional-location=file:/app/config/application.yml
+```
+
+配置样例见 [deploy/application.example.yml](deploy/application.example.yml)。
+
+**启动自检不通过会直接退出**，日志首部有醒目分隔线列出全部原因：
+
+```
+==================== 启动自检失败，拒绝启动 ====================
+  1) datasources.icu.url 仍含未替换的占位符: jdbc:dm://<ICU_HOST>:<ICU_PORT>
+  2) deployment.mode=colocated 但三个数据源指纹不一致，实际是分机部署
+===============================================================
+```
+
+### 演示模式（仅流程测试）
+
+目标 schema 尚未创建时，自检会正确拒绝启动，页面也就无法测试。此时可临时跳过连库检查：
+
+```yaml
+deployment:
+  mode: colocated
+  skip-db-checks: true     # 生产必须为 false
+```
+
+跳过时**日志打出醒目告警框，设置页常驻黄色警示条**。配置合法性（只读标志、必填项、占位符、schema 命名）仍会校验，只跳过连库部分。
+
+> 这一步的诱惑在于「让自检通过」。**它不验证任何数据库能力**，不能作为交付依据。
+> 真实原因是 `ICU_*` 四个 schema 未创建——正确做法是建 schema，而不是关掉自检。
+
+## 演示账号
+
+| 账号 | 密码 | 角色 |
+|---|---|---|
+| `admin` | `admin123` | 管理员 |
+| `research` | `research123` | 科研人员 |
+| `viewer` | `viewer123` | 只读 |
+
+> **占位实现**：账号来自内存表，口令以 SHA-256 摘要比对，不能用于生产。
+> 接入院方 LDAP / 统一认证前不得上线（见任务 T5.5）。
+
+## 铁律
+
+1. **代码与镜像内不允许出现医院名、IP、schema 名**——全部来自配置（方案 §3.4.1）。
+2. **方言只认 `DatabaseMetaData.getDatabaseProductName()`**，禁用探测 SQL（§3.6.2）。
+3. **配置与实际部署不符时拒绝启动**，绝不进入「起来了但不可用」状态（§16.1.3）。
+4. **源库只读**，所有写入只落自建 `ICU_*` schema。
+5. 表名与字段名**必须沿用重症系统的命名**：全小写、主键 `id`、用 `patient_id` / `item_time` / `ward_code`。
+   **禁止 MIMIC-IV 词汇**（`subject_id` / `charttime` / `careunit` / `intime`）。
+   依据是 308 张实测源表，不是行业惯例——见[表与字段命名规范](表与字段命名规范.md)。
+
+## 目录
+
+```
+src/main/java/com/ccr/
+├── config/     DataSourceProperties / DeploymentProperties
+├── dialect/    Dialect（方言判定）/ InstanceFingerprint（实例指纹）
+├── startup/    StartupVerifier（启动自检）/ SchemaVerifier / TargetSchemaGuard
+├── web/        AuthService / AuthController / AuthInterceptor
+│              PageController / ApiController / PlaceholderData
+└── CcrApplication.java
+
+src/main/resources/static/
+├── login.html          登录页
+├── css/app.css         视觉规范 B 落地（所有 token 与字号阶梯）
+├── js/app.js           共享骨架 / 鉴权跳转 / 占位标识
+└── app/                7 个功能页面
+    dashboard / cohort / datasets / variables / projects / quality / settings
+```
+
+> `CcrApplication` 排除了 `DataSourceAutoConfiguration`：本项目连接在运行时按配置创建，
+> 保留自动配置会让框架报错抢先、把「配置没填」的真实原因淹没掉。
+
+## 两条容易走偏的界线
+
+1. **鉴权必须在服务端拦**（`AuthInterceptor`）。只在前端写跳转，直接输入 URL 就能绕过。
+2. **占位数据必须显式标注**（`placeholder: true` + 界面「演示数据」条）。
+   不标注的假数据一旦被当成真实统计拿去用，比没有页面更糟。

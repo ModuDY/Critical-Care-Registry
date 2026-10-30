@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>系统设置 · 重症科研数据平台</title>
+    <link rel="stylesheet" href="/css/app.css">
+</head>
+<body>
+
+<div class="shell">
+    <main class="main">
+        <div class="page-head">
+            <div>
+                <h1 class="page-title">系统设置</h1>
+                <p class="page-desc">当前运行态与部署信息（真实值，非占位）</p>
+            </div>
+        </div>
+
+        <div id="warnSlot"></div>
+
+        <div class="card">
+            <h2 class="card-title">运行态</h2>
+            <div id="runtimeSlot"></div>
+        </div>
+
+        <div class="card">
+            <h2 class="card-title">部署约束</h2>
+            <div>
+                <table>
+                    <thead><tr><th>项</th><th>约定</th></tr></thead>
+                    <tbody>
+                    <tr><td>部署形态</td><td>Docker 单容器，端口 2003</td></tr>
+                    <tr><td>方言判定</td><td>仅用 <span class="num">getDatabaseProductName()</span>，禁用探测 SQL</td></tr>
+                    <tr><td>配置来源</td><td>外挂 <span class="num">/app/config/application.yml</span>（只读）</td></tr>
+                    <tr><td>源库权限</td><td><span class="tag tag-green">只读</span>　所有写入只落 <span class="num">ICU_*</span></td></tr>
+                    <tr><td>启动自检</td><td>任一失败即拒绝启动，不进入半可用状态</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </main>
+</div>
+
+<script src="/js/app.js"></script>
+<script>
+    (function () {
+        function fmtUptime(s) {
+            var h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+            return h > 0 ? h + ' 小时 ' + m + ' 分' : m + ' 分 ' + (s % 60) + ' 秒';
+        }
+
+        (async function () {
+            await CCR.shell('settings');
+
+            var r = await CCR.api('/api/settings/runtime');
+
+            var dialectLabel = r.dialect === 'dm' ? 'DM8（达梦）'
+                : r.dialect === 'mysql' ? 'MariaDB / MySQL'
+                : r.dialect === 'skipped' ? '已跳过自检（无数据模式）' : '未判定';
+
+            // 跳过数据库自检时必须在界面显著告警，不能只写在日志里
+            if (r.dialect === 'skipped') {
+                var w = CCR.el('div', 'notice',
+                    '<span>●</span><span><b>数据库自检已跳过</b>　' +
+                    '服务在无数据模式下运行，仅供流程测试。生产环境必须关闭 ' +
+                    '<span class="num">deployment.skip-db-checks</span>。</span>');
+                document.getElementById('warnSlot').appendChild(w);
+            }
+
+            var modeLabel = r.mode === 'COLOCATED' ? '同机部署（跨 schema 抽取）'
+                : r.mode === 'SEPARATED' ? '分机部署（需同步工具）' : r.mode;
+
+            document.getElementById('runtimeSlot').innerHTML =
+                '<table><tbody>' +
+                '<tr><td style="width:140px">部署形态</td><td>' + CCR.escape(modeLabel) +
+                '　<span class="tag tag-blue">' + CCR.escape(r.mode) + '</span></td></tr>' +
+                '<tr><td>数据库方言</td><td>' + CCR.escape(dialectLabel) +
+                '　<span class="tag ' + (r.dialect === 'unknown' ? 'tag-gray' : 'tag-teal') + '">' +
+                CCR.escape(r.dialect) + '</span></td></tr>' +
+                '<tr><td>已运行</td><td><span class="num">' + fmtUptime(r.uptimeSeconds) +
+                '</span></td></tr>' +
+                '<tr><td>活跃会话</td><td><span class="num">' + r.activeSessions +
+                '</span> 个</td></tr>' +
+                '</tbody></table>';
+        })();
+    })();
+</script>
+</body>
+</html>

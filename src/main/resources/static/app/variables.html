@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>变量字典 · 重症科研数据平台</title>
+    <link rel="stylesheet" href="/css/app.css">
+</head>
+<body>
+
+<div class="shell">
+    <main class="main">
+        <div class="page-head">
+            <div>
+                <h1 class="page-title">变量字典</h1>
+                <p class="page-desc">可用研究变量与方法学定义</p>
+            </div>
+        </div>
+
+        <div id="noticeSlot"></div>
+
+        <div class="kpis" id="kpis"></div>
+
+        <div class="card" id="groupsCard">
+            <h2 class="card-title">变量分组</h2>
+            <div id="groupSlot"></div>
+        </div>
+    </main>
+</div>
+
+<script src="/js/app.js"></script>
+<script>
+    (function () {
+        (async function () {
+            await CCR.shell('variables');
+            document.getElementById('noticeSlot').appendChild(
+                CCR.placeholderNotice('变量清单为占位数据，实际变量以 ICU_CORE 落地结果为准。')
+            );
+
+            var data = await CCR.api('/api/variables');
+
+            var total = data.groups.reduce(function (a, g) { return a + g.count; }, 0);
+            document.getElementById('kpis').innerHTML =
+                '<div class="kpi"><div class="ico i1">变</div><div><div class="t">变量总数</div>' +
+                '<div class="v num">' + total + '</div><div class="d">跨 5 个分组</div></div></div>' +
+                '<div class="kpi"><div class="ico i2">组</div><div><div class="t">分组</div>' +
+                '<div class="v num">' + data.groups.length + '</div><div class="d">人口学至治疗</div></div></div>';
+
+            var html = '';
+            data.groups.forEach(function (g) {
+                html += '<div style="margin-bottom:18px">' +
+                    '<div style="display:flex;align-items:baseline;gap:8px;margin-bottom:8px">' +
+                    '<span style="font-size:14px;font-weight:600;color:var(--text)">' +
+                    CCR.escape(g.name) + '</span>' +
+                    '<span class="num" style="font-size:11px;color:var(--sub-dark)">' +
+                    g.count + ' 项</span></div>' +
+                    '<div style="display:flex;flex-wrap:wrap;gap:8px">' +
+                    g.items.map(function (v) {
+                        return '<span class="tag tag-blue">' + CCR.escape(v) + '</span>';
+                    }).join('') +
+                    '</div></div>';
+            });
+            document.getElementById('groupSlot').innerHTML = html;
+        })();
+    })();
+</script>
+</body>
+</html>

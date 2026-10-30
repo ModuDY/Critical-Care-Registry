@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>队列检索 · 重症科研数据平台</title>
+    <link rel="stylesheet" href="/css/app.css">
+</head>
+<body>
+
+<div class="shell">
+<main class="main">
+    <div class="page-head">
+        <div>
+            <h1 class="page-title">队列检索</h1>
+            <p class="page-desc">按条件筛选 ICU 停留记录，构建研究队列</p>
+        </div>
+    </div>
+
+    <div id="noticeSlot"></div>
+
+    <div class="card">
+        <form id="searchForm" style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end">
+            <div class="field" style="margin:0;flex:1;min-width:220px">
+                <label for="q">关键词</label>
+                <input id="q" type="text" placeholder="患者号 / 诊断 / 病区">
+            </div>
+            <button class="btn btn-primary" type="submit">查 询</button>
+            <button class="btn" type="button" id="resetBtn"
+                    style="border-color:var(--line);color:var(--text-2)">重 置</button>
+        </form>
+    </div>
+
+    <div class="card">
+        <h2 class="card-title">结果 <span class="num" id="total" style="font-weight:400;color:var(--sub-dark)"></span></h2>
+        <div id="tableSlot"></div>
+    </div>
+</main>
+</div>
+
+<script src="/js/app.js"></script>
+<script>
+    (function () {
+        async function render(q) {
+            var data = await CCR.api('/api/cohort' + (q ? '?q=' + encodeURIComponent(q) : ''));
+            document.getElementById('total').textContent = '共 ' + data.total + ' 条';
+
+            var slot = document.getElementById('tableSlot');
+            slot.innerHTML = '';
+
+            if (!data.rows.length) {
+                slot.innerHTML =
+                    '<div class="empty"><div class="icon">空</div>' +
+                    '<div class="t">没有匹配的记录</div>' +
+                    '<div class="d">调整关键词后重试</div></div>';
+                return;
+            }
+
+            var cols = [
+                ['patientId', '患者号'], ['sex', '性别'], ['age', '年龄'],
+                ['unit', '病区'], ['admitDate', '入 ICU 日期'], ['los', '停留(天)'],
+                ['diagnosis', '主要诊断'], ['outcome', '结局']
+            ];
+
+            var html = '<table><thead><tr>' +
+                cols.map(function (c) { return '<th>' + c[1] + '</th>'; }).join('') +
+                '</tr></thead><tbody>';
+
+            data.rows.forEach(function (r) {
+                html += '<tr>';
+                cols.forEach(function (c) {
+                    var v = CCR.escape(r[c[0]]);
+                    if (c[0] === 'los') v = '<span class="num">' + v + '</span>';
+                    if (c[0] === 'outcome') {
+                        v = '<span class="tag ' +
+                            (r.outcome === '死亡' ? 'tag-red' : 'tag-green') + '">' + v + '</span>';
+                    }
+                    html += '<td>' + v + '</td>';
+                });
+                html += '</tr>';
+            });
+
+            html += '</tbody></table>';
+            slot.innerHTML = html;
+        }
+
+        (async function () {
+            await CCR.shell('cohort');
+            document.getElementById('noticeSlot').appendChild(
+                CCR.placeholderNotice('队列记录为占位数据，尚未接入真实 ICU 库。')
+            );
+            await render('');
+
+            document.getElementById('searchForm').addEventListener('submit', async function (e) {
+                e.preventDefault();
+                await render(document.getElementById('q').value.trim());
+            });
+
+            document.getElementById('resetBtn').addEventListener('click', async function () {
+                document.getElementById('q').value = '';
+                await render('');
+            });
+        })();
+    })();
+</script>
+</body>
+</html>

@@ -1,0 +1,39 @@
+# 构建产物
+target/
+build/
+*.jar
+*.class
+
+# 交付包与归档（见《打包与版本管理规范》§5）：包体 30 MB 级，绝不入库
+dist/
+
+# 本地联调配置：含真实库地址与口令，绝不入库
+config-test-*.yml
+application-local.yml
+*.env
+ccr.env
+cfg-*.yml
+
+# 探针的本地连接配置（真实院内地址与口令），模板 *.example 才入库
+tools/dm-probe/dm-probe.local.properties
+
+# 运行日志与探针输出
+run-*.log
+logs/
+*.log
+
+# 探针输出：含院内真实表/列清单与连接串，不入库
+tools/dm-probe/*.txt
+
+# IDE
+.idea/
+*.iml
+.vscode/
+.settings/
+.classpath
+.project
+.trae-html-share-packages/
+
+# 系统
+.DS_Store
+Thumbs.db

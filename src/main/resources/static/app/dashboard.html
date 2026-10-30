@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>数据概览 · 重症科研数据平台</title>
+    <link rel="stylesheet" href="/css/app.css">
+</head>
+<body>
+
+<div class="shell">
+<main class="main">
+    <div class="page-head">
+        <div>
+            <h1 class="page-title">数据概览</h1>
+            <p class="page-desc" id="greet">临床科研数据总览</p>
+        </div>
+    </div>
+
+    <div id="noticeSlot"></div>
+
+    <div class="kpis" id="kpis"></div>
+
+    <div class="card">
+        <h2 class="card-title">近 7 日入 ICU 人次</h2>
+        <div class="chart" id="chart"></div>
+        <div class="chart-axis" id="axis"></div>
+    </div>
+</main>
+</div>
+
+<script src="/js/app.js"></script>
+<script>
+    (function () {
+        (async function () {
+            var session = await CCR.shell('dashboard');
+            document.getElementById('greet').textContent =
+                session.displayName + '，欢迎回来。以下为平台数据总览。';
+
+            document.getElementById('noticeSlot').appendChild(
+                CCR.placeholderNotice('概览指标与趋势图为占位数据，尚未接入真实库。')
+            );
+
+            // KPI
+            var k = await CCR.api('/api/dashboard/kpis');
+            var box = document.getElementById('kpis');
+            k.items.forEach(function (it) {
+                var d = CCR.el('div', 'kpi',
+                    '<div class="ico ' + it.style + '">' + CCR.escape(it.icon) + '</div>' +
+                    '<div><div class="t">' + CCR.escape(it.label) + '</div>' +
+                    '<div class="v num">' + CCR.escape(it.value) + '</div>' +
+                    '<div class="d">' + CCR.escape(it.delta) + '</div></div>');
+                box.appendChild(d);
+            });
+
+            // 趋势
+            var t = await CCR.api('/api/dashboard/trend');
+            var max = Math.max.apply(null, t.values);
+            var chart = document.getElementById('chart');
+            var axis = document.getElementById('axis');
+            t.values.forEach(function (v, i) {
+                var h = Math.max(6, Math.round(v / max * 100));
+                var col = CCR.el('div', 'col' + (i % 2 ? ' n2' : ''));
+                col.innerHTML = '<b style="height:' + h + '%"></b>';
+                col.title = t.labels[i] + '：' + v + ' 人次';
+                chart.appendChild(col);
+                axis.appendChild(CCR.el('span', null, CCR.escape(t.labels[i])));
+            });
+        })();
+    })();
+</script>
+</body>
+</html>

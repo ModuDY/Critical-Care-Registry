@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>登录 · 重症医学科研数据平台</title>
+    <link rel="stylesheet" href="/css/app.css">
+</head>
+<body>
+
+<div class="login-wrap">
+    <div class="login-card">
+        <h1 class="login-brand">重症科研数据平台</h1>
+        <p class="login-sub">Critical Care Research Platform</p>
+
+        <div class="login-error" id="err">
+            <span>●</span><span id="errText"></span>
+        </div>
+
+        <form id="loginForm" autocomplete="off">
+            <div class="field">
+                <label for="username">账号</label>
+                <input id="username" name="username" type="text" placeholder="请输入账号"
+                       autocomplete="username" required>
+            </div>
+            <div class="field">
+                <label for="password">密码</label>
+                <input id="password" name="password" type="password" placeholder="请输入密码"
+                       autocomplete="current-password" required>
+            </div>
+            <button class="btn btn-primary btn-block" id="submitBtn" type="submit">登 录</button>
+        </form>
+
+        <div class="login-foot">
+            数据不出平台 · 导出需审批 · 违规使用将追究责任
+        </div>
+    </div>
+</div>
+
+<script>
+    (function () {
+        var form = document.getElementById('loginForm');
+        var err = document.getElementById('err');
+        var errText = document.getElementById('errText');
+        var btn = document.getElementById('submitBtn');
+
+        function showError(msg) {
+            errText.textContent = msg;
+            err.classList.add('show');
+        }
+
+        form.addEventListener('submit', async function (e) {
+            e.preventDefault();
+            err.classList.remove('show');
+            btn.disabled = true;
+            btn.textContent = '登录中…';
+
+            try {
+                var resp = await fetch('/api/auth/login', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    credentials: 'same-origin',
+                    body: JSON.stringify({
+                        username: document.getElementById('username').value,
+                        password: document.getElementById('password').value
+                    })
+                });
+
+                var data = await resp.json().catch(function () { return {}; });
+
+                if (!resp.ok) {
+                    showError(data.message || '登录失败，请重试');
+                    btn.disabled = false;
+                    btn.textContent = '登 录';
+                    return;
+                }
+
+                location.href = '/app/dashboard';
+            } catch (ex) {
+                showError('网络异常，无法连接服务');
+                btn.disabled = false;
+                btn.textContent = '登 录';
+            }
+        });
+    })();
+</script>
+</body>
+</html>

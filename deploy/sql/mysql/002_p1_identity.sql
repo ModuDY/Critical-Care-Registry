@@ -1,0 +1,76 @@
+-- MariaDB/MySQL：患者—住院—ICU 停留 crosswalk。
+-- 命名遵循《表与字段命名规范》：全小写、主键 id、关联键 xxx_id、审计字段全套。
+-- 原始键仅保存在受控的 ICU_CORE；研究者不直接访问本层。
+
+-- 患者映射：源侧"患者"就是 patient_info 所属的自然人，没有 subject 概念
+CREATE TABLE ICU_CORE.map_patient (
+    id               BIGINT AUTO_INCREMENT NOT NULL,
+    src_patient_key  VARCHAR(128) NOT NULL,
+    src_hash         CHAR(64)     NOT NULL,
+    match_status     VARCHAR(16)  DEFAULT 'matched' NOT NULL,
+    load_batch       VARCHAR(32)  NOT NULL,
+    tenant_id        VARCHAR(32),
+    del_flag         CHAR(1)      DEFAULT '0',
+    del_by           VARCHAR(32),
+    del_time         TIMESTAMP NULL,
+    create_by        VARCHAR(32),
+    create_time      TIMESTAMP NULL,
+    update_by        VARCHAR(32),
+    update_time      TIMESTAMP NULL,
+    sort_no          INT,
+    status           VARCHAR(16),
+    PRIMARY KEY (id),
+    CONSTRAINT uq_map_patient_src UNIQUE (src_patient_key)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='患者标识映射（HMAC 脱敏）';
+
+-- 住院映射：源侧住院标识是 in_hospital_no（+ in_hospital_serial_no）
+CREATE TABLE ICU_CORE.map_encounter (
+    id                BIGINT AUTO_INCREMENT NOT NULL,
+    patient_id        BIGINT       NOT NULL,
+    in_hospital_no    VARCHAR(128) NOT NULL,
+    in_hospital_serial_no VARCHAR(128),
+    serial_format     VARCHAR(16),
+    valid_from        TIMESTAMP NULL,
+    valid_to          TIMESTAMP NULL,
+    match_status      VARCHAR(16) DEFAULT 'matched' NOT NULL,
+    load_batch        VARCHAR(32) NOT NULL,
+    tenant_id         VARCHAR(32),
+    del_flag          CHAR(1)     DEFAULT '0',
+    del_by            VARCHAR(32),
+    del_time          TIMESTAMP NULL,
+    create_by         VARCHAR(32),
+    create_time       TIMESTAMP NULL,
+    update_by         VARCHAR(32),
+    update_time       TIMESTAMP NULL,
+    sort_no           INT,
+    status            VARCHAR(16),
+    PRIMARY KEY (id),
+    CONSTRAINT uq_map_encounter_src UNIQUE (patient_id, in_hospital_no)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='住院标识映射';
+CREATE INDEX idx_map_encounter_no ON ICU_CORE.map_encounter (in_hospital_no);
+
+-- 停留映射：源侧停留主键是 patient_info.id
+-- 未匹配/一对多源停留可留痕，但 encounter_id 为空时不得进入 dim_stay。
+CREATE TABLE ICU_CORE.map_stay (
+    id             BIGINT AUTO_INCREMENT NOT NULL,
+    encounter_id   BIGINT,
+    patient_id     BIGINT,
+    src_stay_id    VARCHAR(128) NOT NULL,
+    match_status   VARCHAR(16)  DEFAULT 'matched' NOT NULL,
+    match_detail   VARCHAR(255),
+    load_batch     VARCHAR(32)  NOT NULL,
+    tenant_id      VARCHAR(32),
+    del_flag       CHAR(1)      DEFAULT '0',
+    del_by         VARCHAR(32),
+    del_time       TIMESTAMP NULL,
+    create_by      VARCHAR(32),
+    create_time    TIMESTAMP NULL,
+    update_by      VARCHAR(32),
+    update_time    TIMESTAMP NULL,
+    sort_no        INT,
+    status         VARCHAR(16),
+    PRIMARY KEY (id),
+    CONSTRAINT uq_map_stay_src UNIQUE (src_stay_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='ICU 停留映射（src_stay_id = patient_info.id）';
+CREATE INDEX idx_map_stay_encounter ON ICU_CORE.map_stay (encounter_id);
+CREATE INDEX idx_map_stay_status ON ICU_CORE.map_stay (match_status);
