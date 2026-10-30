@@ -4,6 +4,8 @@ import com.ccr.config.DataSourceProperties;
 import com.ccr.config.DeploymentProperties;
 import com.ccr.config.EtlProperties;
 import com.ccr.core.DeidentificationProperties;
+import com.ccr.dq.DqProperties;
+import com.ccr.dq.DqTemplateGuard;
 import com.ccr.db.DataSourceRegistry;
 import com.ccr.dialect.Dialect;
 import com.ccr.dialect.InstanceFingerprint;
@@ -37,15 +39,20 @@ public class StartupVerifier implements ApplicationRunner {
     private final DeploymentProperties deploy;
     private final EtlProperties etl;
     private final DeidentificationProperties deid;
+    private final DqProperties dq;
+    private final DqTemplateGuard dqGuard;
     private final DataSourceRegistry registry;
 
     public StartupVerifier(DataSourceProperties ds, DeploymentProperties deploy,
                            EtlProperties etl, DeidentificationProperties deid,
+                           DqProperties dq, DqTemplateGuard dqGuard,
                            DataSourceRegistry registry) {
         this.ds = ds;
         this.deploy = deploy;
         this.etl = etl;
         this.deid = deid;
+        this.dq = dq;
+        this.dqGuard = dqGuard;
         this.registry = registry;
     }
 
@@ -75,6 +82,12 @@ public class StartupVerifier implements ApplicationRunner {
         // 开发模式不生成 map_patient，允许无密钥启动；一旦连库就必须有密钥，
         // 否则 map_patient.src_hash 会用空密钥生成"看似脱敏、实际可反查"的假哈希。
         errors.addAll(deid.validate());
+
+        // --- DQ 参数与模板完整性：同样是纯配置/打包问题，与是否连库无关。
+        // 模板缺失必须在启动期暴露：DQ 是夜间跑的，缺一条要到当天凌晨才发现，
+        // 而"未执行"在报表上看起来只是"这项没数据"。
+        errors.addAll(dq.validate());
+        errors.addAll(dqGuard.validate());
 
         // --- 第 4 步：只读标志校验（不依赖连接，先做，失败最快） ---
         if (ds.getResearch().isReadonly()) {
@@ -161,6 +174,9 @@ public class StartupVerifier implements ApplicationRunner {
         List<String> errors = new ArrayList<>();
 
         errors.addAll(etl.validate());
+        // DQ 参数是纯配置项，开发模式下也要拦非法值；
+        // 但不校验模板完整性——开发模式不跑 DQ，缺模板不影响本次流程测试
+        errors.addAll(dq.validate());
 
         if (ds.getResearch().isReadonly()) {
             errors.add("research.readonly=true，目标库必须可写");

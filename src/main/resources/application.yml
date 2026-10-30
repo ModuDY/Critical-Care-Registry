@@ -63,6 +63,13 @@ datasources:
       derived: ICU_DERIVED
       research: ICU_RESEARCH
 
+# DQ 检查参数（方案 §6.2）。obs-before/after 是「观测时间落在停留窗外」的容忍小时数，
+# 必须容忍：入科前急诊检验、出科后补录都是正常临床流程，设为 0 会把它们全判成异常。
+dq:
+  obs-before-hours: 6
+  obs-after-hours: 24
+  warn-threshold: 0
+
 # 患者标识脱敏密钥。留空时生产模式拒绝启动（fail-closed），开发模式不受影响。
 # 生产必须由环境变量注入，禁止写入本文件或提交进仓库：
 #   export CCR_DEID_KEY='...'

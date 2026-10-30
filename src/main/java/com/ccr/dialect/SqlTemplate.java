@@ -36,8 +36,15 @@ public record SqlTemplate(String name, Dialect dialect, String body, String sour
     private static final Pattern PLACEHOLDER =
             Pattern.compile("\\{([A-Za-z_][A-Za-z0-9_]*)}");
 
-    /** 需要以纯整数填充的占位符名 */
-    private static final java.util.Set<String> INTEGER_VARS = java.util.Set.of("days");
+    /**
+     * 需要以纯整数填充的占位符名。
+     * <p>
+     * 这些值参与<b>语法</b>（如 {@code DATE_SUB(... INTERVAL 6 HOUR)} 里的 6），
+     * 不能走 JDBC 绑定变量，因此必须像结构占位符一样严格校验，
+     * 否则 {@code {hours_before}} 填成 "6 HOUR) OR 1=1" 就能改写整条 SQL。
+     */
+    private static final java.util.Set<String> INTEGER_VARS = java.util.Set.of(
+            "days", "hours", "hours_before", "hours_after", "tolerance_hours");
 
     /**
      * 以结构内容填充模板。

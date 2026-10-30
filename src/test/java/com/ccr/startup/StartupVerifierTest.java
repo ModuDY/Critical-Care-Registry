@@ -5,6 +5,8 @@ import com.ccr.config.DeploymentProperties;
 import com.ccr.config.EtlProperties;
 import com.ccr.core.DeidentificationProperties;
 import com.ccr.db.DataSourceRegistry;
+import com.ccr.dq.DqProperties;
+import com.ccr.dq.DqTemplateGuard;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -34,7 +36,9 @@ class StartupVerifierTest {
     private StartupVerifier verifier(DataSourceProperties ds) {
         // 开发模式路径不强制脱敏密钥，故此处用空密钥构造
         return new StartupVerifier(ds, new DeploymentProperties(), new EtlProperties(),
-                new DeidentificationProperties(), new DataSourceRegistry(ds));
+                new DeidentificationProperties(), new DqProperties(),
+                new DqTemplateGuard(new com.ccr.dialect.SqlTemplateRepository()),
+                new DataSourceRegistry(ds));
     }
 
     @Test
