@@ -63,7 +63,7 @@ CREATE TABLE ICU_CORE.dim_stay (
     admission_source VARCHAR(32),
     is_planned       CHAR(1)      DEFAULT '0',
     is_readmit_48h   CHAR(1)      DEFAULT '0',
-    outcome          VARCHAR(16),
+    outcome          VARCHAR(20),
     is_finalized     CHAR(1)      DEFAULT '0',
     src_stay_id      VARCHAR(32),
     tenant_id        VARCHAR(32),
