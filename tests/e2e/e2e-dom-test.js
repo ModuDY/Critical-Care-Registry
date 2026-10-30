@@ -4,7 +4,7 @@
  * HTTP 层测试只能证明「HTML 返回了 200」，不能证明「页面上真的出现了数据」。
  * 本脚本用最小 HTML 解析 + 正则核对关键渲染点，并单独校验 JS 语法是否可编译。
  *
- * 用法：node e2e-dom-test.js [baseUrl]
+ * 用法：node tests/e2e/e2e-dom-test.js [baseUrl]
  */
 
 const fs = require('fs');
@@ -12,7 +12,9 @@ const path = require('path');
 const vm = require('vm');
 
 const BASE = process.argv[2] || 'http://127.0.0.1:2010';
-const STATIC = path.join(__dirname, 'src/main/resources/static');
+// 本脚本位于 tests/e2e/，静态资源在仓库根的 src/main/resources/static。
+// 用 __dirname 逐级回推，保证从任何工作目录执行都能定位（原写法假设脚本就在根目录）。
+const STATIC = path.resolve(__dirname, '../../src/main/resources/static');
 
 let pass = 0, fail = 0;
 const failures = [];

@@ -4,7 +4,7 @@
  * 用 Node 原生 fetch + 手工维护 cookie，不引第三方依赖。
  * 断言方式：HTTP 状态码 + 响应内容特征，不只看「端口通」。
  *
- * 用法：node e2e-test.js [baseUrl]，默认 http://127.0.0.1:2010
+ * 用法：node tests/e2e/e2e-test.js [baseUrl]，默认 http://127.0.0.1:2010
  */
 
 const BASE = process.argv[2] || 'http://127.0.0.1:2010';

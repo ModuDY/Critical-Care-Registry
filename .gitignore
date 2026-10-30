@@ -25,6 +25,9 @@ logs/
 # 探针输出：含院内真实表/列清单与连接串，不入库
 tools/dm-probe/*.txt
 
+# browser-verify.js 生成的页面截图，属本地产物
+.screenshots/
+
 # IDE
 .idea/
 *.iml

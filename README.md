@@ -2,11 +2,12 @@
 
 重症医学科研数据平台。**一套程序 + 一份配置，装到一家医院只连该院的库。**
 
-- 工程方案（唯一设计依据）：[重症科研数据库工程方案.md](重症科研数据库工程方案.md)
-- 视觉规范：[design/视觉设计规范.md](design/视觉设计规范.md)
-- **打包与版本管理**：[打包与版本管理规范.md](打包与版本管理规范.md)
-- **表与字段命名**：[表与字段命名规范.md](表与字段命名规范.md)
-- 课题储备：[科研课题储备清单.md](科研课题储备清单.md)
+- 工程方案（唯一设计依据）：[docs/重症科研数据库工程方案.md](docs/重症科研数据库工程方案.md)
+- 视觉规范：[docs/design/视觉设计规范.md](docs/design/视觉设计规范.md)
+- **打包与版本管理**：[docs/打包与版本管理规范.md](docs/打包与版本管理规范.md)
+- **表与字段命名**：[docs/表与字段命名规范.md](docs/表与字段命名规范.md)
+- 课题储备：[docs/科研课题储备清单.md](docs/科研课题储备清单.md)
+- 开发任务：[docs/开发任务清单.md](docs/开发任务清单.md)
 - 单容器部署：[deploy/README.md](deploy/README.md)
 - 数据探针：[tools/dm-probe/README.md](tools/dm-probe/README.md)
 
@@ -43,10 +44,10 @@ node tools/check-naming.js               # 表/字段命名校验（对照 308 �
 mvn clean package            # 产出 target/app.jar
 mvn test                     # 24 项单测
 
-# 以下需先启动服务（见「演示模式」）
-node e2e-test.js             # 61 项：登录→7 页→鉴权→退出
-node e2e-dom-test.js         # 62 项：脚本语法、页面结构、规范符合性
-node browser-verify.js       # 43 项：真实 Chrome 逐页导航
+# 以下需先启动服务（见「演示模式」）；脚本放在 tests/e2e/，从仓库根执行
+node tests/e2e/e2e-test.js         # 61 项：登录→7 页→鉴权→退出
+node tests/e2e/e2e-dom-test.js     # 62 项：脚本语法、页面结构、规范符合性
+node tests/e2e/browser-verify.js   # 43 项：真实 Chrome 逐页导航
 ```
 
 前置：JDK 21、Maven 3.9+。达梦驱动不在 Maven 中央仓库，首次需装入本地仓库：
@@ -109,11 +110,20 @@ deployment:
 4. **源库只读**，所有写入只落自建 `ICU_*` schema。
 5. 表名与字段名**必须沿用重症系统的命名**：全小写、主键 `id`、用 `patient_id` / `item_time` / `ward_code`。
    **禁止 MIMIC-IV 词汇**（`subject_id` / `charttime` / `careunit` / `intime`）。
-   依据是 308 张实测源表，不是行业惯例——见[表与字段命名规范](表与字段命名规范.md)。
+   依据是 308 张实测源表，不是行业惯例——见[表与字段命名规范](docs/表与字段命名规范.md)。
 
 ## 目录
 
 ```
+docs/                    设计与规范文档（唯一的书面依据集中于此）
+├── 重症科研数据库工程方案.md
+├── 表与字段命名规范.md / 打包与版本管理规范.md
+├── 科研课题储备清单.md / 开发任务清单.md / 表分类自动归类实测报告.md
+└── design/              视觉规范与 8 个风格选型稿
+
+deploy/                  单容器部署：Dockerfile / entrypoint.sh / run.sh
+└── sql/{dm,mysql}/      建表脚本，两方言语义一致
+
 src/main/java/com/ccr/
 ├── config/     DataSourceProperties / DeploymentProperties
 ├── dialect/    Dialect（方言判定）/ InstanceFingerprint（实例指纹）
@@ -128,7 +138,13 @@ src/main/resources/static/
 ├── js/app.js           共享骨架 / 鉴权跳转 / 占位标识
 └── app/                7 个功能页面
     dashboard / cohort / datasets / variables / projects / quality / settings
+
+tests/e2e/               HTTP / DOM / 真实浏览器三层端到端验证
+tools/                   三项校验（命名 / 版本 / 涉密）+ dm-probe 数据探针
 ```
+
+> 根目录只放项目元数据（`README.md`、`pom.xml`、`.gitignore`、`.gitattributes`）。
+> 文档一律进 `docs/`，测试一律进 `tests/`——否则根目录会逐渐变成什么都能丢的地方。
 
 > `CcrApplication` 排除了 `DataSourceAutoConfiguration`：本项目连接在运行时按配置创建，
 > 保留自动配置会让框架报错抢先、把「配置没填」的真实原因淹没掉。
