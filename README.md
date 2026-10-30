@@ -42,7 +42,7 @@ node tools/check-naming.js               # 表/字段命名校验（对照 308 �
 
 ```bash
 mvn clean package            # 产出 target/app.jar
-mvn test                     # 24 项单测
+mvn test                     # 28 项单测
 
 # 以下需先启动服务（见「演示模式」）；脚本放在 tests/e2e/，从仓库根执行
 node tests/e2e/e2e-test.js         # 61 项：登录→7 页→鉴权→退出
@@ -127,6 +127,7 @@ deploy/                  单容器部署：Dockerfile / entrypoint.sh / run.sh
 src/main/java/com/ccr/
 ├── config/     DataSourceProperties / DeploymentProperties
 ├── dialect/    Dialect（方言判定）/ InstanceFingerprint（实例指纹）
+├── db/         DataSourceRegistry（三数据源连接池，惰性建池）
 ├── startup/    StartupVerifier（启动自检）/ SchemaVerifier / TargetSchemaGuard
 ├── web/        AuthService / AuthController / AuthInterceptor
 │              PageController / ApiController / PlaceholderData

@@ -34,17 +34,29 @@ datasources:
     password: ""
     schema: ""
     readonly: true
+    pool:
+      max-size: 4          # 源库只读；ETL 串行，4 条够用，不白占源库会话
+      min-idle: 1
+      connection-timeout-ms: 10000   # 10s 而非默认 30s：启动要快速失败
   doctor:
     url: ""
     username: ""
     password: ""
     schema: ""
     readonly: true
+    pool:
+      max-size: 4
+      min-idle: 1
+      connection-timeout-ms: 10000
   research:
     url: ""
     username: ""
     password: ""
     readonly: false
+    pool:
+      max-size: 8          # 目标库读写混用：ETL 写入 + 页面查询
+      min-idle: 1
+      connection-timeout-ms: 10000
     schemas:
       stg: ICU_STG
       core: ICU_CORE

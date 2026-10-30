@@ -2,6 +2,7 @@ package com.ccr.startup;
 
 import com.ccr.config.DataSourceProperties;
 import com.ccr.config.DeploymentProperties;
+import com.ccr.db.DataSourceRegistry;
 import com.ccr.dialect.Dialect;
 import com.ccr.dialect.InstanceFingerprint;
 import org.slf4j.Logger;
@@ -12,7 +13,6 @@ import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -33,10 +33,13 @@ public class StartupVerifier implements ApplicationRunner {
 
     private final DataSourceProperties ds;
     private final DeploymentProperties deploy;
+    private final DataSourceRegistry registry;
 
-    public StartupVerifier(DataSourceProperties ds, DeploymentProperties deploy) {
+    public StartupVerifier(DataSourceProperties ds, DeploymentProperties deploy,
+                           DataSourceRegistry registry) {
         this.ds = ds;
         this.deploy = deploy;
+        this.registry = registry;
     }
 
     @Override
@@ -92,13 +95,10 @@ public class StartupVerifier implements ApplicationRunner {
         Map<String, InstanceFingerprint> fps = new LinkedHashMap<>();
         Map<String, Dialect> dialects = new LinkedHashMap<>();
 
-        connect("icu", ds.getIcu().getUrl(), ds.getIcu().getUsername(), ds.getIcu().getPassword(),
-                List.of(ds.getIcu().getSchema()), errors, fps, dialects);
-        connect("doctor", ds.getDoctor().getUrl(), ds.getDoctor().getUsername(), ds.getDoctor().getPassword(),
-                List.of(ds.getDoctor().getSchema()), errors, fps, dialects);
+        connect("icu", List.of(ds.getIcu().getSchema()), errors, fps, dialects);
+        connect("doctor", List.of(ds.getDoctor().getSchema()), errors, fps, dialects);
         var targetSchemas = ds.getResearch().getSchemas();
-        connect("research", ds.getResearch().getUrl(), ds.getResearch().getUsername(),
-                ds.getResearch().getPassword(),
+        connect("research",
                 List.of(targetSchemas.getStg(), targetSchemas.getCore(), targetSchemas.getDerived(),
                         targetSchemas.getResearch()),
                 errors, fps, dialects);
@@ -173,10 +173,14 @@ public class StartupVerifier implements ApplicationRunner {
         log.warn("已跳过数据库自检，配置合法性校验通过");
     }
 
-    private void connect(String name, String url, String user, String pwd, List<String> schemas,
+    /**
+     * 通过连接池做连通性校验：这样校验的是<b>池本身</b>能否建立连接，
+     * 而不是另开一条 {DriverManager} 直连却漏掉池参数错误。
+     */
+    private void connect(String name, List<String> schemas,
                          List<String> errors, Map<String, InstanceFingerprint> fps,
                          Map<String, Dialect> dialects) {
-        try (Connection conn = DriverManager.getConnection(url, user, pwd)) {
+        try (Connection conn = registry.get(name).getConnection()) {
             // 连通性：真正执行一条语句，不能只靠 getConnection 成功
             try (var st = conn.createStatement()) {
                 st.execute("SELECT 1");
@@ -196,7 +200,35 @@ public class StartupVerifier implements ApplicationRunner {
             }
         } catch (SQLException e) {
             errors.add(name + " 连接或元数据校验失败: " + e.getMessage());
+        } catch (RuntimeException e) {
+            // HikariCP 建池失败抛的是 PoolInitializationException（RuntimeException），
+            // 不是 SQLException。只接 SQLException 会让它穿透出去，
+            // 用户就看不到「启动自检失败」横幅，只能对着原始堆栈猜。
+            errors.add(name + " 连接池初始化失败: " + rootMessage(e));
         }
+    }
+
+    /**
+     * 把异常链上每一层的消息拼起来。
+     * <p>
+     * 单纯取 {@code e.getMessage()} 只能拿到 "Failed to initialize pool: 网络通信异常"，
+     * 看不出是端口不通、认证失败还是库名错。真正的线索在最内层的 cause 里。
+     */
+    private String rootMessage(Throwable e) {
+        StringBuilder sb = new StringBuilder();
+        Throwable t = e;
+        int depth = 0;
+        while (t != null && depth++ < 6) {
+            String m = t.getMessage();
+            if (m != null && !m.isBlank() && sb.indexOf(m) < 0) {
+                if (sb.length() > 0) {
+                    sb.append(" <- ");
+                }
+                sb.append(m);
+            }
+            t = t.getCause();
+        }
+        return sb.length() == 0 ? e.getClass().getSimpleName() : sb.toString();
     }
 
     private boolean allSameInstance(Map<String, InstanceFingerprint> fps) {

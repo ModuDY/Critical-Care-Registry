@@ -29,6 +29,8 @@ public class DataSourceProperties {
         private String schema;
         /** 源库必须为 true；为 false 则拒绝启动 */
         private boolean readonly = true;
+        /** 连接池参数；源库只读，默认 4 条（见 PoolConfig 注释） */
+        private PoolConfig pool = new PoolConfig();
 
         public String getUrl() { return url; }
         public void setUrl(String url) { this.url = url; }
@@ -40,6 +42,8 @@ public class DataSourceProperties {
         public void setSchema(String schema) { this.schema = schema; }
         public boolean isReadonly() { return readonly; }
         public void setReadonly(boolean readonly) { this.readonly = readonly; }
+        public PoolConfig getPool() { return pool; }
+        public void setPool(PoolConfig pool) { this.pool = pool; }
     }
 
     /** 科研库（唯一可写），含四个 schema 的逻辑名映射 */
@@ -50,6 +54,8 @@ public class DataSourceProperties {
         private Schemas schemas = new Schemas();
         /** 目标库必须为 false；为 true 则拒绝启动 */
         private boolean readonly = false;
+        /** 目标库读写混用（ETL 写入 + 页面查询），池比源库大 */
+        private PoolConfig pool = new PoolConfig(8);
 
         public String getUrl() { return url; }
         public void setUrl(String url) { this.url = url; }
@@ -61,6 +67,8 @@ public class DataSourceProperties {
         public void setSchemas(Schemas schemas) { this.schemas = schemas; }
         public boolean isReadonly() { return readonly; }
         public void setReadonly(boolean readonly) { this.readonly = readonly; }
+        public PoolConfig getPool() { return pool; }
+        public void setPool(PoolConfig pool) { this.pool = pool; }
 
         public static class Schemas {
             private String stg = "ICU_STG";
