@@ -18,7 +18,7 @@
 | `entrypoint.sh` | 容器内启动前置检查，失败即 `exit 1` |
 | `application.example.yml` | 配置样例，**含占位符，实施时须替换** |
 | `run.sh` | 宿主机启动脚本，带内存/CPU 限流 |
-| `sql/<dm\|mysql>/001_schemas.sql` | DBA 首次创建四个科研 schema |
+| `sql/<dm\|mysql>/001_schemas.sql` | DBA 首次创建四个科研 schema（全小写，DM 侧需替换账号占位符） |
 | `sql/<dm\|mysql>/002_p1_identity.sql` | P1 患者/住院/停留 crosswalk |
 
 ## 部署步骤
@@ -41,9 +41,16 @@ EOF
 chmod 600 /opt/ccr/ccr.env
 
 # 3. DBA 按目标库方言执行初始化（仅首次；脚本不会由应用自动执行）
-#    DM8 先替换 001_schemas.sql 中的 <RESEARCH_RW_USER>
+#    DM8 先替换 001_schemas.sql 中的 <RESEARCH_RW_USER>（仅此一处，全量替换即可）
 #    sql/<dm|mysql>/001_schemas.sql
 #    P1 再执行 sql/<dm|mysql>/002_p1_identity.sql
+#
+#    注意：schema 名一律**全小写**（icu_stg/icu_core/icu_derived/icu_research），
+#    必须与 application.yml 的 datasources.research.schemas 逐字一致。
+#    DM8 侧脚本已用双引号强制保留小写——不加引号时 DM 会自动转大写存储，
+#    与配置的小写对不上，应用启动报「模式不存在」。
+#    MySQL 侧 001 带 IF NOT EXISTS 可重跑；DM8 侧不支持该子句，重跑会报「模式已存在」，
+#    请先按脚本内的注释做执行前自检，只执行缺失的那几条。
 
 # 4. 启动
 sh run.sh

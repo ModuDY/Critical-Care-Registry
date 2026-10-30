@@ -19,7 +19,14 @@ import java.util.Locale;
  */
 public final class TargetSchemaGuard {
 
-    /** 目标 schema 的统一前缀：本系统自建对象必须以此开头 */
+    /**
+     * 目标 schema 的统一前缀：本系统自建对象必须以此开头。
+     * <p>
+     * 全小写，与 {@link DataSourceProperties.Research.Schemas} 的默认值和
+     * {@code deploy/sql} 的建库脚本一致。比较时统一转大写，
+     * 这样即使院方 DBA 手写成 {@code ICU_STG} 也能通过——这里要拦的是
+     * 「指向存量库」，不是大小写风格。
+     */
     public static final String TARGET_PREFIX = "ICU_";
 
     private TargetSchemaGuard() {

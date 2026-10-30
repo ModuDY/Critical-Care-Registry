@@ -43,7 +43,7 @@ node tools/check-naming.js               # 表/字段命名校验（对照 308 �
 
 ```bash
 mvn clean package            # 产出 target/app.jar
-mvn test                     # 217 项单测
+mvn test                     # 225 项单测
 
 # 以下需先启动服务（见「演示模式」）；脚本放在 tests/e2e/，从仓库根执行
 node tests/e2e/e2e-test.js         # 61 项：登录→7 页→鉴权→退出

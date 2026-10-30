@@ -58,10 +58,13 @@ datasources:
       min-idle: 1
       connection-timeout-ms: 10000
     schemas:
-      stg: ICU_STG
-      core: ICU_CORE
-      derived: ICU_DERIVED
-      research: ICU_RESEARCH
+      # 全小写（方案 §11 方言铁律⑤）：A 院 MariaDB lower_case_table_names=0 时
+      # 大写表名报 1146；若实例为 =1 则大写会被静默折叠成小写。
+      # 只有小写在两种配置下都能工作。
+      stg: icu_stg
+      core: icu_core
+      derived: icu_derived
+      research: icu_research
 
 # DQ 检查参数（方案 §6.2）。obs-before/after 是「观测时间落在停留窗外」的容忍小时数，
 # 必须容忍：入科前急诊检验、出科后补录都是正常临床流程，设为 0 会把它们全判成异常。

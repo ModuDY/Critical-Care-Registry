@@ -20,10 +20,10 @@ class TargetSchemaGuardTest {
         DataSourceProperties ds = new DataSourceProperties();
         ds.getIcu().setSchema("zing_icu_db_prod");
         ds.getDoctor().setSchema("zing_doctor_db_prod");
-        ds.getResearch().getSchemas().setStg("ICU_STG");
-        ds.getResearch().getSchemas().setCore("ICU_CORE");
-        ds.getResearch().getSchemas().setDerived("ICU_DERIVED");
-        ds.getResearch().getSchemas().setResearch("ICU_RESEARCH");
+        ds.getResearch().getSchemas().setStg("icu_stg");
+        ds.getResearch().getSchemas().setCore("icu_core");
+        ds.getResearch().getSchemas().setDerived("icu_derived");
+        ds.getResearch().getSchemas().setResearch("icu_research");
         return ds;
     }
 
@@ -61,7 +61,7 @@ class TargetSchemaGuardTest {
     @DisplayName("四个目标 schema 重复必须被拒")
     void rejectsDuplicatedTargets() {
         DataSourceProperties ds = legalConfig();
-        ds.getResearch().getSchemas().setCore("ICU_STG");
+        ds.getResearch().getSchemas().setCore("icu_stg");
 
         List<String> v = TargetSchemaGuard.violations(ds);
         assertTrue(v.stream().anyMatch(s -> s.contains("重复")), "实际: " + v);

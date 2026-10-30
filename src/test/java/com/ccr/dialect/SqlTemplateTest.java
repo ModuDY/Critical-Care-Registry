@@ -17,9 +17,9 @@ class SqlTemplateTest {
     void rendersIdentifiers() {
         SqlTemplate t = new SqlTemplate("x", DM, "SELECT {cols} FROM {table}", "mem");
 
-        String sql = t.render(Map.of("cols", "id, item_code", "table", "ICU_STG.stg_x"));
+        String sql = t.render(Map.of("cols", "id, item_code", "table", "icu_stg.stg_x"));
 
-        assertEquals("SELECT id, item_code FROM ICU_STG.stg_x", sql);
+        assertEquals("SELECT id, item_code FROM icu_stg.stg_x", sql);
     }
 
     @Test
@@ -83,10 +83,10 @@ class SqlTemplateTest {
     void renderTextEscapesQuotes() {
         SqlTemplate t = new SqlTemplate("c", DM, "COMMENT ON TABLE {table} IS '{text}'", "mem");
 
-        String sql = t.renderText(Map.of("table", "ICU_STG.job_etl_task"),
+        String sql = t.renderText(Map.of("table", "icu_stg.job_etl_task"),
                 Map.of("text", "ETL 任务队列（称 '作业'）"));
 
-        assertEquals("COMMENT ON TABLE ICU_STG.job_etl_task IS 'ETL 任务队列（称 ''作业''）'", sql);
+        assertEquals("COMMENT ON TABLE icu_stg.job_etl_task IS 'ETL 任务队列（称 ''作业''）'", sql);
     }
 
     @Test

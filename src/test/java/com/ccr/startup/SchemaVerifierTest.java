@@ -41,12 +41,12 @@ class SchemaVerifierTest {
         when(conn.getMetaData()).thenReturn(metadata);
         when(metadata.getSchemas()).thenReturn(schemas);
         when(schemas.next()).thenReturn(true, true, false);
-        when(schemas.getString("TABLE_SCHEM")).thenReturn("ICU_STG", "ICU_CORE");
+        when(schemas.getString("TABLE_SCHEM")).thenReturn("icu_stg", "icu_core");
 
         List<String> missing = SchemaVerifier.missingSchemas(
-                conn, Dialect.DM, List.of("ICU_STG", "ICU_CORE", "ICU_DERIVED", "ICU_RESEARCH"));
+                conn, Dialect.DM, List.of("icu_stg", "icu_core", "icu_derived", "icu_research"));
 
-        assertEquals(List.of("ICU_DERIVED", "ICU_RESEARCH"), missing);
+        assertEquals(List.of("icu_derived", "icu_research"), missing);
         verify(metadata).getSchemas();
     }
 }

@@ -71,10 +71,14 @@ public class DataSourceProperties {
         public void setPool(PoolConfig pool) { this.pool = pool; }
 
         public static class Schemas {
-            private String stg = "ICU_STG";
-            private String core = "ICU_CORE";
-            private String derived = "ICU_DERIVED";
-            private String research = "ICU_RESEARCH";
+            // 全小写。依据《工程方案》§11 方言铁律⑤：A 院 MariaDB
+            // lower_case_table_names=0 时对大小写敏感，大写表名报 1146；
+            // 而 MySQL 实例若为 lower_case_table_names=1 又会把大写折叠成小写。
+            // 只有小写在两种配置下都能工作，是两边唯一安全的选择。
+            private String stg = "icu_stg";
+            private String core = "icu_core";
+            private String derived = "icu_derived";
+            private String research = "icu_research";
 
             public String getStg() { return stg; }
             public void setStg(String stg) { this.stg = stg; }
