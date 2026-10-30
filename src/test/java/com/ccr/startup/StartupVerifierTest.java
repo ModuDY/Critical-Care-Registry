@@ -2,6 +2,7 @@ package com.ccr.startup;
 
 import com.ccr.config.DataSourceProperties;
 import com.ccr.config.DeploymentProperties;
+import com.ccr.config.EtlProperties;
 import com.ccr.db.DataSourceRegistry;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -28,7 +29,8 @@ class StartupVerifierTest {
     }
 
     private StartupVerifier verifier(DataSourceProperties ds) {
-        return new StartupVerifier(ds, new DeploymentProperties(), new DataSourceRegistry(ds));
+        return new StartupVerifier(ds, new DeploymentProperties(), new EtlProperties(),
+                new DataSourceRegistry(ds));
     }
 
     @Test

@@ -2,6 +2,7 @@ package com.ccr.startup;
 
 import com.ccr.config.DataSourceProperties;
 import com.ccr.config.DeploymentProperties;
+import com.ccr.config.EtlProperties;
 import com.ccr.db.DataSourceRegistry;
 import com.ccr.dialect.Dialect;
 import com.ccr.dialect.InstanceFingerprint;
@@ -33,12 +34,14 @@ public class StartupVerifier implements ApplicationRunner {
 
     private final DataSourceProperties ds;
     private final DeploymentProperties deploy;
+    private final EtlProperties etl;
     private final DataSourceRegistry registry;
 
     public StartupVerifier(DataSourceProperties ds, DeploymentProperties deploy,
-                           DataSourceRegistry registry) {
+                           EtlProperties etl, DataSourceRegistry registry) {
         this.ds = ds;
         this.deploy = deploy;
+        this.etl = etl;
         this.registry = registry;
     }
 
@@ -60,6 +63,9 @@ public class StartupVerifier implements ApplicationRunner {
         }
 
         List<String> errors = new ArrayList<>();
+
+        // --- ETL 参数校验：纯配置项，与是否连库无关，所以两条路径都要做 ---
+        errors.addAll(etl.validate());
 
         // --- 第 4 步：只读标志校验（不依赖连接，先做，失败最快） ---
         if (ds.getResearch().isReadonly()) {
@@ -144,6 +150,8 @@ public class StartupVerifier implements ApplicationRunner {
      */
     private void runWithoutDb() {
         List<String> errors = new ArrayList<>();
+
+        errors.addAll(etl.validate());
 
         if (ds.getResearch().isReadonly()) {
             errors.add("research.readonly=true，目标库必须可写");
