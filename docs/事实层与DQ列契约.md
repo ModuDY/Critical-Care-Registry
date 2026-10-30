@@ -1,6 +1,6 @@
 # 事实层与 DQ 列契约
 
-> 状态：待 CodeBuddy 确认　日期：2026-10-30
+> 状态：`fact_observation` 已按本文落地；§5 待修清单未处理　日期：2026-10-30
 > 目的：T3.1/T3.2（事实层）与 T3.3（DQ 规则）由不同的写入方并行推进，
 > 两边对列名、类型、长度的假定必须一致，否则 DQ 会在生产上以「Unknown column」失败，
 > 而报表看起来只是「没有异常」——这正是方案 §6.3 记录的 73% 指标 ERROR 的成因。
@@ -17,6 +17,7 @@
 | 《工程方案》§4.3、§6.2、§11 | `fact_observation` DDL、6 项 DQ 的 SQL、方言铁律 |
 | 《表与字段命名规范》 | 列名词汇、时间后缀、布尔写法 |
 | `deploy/sql/{dm,mysql}/004_p1_dims.sql` | 已落地的 `dim_*` 实际结构 |
+| `deploy/sql/{dm,mysql}/005_p2_facts.sql` | 已落地的 `fact_observation` 实际结构 |
 | `src/main/resources/dialect/**/dq_*.sql` | DQ 规则**当前的**列假定 |
 
 本文不改动 DQ SQL 的语义，只负责让事实层按 DQ 已有的假定建表，并修掉已发现的不一致。
@@ -147,16 +148,18 @@ JOIN ICU_STG.stg_patient_info p ON p.id = s.src_stay_id
 ### 3.4 `source_type` 取值域未定死
 
 方案 §4.3 写 `source_type VARCHAR(16) NOT NULL  -- device / nurse（源 is_auto）`，
-但源 `is_auto` 只有 `0/1`，且方案 §4.3 坑点 1 提到「`item_name` 不可作为过滤依据」时
-并列出现第三种来源（接口原始层 `_api`）。
+但源 `is_auto` 只有 `0/1`，而 §4.3 的取数规则 4 又要求排除 `_api`（接口原始层）。
+也就是说：如果某条观测只以 `_api` 形式存在、没有进 `_record`，它的 `is_auto` 是什么值、
+该记 `device` 还是第三类，方案没说。
 
 DQ 的两条规则只认 `'device'` / `'nurse'`，任何第三值都会同时从
 `obs_out_of_range` 的 `WHERE source_type='device'` 与 `device_vs_nurse_divergence` 的
-`CASE WHEN` 中漏掉。
+`CASE WHEN` 中漏掉——**且不会有任何报错**。
 
 **裁定**：取值域冻结为二元 `device` / `nurse`。
 `is_auto=1` → `device`；`is_auto=0` 或 `NULL` → `nurse`。
 若后续确认存在第三种来源，必须同步改 DQ 模板，不得只在 ETL 里加值。
+列为 Q6 待确认项。
 
 ### 3.5 `device_vs_nurse_divergence` 存在除零
 
@@ -211,55 +214,57 @@ DQ 只引用 `missing_item_count`，但项目硬约束要求派生指标表必�
 
 ## 4. 交付顺序（避免互相踩）
 
-| 顺序 | 谁做 | 内容 | 依赖 |
+| 顺序 | 状态 | 内容 | 依赖 |
 |---|---|---|---|
-| 1 | 本文档 | 列契约冻结 | — |
-| 2 | CodeBuddy | 修 §3.1–§3.6 的 DDL / DQ SQL | 本文档 |
-| 3 | 待定 | T3.1 建 `fact_observation` DDL 双方言 | 步骤 2 |
-| 4 | 待定 | T2.5 建 `stg_patient_info`，保留源 `id` 作主键 | 步骤 2 |
-| 5 | 待定 | `derived_sofa` DDL | 步骤 3 |
-| 6 | 待定 | 连库跑 6 项 DQ，确认 0 项「未执行」 | 步骤 3–5 |
+| 1 | ✅ | 本文档：列契约冻结 | — |
+| 2 | ✅ | `fact_observation` DDL 双方言（`005_p2_facts.sql`，T3.1 部分） | 本文档 §2 |
+| 3 | ✅ | `check-naming.js` 的 `fact_*` 例外 | 步骤 2 |
+| 4 | ⬜ | 修 §3.1–§3.6 的 DDL / DQ SQL | 本文档 |
+| 5 | ⬜ | T2.5 建 `stg_patient_info`，保留源 `id` 作主键 | 步骤 4 |
+| 6 | ⬜ | `derived_sofa` DDL | 步骤 4 |
+| 7 | ⬜ | 其余 5 张事实表 DDL（列清单待确认，见 Q5） | 步骤 4 |
+| 8 | ⬜ | 连库跑 6 项 DQ，确认 0 项「未执行」 | 步骤 4–7 |
 
-**步骤 4 的硬要求**：`stg_patient_info.id` 必须是源 `patient_info.id` 原值，
+**步骤 5 的硬要求**：`stg_patient_info.id` 必须是源 `patient_info.id` 原值，
 不得替换为代理键。否则 DQ `outcome_mapping_error` 的 join 直接断，
 且 STG 失去「一对一可回溯源表」的语义。
 
 ---
 
-## 5. 留给 CodeBuddy 的改动清单
+## 5. 待修清单
 
-按文件列出，可直接照做：
-
-| # | 文件 | 改动 |
-|---|---|---|
-| 1 | `deploy/sql/dm/004_p1_dims.sql` | `dim_stay.src_stay_id` → `VARCHAR(32)`；`dim_stay.outcome` → `VARCHAR(60)` |
-| 2 | `deploy/sql/mysql/004_p1_dims.sql` | `dim_stay.outcome` → `VARCHAR(20)`（`src_stay_id` 已是 32，无需改） |
-| 3 | `src/main/resources/dialect/common/dq_outcome_mapping_error.sql` | `WHERE` 增加 `OR s.outcome IS NULL`；join 条件改为 `CAST(p.id AS CHAR) = s.src_stay_id` |
-| 4 | `src/main/resources/dialect/{dm,mysql}/dq_device_vs_nurse_divergence.sql` | 增加 `AND nur_avg <> 0` |
-| 5 | `src/main/resources/dialect/**/dq_*.sql` | schema 前缀改占位符 `{schema_core}` 等 |
-| 6 | `src/main/java/com/ccr/dq/DqProperties.java` | `templateVars()` 增加四项 schema 变量 |
+| # | 文件 | 改动 | 严重度 |
+|---|---|---|---|
+| 1 | `deploy/sql/mysql/004_p1_dims.sql` | `dim_stay.outcome` → `VARCHAR(20)`（现 16，`transfer_hospital` 17 字符会被截断） | 高 |
+| 2 | `deploy/sql/dm/004_p1_dims.sql` | `dim_stay.outcome` → `VARCHAR(60)`，与 MySQL 保持 ×3 | 低（现 48 已够） |
+| 3 | `src/main/resources/dialect/common/dq_outcome_mapping_error.sql` | `WHERE` 增加 `OR s.outcome IS NULL`；join 改为 `CAST(p.id AS CHAR) = s.src_stay_id` | 高 |
+| 4 | `src/main/resources/dialect/{dm,mysql}/dq_device_vs_nurse_divergence.sql` | 增加 `AND nur_avg <> 0` | 中 |
+| 5 | `src/main/resources/dialect/**/dq_*.sql` | schema 前缀改占位符 `{schema_core}` 等 | 中 |
+| 6 | `src/main/java/com/ccr/dq/DqProperties.java` | `templateVars()` 增加四项 schema 变量 | 中 |
 | 7 | `src/test/java/com/ccr/dq/DqRunnerTest.java` | `VARS` 常量同步增加 schema 变量；补 NULL outcome 与除零两个用例 |
 
 ---
 
-## 6. 工具与规范的 `fact_*` 例外（已由 CodeBuddy 补齐）
+## 6. 工具与规范的 `fact_*` 例外（已闭合）
 
 我曾用最小样例实测 `tools/check-naming.js`，`fact_*` 会被判三处违规
-（`stay_id` 作主键、缺 `id`、缺 10 个审计字段）。**该问题已在 commit 中的
-`check-naming.js` 改动里修复**，当前 `node tools/check-naming.js` 全部通过。
+（`stay_id` 作主键、缺 `id`、缺 10 个审计字段）。该问题已在
+commit `463a6f5` 中修复，当前 `node tools/check-naming.js` 全部通过（10 个 SQL 文件）。
 
-已落的规则（与本文档 §2 一致，无需再改）：
+已落的规则（与本文档 §2 一致）：
 
 | 规则 | `fact_*` 的处理 |
 |---|---|
-| 主键 | 必须有复合 `PRIMARY KEY`，不要求 `id` |
+| 主键 | 必须声明复合 `PRIMARY KEY`，不要求 `id` |
 | `stay_id` | 跳过「MIMIC 词汇作主键」判定 |
 | 审计字段 | 只要求 `del_flag` + `load_batch` |
-| 分区子句 | `PARTITION BY` 作为列定义块的终止标记，避免 `PARTITION p_xxx` 被误读成列 |
+| 分区子句 | `PARTITION BY` 作为列块终止标记，避免 `PARTITION p_xxx` 被误读成列 |
 
-> 遗留一处**规范文档未同步**：《表与字段命名规范》§3.1 只写了「`fact_*` 不强制 `id`」，
-> 没写「不要求审计字段、复合主键中的 `stay_id` 属引用键」。
-> 工具已按新规则跑，文档滞后。建议补两行，否则下次有人读规范会以为工具在放水。
+《表与字段命名规范》§7 的检查项 4/5 也已同步补上例外说明，文档与工具一致。
+
+> 这条例外的边界值得记住：**只免除「为了统一」的列（`id`、审计十件套），
+> 不免除「为了正确」的列（复合主键、`del_flag`、`load_batch`）。**
+> 前者加了只是风格一致，后者缺了会让重跑产生重复行、让源侧软删数据混进来。
 
 ---
 
@@ -267,7 +272,9 @@ DQ 只引用 `missing_item_count`，但项目硬约束要求派生指标表必�
 
 | # | 事项 | 影响 |
 |---|---|---|
-| Q1 | 事实表是否分区 | 方案给的是 MySQL `PARTITION BY RANGE`；DM 语法不同且 `dialect/` 下无分区模板。3000 万行 DM 单表可承受，建议首期不分区 |
+| Q1 | 事实表是否分区 | ✅ 已决策：`005_p2_facts.sql` 已按 `PARTITION BY RANGE (item_time)` 落地，DM/MySQL 双方言一致 |
 | Q2 | `item_value` 的 CAST 规则 | 源是 `varchar(500)`，需要唯一一种明确的十进制格式；无法解析时落 `item_json_value` 并打标，不在 ETL 里兜底 |
-| Q3 | `src_record_id` 取哪个源列 | 方案写 `VARCHAR(32)`，但源标识类型未实测。若为 `BIGINT` 应改数值类型 |
+| Q3 | `src_record_id` 取哪个源列 | 现定为 `VARCHAR(32)`。必须实测源侧标识类型：若是 `BIGINT` 应改数值；若源单号含字母则 32 位可能不足 |
 | Q4 | `derived_sofa` 的窗口规则取值 | `24h-worst` / `first-24h` / `daily-worst` 在学术上不等价，必须定死后写入 `window_rule` 列 |
+| Q5 | 其余 5 张事实表的列清单 | 方案 §4.3 只给了 `fact_observation` 完整 DDL，其余仅文字规则。CodeBuddy 已明确不在臆造之列，需先确认 |
+| Q6 | `source_type` 是否只有两值 | DQ 只认 `device` / `nurse`（§3.4）。若源侧确有第三种来源，两条 DQ 都会漏检 |
