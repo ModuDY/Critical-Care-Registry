@@ -5,15 +5,24 @@
 -- 若修改了目标 schema 名，本脚本与 application.yml 的
 -- datasources.research.schemas 必须同步改，否则启动自检会报「schema 不可见」。
 --
--- 【为什么 schema 名加双引号强制小写】
--- DM8 对未加引号的标识符**自动转大写存储**（方案 §17.2：
--- 「DM 标识符默认大小写敏感且转大写，小写裸写会被折叠」）。
--- 于是 CREATE SCHEMA ICU_STG 实际建出的对象名是 "ICU_STG"；
--- 而配置里写的是 icu_stg，应用按 icu_stg 访问会报「模式不存在」。
--- 若实例开了 CASE_SENSITIVE=0（不区分），两种写法都能用，
--- 于是同一套脚本在两院表现不同——这正是最难排查的一类问题。
--- 加双引号后对象名被原样保留为小写，与配置、DDL 一致，
--- 且在不区分大小写的实例上同样可用。
+-- 【为什么一律裸写小写，不加双引号】
+-- DM8 对未加引号的标识符转大写存储（方案 §17.2：「DM 标识符默认大小写
+-- 敏感且转大写，小写裸写会被折叠」）。所以 CREATE SCHEMA icu_stg
+-- 实际建出的对象名是 ICU_STG。这不是缺陷，而是必须与全仓保持一致：
+--
+-- 002~006 建表脚本全部裸写（CREATE TABLE icu_core.map_patient），
+-- 应用侧 SqlTemplate 的 SAFE_IDENTIFIER 只接受裸标识符、禁止引号，
+-- 运行时拼出的也一定是裸的 icu_stg.map_patient。
+-- 因此只有「建库、建表、运行期」三者都裸写，才落在同一个对象上。
+--
+-- 反例（曾误写，已改回）：若这里写成 CREATE SCHEMA "icu_stg"，
+-- 引号会保留小写，建出的是小写对象；而 002~006 与运行期发的是裸
+-- icu_stg，会被折叠成 ICU_STG。在 CASE_SENSITIVE=1 的实例上
+-- 建库看似成功，之后每条语句都报「模式不存在」。
+-- B 院实测 CASE_SENSITIVE=0（不区分，混写可访问），
+-- 恰好掩盖这个错误——同一脚本换到敏感实例才炸，是最难排查的一类问题。
+--
+-- 结论：全仓统一「裸写小写」，不靠引号，也不靠实例参数宽容。
 --
 -- 注意：启动自检 SchemaVerifier 比较时统一 toUpperCase，
 -- 所以它**通过并不代表对象真能按配置名访问**。
@@ -44,12 +53,13 @@
 -- SELECT SCHEMA_NAME FROM ALL_SCHEMAS WHERE SCHEMA_NAME IN
 --     ('icu_stg', 'icu_core', 'icu_derived', 'icu_research');
 
-CREATE SCHEMA "icu_stg"     AUTHORIZATION <RESEARCH_RW_USER>;
-CREATE SCHEMA "icu_core"    AUTHORIZATION <RESEARCH_RW_USER>;
-CREATE SCHEMA "icu_derived" AUTHORIZATION <RESEARCH_RW_USER>;
-CREATE SCHEMA "icu_research" AUTHORIZATION <RESEARCH_RW_USER>;
+CREATE SCHEMA icu_stg      AUTHORIZATION <RESEARCH_RW_USER>;
+CREATE SCHEMA icu_core     AUTHORIZATION <RESEARCH_RW_USER>;
+CREATE SCHEMA icu_derived  AUTHORIZATION <RESEARCH_RW_USER>;
+CREATE SCHEMA icu_research AUTHORIZATION <RESEARCH_RW_USER>;
 
 -- 执行后验证：四条都应有返回行，缺任何一条即表示该 schema 未建成功。
--- 同时确认名称确为小写——若返回 ICU_STG，说明双引号没生效，配置将访问不到。
+-- 返回的 SCHEMA_NAME 会是 ICU_STG 这类大写——这是正常的，
+-- 与 002~006 建表、运行期访问落在同一个对象上。
 -- SELECT SCHEMA_NAME FROM ALL_SCHEMAS WHERE SCHEMA_NAME IN
 --     ('icu_stg', 'icu_core', 'icu_derived', 'icu_research');

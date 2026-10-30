@@ -192,8 +192,8 @@ class DeployScriptTest {
     }
 
     @Test
-    @DisplayName("DM 的 schema 名必须加双引号——否则 DM 自动转大写，与配置的小写对不上")
-    void dmQuotesSchemaNames() throws IOException {
+    @DisplayName("schema 名一律裸写，不得加双引号——引号会造出与建表/运行期不同的对象")
+    void dmDoesNotQuoteSchemaNames() throws IOException {
         String sql = executable(read(DM_DIR.resolve("001_schemas.sql")));
         Matcher m = Pattern.compile("CREATE\\s+SCHEMA\\s+(\\S+)\\s+AUTHORIZATION", Pattern.CASE_INSENSITIVE)
                 .matcher(sql);
@@ -202,17 +202,52 @@ class DeployScriptTest {
         while (m.find()) {
             count++;
             String name = m.group(1);
-            assertTrue(name.startsWith("\"") && name.endsWith("\""),
-                    "CREATE SCHEMA 的名字 " + name + " 没加双引号。"
-                            + "DM8 对未加引号的标识符自动转大写存储（方案 §17.2），"
-                            + "于是建出的是 ICU_STG，而配置写 icu_stg，应用访问报「模式不存在」。"
-                            + "若实例 CASE_SENSITIVE=0 又能用，问题只在部分医院出现，最难排查。");
-            // 引号内必须是全小写，否则等于没对齐配置
-            String inner = name.substring(1, name.length() - 1);
-            assertTrue(inner.equals(inner.toLowerCase(java.util.Locale.ROOT)),
-                    "双引号内的 schema 名 " + inner + " 不是全小写，与配置不一致");
+            // 这条断言的方向曾被我写反过，代价很大，所以留下原因：
+            // DM8 的引号会「保留」原样大小写，裸写则折叠成大写。于是：
+            //   CREATE SCHEMA "icu_stg"  -> 对象 icu_stg（小写）
+            //   CREATE TABLE icu_core.x  -> 对象 ICU_CORE.X（大写，002~006 全都是裸写）
+            //   运行期 SqlTemplate 只发裸标识符 -> 折叠成 ICU_CORE.X
+            // 三者中只有 001 加引号，就成了全仓唯一的不一致点：
+            // 在 CASE_SENSITIVE=1 的实例上，建库成功但之后每条语句都报「模式不存在」。
+            // B 院实测 CASE_SENSITIVE=0，混写可访问，恰好把这错误掩盖住。
+            assertFalse(name.startsWith("\""),
+                    "CREATE SCHEMA 的名字 " + name + " 带了双引号。"
+                            + "引号会保留小写，而 002~006 建表与运行期都裸写（折叠成大写），"
+                            + "建库与建表会落到两个不同对象上。全仓必须统一裸写。");
         }
-        assertEquals(4, count, "应恰好四条带双引号的 CREATE SCHEMA");
+        assertEquals(4, count, "应恰好四条 CREATE SCHEMA");
+    }
+
+    @Test
+    @DisplayName("建库与建表必须同一种标识符写法——001 裸写则 002~006 也不得加引号")
+    void identifierStyleIsConsistentAcrossScripts() throws IOException {
+        String schemaScript = executable(read(DM_DIR.resolve("001_schemas.sql")));
+        assertFalse(Pattern.compile("CREATE\\s+SCHEMA\\s+\"").matcher(schemaScript).find(),
+                "001 不得给 schema 名加引号");
+
+        // 002~006 建表：既不允许引号，也必须带裸写的 schema 前缀。
+        // 这里查的是「有没有引号」而不是「写没写 schema 前缀」——
+        // 后者由 NameCheck 之类的规范校验负责，不重复。
+        List<Path> ddlScripts = List.of(
+                DM_DIR.resolve("002_p1_identity.sql"),
+                DM_DIR.resolve("003_etl_queue.sql"),
+                DM_DIR.resolve("004_p1_dims.sql"),
+                DM_DIR.resolve("005_p2_facts.sql"),
+                DM_DIR.resolve("006_p3_derived.sql"));
+
+        for (Path p : ddlScripts) {
+            String sql = executable(read(p));
+            Matcher m = Pattern.compile("CREATE\\s+(TABLE|INDEX|SCHEMA)\\s+([^\s(]+)", Pattern.CASE_INSENSITIVE)
+                    .matcher(sql);
+            while (m.find()) {
+                String ident = m.group(2);
+                assertFalse(ident.contains("\""),
+                        p.getFileName() + " 中的 " + ident + " 带引号。"
+                                + "DM8 引号保留原样大小写、裸写折叠为大写，"
+                                + "混用会让建库/建表/运行期落到不同对象上，"
+                                + "且只在 CASE_SENSITIVE=1 的实例暴露。");
+            }
+        }
     }
 
     @Test
