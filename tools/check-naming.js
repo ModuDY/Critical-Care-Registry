@@ -40,7 +40,8 @@ const STAY_ID_PK_ONLY = {
 };
 
 // 合法层前缀（规范 §2.2）
-const LAYER_PREFIX = ['stg_', 'map_', 'dim_', 'fact_', 'derived_', 'research_'];
+// job_ 不是数据层，是运维控制表（任务队列/调度状态），源系统没有对应概念。
+const LAYER_PREFIX = ['stg_', 'map_', 'dim_', 'fact_', 'derived_', 'research_', 'job_'];
 
 // 必备审计字段（规范 §3.1，实测覆盖率接近 100%）
 const AUDIT_FIELDS = [
