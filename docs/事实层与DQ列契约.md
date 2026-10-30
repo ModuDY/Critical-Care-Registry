@@ -219,11 +219,17 @@ DQ 只引用 `missing_item_count`，但项目硬约束要求派生指标表必�
 | 1 | ✅ | 本文档：列契约冻结 | — |
 | 2 | ✅ | `fact_observation` DDL 双方言（`005_p2_facts.sql`，T3.1 部分） | 本文档 §2 |
 | 3 | ✅ | `check-naming.js` 的 `fact_*` 例外 | 步骤 2 |
-| 4 | ✅ | 修 §3.1–§3.6 的 DDL / DQ SQL（§3.1/§3.2/§3.3 列宽与 NULL、§3.5 除零、§3.6 schema 占位符） | 本文档 |
+| 4 | ✅ | 修 §3.1–§3.6 的 DDL / DQ SQL（列宽、NULL、CAST、除零、schema 占位符） | 本文档 |
 | 5 | ⬜ | T2.5 建 `stg_patient_info`，保留源 `id` 作主键 | 步骤 4 |
-| 6 | ⬜ | `derived_sofa` DDL | 步骤 4 |
+| 6 | ⬜ | `derived_sofa` DDL（§3.7 的版本化列） | 步骤 4 |
 | 7 | ⬜ | 其余 5 张事实表 DDL（列清单待确认，见 Q5） | 步骤 4 |
-| 8 | ⬜ | 连库跑 6 项 DQ，确认 0 项「未执行」 | 步骤 4–7 |
+| 8 | ⬜ | 建 `ICU_*` 四 schema（T1.1） | 需授权 |
+| 9 | ⬜ | 连库跑 6 项 DQ，确认 0 项「未执行」 | 步骤 5–8 |
+
+> 步骤 4 的修复只解决「检查逻辑写错」，**不代表 DQ 现在能跑**：
+> 步骤 5–9 未完成时，6 项检查全部会以「表不存在」失败。
+> 差别在于——现在失败是**可见且指向正确原因**的（`SQLState=42xxx` + 缺表提示），
+> 不会像修之前那样静默判通过。
 
 **步骤 5 的硬要求**：`stg_patient_info.id` 必须是源 `patient_info.id` 原值，
 不得替换为代理键。否则 DQ `outcome_mapping_error` 的 join 直接断，
@@ -233,20 +239,45 @@ DQ 只引用 `missing_item_count`，但项目硬约束要求派生指标表必�
 
 ## 5. 待修清单
 
-| # | 文件 | 改动 | 严重度 |
-|---|---|---|---|
-| 1 | `deploy/sql/mysql/004_p1_dims.sql` | `dim_stay.outcome` → `VARCHAR(20)`（现 16，`transfer_hospital` 17 字符会被截断） | 高 |
-| 2 | `deploy/sql/dm/004_p1_dims.sql` | `dim_stay.outcome` → `VARCHAR(60)`，与 MySQL 保持 ×3 | 低（现 48 已够） |
-| 3 | `src/main/resources/dialect/common/dq_outcome_mapping_error.sql` | `WHERE` 增加 `OR s.outcome IS NULL`；join 改为 `CAST(p.id AS CHAR) = s.src_stay_id` | 高 |
-| 4 | `src/main/resources/dialect/{dm,mysql}/dq_device_vs_nurse_divergence.sql` | 增加 `AND nur_avg <> 0` | 中 |
-| 5 | `src/main/resources/dialect/**/dq_*.sql` | ✅ schema 前缀改占位符 `{schema_core}` 等 | 已修 |
-| 6 | `src/main/java/com/ccr/dq/DqTemplateVars.java` | ✅ 新增，统一组装四项 schema + 参数占位符 | 已修 |
-| 7 | `src/test/java/com/ccr/dq/DqRunnerTest.java` | ✅ `VARS` 改由 `DqTemplateVars.build` 生成；补 NULL outcome / 除零 / schema 硬编码 / 改名渲染 / 占位符拼错 五个用例 | 已修 |
+| # | 文件 | 改动 | 严重度 | 状态 |
+|---|---|---|---|---|
+| 1 | `deploy/sql/mysql/004_p1_dims.sql` | `dim_stay.outcome` → `VARCHAR(20)`（原 16，`transfer_hospital` 17 字符会被截断） | 高 | ✅ `6d78403` |
+| 2 | `deploy/sql/dm/004_p1_dims.sql` | `dim_stay.outcome` → `VARCHAR(60)`，与 MySQL 保持 ×3 | 低 | ✅ `6d78403` |
+| 3 | `src/main/resources/dialect/common/dq_outcome_mapping_error.sql` | `WHERE` 增加 `OR s.outcome IS NULL`；join 改 `CAST(p.id AS CHAR(32))` | 高 | ✅ `6d78403` |
+| 4 | `src/main/resources/dialect/{dm,mysql}/dq_device_vs_nurse_divergence.sql` | 分母改 `NULLIF(nur_avg, 0)`，**不是** `AND nur_avg <> 0` | 中 | ✅ `6d78403` |
+| 5 | `src/main/resources/dialect/**/dq_*.sql` | schema 前缀改占位符 `{schema_core}` 等 | 中 | 🔄 工作区 |
+| 6 | `src/main/java/com/ccr/dq/DqTemplateVars.java` | 新增，统一组装四项 schema + 参数占位符 | 中 | 🔄 工作区 |
+| 7 | `src/test/java/com/ccr/dq/DqRunnerTest.java` | `VARS` 改由 `DqTemplateVars.build` 生成；补五个用例 | 中 | 🔄 工作区 |
 
-> 第 1–4 项由并行的写入方在未提交工作区中完成（`outcome` 列宽、`IS NULL` 判定、`CAST` join、`NULLIF` 防除零），已复核并随本次一并提交。
-> 第 5–6 项的实现要点：`DqTemplateGuard` 不只看"取得到模板"，
-> 还用真实 schema 配置**试渲染一遍**——占位符拼错（`{schema_core_}`）只有这样才拦得住，
-> 否则又是夜间任务失败、报表显示"未执行"。
+### 5.1 为什么要 `NULLIF` 而不是 `AND nur_avg <> 0`
+
+我最初在契约里写的是「增加 `AND nur_avg <> 0`」，实施时改成了 `NULLIF(nur_avg, 0)`，
+原因是前者**挡不住**：
+
+```sql
+WHERE dev_avg IS NOT NULL AND nur_avg IS NOT NULL AND nur_avg <> 0
+  AND ABS(dev_avg - nur_avg) / nur_avg > 0.3
+```
+
+SQL 不保证 `WHERE` 子句的短路求值，优化器可以任意重排谓词。
+`nur_avg <> 0` 与除法的先后顺序没有语言层面的保证，
+DM8 与 Oracle 兼容，遇到 `x/0` 会直接抛错，整条检查变成「未执行」。
+
+`NULLIF(nur_avg, 0)` 让分母变成 `NULL`，`x/NULL` 得 `NULL`，
+比较结果 UNKNOWN 自然不计入——**不依赖求值顺序**，且两库行为一致。
+
+### 5.2 回归用例（均做过反向验证）
+
+| 用例 | 守住的行为 | 反向验证 |
+|---|---|---|
+| `StayOutcomeTest.longestOutcomeFitsColumn` | 直读两库 DDL，列宽必须容下最长 outcome | 改回 `VARCHAR(16)` 立即失败 ✅ |
+| `DqRunnerTest.outcomeCheckHandlesNull` | 必须有 `IS NULL` 且与 `<>` 并列 | 移除后立即失败 ✅ |
+| `DqRunnerTest.outcomeJoinCastsExplicitly` | join 必须显式 CAST | — |
+| `DqRunnerTest.divergenceGuardsAgainstZeroDivisor` | 分母必须是 `NULLIF`，不能是裸 `nur_avg` | — |
+
+> **`CAST` 必须带长度**：DM 沿用 Oracle 语义，裸 `CHAR` 按 `CHAR(1)` 处理，
+> `'12345'` 被截成 `'1'`——等于用一个更隐蔽的错配替换掉原来的错配。
+> 依据是 `tools/dm-probe/probe2.txt` 的 `cast-char3` 实测（`L=1`）。
 
 ---
 
