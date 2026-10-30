@@ -3,9 +3,12 @@ package com.ccr.startup;
 import com.ccr.config.DataSourceProperties;
 import com.ccr.config.DeploymentProperties;
 import com.ccr.config.EtlProperties;
+import com.ccr.core.DeidentificationProperties;
 import com.ccr.db.DataSourceRegistry;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -29,8 +32,9 @@ class StartupVerifierTest {
     }
 
     private StartupVerifier verifier(DataSourceProperties ds) {
+        // 开发模式路径不强制脱敏密钥，故此处用空密钥构造
         return new StartupVerifier(ds, new DeploymentProperties(), new EtlProperties(),
-                new DataSourceRegistry(ds));
+                new DeidentificationProperties(), new DataSourceRegistry(ds));
     }
 
     @Test
@@ -38,7 +42,26 @@ class StartupVerifierTest {
     void rejectsWhenRequiredFieldsMissing() {
         IllegalStateException ex = assertThrows(IllegalStateException.class,
                 () -> verifier(emptyConfig()).run(null));
-        assertTrue(ex.getMessage().contains("5"), "应报告 5 项缺失，实际: " + ex.getMessage());
+
+        // 断言「点了名」而不是「有几项」：后者每加一条校验就得改，
+        // 而真正要守住的是——运维看报错就知道该改哪个键。
+        for (String key : new String[]{
+                "datasources.icu.url", "datasources.doctor.url", "datasources.research.url",
+                "datasources.icu.schema", "datasources.doctor.schema"}) {
+            assertTrue(ex.getMessage().contains(key), "报错应含 " + key + "，实际: " + ex.getMessage());
+        }
+    }
+
+    @Test
+    @DisplayName("脱敏密钥为空时报错，且提示指向环境变量而非让人去改 yml")
+    void rejectsWhenDeidKeyMissing() {
+        DeidentificationProperties deid = new DeidentificationProperties();
+
+        List<String> errors = deid.validate();
+
+        assertEquals(1, errors.size());
+        assertTrue(errors.get(0).contains("CCR_DEID_KEY"),
+                "提示应告诉运维用环境变量注入: " + errors.get(0));
     }
 
     @Test

@@ -3,6 +3,7 @@ package com.ccr.startup;
 import com.ccr.config.DataSourceProperties;
 import com.ccr.config.DeploymentProperties;
 import com.ccr.config.EtlProperties;
+import com.ccr.core.DeidentificationProperties;
 import com.ccr.db.DataSourceRegistry;
 import com.ccr.dialect.Dialect;
 import com.ccr.dialect.InstanceFingerprint;
@@ -35,13 +36,16 @@ public class StartupVerifier implements ApplicationRunner {
     private final DataSourceProperties ds;
     private final DeploymentProperties deploy;
     private final EtlProperties etl;
+    private final DeidentificationProperties deid;
     private final DataSourceRegistry registry;
 
     public StartupVerifier(DataSourceProperties ds, DeploymentProperties deploy,
-                           EtlProperties etl, DataSourceRegistry registry) {
+                           EtlProperties etl, DeidentificationProperties deid,
+                           DataSourceRegistry registry) {
         this.ds = ds;
         this.deploy = deploy;
         this.etl = etl;
+        this.deid = deid;
         this.registry = registry;
     }
 
@@ -66,6 +70,11 @@ public class StartupVerifier implements ApplicationRunner {
 
         // --- ETL 参数校验：纯配置项，与是否连库无关，所以两条路径都要做 ---
         errors.addAll(etl.validate());
+
+        // --- 脱敏密钥：只在真正连库（生产）路径强制。
+        // 开发模式不生成 map_patient，允许无密钥启动；一旦连库就必须有密钥，
+        // 否则 map_patient.src_hash 会用空密钥生成"看似脱敏、实际可反查"的假哈希。
+        errors.addAll(deid.validate());
 
         // --- 第 4 步：只读标志校验（不依赖连接，先做，失败最快） ---
         if (ds.getResearch().isReadonly()) {

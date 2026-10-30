@@ -63,6 +63,13 @@ datasources:
       derived: ICU_DERIVED
       research: ICU_RESEARCH
 
+# 患者标识脱敏密钥。留空时生产模式拒绝启动（fail-closed），开发模式不受影响。
+# 生产必须由环境变量注入，禁止写入本文件或提交进仓库：
+#   export CCR_DEID_KEY='...'
+# 密钥一旦用于建库就不可随意更换——更换后同一患者会得到不同哈希，历史数据无法关联。
+deid:
+  hmac-key: ""
+
 etl:
   concurrency: 1            # 单容器必须为 1，启动自检会拒绝其他值
   batch-size: 50000
