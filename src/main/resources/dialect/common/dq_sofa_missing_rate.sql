@@ -4,5 +4,5 @@
 -- 这条检查抓住的就是「缺失被静默记成 0 分」的情况。
 -- 方言中立：纯 COUNT + WHERE，不分叉。
 SELECT 'sofa_missing_rate' AS check_name, 'warning' AS level, COUNT(*) AS cnt
-FROM ICU_DERIVED.derived_sofa
+FROM {schema_derived}.derived_sofa
 WHERE missing_item_count >= 2

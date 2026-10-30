@@ -7,8 +7,8 @@
 -- 不容忍会产生大量假阳性，最后没人再看这个指标。
 -- out_depart_time 为空的停留（仍在院）不参与本检查：没有出科时间就没有"窗外"。
 SELECT 'obs_time_outside_stay' AS check_name, 'warning' AS level, COUNT(*) AS cnt
-FROM ICU_CORE.fact_observation f
-JOIN ICU_CORE.dim_stay s ON s.id = f.stay_id
+FROM {schema_core}.fact_observation f
+JOIN {schema_core}.dim_stay s ON s.id = f.stay_id
 WHERE s.out_depart_time IS NOT NULL
   AND (f.item_time < s.in_depart_time - {hours_before}/24.0
        OR f.item_time > s.out_depart_time + {hours_after}/24.0)

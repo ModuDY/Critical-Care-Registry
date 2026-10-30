@@ -35,9 +35,25 @@ public class DqRunner {
     private static final Logger log = LoggerFactory.getLogger(DqRunner.class);
 
     private final SqlTemplateRepository templates;
+    private final DqProperties props;
+    private final com.ccr.config.DataSourceProperties ds;
 
-    public DqRunner(SqlTemplateRepository templates) {
+    public DqRunner(SqlTemplateRepository templates, DqProperties props,
+                    com.ccr.config.DataSourceProperties ds) {
         this.templates = templates;
+        this.props = props;
+        this.ds = ds;
+    }
+
+    /**
+     * 生产调用入口：schema 与参数全部从配置来，代码里不出现 schema 名。
+     * <p>
+     * 目标 schema 是配置项，写死在模板里会让换医院改名后整批 DQ 报
+     * 「表不存在」，又一次「未执行」伪装成「无异常」。
+     */
+    public List<DqResult> runAll(Connection conn, Dialect dialect) {
+        return runAll(conn, dialect,
+                DqTemplateVars.build(props, ds.getResearch().getSchemas()));
     }
 
     /**

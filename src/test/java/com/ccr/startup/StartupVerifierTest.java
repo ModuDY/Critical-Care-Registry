@@ -37,7 +37,8 @@ class StartupVerifierTest {
         // 开发模式路径不强制脱敏密钥，故此处用空密钥构造
         return new StartupVerifier(ds, new DeploymentProperties(), new EtlProperties(),
                 new DeidentificationProperties(), new DqProperties(),
-                new DqTemplateGuard(new com.ccr.dialect.SqlTemplateRepository()),
+                new DqTemplateGuard(new com.ccr.dialect.SqlTemplateRepository(),
+                        new DqProperties(), ds),
                 new DataSourceRegistry(ds));
     }
 

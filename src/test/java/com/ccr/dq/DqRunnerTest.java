@@ -1,5 +1,6 @@
 package com.ccr.dq;
 
+import com.ccr.config.DataSourceProperties;
 import com.ccr.dialect.Dialect;
 import com.ccr.dialect.SqlTemplateRepository;
 import org.junit.jupiter.api.DisplayName;
@@ -23,10 +24,15 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 class DqRunnerTest {
 
-    private static final Map<String, String> VARS =
-            Map.of("hours_before", "6", "hours_after", "24");
+    private static final DqProperties PROPS = new DqProperties();
+    private static final DataSourceProperties DS = new DataSourceProperties();
 
-    private final DqRunner runner = new DqRunner(new SqlTemplateRepository());
+    /** 完整占位符：容忍小时数 + 四项 schema（模板里不再写死 schema 名） */
+    private static final Map<String, String> VARS =
+            DqTemplateVars.build(PROPS, DS.getResearch().getSchemas());
+
+    private final DqRunner runner =
+            new DqRunner(new SqlTemplateRepository(), PROPS, DS);
 
     /** 构造一个只认特定 SQL 片段的假连接 */
     private static Connection fakeConn(Map<String, Long> counts, List<String> executed)
@@ -237,9 +243,145 @@ class DqRunnerTest {
     @Test
     @DisplayName("启动期模板守卫能发现缺失，而不是运行时才发现")
     void guardDetectsMissing() {
-        DqTemplateGuard guard = new DqTemplateGuard(new SqlTemplateRepository());
+        DqTemplateGuard guard =
+                new DqTemplateGuard(new SqlTemplateRepository(), PROPS, DS);
 
         assertTrue(guard.validate().isEmpty(),
                 "当前两方言应齐备: " + guard.validate());
+    }
+
+    @Test
+    @DisplayName("模板不得写死 schema 名——改了配置就该生效（README 铁律 1）")
+    void noHardcodedSchema() {
+        SqlTemplateRepository repo = new SqlTemplateRepository();
+
+        for (Dialect d : Dialect.values()) {
+            for (DqCheck check : DqCheck.values()) {
+                String body = repo.get(d, "dq_" + check.checkName()).body();
+                assertFalse(body.contains("ICU_CORE") || body.contains("ICU_STG")
+                                || body.contains("ICU_DERIVED") || body.contains("ICU_RESEARCH"),
+                        d + " 的 " + check.checkName() + " 写死了 schema 名：" + body);
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("schema 改名后模板必须渲染出新名，否则换医院即整批 DQ 失败")
+    void rendersConfiguredSchema() {
+        SqlTemplateRepository repo = new SqlTemplateRepository();
+        DataSourceProperties custom = new DataSourceProperties();
+        custom.getResearch().getSchemas().setCore("CCR_CORE_X");
+        custom.getResearch().getSchemas().setStg("CCR_STG_X");
+        custom.getResearch().getSchemas().setDerived("CCR_DER_X");
+
+        Map<String, String> vars =
+                DqTemplateVars.build(PROPS, custom.getResearch().getSchemas());
+
+        String orphan = repo.get(Dialect.DM, "dq_obs_orphan_stay").render(vars);
+        assertTrue(orphan.contains("CCR_CORE_X.fact_observation"), orphan);
+        assertFalse(orphan.contains("ICU_CORE"), "占位符没生效");
+
+        String outcome = repo.get(Dialect.DM, "dq_outcome_mapping_error").render(vars);
+        assertTrue(outcome.contains("CCR_STG_X.stg_patient_info"), outcome);
+
+        String sofa = repo.get(Dialect.DM, "dq_sofa_missing_rate").render(vars);
+        assertTrue(sofa.contains("CCR_DER_X.derived_sofa"), sofa);
+    }
+
+    @Test
+    @DisplayName("schema 配置为空时必须在渲染前就报出配置项名，而不是模板占位符名")
+    void emptySchemaReportsConfigKey() {
+        DataSourceProperties broken = new DataSourceProperties();
+        broken.getResearch().getSchemas().setCore("");
+
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> DqTemplateVars.build(PROPS, broken.getResearch().getSchemas()));
+
+        assertTrue(e.getMessage().contains("schemas.core"),
+                "报错要点名配置项，否则运维会去查模板: " + e.getMessage());
+    }
+
+    @Test
+    @DisplayName("占位符拼错时启动期守卫要拦住，不能留到夜间执行")
+    void guardCatchesUnresolvedPlaceholder() {
+        // 用一份引用不存在占位符的模板，验证守卫不只看"取得到"，还看"渲染得通"
+        SqlTemplateRepository repo = new SqlTemplateRepository() {
+            @Override
+            public com.ccr.dialect.SqlTemplate get(Dialect dialect, String name) {
+                com.ccr.dialect.SqlTemplate real = super.get(dialect, name);
+                if ("dq_obs_orphan_stay".equals(name)) {
+                    return new com.ccr.dialect.SqlTemplate(real.name(), real.dialect(),
+                            real.body().replace("{schema_core}", "{schema_cor}"), real.source());
+                }
+                return real;
+            }
+        };
+
+        List<String> errors = new DqTemplateGuard(repo, PROPS, DS).validate();
+
+        assertFalse(errors.isEmpty(), "未填充的占位符必须被拦住");
+        assertTrue(errors.stream().anyMatch(s -> s.contains("schema_cor")),
+                "报错要指出是哪个占位符: " + errors);
+    }
+
+    /**
+     * 结局映射必须显式覆盖 outcome IS NULL。
+     * <p>
+     * {@code NULL <> 'death'} 求值为 UNKNOWN，不计入 COUNT(*)——所以只写 {@code <>}
+     * 的话，「结局未回填」这个最该被拦的情况会判通过。
+     * 这不是理论问题：{@code dim_stay.outcome} 可空，而 ETL 分两步写
+     * （先插停留、后算结局），中间态就是 NULL。
+     */
+    @Test
+    @DisplayName("结局检查必须显式判 NULL，否则未回填的停留会被判通过")
+    void outcomeCheckHandlesNull() {
+        SqlTemplateRepository repo = new SqlTemplateRepository();
+
+        String sql = repo.get(Dialect.DM, "dq_outcome_mapping_error").body();
+
+        assertTrue(sql.contains("outcome IS NULL"), "缺 IS NULL 判定，未回填结局会漏检：" + sql);
+        assertTrue(sql.contains("IS NULL") && sql.indexOf("IS NULL") < sql.indexOf("<>"),
+                "IS NULL 必须与 <> 用 OR 并列，且不能只写在别的分支里");
+    }
+
+    /**
+     * join 两侧必须显式转成字符再比。
+     * <p>
+     * {@code stg_patient_info.id} 是 BIGINT，{@code dim_stay.src_stay_id} 是 VARCHAR。
+     * 直接比较会走隐式数值转换，源标识 {@code '123abc'} 被转成 {@code 123}，
+     * 静默匹配到 id=123 的**另一条**停留——不报错、不留痕，
+     * 结局检查因此对错误的行给出"一致"的结论。
+     */
+    @Test
+    @DisplayName("src_stay_id 与 BIGINT 的 join 必须显式 CAST，否则脏标识静默匹配错行")
+    void outcomeJoinCastsExplicitly() {
+        String sql = new SqlTemplateRepository()
+                .get(Dialect.DM, "dq_outcome_mapping_error").body();
+
+        assertTrue(sql.contains("CAST("), "join 未显式转换，存在隐式数值转换风险：" + sql);
+        assertFalse(sql.matches("(?s).*ON\\s+p\\.id\\s*=\\s*s\\.src_stay_id.*"),
+                "仍是裸的 BIGINT = VARCHAR 比较");
+    }
+
+    /**
+     * 除法分母必须防零。
+     * <p>
+     * 尿量、引流量为 0 是常见真实值。{@code nur_avg = 0} 时 MySQL 返回 NULL（静默漏检），
+     * DM8 与 Oracle 兼容则直接抛错，使整条检查永远显示"未执行"。
+     * 用 {@code NULLIF(x, 0)} 而非另加 {@code AND x <> 0}：SQL 不保证 WHERE 短路求值，
+     * 后者挡不住同一行里的除法。
+     */
+    @Test
+    @DisplayName("背离检查的除法必须防零，且用 NULLIF 而非依赖 WHERE 短路")
+    void divergenceGuardsAgainstZeroDivisor() {
+        SqlTemplateRepository repo = new SqlTemplateRepository();
+
+        for (Dialect d : Dialect.values()) {
+            String sql = repo.get(d, "dq_device_vs_nurse_divergence").body();
+
+            assertTrue(sql.contains("NULLIF(nur_avg"), d + " 未防除零：" + sql);
+            assertFalse(sql.matches("(?s).*/\\s*nur_avg\\s*>.*"),
+                    d + " 仍在裸用 nur_avg 作分母：" + sql);
+        }
     }
 }

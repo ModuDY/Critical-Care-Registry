@@ -5,7 +5,7 @@
 -- 只查 source_type='device'：设备自动采集才有稳定的数值语义，
 -- 护理手工录入的文本值（如"见面色"）不适用区间比较。
 SELECT 'obs_out_of_range' AS check_name, 'warning' AS level, COUNT(*) AS cnt
-FROM ICU_CORE.fact_observation f
-JOIN ICU_CORE.dim_item i ON i.id = f.item_id
+FROM {schema_core}.fact_observation f
+JOIN {schema_core}.dim_item i ON i.id = f.item_id
 WHERE f.source_type = 'device' AND i.is_number = '1'
   AND (f.item_value < i.val_min OR f.item_value > i.val_max)

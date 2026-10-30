@@ -219,7 +219,7 @@ DQ 只引用 `missing_item_count`，但项目硬约束要求派生指标表必�
 | 1 | ✅ | 本文档：列契约冻结 | — |
 | 2 | ✅ | `fact_observation` DDL 双方言（`005_p2_facts.sql`，T3.1 部分） | 本文档 §2 |
 | 3 | ✅ | `check-naming.js` 的 `fact_*` 例外 | 步骤 2 |
-| 4 | ⬜ | 修 §3.1–§3.6 的 DDL / DQ SQL | 本文档 |
+| 4 | ✅ | 修 §3.1–§3.6 的 DDL / DQ SQL（§3.1/§3.2/§3.3 列宽与 NULL、§3.5 除零、§3.6 schema 占位符） | 本文档 |
 | 5 | ⬜ | T2.5 建 `stg_patient_info`，保留源 `id` 作主键 | 步骤 4 |
 | 6 | ⬜ | `derived_sofa` DDL | 步骤 4 |
 | 7 | ⬜ | 其余 5 张事实表 DDL（列清单待确认，见 Q5） | 步骤 4 |
@@ -239,9 +239,14 @@ DQ 只引用 `missing_item_count`，但项目硬约束要求派生指标表必�
 | 2 | `deploy/sql/dm/004_p1_dims.sql` | `dim_stay.outcome` → `VARCHAR(60)`，与 MySQL 保持 ×3 | 低（现 48 已够） |
 | 3 | `src/main/resources/dialect/common/dq_outcome_mapping_error.sql` | `WHERE` 增加 `OR s.outcome IS NULL`；join 改为 `CAST(p.id AS CHAR) = s.src_stay_id` | 高 |
 | 4 | `src/main/resources/dialect/{dm,mysql}/dq_device_vs_nurse_divergence.sql` | 增加 `AND nur_avg <> 0` | 中 |
-| 5 | `src/main/resources/dialect/**/dq_*.sql` | schema 前缀改占位符 `{schema_core}` 等 | 中 |
-| 6 | `src/main/java/com/ccr/dq/DqProperties.java` | `templateVars()` 增加四项 schema 变量 | 中 |
-| 7 | `src/test/java/com/ccr/dq/DqRunnerTest.java` | `VARS` 常量同步增加 schema 变量；补 NULL outcome 与除零两个用例 |
+| 5 | `src/main/resources/dialect/**/dq_*.sql` | ✅ schema 前缀改占位符 `{schema_core}` 等 | 已修 |
+| 6 | `src/main/java/com/ccr/dq/DqTemplateVars.java` | ✅ 新增，统一组装四项 schema + 参数占位符 | 已修 |
+| 7 | `src/test/java/com/ccr/dq/DqRunnerTest.java` | ✅ `VARS` 改由 `DqTemplateVars.build` 生成；补 NULL outcome / 除零 / schema 硬编码 / 改名渲染 / 占位符拼错 五个用例 | 已修 |
+
+> 第 1–4 项由并行的写入方在未提交工作区中完成（`outcome` 列宽、`IS NULL` 判定、`CAST` join、`NULLIF` 防除零），已复核并随本次一并提交。
+> 第 5–6 项的实现要点：`DqTemplateGuard` 不只看"取得到模板"，
+> 还用真实 schema 配置**试渲染一遍**——占位符拼错（`{schema_core_}`）只有这样才拦得住，
+> 否则又是夜间任务失败、报表显示"未执行"。
 
 ---
 
