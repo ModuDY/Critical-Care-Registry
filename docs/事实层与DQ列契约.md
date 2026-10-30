@@ -210,6 +210,17 @@ DQ 只引用 `missing_item_count`，但项目硬约束要求派生指标表必�
 > `missing_item_count >= 2` 是 DQ 的判据，所以**分项缺失必须写 NULL 而非 0**。
 > 方案 §6.3 记录的历史问题正是「null 仍给 0 分」，这条列契约就是为了让它无法再发生。
 
+**已落地**：`deploy/sql/{dm,mysql}/006_p3_derived.sql`。相对上表有三处强化：
+
+| 强化点 | 做法 | 依据 |
+|---|---|---|
+| 唯一键 | 含 `algorithm_version / window_rule / baseline_rule / load_batch` | §5.1 要求两套版本并行计算；只按 `(stay_id, score_time)` 唯一会让 `sofa2_2025` 覆盖 `sofa_1996`，老队列无法复现 |
+| 缺项 NULL | 六项分项与总分全部可空 | §6.3「null 仍给 0 分」致缺 3 项者得 3 分、误跨 Sepsis-3 阈值 |
+| 版本非空 | 三列 `NOT NULL` | 空版本号等于放弃可比性 |
+
+> 上表的 `VARCHAR(255)` 在 DM 侧一律落 `VARCHAR(765)`（×3，`LENGTH_IN_CHAR=0`）。
+> 列契约只写了逻辑容量，落地时按方言折算——这与 `dim_stay.outcome` 的 20/60 是同一条规则。
+
 ---
 
 ## 4. 交付顺序（避免互相踩）
@@ -221,7 +232,7 @@ DQ 只引用 `missing_item_count`，但项目硬约束要求派生指标表必�
 | 3 | ✅ | `check-naming.js` 的 `fact_*` 例外 | 步骤 2 |
 | 4 | ✅ | 修 §3.1–§3.6 的 DDL / DQ SQL（列宽、NULL、CAST、除零、schema 占位符） | 本文档 |
 | 5 | ⬜ | T2.5 建 `stg_patient_info`，保留源 `id` 作主键 | 步骤 4 |
-| 6 | ⬜ | `derived_sofa` DDL（§3.7 的版本化列） | 步骤 4 |
+| 6 | ✅ | `derived_sofa` DDL 双方言（`006_p3_derived.sql`），版本化三列参与唯一键 | 步骤 4 |
 | 7 | ⬜ | 其余 5 张事实表 DDL（列清单待确认，见 Q5） | 步骤 4 |
 | 8 | ⬜ | 建 `ICU_*` 四 schema（T1.1） | 需授权 |
 | 9 | ⬜ | 连库跑 6 项 DQ，确认 0 项「未执行」 | 步骤 5–8 |
