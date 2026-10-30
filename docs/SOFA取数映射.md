@@ -179,3 +179,32 @@ item_code=oi_GCSpf            item_name=GCS           item_unit=
 | Q9 | `oi_GCSpf` 是总分还是分项 | 分项误当总分会让全库神经项算成 4 分 | 抽样 20 条看取值域 |
 | Q10 | `oi_yll` 是否已按日聚合 | 单次值当 24h 总量会让肾项普遍 4 分 | 看单停留单日记录条数 |
 | Q11 | 尿量 24h 窗口的起点 | 与 `window_rule` 绑定，不同起点结果不同 | 随 `window_rule` 一并定死 |
+
+### 6.1 勘查脚本已就绪
+
+`tools/dm-probe/DmSofaProbe.java` 一次性覆盖 Q7–Q11，全为只读 SELECT。
+运行方式见 `tools/dm-probe/README.md`。
+
+**当前状态：脚本已写好并通过编译，但尚未运行** —— 本机缺少
+`dm-probe.local.properties`，`DM_URL` / `DM_USER` / `DM_PWD` 环境变量也未设置。
+
+跑完后把 `sofa-probe.txt` 的内容按下面五项逐条回填即可解锁取数 SQL：
+
+| 输出小节 | 回答什么 | 回填到 |
+|---|---|---|
+| `[abs-dict]` / `[pao2-in-lis]` / `[pao2-in-observe]` / `[pao2-by-name]` | PaO2 到底在血气表还是 LIS，code 是什么 | Q8 |
+| `[gcs-range]` / `[gcs-values]` | 取值是 3–15 还是 1–4/1–6 | Q9 |
+| `[urine-per-day]` / `[urine-values]` | 单日条数是否普遍为 1，量级是日总量还是单次 | Q10 / Q11 |
+| `[param-prefix]` / `[oi-prefix]` / `[param-named]` | `param_` 是否真实存在 | Q7 |
+| `[weight-field]` / `[speed-units]` / `[vaso-names]` | 升压药折算的分母与浓度可解析性 | §3 |
+
+### 6.2 脚本里的三个语法取舍（都因为 DM 上未实测）
+
+| 写法 | 为什么不用更自然的写法 |
+|---|---|
+| `TO_CHAR(ITEM_TIME,'YYYYMMDD')` 分组 | `CAST(... AS DATE)` 在 DM 上没实测过；`smoke.txt` 只验过 `DATE_FORMAT` 通过、`DATE_SUB` 报 `-2007` |
+| `SUBSTR(ITEM_CODE,1,6) = 'param_'` | `LIKE 'param\_%' ESCAPE '\'` 的 `ESCAPE` 子句未实测；且 `_` 在 LIKE 里是单字符通配符，不转义会误匹配 |
+| 先 `DatabaseMetaData.getColumns` 自查列名 | 留档里 `patient_abs_record_item` 只记过 `item_unit` 一列，直接假设 `PATIENT_ID` 存在可能整条 SQL 失败 |
+
+> 这三处不是过度谨慎。勘查脚本本身若因语法问题跑不出结果，
+> 就得再连一次库排查——而连库需要人工配合，成本远高于多写两行保守代码。

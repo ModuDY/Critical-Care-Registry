@@ -57,6 +57,12 @@
 | `DmDeploy2.java` | **schema 枚举 + 跨库 JOIN + 方言识别指纹**（v3.5 核心证据） | 无 |
 | `DmMeta.java` | **`DatabaseMetaData` 方言指纹与元数据差异**（v3.5 核心证据） | 无 |
 | `MyAuth.java` | A 站账号小范围验证（避免锁定） | 无 |
+| `DmSofaProbe.java` | **SOFA 取数前提勘查**（Q7–Q11：PaO2 来源、GCS 取值域、尿量口径、`param_` 前缀、升压药折算） | 无 |
+
+> `DmSofaProbe` 与 `DmVent2` 的分工：后者解决「机械通气怎么算」，
+> 前者解决「SOFA 六项各自从哪取」。失败模式不同——通气口径错了只是分母偏小，
+> SOFA 映射错了会让**六项全变缺项且不报错**，DQ 显示"缺失率高"，看着像临床没测。
+> 详见 `docs/SOFA取数映射.md` §2。
 
 ## 复跑方式
 
@@ -83,6 +89,21 @@ cd d:/work/ResearchDataBase/tools/dm-probe
 $cp='C:\Users\11515\.m2\repository\org\mariadb\jdbc\mariadb-java-client\3.3.3\mariadb-java-client-3.3.3.jar;D:\work\ZING\lib\DmJdbcDriver18-8.1.3.140.jar'
 & 'D:\work\app\JDK\bin\java.exe' -cp $cp '-Dfile.encoding=UTF-8' DmCompare2.java > compare2.txt 2>&1
 ```
+
+SOFA 取数勘查（只读，输出 UTF-8 文件避免中文乱码）：
+
+```powershell
+cd d:/work/ResearchDataBase/tools/dm-probe
+& 'D:\work\app\JDK\bin\java.exe' `
+  -cp 'D:\work\ZING\lib\DmJdbcDriver18-8.1.3.140.jar' `
+  '-Dfile.encoding=UTF-8' DmSofaProbe.java sofa-probe.txt 2>&1
+```
+
+> 需要 `dm-probe.local.properties` 或 `DM_URL` / `DM_USER` / `DM_PWD` 环境变量，
+> 否则 `DmEnv` 会直接报缺参数。该文件已在 `.gitignore` 中，不入库。
+>
+> 输出直接写文件而不走控制台：Windows 控制台默认代码页会把中文 item_name
+> 破坏成 `????`，之前多轮留档（`probe2.txt` 等）都有这个问题，导致结论无法复核。
 
 ## 输出文件
 
