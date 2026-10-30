@@ -85,6 +85,29 @@ DQ 规则已经写好（7 个模板，双方言），它们假定了以下列。
 > **`item_time` 不是通用时点列名。** 检验用 `check_time`、医嘱用 `execute_time`、评分用 `score_time`。
 > 下游派生层必须按表选列，不能假定 `item_time` 到处都有。
 
+### 2.2 `fact_lab` 已落地：解析器的三项约定
+
+已落地：`deploy/sql/{dm,mysql}/005_p2_facts.sql` 的 `fact_lab`（15 列），
+配套解析器 `src/main/java/com/ccr/core/LabValue.java`。
+
+方案 §4.4 规则 2/3 只说了"要拆符号与数值、不能丢弃、不能用宽松正则"，
+以下三点是本实现补定的口径，**未在方案中给出，需在评审时确认**：
+
+| 约定 | 取值 | 理由 |
+|---|---|---|
+| `comparator` 取值域 | `'<'` `'<='` `'>'` `'>='`（`=` 归入无符号 NULL） | 等号不改变数值含义，单列只会让下游多一个分支；全角 `≤ ≥` 在解析时归一为半角 |
+| `parse_status` 取值域 | `numeric` / `below_limit` / `above_limit` / `text` / `empty` / `overflow_scale` / `overflow_range` | 后两种单列是因为它们最易被静默吞掉：解析成功拿到数，但 `DECIMAL(12,4)` 装不下 |
+| 精度判定 | 先去尾随零再判小数位 | LIS 常把 `5` 输出成 `5.00000`，按字面小数位判会把大量正常值误标溢出 |
+
+> `overflow_scale` / `overflow_range` 与 `NUMERIC` 必须分开，否则 `0.123456` 入库时
+> 会被数据库静默截断成 `0.1235`，数值被改且无痕迹——这正是本项目反复出现的失效模式。
+> 因此 `LabValue` 提供两个出口：`itemValue()` 保留原始数值供追溯，
+> `storableValue()` 才可写入 `item_value` 列，不可存时返回 null。
+
+**跨语言契约已加守护**：`FactLabDdlTest` 断言 DDL 的 `CHECK` 取值域与
+`LabComparator` / `LabParseStatus` 逐字一致。只靠人工同步的话，
+新增一个枚举值时忘记改 DDL，入库会报"CHECK 约束冲突"——这条错误信息完全不指向真实原因。
+
 ---
 
 ## 3. 必须裁决的冲突（已发现的缺陷）

@@ -47,3 +47,58 @@ CREATE INDEX idx_fact_obs_item_time ON ICU_CORE.fact_observation (item_id, item_
 CREATE INDEX idx_fact_obs_stay_time ON ICU_CORE.fact_observation (stay_id, item_time);
 -- DQ 3/4 按 stay_id 查孤儿与时间窗，DQ 5 按 (stay_id,item_id,小时) 分组
 CREATE INDEX idx_fact_obs_encounter ON ICU_CORE.fact_observation (encounter_id);
+
+-- ============ fact_lab ============
+-- 列契约 §2.1：复用 fact_observation 骨架，但
+--   1. 无 stay_id —— 检验是住院级，停留归属由研究视图按
+--      encounter_id + check_time + 出入科时间分配（方案 §4.4 规则 4）。
+--      直接落 stay_id 会把「入 ICU 前的基线检验」强行塞进某个停留，
+--      而基线肌酐正是 KDIGO 分期最敏感的一步。
+--   2. check_time 替代 item_time。
+--   3. 增 raw_value / comparator / parse_status / lis_item_code。
+--
+-- 不分区：ICU 相关 LIS 在百万级而非亿级（§13.4 要求按白名单实测行数估算），
+-- 分区收益不足以承担维护成本。
+CREATE TABLE ICU_CORE.fact_lab (
+    patient_id      BIGINT        NOT NULL,
+    encounter_id    BIGINT        NOT NULL,
+    item_id         BIGINT        NOT NULL,
+    check_time      TIMESTAMP     NOT NULL,
+    store_time      TIMESTAMP,
+    item_value      DECIMAL(12,4),
+    item_json_value VARCHAR(765),
+    item_unit       VARCHAR(96),
+    -- 源值原文，对应源列 varchar(500)，按 ×3 取 1500。
+    -- 永不修剪：审计要看源里究竟写了什么，包括 "<0.01" 的符号与前后空格。
+    raw_value       VARCHAR(1500),
+    -- 关系符：'<' / '<=' / '>' / '>='；无符号为 NULL
+    comparator      VARCHAR(6),
+    -- 解析状态，取值域见 LabParseStatus
+    parse_status    VARCHAR(48),
+    -- LIS 项目编码：与 item_id 并存，用于与 LIS 原始系统对账
+    lis_item_code   VARCHAR(192),
+    source_type     VARCHAR(48)   NOT NULL,
+    del_flag        CHAR(1)       DEFAULT '0',
+    src_record_id   VARCHAR(96)   NOT NULL,
+    load_batch      VARCHAR(96)   NOT NULL,
+    CONSTRAINT pk_fact_lab
+        PRIMARY KEY (encounter_id, item_id, check_time, source_type, src_record_id),
+    CONSTRAINT ck_fact_lab_comparator
+        CHECK (comparator IS NULL OR comparator IN ('<', '<=', '>', '>=')),
+    CONSTRAINT ck_fact_lab_parse_status
+        CHECK (parse_status IS NULL OR parse_status IN
+            ('numeric', 'below_limit', 'above_limit', 'text', 'empty',
+             'overflow_scale', 'overflow_range'))
+);
+
+COMMENT ON TABLE ICU_CORE.fact_lab IS '检验事实（原始值与解析结果并存，不丢文本结果）';
+COMMENT ON COLUMN ICU_CORE.fact_lab.raw_value IS '源值原文，含 <0.01 等符号与前后空格，不修剪';
+COMMENT ON COLUMN ICU_CORE.fact_lab.comparator IS '关系符 < <= > >=；无符号为 NULL';
+COMMENT ON COLUMN ICU_CORE.fact_lab.parse_status IS '解析状态；NULL 的 item_value 必须靠它区分原因';
+COMMENT ON COLUMN ICU_CORE.fact_lab.lis_item_code IS 'LIS 源编码，与 item_id 并存供对账';
+COMMENT ON COLUMN ICU_CORE.fact_lab.item_json_value IS '文本检验结果原文（阳性/阴性/描述）';
+COMMENT ON COLUMN ICU_CORE.fact_lab.check_time IS '检验时点，替代 item_time；停留归属由视图分配';
+
+CREATE INDEX idx_fact_lab_enc_time ON ICU_CORE.fact_lab (encounter_id, check_time);
+CREATE INDEX idx_fact_lab_item_time ON ICU_CORE.fact_lab (item_id, check_time);
+CREATE INDEX idx_fact_lab_lis ON ICU_CORE.fact_lab (lis_item_code, check_time);

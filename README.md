@@ -43,7 +43,7 @@ node tools/check-naming.js               # 表/字段命名校验（对照 308 �
 
 ```bash
 mvn clean package            # 产出 target/app.jar
-mvn test                     # 134 项单测
+mvn test                     # 217 项单测
 
 # 以下需先启动服务（见「演示模式」）；脚本放在 tests/e2e/，从仓库根执行
 node tests/e2e/e2e-test.js         # 61 项：登录→7 页→鉴权→退出
@@ -132,7 +132,7 @@ src/main/java/com/ccr/
 ├── db/         DataSourceRegistry（三数据源连接池，惰性建池）
 ├── etl/        EtlScheduler（夜间窗口）/ EtlTaskStore（CAS 抢占 + 租约）/ EtlTaskHandler
 ├── extract/    TableClassifier（表分类 → 四通道）/ TableMeta / Classification
-├── core/       HmacHasher（脱敏）/ CrosswalkResolver（患者-住院-停留映射）
+├── core/       HmacHasher（脱敏）/ CrosswalkResolver（患者-住院-停留映射）/ LabValue（检验值解析）
 ├── dq/         DqRunner（6 项检查）/ DqCheck / DqTemplateGuard（启动期模板完整性）
 ├── startup/    StartupVerifier（启动自检）/ SchemaVerifier / TargetSchemaGuard
 ├── web/        AuthService / AuthController / AuthInterceptor
