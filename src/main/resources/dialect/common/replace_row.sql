@@ -1,0 +1,14 @@
+-- 分叉点 4 的统一解法：整行替换（方案 §3.6.3 / §17.7）
+--
+-- MySQL 侧本来有 REPLACE INTO，DM 侧既不支持它（-2007），
+-- MERGE 也因 IDENTITY 列不允许显式赋值而受限（-2723）。§17.7 的结论是二选一：
+-- MERGE，或 DELETE+INSERT。
+--
+-- 这里选 DELETE+INSERT 并放进 common/，理由是它让【两个库走同一条代码路径】：
+-- 若 MySQL 用 REPLACE INTO、DM 用 DELETE+INSERT，两边的语义细节并不等价
+-- （REPLACE 在唯一键冲突时会触发级联删除副作用），
+-- 测试用例就无法跨方言复用，等于多一套要单独验证的逻辑。
+--
+-- 【必须同一事务】中间态会让其他会话读到"行不存在"，比读到旧行更糟。
+-- 【必须按业务唯一键删除】不要按自增 id——id 在不同库上可能不同。
+DELETE FROM {table} WHERE {key_col} = ?

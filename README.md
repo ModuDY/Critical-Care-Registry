@@ -42,7 +42,7 @@ node tools/check-naming.js               # 表/字段命名校验（对照 308 �
 
 ```bash
 mvn clean package            # 产出 target/app.jar
-mvn test                     # 69 项单测
+mvn test                     # 86 项单测
 
 # 以下需先启动服务（见「演示模式」）；脚本放在 tests/e2e/，从仓库根执行
 node tests/e2e/e2e-test.js         # 61 项：登录→7 页→鉴权→退出
@@ -127,6 +127,7 @@ deploy/                  单容器部署：Dockerfile / entrypoint.sh / run.sh
 src/main/java/com/ccr/
 ├── config/     DataSourceProperties / DeploymentProperties
 ├── dialect/    Dialect（方言判定）/ InstanceFingerprint（实例指纹）
+│              SqlTemplateRepository（模板加载）/ SqlTemplate（渲染与注入防护）
 ├── db/         DataSourceRegistry（三数据源连接池，惰性建池）
 ├── etl/        EtlScheduler（夜间窗口）/ EtlTaskStore（CAS 抢占 + 租约）/ EtlTaskHandler
 ├── extract/    TableClassifier（表分类 → 四通道）/ TableMeta / Classification
@@ -135,6 +136,7 @@ src/main/java/com/ccr/
 │              PageController / ApiController / PlaceholderData
 └── CcrApplication.java
 
+src/main/resources/dialect/    SQL 模板：common/ 通用，dm/ 与 mysql/ 仅覆盖 5 类分叉
 src/main/resources/static/
 ├── login.html          登录页
 ├── css/app.css         视觉规范 B 落地（所有 token 与字号阶梯）
