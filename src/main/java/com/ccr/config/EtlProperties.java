@@ -28,6 +28,18 @@ public class EtlProperties {
     /** 单批行数上限。大结果集必须分页/游标，不许一次性 load（方案 §661） */
     private int batchSize = 50_000;
 
+    /** 调度轮询间隔（秒）。任务本身是长跑，60 秒轮询足够 */
+    private int tickSeconds = 60;
+
+    /**
+     * 任务租约时长（秒）。
+     * <p>
+     * <b>必须长于单个任务的最坏耗时。</b> 设短了，跑得慢的任务会在执行途中被判定过期、
+     * 回收给下一轮重复执行——重复抽取比慢更糟，它会把数据写成两遍。
+     * 反过来设太长，进程被 kill 后任务要等很久才被回收，期间整条链路停摆。
+     */
+    private int leaseSeconds = 600;
+
     private Window window = new Window();
 
     public int getConcurrency() { return concurrency; }
@@ -35,6 +47,12 @@ public class EtlProperties {
 
     public int getBatchSize() { return batchSize; }
     public void setBatchSize(int batchSize) { this.batchSize = batchSize; }
+
+    public int getTickSeconds() { return tickSeconds; }
+    public void setTickSeconds(int tickSeconds) { this.tickSeconds = tickSeconds; }
+
+    public int getLeaseSeconds() { return leaseSeconds; }
+    public void setLeaseSeconds(int leaseSeconds) { this.leaseSeconds = leaseSeconds; }
 
     public Window getWindow() { return window; }
     public void setWindow(Window window) { this.window = window; }
@@ -54,6 +72,17 @@ public class EtlProperties {
         }
         if (batchSize <= 0) {
             errors.add("etl.batchSize=" + batchSize + "，必须大于 0");
+        }
+        if (tickSeconds <= 0) {
+            errors.add("etl.tickSeconds=" + tickSeconds + "，必须大于 0");
+        }
+        if (leaseSeconds <= 0) {
+            errors.add("etl.leaseSeconds=" + leaseSeconds + "，必须大于 0");
+        }
+        if (leaseSeconds > 0 && tickSeconds > 0 && leaseSeconds <= tickSeconds) {
+            // 租约比轮询间隔还短，等于每次轮询都认为上一轮的任务已死，必然重复执行
+            errors.add("etl.leaseSeconds=(" + leaseSeconds + ") 必须大于 etl.tickSeconds=("
+                    + tickSeconds + ")，否则任务会在执行途中被判过期并重复执行");
         }
 
         errors.addAll(window.validate());

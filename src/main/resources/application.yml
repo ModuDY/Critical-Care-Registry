@@ -64,8 +64,10 @@ datasources:
       research: ICU_RESEARCH
 
 etl:
-  concurrency: 1
+  concurrency: 1            # 单容器必须为 1，启动自检会拒绝其他值
   batch-size: 50000
+  tick-seconds: 60          # 轮询间隔
+  lease-seconds: 600        # 必须大于 tick，且长于单任务最坏耗时，否则会被回收后重复执行
   window:
-    start: "01:00"
+    start: "01:00"          # 夜间窗口，支持跨零点（如 23:00）
     end: "06:00"
