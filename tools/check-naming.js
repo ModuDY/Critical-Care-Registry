@@ -51,6 +51,20 @@ const AUDIT_FIELDS = [
 ];
 
 /**
+ * 取出表级 PRIMARY KEY 的列清单（支持复合主键）。
+ * fact_* 表用它判断"是否声明了复合主键"，而不是判断"主键是否叫 id"。
+ */
+function extractPkColumns(block) {
+    const re = /PRIMARY\s+KEY\s*\(([^)]*)\)/gi;
+    let m;
+    let found = [];
+    while ((m = re.exec(block))) {
+        found = found.concat(m[1].split(',').map(s => s.trim().toLowerCase()).filter(Boolean));
+    }
+    return found;
+}
+
+/**
  * 判断某列是否是本表主键。
  * 支持三种写法：
  *   1. 列级：col BIGINT PRIMARY KEY
@@ -147,7 +161,9 @@ for (const file of files) {
         let block = code.slice(t.start, blockEnd);
 
         // 截到本表右括号为止（粗略：遇到 ); 结束）
-        const closeIdx = block.search(/\)\s*;|\bENGINE\s*=/i);
+        // PARTITION BY 也要作为终止标记：分区子句里的 PARTITION p_xxx 会被
+        // 误当成列定义（首单词=列名、次单词=类型），产生一串假违规。
+        const closeIdx = block.search(/\)\s*;|\bENGINE\s*=|\bPARTITION\s+BY\b/i);
         if (closeIdx > 0) block = block.slice(0, closeIdx);
 
         const cols = [];
@@ -175,25 +191,52 @@ for (const file of files) {
                     bad(file, t.line, `${t.name}.${c.name} 用了 MIMIC 词汇 ${f.w}：${f.why}`);
                 }
             }
-            // stay_id 只在「作主键」时违规：主键必须叫 id，引用键可保留
-            if (cn === STAY_ID_PK_ONLY.w && isPkColumn(block, c.name)) {
+            // stay_id 只在「作主键」时违规：主键必须叫 id，引用键可保留。
+            // fact_* 表例外：§3.1 允许事实表用复合业务主键，
+            // 而事实表的主键本就是 (stay_id, item_id, item_time, ...) 这类组合，
+            // 要求它改名会与规范 §3.2「停留引用键用 stay_id」直接冲突。
+            const isFactTable = t.name.startsWith('fact_');
+            if (cn === STAY_ID_PK_ONLY.w && !isFactTable && isPkColumn(block, c.name)) {
                 bad(file, t.line, `${t.name}.${c.name} 以 MIMIC 词汇作主键：${STAY_ID_PK_ONLY.why}`);
             }
         }
 
         // 3.3 主键 id
+        // 规范 §3.1 例外条款：fact_* 表允许复合业务主键，不强制 id 代理键。
+        // 理由：3000 万行的分区事实表多一列 8 字节自增 + 一套索引，
+        // 换来的只是"写法统一"，代价是实打实的存储与维护成本。
+        // 但例外有前提：必须另有 uq_ 唯一约束保证可去重，否则重跑会产生重复行。
+        const isFact = t.name.startsWith('fact_');
         // 注意：不能用 /PRIMARY KEY/ 作判定——只要表里有任何主键声明就为真，
         // 那样「主键不是 id」这种情况会被漏检。
         const hasPkId = colNames.includes('id');
-        if (!hasPkId) {
+
+        if (isFact && !hasPkId) {
+            // 事实表的例外路径：必须声明了主键（复合即可），且列名合规
+            const pkCols = extractPkColumns(block);
+            if (pkCols.length === 0) {
+                bad(file, t.line,
+                    `${t.name} 是 fact_* 表且无 id，必须声明复合 PRIMARY KEY 或 uq_ 唯一约束以保证可去重`);
+            }
+        } else if (!hasPkId) {
             bad(file, t.line, `${t.name} 缺 id 主键列（规范要求主键统一命名 id）`);
         } else if (!isPkColumn(block, 'id')) {
             bad(file, t.line, `${t.name} 有 id 列但未被声明为主键`);
         }
 
         // 3.4 审计字段
+        // 事实表例外：§3.1 的十项审计字段是给维表/源侧落地表用的。
+        // fact_* 按业务键去重、由 ETL 全量重建，tenant_id（实测恒为 '1'）与
+        // del_by/del_time/sort_no/status 在事实层没有语义，加上去只是空列。
+        // 仍必须保留 del_flag 与 load_batch —— 前者是源侧软删标记，后者是重跑幂等的依据。
         const missAudit = AUDIT_FIELDS.filter(a => !colNames.includes(a));
-        if (missAudit.length > 3) {
+        if (isFact) {
+            const factRequired = ['del_flag', 'load_batch'];
+            const missFact = factRequired.filter(a => !colNames.includes(a));
+            if (missFact.length) {
+                bad(file, t.line, `${t.name} 缺事实表必备字段：${missFact.join(', ')}`);
+            }
+        } else if (missAudit.length > 3) {
             // 允许少量缺失但不得大面积缺
             bad(file, t.line,
                 `${t.name} 缺 ${missAudit.length} 个审计字段：${missAudit.join(', ')}（规范 §3.1 要求全套）`);

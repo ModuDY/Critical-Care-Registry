@@ -1,0 +1,273 @@
+# 事实层与 DQ 列契约
+
+> 状态：待 CodeBuddy 确认　日期：2026-10-30
+> 目的：T3.1/T3.2（事实层）与 T3.3（DQ 规则）由不同的写入方并行推进，
+> 两边对列名、类型、长度的假定必须一致，否则 DQ 会在生产上以「Unknown column」失败，
+> 而报表看起来只是「没有异常」——这正是方案 §6.3 记录的 73% 指标 ERROR 的成因。
+
+本文只定**交集列**：DQ 规则引用到的列，以及事实表之间必须共用的骨架列。
+其余列各自按方案 §4.3 落地，不在本文约束范围。
+
+---
+
+## 0. 依据与边界
+
+| 依据 | 用途 |
+|---|---|
+| 《工程方案》§4.3、§6.2、§11 | `fact_observation` DDL、6 项 DQ 的 SQL、方言铁律 |
+| 《表与字段命名规范》 | 列名词汇、时间后缀、布尔写法 |
+| `deploy/sql/{dm,mysql}/004_p1_dims.sql` | 已落地的 `dim_*` 实际结构 |
+| `src/main/resources/dialect/**/dq_*.sql` | DQ 规则**当前的**列假定 |
+
+本文不改动 DQ SQL 的语义，只负责让事实层按 DQ 已有的假定建表，并修掉已发现的不一致。
+
+---
+
+## 1. DQ 规则 → 列依赖矩阵
+
+DQ 规则已经写好（7 个模板，双方言），它们假定了以下列。事实层建表**必须**满足。
+
+| DQ 检查 | 依赖的表.列 | 现状 |
+|---|---|---|
+| `outcome_mapping_error` | `dim_stay.outcome`、`dim_stay.src_stay_id`、`stg_patient_info.id`、`stg_patient_info.out_vest_type` | ⚠️ `stg_patient_info` 未建；详见 §3.1/§3.2 |
+| `obs_out_of_range` | `fact_observation.item_value`、`.source_type`、`dim_item.val_min/.val_max/.is_number` | ⬜ 待建 |
+| `obs_orphan_stay` | `fact_observation.stay_id`、`dim_stay.id` | ⬜ 待建 |
+| `obs_time_outside_stay` | `fact_observation.item_time`、`dim_stay.in_depart_time/.out_depart_time` | ⬜ 待建 |
+| `device_vs_nurse_divergence` | `fact_observation.stay_id/.item_id/.item_time/.item_value/.source_type` | ⬜ 待建 |
+| `sofa_missing_rate` | `derived_sofa.missing_item_count` | ⬜ 未定义，见 §3.7 |
+
+---
+
+## 2. `fact_observation` 列契约（冻结）
+
+按方案 §4.3 DDL，列名与类型**不再变动**。其余事实表沿用同一骨架。
+
+| 列 | 类型（MySQL / DM） | 约束 | DQ 依赖 | 说明 |
+|---|---|---|---|---|
+| `stay_id` | `BIGINT` / `BIGINT` | NOT NULL | ✅ 3 项 | → `dim_stay.id` |
+| `patient_id` | `BIGINT` / `BIGINT` | NOT NULL | | → `dim_patient.id` |
+| `encounter_id` | `BIGINT` / `BIGINT` | NOT NULL | | → `dim_encounter.id` |
+| `item_id` | `BIGINT` / `BIGINT` | NOT NULL | ✅ 2 项 | → `dim_item.id` |
+| `item_time` | `TIMESTAMP` / `TIMESTAMP` | NOT NULL | ✅ 2 项 | 源临床时点，**不是**入库时间 |
+| `store_time` | `TIMESTAMP` / `TIMESTAMP` | | | 入库时间，与临床时点区分 |
+| `item_value` | `DECIMAL(12,4)` / 同 | | ✅ 3 项 | 源 `varchar(500)` 的数值部分；非数值为 NULL |
+| `item_json_value` | `VARCHAR(255)` / `VARCHAR(765)` | | | 选项类项目（Checkbox/Radio）与非数值文本 |
+| `item_unit` | `VARCHAR(32)` / `VARCHAR(96)` | | | 患者级来源优先，字典兜底 |
+| `source_type` | `VARCHAR(16)` / `VARCHAR(48)` | NOT NULL | ✅ 2 项 | **取值域见 §3.4** |
+| `del_flag` | `CHAR(1)` / 同 | DEFAULT `'0'` | | 源 `del_flag=1` 不入仓，故恒为 `'0'` |
+| `src_record_id` | `VARCHAR(32)` / `VARCHAR(96)` | NOT NULL | | 源记录标识，保证同刻合法测量可并存 |
+| `load_batch` | `VARCHAR(32)` / `VARCHAR(96)` | NOT NULL | | 与 `job_etl_task.load_batch` 同值 |
+
+> DM 侧长度一律是 MySQL 侧的 3 倍，因 `LENGTH_IN_CHAR=0`（按字节计）。
+> 两列看起来不同，实际字符容量相同，**不是不一致**，改动时须成对改。
+
+主键：`(stay_id, item_id, item_time, source_type, src_record_id)`。
+**不设 `id` 代理键**（命名规范 §3.1 例外条款）。
+
+已落地：`deploy/sql/{dm,mysql}/005_p2_facts.sql`（仅 `fact_observation`）。
+
+### 2.1 其余事实表的骨架一致性
+
+`fact_output` / `fact_input` / `fact_bloodgas` / `fact_medication` / `fact_procedure` / `fact_score`
+**必须复用上表的 13 列中除表特异列外的全部骨架列**，不得改名。
+差异只在：
+
+| 表 | 差异 |
+|---|---|
+| `fact_output` / `fact_input` | 无差异，靠 `dim_item.source_module='io'` 区分 |
+| `fact_lab` | **无 `stay_id`**（住院级），用 `check_time` 替代 `item_time`；增 `raw_value` / `comparator` / `parse_status` / `lis_item_code` |
+| `fact_bloodgas` | 沿用骨架，`item_time` 取血气采样时间 |
+| `fact_medication` | 用 `execute_time` 替代 `item_time`；增 `advice_id` / `group_id` / `drug_code` / `drug_dose` + `drug_dose_unit` / `speed` + `speed_unit` |
+| `fact_procedure` | 用 `start_time` / `end_time` 区间，无 `item_time` |
+| `fact_score` | 用 `score_time`；增 `score_code` / `score_value` / `score_json` |
+
+> **`item_time` 不是通用时点列名。** 检验用 `check_time`、医嘱用 `execute_time`、评分用 `score_time`。
+> 下游派生层必须按表选列，不能假定 `item_time` 到处都有。
+
+---
+
+## 3. 必须裁决的冲突（已发现的缺陷）
+
+### 3.1 `src_stay_id` 的 join 类型风险（长度问题已排除）
+
+| 位置 | 定义 | 实际字符容量 |
+|---|---|---|
+| `deploy/sql/dm/004_p1_dims.sql:82` | `dim_stay.src_stay_id VARCHAR(96)` | 96 字节 = 96 ASCII 字符 |
+| `deploy/sql/mysql/004_p1_dims.sql:68` | `dim_stay.src_stay_id VARCHAR(32)` | 32 字符 |
+| `deploy/sql/{dm,mysql}/002_p1_identity.sql` | `map_stay.src_stay_id VARCHAR(128)` | 128 字符 |
+| 源 `patient_info.id` | `BIGINT` | 最长 19 位 |
+
+**先说排除掉的**：DM 侧 `VARCHAR(96)` 与 MySQL 侧 `VARCHAR(32)` 按「×3」折算其实是**等价的**
+（都以 32 个中文字符为准），不是 bug。`BIGINT` 最长 19 位，三者都放得下，不会截断。
+
+**剩下的真实风险是 join 的类型语义**。DQ `outcome_mapping_error` 写的是
+
+```sql
+JOIN ICU_STG.stg_patient_info p ON p.id = s.src_stay_id
+```
+
+`BIGINT` 与 `VARCHAR` 直接比较。MySQL 会把 `varchar` 隐式转成数值：`'123abc'` → `123`，
+于是静默匹配到 **id=123 的另一条停留**，不报错、不留痕。DM 的行为需实测，可能直接报类型错误。
+
+**裁定**：join 条件两侧显式转换，写成 `CAST(p.id AS CHAR) = s.src_stay_id`。
+这样比较发生在字符层面，`'123abc'` 不会命中等值，落进「源标识异常」需人工核查的集合。
+长度差异（`map_stay` 128 vs `dim_stay` 32）保留不动——它不影响正确性，
+统一长度只是整洁，不值得为此改已验证过的 DDL。
+
+### 3.2 `dim_stay.outcome` 在 MySQL 侧长度不足
+
+| 位置 | 定义 | 容量 |
+|---|---|---|
+| `deploy/sql/dm/004_p1_dims.sql:80` | `outcome VARCHAR(48)` | 48 字节（ASCII 即 48 字符） |
+| `deploy/sql/mysql/004_p1_dims.sql:66` | `outcome VARCHAR(16)` | 16 字符 |
+
+`StayOutcome.TRANSFER_HOSPITAL` 的取值 `transfer_hospital` 是 **17 个字符**。
+
+- **DM**：`LENGTH_IN_CHAR=0`，`VARCHAR(48)` 是 48 字节，17 个 ASCII 字符占 17 字节，**够用**。
+- **MySQL**：`VARCHAR(16)` 是 16 个字符，**不够**。严格模式报 `1406 Data too long`，
+  非严格模式静默截断成 `transfer_hospita`（16 字符）。
+
+截断后 DQ `outcome_mapping_error` 拿 `s.outcome` 与 `CASE` 结果比对，恒不相等——
+这条 blocking 检查会在每次 ETL 后稳定命中，看起来像"映射逻辑写错了"，
+实际是列宽不够。这类错误排查成本很高，因为方向从一开始就错了。
+
+**裁定**：MySQL 侧改为 `VARCHAR(20)`。DM 侧同步改为 `VARCHAR(60)`，保持「×3」的折算习惯一致
+（20 × 3 = 60），两库字符容量相同。
+
+### 3.3 `outcome_mapping_error` 对 NULL 静默漏检
+
+模板写的是 `WHERE s.outcome <> CASE p.out_vest_type ... END`。
+`dim_stay.outcome` 可空，`NULL <> 'death'` 求值为 UNKNOWN，**不计入计数**。
+
+也就是说：映射未回填（`outcome IS NULL`）的停留，这条 blocking 检查判它通过。
+而这恰恰是最该拦的情况。
+
+**裁定**：DQ 模板加入 `OR s.outcome IS NULL`。属于 DQ SQL 的修改，需 CodeBuddy 处理（见 §5）。
+
+### 3.4 `source_type` 取值域未定死
+
+方案 §4.3 写 `source_type VARCHAR(16) NOT NULL  -- device / nurse（源 is_auto）`，
+但源 `is_auto` 只有 `0/1`，且方案 §4.3 坑点 1 提到「`item_name` 不可作为过滤依据」时
+并列出现第三种来源（接口原始层 `_api`）。
+
+DQ 的两条规则只认 `'device'` / `'nurse'`，任何第三值都会同时从
+`obs_out_of_range` 的 `WHERE source_type='device'` 与 `device_vs_nurse_divergence` 的
+`CASE WHEN` 中漏掉。
+
+**裁定**：取值域冻结为二元 `device` / `nurse`。
+`is_auto=1` → `device`；`is_auto=0` 或 `NULL` → `nurse`。
+若后续确认存在第三种来源，必须同步改 DQ 模板，不得只在 ETL 里加值。
+
+### 3.5 `device_vs_nurse_divergence` 存在除零
+
+```sql
+AND ABS(dev_avg - nur_avg) / nur_avg > 0.3
+```
+
+`nur_avg = 0` 时行为因库而异：MySQL 在 SELECT 上下文里返回 NULL 并给一条 warning
+（该行静默漏检）；DM8 与 Oracle 兼容，预期抛除零错误（整条检查失败）。
+两种结果都不对——前者漏检，后者让这条检查永远显示"未执行"。
+尿量为 0、引流量为 0 都是常见真实值，不是脏数据。
+
+> **待实测确认**：DM8 除零行为未在本项目实测过，`tools/dm-probe/` 中无对应条目。
+> 若 DM 实际返回 NULL，本条的影响就只是漏检，优先级可降。
+
+**裁定**：加 `AND nur_avg <> 0`。属 DQ SQL 修改。
+
+### 3.6 DQ 模板硬编码 schema 名，与配置驱动冲突
+
+`dq_*.sql` 里写死了 `ICU_CORE.` / `ICU_STG.` / `ICU_DERIVED.`，
+而 `DataSourceProperties.Research.Schemas` 是可配置的（`stg/core/derived/research`）。
+README 铁律 1 明确「代码与镜像内不允许出现 schema 名」。
+
+**裁定**：模板中的 schema 前缀改为结构占位符，如 `{schema_core}.fact_observation`。
+`SqlTemplate.SAFE_IDENTIFIER` 已接受 `ICU_CORE` 这种形态，技术上无需改动渲染逻辑；
+`DqProperties.templateVars()` 增加四项 schema 变量即可。
+
+### 3.7 `derived_sofa` 结构未定义，且缺版本化列
+
+DQ 只引用 `missing_item_count`，但项目硬约束要求派生指标表必须记录
+**算法版本、窗口规则、基线规则**，且历史批次不可覆盖。
+
+**裁定**：`derived_sofa` 至少包含
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| `stay_id` | `BIGINT` | → `dim_stay.id` |
+| `score_time` | `TIMESTAMP` | 评分时点 |
+| `sofa_total` | `INT` | 总分 |
+| `resp_score` / `coag_score` / `liver_score` / `cardio_score` / `cns_score` / `renal_score` | `INT` | 六项分项，**缺项为 NULL，不写 0** |
+| `missing_item_count` | `INT` | 缺失项数，DQ 依赖 |
+| `resp_data` / `coag_data` / `liver_data` / `cardio_data` / `cns_data` / `renal_data` | `VARCHAR(255)` | 原始取值，供复核 |
+| `algorithm_version` | `VARCHAR(32)` | 必填 |
+| `window_rule` | `VARCHAR(128)` | 必填，如 `24h-worst` |
+| `baseline_rule` | `VARCHAR(128)` | 必填 |
+| `load_batch` | `VARCHAR(32)` | 必填 |
+
+> `missing_item_count >= 2` 是 DQ 的判据，所以**分项缺失必须写 NULL 而非 0**。
+> 方案 §6.3 记录的历史问题正是「null 仍给 0 分」，这条列契约就是为了让它无法再发生。
+
+---
+
+## 4. 交付顺序（避免互相踩）
+
+| 顺序 | 谁做 | 内容 | 依赖 |
+|---|---|---|---|
+| 1 | 本文档 | 列契约冻结 | — |
+| 2 | CodeBuddy | 修 §3.1–§3.6 的 DDL / DQ SQL | 本文档 |
+| 3 | 待定 | T3.1 建 `fact_observation` DDL 双方言 | 步骤 2 |
+| 4 | 待定 | T2.5 建 `stg_patient_info`，保留源 `id` 作主键 | 步骤 2 |
+| 5 | 待定 | `derived_sofa` DDL | 步骤 3 |
+| 6 | 待定 | 连库跑 6 项 DQ，确认 0 项「未执行」 | 步骤 3–5 |
+
+**步骤 4 的硬要求**：`stg_patient_info.id` 必须是源 `patient_info.id` 原值，
+不得替换为代理键。否则 DQ `outcome_mapping_error` 的 join 直接断，
+且 STG 失去「一对一可回溯源表」的语义。
+
+---
+
+## 5. 留给 CodeBuddy 的改动清单
+
+按文件列出，可直接照做：
+
+| # | 文件 | 改动 |
+|---|---|---|
+| 1 | `deploy/sql/dm/004_p1_dims.sql` | `dim_stay.src_stay_id` → `VARCHAR(32)`；`dim_stay.outcome` → `VARCHAR(60)` |
+| 2 | `deploy/sql/mysql/004_p1_dims.sql` | `dim_stay.outcome` → `VARCHAR(20)`（`src_stay_id` 已是 32，无需改） |
+| 3 | `src/main/resources/dialect/common/dq_outcome_mapping_error.sql` | `WHERE` 增加 `OR s.outcome IS NULL`；join 条件改为 `CAST(p.id AS CHAR) = s.src_stay_id` |
+| 4 | `src/main/resources/dialect/{dm,mysql}/dq_device_vs_nurse_divergence.sql` | 增加 `AND nur_avg <> 0` |
+| 5 | `src/main/resources/dialect/**/dq_*.sql` | schema 前缀改占位符 `{schema_core}` 等 |
+| 6 | `src/main/java/com/ccr/dq/DqProperties.java` | `templateVars()` 增加四项 schema 变量 |
+| 7 | `src/test/java/com/ccr/dq/DqRunnerTest.java` | `VARS` 常量同步增加 schema 变量；补 NULL outcome 与除零两个用例 |
+
+---
+
+## 6. 工具与规范的 `fact_*` 例外（已由 CodeBuddy 补齐）
+
+我曾用最小样例实测 `tools/check-naming.js`，`fact_*` 会被判三处违规
+（`stay_id` 作主键、缺 `id`、缺 10 个审计字段）。**该问题已在 commit 中的
+`check-naming.js` 改动里修复**，当前 `node tools/check-naming.js` 全部通过。
+
+已落的规则（与本文档 §2 一致，无需再改）：
+
+| 规则 | `fact_*` 的处理 |
+|---|---|
+| 主键 | 必须有复合 `PRIMARY KEY`，不要求 `id` |
+| `stay_id` | 跳过「MIMIC 词汇作主键」判定 |
+| 审计字段 | 只要求 `del_flag` + `load_batch` |
+| 分区子句 | `PARTITION BY` 作为列定义块的终止标记，避免 `PARTITION p_xxx` 被误读成列 |
+
+> 遗留一处**规范文档未同步**：《表与字段命名规范》§3.1 只写了「`fact_*` 不强制 `id`」，
+> 没写「不要求审计字段、复合主键中的 `stay_id` 属引用键」。
+> 工具已按新规则跑，文档滞后。建议补两行，否则下次有人读规范会以为工具在放水。
+
+---
+
+## 7. 未决项（需院方/负责人确认）
+
+| # | 事项 | 影响 |
+|---|---|---|
+| Q1 | 事实表是否分区 | 方案给的是 MySQL `PARTITION BY RANGE`；DM 语法不同且 `dialect/` 下无分区模板。3000 万行 DM 单表可承受，建议首期不分区 |
+| Q2 | `item_value` 的 CAST 规则 | 源是 `varchar(500)`，需要唯一一种明确的十进制格式；无法解析时落 `item_json_value` 并打标，不在 ETL 里兜底 |
+| Q3 | `src_record_id` 取哪个源列 | 方案写 `VARCHAR(32)`，但源标识类型未实测。若为 `BIGINT` 应改数值类型 |
+| Q4 | `derived_sofa` 的窗口规则取值 | `24h-worst` / `first-24h` / `daily-worst` 在学术上不等价，必须定死后写入 `window_rule` 列 |

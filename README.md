@@ -6,6 +6,7 @@
 - 视觉规范：[docs/design/视觉设计规范.md](docs/design/视觉设计规范.md)
 - **打包与版本管理**：[docs/打包与版本管理规范.md](docs/打包与版本管理规范.md)
 - **表与字段命名**：[docs/表与字段命名规范.md](docs/表与字段命名规范.md)
+- **事实层与 DQ 列契约**：[docs/事实层与DQ列契约.md](docs/事实层与DQ列契约.md)
 - 课题储备：[docs/科研课题储备清单.md](docs/科研课题储备清单.md)
 - 开发任务：[docs/开发任务清单.md](docs/开发任务清单.md)
 - 单容器部署：[deploy/README.md](deploy/README.md)
