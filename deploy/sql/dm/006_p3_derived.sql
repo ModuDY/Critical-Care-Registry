@@ -76,3 +76,68 @@ COMMENT ON COLUMN icu_derived.derived_sofa.baseline_rule IS '基线取值规则�
 -- 派生层最常按停留+版本取数，DQ 6 扫全表
 CREATE INDEX idx_derived_sofa_stay ON icu_derived.derived_sofa (stay_id, score_time);
 CREATE INDEX idx_derived_sofa_ver ON icu_derived.derived_sofa (algorithm_version, load_batch);
+
+-- ============ derived_kdigo ============
+-- KDIGO AKI 分期（方案 §5.1、§13.5）。与 derived_sofa 同构：版本化三列参与唯一键。
+--
+-- 【为什么 baseline_rule 单独建列而不是合并进 window_rule】
+-- 方案 §13.5 明确「KDIGO 基线肌酐至少三种定义（入院首次值 / 入ICU前3天最低值 /
+-- MDRD 反推 eGFR75），替代基线是 AKI 分类误差的主要来源」。
+-- 把它与窗口规则混在一列，就无法按基线口径筛选队列——
+-- 而写论文时必须能说清「本研究的 AKI 是按哪种基线定义的」。
+--
+-- 【为什么保留 creatinine_stage 与 urine_stage 两个分项】
+-- 双标准取较高期会掩盖信息：一个肌酐 0 期、尿量 3 期的患者与
+-- 一个肌酐 3 期、尿量 3 期的患者总期相同，但临床意义完全不同。
+-- 分项留着，临床复核才能看出是哪条标准触发的。
+CREATE TABLE icu_derived.derived_kdigo (
+    id                 BIGINT IDENTITY(1,1) NOT NULL,
+    stay_id            BIGINT       NOT NULL,
+    score_time         TIMESTAMP    NOT NULL,
+
+    -- 分期。stage 为 NULL 表示双项都缺，不是 0 期。
+    stage              INT,
+    creatinine_stage   INT,
+    urine_stage        INT,
+
+    -- 原始值，供复核与双算差异诊断
+    creatinine_current DECIMAL(12,4),   -- µmol/L，窗口内最差值
+    creatinine_baseline DECIMAL(12,4),  -- µmol/L，按 baseline_rule 取
+    urine_rate         DECIMAL(8,4),    -- ml/kg/h
+    urine_hours        DECIMAL(8,2),    -- 该速率持续的时长
+    rrt_started        CHAR(1)     DEFAULT '0',
+
+    missing_item_count INT          NOT NULL,
+    missing_item_codes VARCHAR(765),
+
+    -- 版本化三列（§5.1、§13.5）：不可为空，且参与唯一键
+    algorithm_version  VARCHAR(96)  NOT NULL,   -- kdigo_2012 / kdigo_2025
+    window_rule        VARCHAR(384) NOT NULL,   -- rolling_48h / first_7d_worst
+    baseline_rule      VARCHAR(384) NOT NULL,   -- admission_first / min_3d_before_icu / mdrd_egfr75
+
+    load_batch         VARCHAR(96)  NOT NULL,
+    tenant_id          VARCHAR(96),
+    del_flag           CHAR(1)      DEFAULT '0',
+    del_by             VARCHAR(96),
+    del_time           TIMESTAMP,
+    create_by          VARCHAR(96),
+    create_time        TIMESTAMP,
+    update_by          VARCHAR(96),
+    update_time        TIMESTAMP,
+    sort_no            INT,
+    status             VARCHAR(48),
+
+    CONSTRAINT pk_derived_kdigo PRIMARY KEY (id),
+    CONSTRAINT uq_derived_kdigo_ver
+        UNIQUE (stay_id, score_time, algorithm_version, window_rule, baseline_rule, load_batch)
+);
+
+COMMENT ON TABLE icu_derived.derived_kdigo IS 'KDIGO AKI 分期（基线口径与算法版本并行保留）';
+COMMENT ON COLUMN icu_derived.derived_kdigo.stage IS '总期 0-3；NULL 表示双项都缺，不是 0 期';
+COMMENT ON COLUMN icu_derived.derived_kdigo.creatinine_stage IS '仅肌酐标准的期，保留以区分触发来源';
+COMMENT ON COLUMN icu_derived.derived_kdigo.urine_stage IS '仅尿量标准的期';
+COMMENT ON COLUMN icu_derived.derived_kdigo.baseline_rule IS 'admission_first / min_3d_before_icu / mdrd_egfr75；分类误差主要来源';
+COMMENT ON COLUMN icu_derived.derived_kdigo.missing_item_count IS '缺项数；肌酐缺时分期只是已知部分的下界';
+
+CREATE INDEX idx_derived_kdigo_stay ON icu_derived.derived_kdigo (stay_id, score_time);
+CREATE INDEX idx_derived_kdigo_ver ON icu_derived.derived_kdigo (algorithm_version, baseline_rule);
