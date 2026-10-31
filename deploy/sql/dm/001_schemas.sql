@@ -2,8 +2,27 @@
 --
 -- 执行前只须改一处：把下面的 <RESEARCH_RW_USER> 换成
 -- application.yml 里 datasources.research.username 的实际值。
--- 若修改了目标 schema 名，本脚本与 application.yml 的
+-- 若修改了库名，本脚本与 application.yml 的
 -- datasources.research.schemas 必须同步改，否则启动自检会报「schema 不可见」。
+--
+-- 【单库方案：四层一库，靠表名前缀分层】
+-- 早期设计是四个独立 schema（icu_stg / icu_core / icu_derived / icu_research），
+-- 现改为一个库 zing_ccr_db_prod，四层用表名前缀区分：
+--   stg_*      落地层（源表一对一映射）
+--   map_*      标识映射（HMAC 脱敏）
+--   dim_*      维度
+--   fact_*     事实
+--   derived_*  派生评分
+--   research_* 研究队列与导出
+--   job_*      运维（ETL 任务队列）
+-- 现存的表名都已带层前缀，因此改单库不需要改任何表名。
+--
+-- 【库名为什么是 zing_ccr_db_prod】
+-- 沿用院方实测的命名规律 zing_<系统>_db_<环境>：
+--   zing_icu_db_prod / zing_doctor_db_prod / zing_sci_db_prod / zing_api_db_prod
+-- ccr = 本平台（critical care research），与镜像名 zing-ccr-platform 一致。
+-- 不用 icu_ 前缀：实例里 icu_ 是院方「重症临床系统」的语义
+-- （zing_icu_db_prod），我们的科研库若叫 icu_* 会被误认为属于临床主库。
 --
 -- 【为什么一律裸写小写，不加双引号】
 -- 结论来自 2026-10-31 在 B 院实例（DM 8.1.4.80）的实测，不是推测：
@@ -13,15 +32,15 @@
 -- 在 8.1.4.80 + CASE_SENSITIVE=0 上不成立，已按实测更正。
 --
 -- 真正的风险不在「会不会转大写」，而在「三处写法是否落在同一个对象上」：
---   002~006 建表脚本全部裸写（CREATE TABLE icu_core.map_patient），
+--   002~006 建表脚本全部裸写（CREATE TABLE zing_ccr_db_prod.map_patient），
 --   应用侧 SqlTemplate 的 SAFE_IDENTIFIER 只接受裸标识符、禁止引号，
---   运行时拼出的也一定是裸的 icu_stg.map_patient。
+--   运行时拼出的也一定是裸的 zing_ccr_db_prod.map_patient。
 -- 因此只要「建库、建表、运行期」三者都裸写，无论实例的折叠规则如何，
 -- 三者一定折叠到同一个对象——这才是加不加引号的分界线。
 --
--- 反例：若这里写成 CREATE SCHEMA "icu_stg"，引号强制保留小写，
--- 而 002~006 与运行期发的是裸 icu_stg。在 CASE_SENSITIVE=1 的实例上
--- 裸标识符会被折叠为大写，于是建库是 icu_stg、建表是 ICU_STG，分裂成两个对象；
+-- 反例：若这里写成 CREATE SCHEMA "zing_ccr_db_prod"，引号强制保留小写，
+-- 而 002~006 与运行期发的是裸 zing_ccr_db_prod。在 CASE_SENSITIVE=1 的实例上
+-- 裸标识符会被折叠为大写，于是建库是小写、建表是大写，分裂成两个对象；
 -- 在 CASE_SENSITIVE=0 的实例上两者又不区分，问题被完全掩盖，
 -- 换一台敏感实例才炸，是最难排查的一类问题。
 --
@@ -37,42 +56,44 @@
 --
 -- 交付时请把占位符换成 application.yml 的 datasources.research.username。
 -- B 院共建时该实例尚无独立应用账号（ALL_USERS 只有 SYS/SYSDBA 等系统账号），
--- 故临时归 SYSDBA 并在该账号下验证了四个 schema 均可建表写入；
+-- 故临时归 SYSDBA 并在该账号下验证了可建表写入；
 -- 正式交付前应新建专用账号并重建 schema，或由 DBA 授予其相应的建表权限。
+--
+-- 【单库下研究者只读如何隔离】
+-- 四库方案靠「研究者只读 icu_research」一次性隔离；
+-- 单库下同一个库里既有事实表也有研究表，不能再整库授权只读。
+-- 研究者应只被授予 research_* 与部分 dim_* 表，或经视图收口；
+-- 调度状态表 job_etl_task 不得授予研究者（内部运行信息）。
+-- 具体授权按项目与数据分级单独配置，本脚本不代劳。
 --
 -- 【为什么不用 IF NOT EXISTS】
 -- DM8 的 CREATE SCHEMA 不支持该子句——tools/dm-probe/smoke.txt 仅实测过
 -- 基础写法（A1 CREATE SCHEMA ok），未验证 IF NOT EXISTS，
 -- 故不凭推测写进可执行脚本。因此本脚本**不可重复执行**：
--- 第二次运行报「模式已存在」。重跑时先做执行前自检，
--- 只挑缺失的那几条执行。
+-- 第二次运行报「模式已存在」。重跑时先做执行前自检。
 --
 -- 【本脚本不做的事】
 -- 1. 不建表：表结构由 002~006 脚本负责，本脚本只建空 schema。
--- 2. 不建表空间：方案 §8.1 建议 ICU_CORE/DERIVED/RESEARCH 各建独立表空间，
+-- 2. 不建表空间：方案 §8.1 建议按层建独立表空间，
 --    但 TABLESPACE 建法未经冒烟实测，不写进可执行脚本，
 --    交由 DBA 按实例实际情况规划。
--- 3. 不授予研究者只读权限：方案 §7 要求研究者只读 icu_research，
---    属按项目授权，需在数据就绪后单独配置。
+-- 3. 不授予研究者只读权限：属按项目授权，需在数据就绪后单独配置。
 
--- 执行前自检：确认哪些 schema 已存在（只读，可安全执行）
+-- 执行前自检：确认库是否已存在（只读，可安全执行）
 -- 注意用「应用账号」查，而不是 SYSDBA——授权归 SYSDBA 的模式，
 -- 应用账号在目录里可能看不到，那样即使建了也会在启动自检处失败。
 --
 -- 【视图名按实例版本实测选择】B 院 DM 8.1.4.80 上 ALL_SCHEMAS 报
 -- 「无效的表或视图」，SYS.SYSOBJECTS 可用且返回存储原名：
 -- SELECT NAME FROM SYS.SYSOBJECTS WHERE TYPE$ = 'SCH'
---        AND UPPER(NAME) IN ('ICU_STG','ICU_CORE','ICU_DERIVED','ICU_RESEARCH');
+--        AND UPPER(NAME) = 'ZING_CCR_DB_PROD';
 
-CREATE SCHEMA icu_stg      AUTHORIZATION <RESEARCH_RW_USER>;
-CREATE SCHEMA icu_core     AUTHORIZATION <RESEARCH_RW_USER>;
-CREATE SCHEMA icu_derived  AUTHORIZATION <RESEARCH_RW_USER>;
-CREATE SCHEMA icu_research AUTHORIZATION <RESEARCH_RW_USER>;
+CREATE SCHEMA zing_ccr_db_prod AUTHORIZATION <RESEARCH_RW_USER>;
 
--- 执行后验证：四条都应有返回行，缺任何一条即表示该 schema 未建成功。
--- B 院实例 CASE_SENSITIVE=0 且裸写，实测存储名保持小写 icu_stg；
--- 在 CASE_SENSITIVE=1 的实例上可能折叠为大写 ICU_STG。
+-- 执行后验证：应有一行返回，缺失即表示建库未成功。
+-- B 院实例 CASE_SENSITIVE=0 且裸写，实测存储名保持小写；
+-- 在 CASE_SENSITIVE=1 的实例上可能折叠为大写。
 -- 两种都能用——因为 002~006 建表与运行期同样裸写，会折叠到同一对象。
 -- 判断建库成功与否只看「对象是否存在」，不必纠结返回的大小写形态。
 -- SELECT NAME FROM SYS.SYSOBJECTS WHERE TYPE$ = 'SCH'
---        AND UPPER(NAME) IN ('ICU_STG','ICU_CORE','ICU_DERIVED','ICU_RESEARCH');
+--        AND UPPER(NAME) = 'ZING_CCR_DB_PROD';

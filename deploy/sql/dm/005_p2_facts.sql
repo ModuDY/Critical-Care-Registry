@@ -12,7 +12,7 @@
 
 -- 事实表按业务键去重，不设 id 代理键（规范 §3.1 例外条款）：
 -- 3000 万行分区表多一列自增 + 一套索引，换来的只是写法统一。
-CREATE TABLE icu_core.fact_observation (
+CREATE TABLE zing_ccr_db_prod.fact_observation (
     stay_id         BIGINT        NOT NULL,
     patient_id      BIGINT        NOT NULL,
     encounter_id    BIGINT        NOT NULL,
@@ -36,17 +36,17 @@ PARTITION BY RANGE (item_time) (
     PARTITION p_max    VALUES LESS THAN (MAXVALUE)
 );
 
-COMMENT ON TABLE icu_core.fact_observation IS '观测事实（observe/measure/crrt/ecmo 当前值）';
-COMMENT ON COLUMN icu_core.fact_observation.src_record_id IS '源记录单/事件标识，保证同刻合法测量可并存';
-COMMENT ON COLUMN icu_core.fact_observation.source_type IS 'device/nurse，源 is_auto';
-COMMENT ON COLUMN icu_core.fact_observation.store_time IS '入库时间，与临床时点 item_time 区分';
-COMMENT ON COLUMN icu_core.fact_observation.item_value IS '数值；源 item_value 为 varchar(500)，入库时 CAST';
-COMMENT ON COLUMN icu_core.fact_observation.item_json_value IS '选项类项目（Checkbox/Radio），非 value_text';
+COMMENT ON TABLE zing_ccr_db_prod.fact_observation IS '观测事实（observe/measure/crrt/ecmo 当前值）';
+COMMENT ON COLUMN zing_ccr_db_prod.fact_observation.src_record_id IS '源记录单/事件标识，保证同刻合法测量可并存';
+COMMENT ON COLUMN zing_ccr_db_prod.fact_observation.source_type IS 'device/nurse，源 is_auto';
+COMMENT ON COLUMN zing_ccr_db_prod.fact_observation.store_time IS '入库时间，与临床时点 item_time 区分';
+COMMENT ON COLUMN zing_ccr_db_prod.fact_observation.item_value IS '数值；源 item_value 为 varchar(500)，入库时 CAST';
+COMMENT ON COLUMN zing_ccr_db_prod.fact_observation.item_json_value IS '选项类项目（Checkbox/Radio），非 value_text';
 
-CREATE INDEX idx_fact_obs_item_time ON icu_core.fact_observation (item_id, item_time);
-CREATE INDEX idx_fact_obs_stay_time ON icu_core.fact_observation (stay_id, item_time);
+CREATE INDEX idx_fact_obs_item_time ON zing_ccr_db_prod.fact_observation (item_id, item_time);
+CREATE INDEX idx_fact_obs_stay_time ON zing_ccr_db_prod.fact_observation (stay_id, item_time);
 -- DQ 3/4 按 stay_id 查孤儿与时间窗，DQ 5 按 (stay_id,item_id,小时) 分组
-CREATE INDEX idx_fact_obs_encounter ON icu_core.fact_observation (encounter_id);
+CREATE INDEX idx_fact_obs_encounter ON zing_ccr_db_prod.fact_observation (encounter_id);
 
 -- ============ fact_lab ============
 -- 列契约 §2.1：复用 fact_observation 骨架，但
@@ -59,7 +59,7 @@ CREATE INDEX idx_fact_obs_encounter ON icu_core.fact_observation (encounter_id);
 --
 -- 不分区：ICU 相关 LIS 在百万级而非亿级（§13.4 要求按白名单实测行数估算），
 -- 分区收益不足以承担维护成本。
-CREATE TABLE icu_core.fact_lab (
+CREATE TABLE zing_ccr_db_prod.fact_lab (
     patient_id      BIGINT        NOT NULL,
     encounter_id    BIGINT        NOT NULL,
     item_id         BIGINT        NOT NULL,
@@ -91,14 +91,14 @@ CREATE TABLE icu_core.fact_lab (
              'overflow_scale', 'overflow_range'))
 );
 
-COMMENT ON TABLE icu_core.fact_lab IS '检验事实（原始值与解析结果并存，不丢文本结果）';
-COMMENT ON COLUMN icu_core.fact_lab.raw_value IS '源值原文，含 <0.01 等符号与前后空格，不修剪';
-COMMENT ON COLUMN icu_core.fact_lab.comparator IS '关系符 < <= > >=；无符号为 NULL';
-COMMENT ON COLUMN icu_core.fact_lab.parse_status IS '解析状态；NULL 的 item_value 必须靠它区分原因';
-COMMENT ON COLUMN icu_core.fact_lab.lis_item_code IS 'LIS 源编码，与 item_id 并存供对账';
-COMMENT ON COLUMN icu_core.fact_lab.item_json_value IS '文本检验结果原文（阳性/阴性/描述）';
-COMMENT ON COLUMN icu_core.fact_lab.check_time IS '检验时点，替代 item_time；停留归属由视图分配';
+COMMENT ON TABLE zing_ccr_db_prod.fact_lab IS '检验事实（原始值与解析结果并存，不丢文本结果）';
+COMMENT ON COLUMN zing_ccr_db_prod.fact_lab.raw_value IS '源值原文，含 <0.01 等符号与前后空格，不修剪';
+COMMENT ON COLUMN zing_ccr_db_prod.fact_lab.comparator IS '关系符 < <= > >=；无符号为 NULL';
+COMMENT ON COLUMN zing_ccr_db_prod.fact_lab.parse_status IS '解析状态；NULL 的 item_value 必须靠它区分原因';
+COMMENT ON COLUMN zing_ccr_db_prod.fact_lab.lis_item_code IS 'LIS 源编码，与 item_id 并存供对账';
+COMMENT ON COLUMN zing_ccr_db_prod.fact_lab.item_json_value IS '文本检验结果原文（阳性/阴性/描述）';
+COMMENT ON COLUMN zing_ccr_db_prod.fact_lab.check_time IS '检验时点，替代 item_time；停留归属由视图分配';
 
-CREATE INDEX idx_fact_lab_enc_time ON icu_core.fact_lab (encounter_id, check_time);
-CREATE INDEX idx_fact_lab_item_time ON icu_core.fact_lab (item_id, check_time);
-CREATE INDEX idx_fact_lab_lis ON icu_core.fact_lab (lis_item_code, check_time);
+CREATE INDEX idx_fact_lab_enc_time ON zing_ccr_db_prod.fact_lab (encounter_id, check_time);
+CREATE INDEX idx_fact_lab_item_time ON zing_ccr_db_prod.fact_lab (item_id, check_time);
+CREATE INDEX idx_fact_lab_lis ON zing_ccr_db_prod.fact_lab (lis_item_code, check_time);

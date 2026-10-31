@@ -36,8 +36,12 @@ class DerivedKdigoDdlTest {
 
     /** 取 derived_kdigo 建表块 */
     private static String block(String ddl) {
-        int start = ddl.indexOf("create table icu_derived.derived_kdigo");
-        assertTrue(start >= 0, "未找到 derived_kdigo 建表语句");
+        // 不写死 schema 前缀：单库方案下四层同库，库名还可能在部署时调整。
+        // 这里按「create table <任意schema>.derived_kdigo」定位，守的是表本身。
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("create\\s+table\\s+\\S+\\.derived_kdigo").matcher(ddl);
+        assertTrue(m.find(), "未找到 derived_kdigo 建表语句");
+        int start = m.start();
         int end = ddl.indexOf(';', start);
         return ddl.substring(start, end < 0 ? ddl.length() : end);
     }
@@ -46,7 +50,10 @@ class DerivedKdigoDdlTest {
     @DisplayName("两侧 DDL 都建 derived_kdigo")
     void bothDialectsExist() throws IOException {
         for (Path p : List.of(DM, MYSQL)) {
-            assertTrue(sql(p).contains("create table icu_derived.derived_kdigo"), p + " 未建 derived_kdigo");
+            assertTrue(java.util.regex.Pattern
+                            .compile("create\\s+table\\s+\\S+\\.derived_kdigo")
+                            .matcher(sql(p)).find(),
+                    p + " 未建 derived_kdigo");
         }
     }
 

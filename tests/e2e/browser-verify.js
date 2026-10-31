@@ -69,7 +69,7 @@ function run(args, timeoutMs = 25000) {
     console.log('\n[3] 逐页导航');
     const pages = [
         ['cohort', ['队列检索', '患者号', '主要诊断']],
-        ['datasets', ['数据集', 'ICU_STG', '科研数据集'.replace('科研数据集', 'ICU_RESEARCH')]],
+        ['datasets', ['数据集', '落地层', '研究层']],
         ['variables', ['变量字典', '人口学', '生命体征']],
         ['projects', ['科研课题', '脓毒症', '已结题']],
         ['quality', ['数据质量', '主键唯一性', '重复记录检测']],

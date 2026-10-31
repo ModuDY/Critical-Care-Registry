@@ -69,7 +69,7 @@ class DeployRunbookTest {
     }
 
     @Test
-    @DisplayName("模板里的四个 schema 名必须与建库脚本、配置三方一致")
+    @DisplayName("模板里的库名必须与建库脚本、配置三方一致")
     void schemaNamesMatchScriptAndConfig() throws IOException {
         String md = read(RUNBOOK);
         String dm = read(DM_001);
@@ -83,9 +83,11 @@ class DeployRunbookTest {
         assertEquals(4, configured.size(),
                 "application.yml 的 schemas 应有四个值，实际: " + configured);
 
-        for (String s : configured) {
+        // 单库方案下四个值应完全一致；取去重后的集合与三方比对，
+        // 避免同一库名被断言四次（那会让「只改了一个字段」的情况看不出来）
+        for (String s : new java.util.LinkedHashSet<>(configured)) {
             assertTrue(md.contains(s),
-                    "模板未提到配置中的 schema '" + s + "'，DBA 无法逐条核对");
+                    "模板未提到配置中的库名 '" + s + "'，DBA 无法逐条核对");
             assertTrue(dm.contains(s), "DM 建库脚本缺少 '" + s + "'");
             assertTrue(mysql.contains(s), "MySQL 建库脚本缺少 '" + s + "'");
         }

@@ -58,13 +58,17 @@ datasources:
       min-idle: 1
       connection-timeout-ms: 10000
     schemas:
+      # 单库方案：四层共用一个库，靠表名前缀区分
+      # （stg_ / map_ / dim_ / fact_ / derived_ / research_ / job_）。
+      # 四个字段必须取同一个值，启动期 TargetSchemaGuard 会校验不一致的情况。
+      # 库名沿用院方 zing_<系统>_db_<环境> 规律；ccr = 本平台。
       # 全小写（方案 §11 方言铁律⑤）：A 院 MariaDB lower_case_table_names=0 时
       # 大写表名报 1146；若实例为 =1 则大写会被静默折叠成小写。
       # 只有小写在两种配置下都能工作。
-      stg: icu_stg
-      core: icu_core
-      derived: icu_derived
-      research: icu_research
+      stg: zing_ccr_db_prod
+      core: zing_ccr_db_prod
+      derived: zing_ccr_db_prod
+      research: zing_ccr_db_prod
 
 # DQ 检查参数（方案 §6.2）。obs-before/after 是「观测时间落在停留窗外」的容忍小时数，
 # 必须容忍：入科前急诊检验、出科后补录都是正常临床流程，设为 0 会把它们全判成异常。

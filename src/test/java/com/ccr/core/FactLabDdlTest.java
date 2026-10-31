@@ -45,8 +45,11 @@ class FactLabDdlTest {
      * 改为按 CREATE TABLE 起点到下一个 CREATE/COMMENT/分号边界截取。
      */
     private static String factLabBlock(String ddl) {
-        int start = ddl.indexOf("create table icu_core.fact_lab");
-        assertTrue(start > 0, "找不到 fact_lab 建表语句");
+        // 不写死 schema 前缀：单库方案下四层同库，库名还可能在部署时调整。
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("create\\s+table\\s+\\S+\\.fact_lab").matcher(ddl);
+        assertTrue(m.find(), "找不到 fact_lab 建表语句");
+        int start = m.start();
         int end = ddl.length();
         for (String marker : new String[]{"create table", "create index"}) {
             int next = ddl.indexOf(marker, start + 1);
@@ -79,7 +82,10 @@ class FactLabDdlTest {
     @DisplayName("两个方言都必须建 fact_lab")
     void bothDialectsCreateTable() throws IOException {
         for (Path p : List.of(DM, MYSQL)) {
-            assertTrue(sql(p).contains("create table icu_core.fact_lab"), p + " 未建 fact_lab");
+            assertTrue(java.util.regex.Pattern
+                            .compile("create\\s+table\\s+\\S+\\.fact_lab")
+                            .matcher(sql(p)).find(),
+                    p + " 未建 fact_lab");
         }
     }
 
@@ -121,10 +127,7 @@ class FactLabDdlTest {
     @DisplayName("fact_lab 不得有 stay_id——检验是住院级，停留归属须由视图分配")
     void noStayIdColumn() throws IOException {
         for (Path p : List.of(DM, MYSQL)) {
-            String ddl = sql(p);
-            int start = ddl.indexOf("create table icu_core.fact_lab");
-            assertTrue(start > 0, p + " 找不到 fact_lab");
-            String block = ddl.substring(start, Math.min(ddl.length(), start + 2500));
+            String block = factLabBlock(sql(p));
 
             assertFalse(block.matches("(?s).*\\n\\s*stay_id\\s+bigint.*"),
                     p + " 的 fact_lab 含 stay_id。检验在源侧是住院级，"
@@ -137,9 +140,7 @@ class FactLabDdlTest {
     @DisplayName("fact_lab 必须用 check_time 而非 item_time")
     void usesCheckTime() throws IOException {
         for (Path p : List.of(DM, MYSQL)) {
-            String ddl = sql(p);
-            int start = ddl.indexOf("create table icu_core.fact_lab");
-            String block = ddl.substring(start, Math.min(ddl.length(), start + 2500));
+            String block = factLabBlock(sql(p));
 
             assertTrue(block.contains("check_time"), p + " 缺 check_time");
             // 只断言"没有 item_time 这一列"，而不是"没有 item_time 这个词"：
@@ -155,9 +156,7 @@ class FactLabDdlTest {
     @DisplayName("四个差异列必须齐全：raw_value / comparator / parse_status / lis_item_code")
     void hasAllDifferenceColumns() throws IOException {
         for (Path p : List.of(DM, MYSQL)) {
-            String ddl = sql(p);
-            int start = ddl.indexOf("create table icu_core.fact_lab");
-            String block = ddl.substring(start, Math.min(ddl.length(), start + 2500));
+            String block = factLabBlock(sql(p));
 
             for (String col : List.of("raw_value", "comparator", "parse_status", "lis_item_code")) {
                 assertTrue(block.contains(col), p + " 的 fact_lab 缺 " + col);

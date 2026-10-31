@@ -40,15 +40,15 @@
                 CCR.placeholderNotice('数据集清单为占位数据，尚未接入真实统计。')
             );
 
-            // 四层资产：结构真实（对应方案 ICU_STG/CORE/DERIVED/RESEARCH），数字为占位
+            // 四层资产：单库方案下四层同库，靠表名前缀区分（数字为占位）
             var layers = [
-                ['ICU_STG', '落地层', '源表原样落地，保留全部字段', '1,642 行'],
-                ['ICU_CORE', '核心层', '规范化事实与维表，统一口径', '6,609 停留'],
-                ['ICU_DERIVED', '派生层', 'SOFA / APACHE II / KDIGO 等评分', '12 项指标'],
-                ['ICU_RESEARCH', '研究层', '按课题构建的分析宽表', '38 个数据集']
+                ['stg_*', '落地层', '源表原样落地，保留全部字段', '1,642 行'],
+                ['map_ / dim_ / fact_*', '核心层', '规范化事实与维表，统一口径', '6,609 停留'],
+                ['derived_*', '派生层', 'SOFA / APACHE II / KDIGO 等评分', '12 项指标'],
+                ['research_*', '研究层', '按课题构建的分析宽表', '38 个数据集']
             ];
 
-            var html = '<table><thead><tr><th>Schema</th><th>层级</th><th>说明</th>' +
+            var html = '<table><thead><tr><th>表前缀</th><th>层级</th><th>说明</th>' +
                 '<th>规模</th><th>状态</th></tr></thead><tbody>';
             layers.forEach(function (l) {
                 html += '<tr>' +
@@ -56,7 +56,7 @@
                     '<td>' + l[1] + '</td>' +
                     '<td>' + l[2] + '</td>' +
                     '<td><span class="num">' + l[3] + '</span></td>' +
-                    '<td><span class="tag tag-gray">未创建</span></td>' +
+                    '<td><span class="tag tag-gray">表未建立</span></td>' +
                     '</tr>';
             });
             html += '</tbody></table>';
@@ -65,7 +65,7 @@
             document.getElementById('dsSlot').innerHTML =
                 '<div class="empty"><div class="icon">据</div>' +
                 '<div class="t">暂无已构建的数据集</div>' +
-                '<div class="d">四个目标 schema 尚未创建，需先执行建库脚本</div></div>';
+                '<div class="d">目标库 zing_ccr_db_prod 已创建，表结构待 002~006 脚本执行</div></div>';
         })();
     })();
 </script>

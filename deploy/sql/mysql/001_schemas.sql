@@ -1,14 +1,34 @@
 -- MariaDB/MySQL：由 DBA 在科研目标实例执行一次。
 --
--- 本脚本无需替换任何占位符。若 application.yml 修改了 schema 名，
+-- 本脚本无需替换任何占位符。若 application.yml 修改了库名，
 -- 本脚本与 datasources.research.schemas 必须同步修改。
+--
+-- 【单库方案：四层一库，靠表名前缀分层】
+-- 早期设计是四个独立 schema（icu_stg / icu_core / icu_derived / icu_research），
+-- 现改为一个库 zing_ccr_db_prod，四层用表名前缀区分：
+--   stg_*      落地层（源表一对一映射）
+--   map_*      标识映射（HMAC 脱敏）
+--   dim_*      维度
+--   fact_*     事实
+--   derived_*  派生评分
+--   research_* 研究队列与导出
+--   job_*      运维（ETL 任务队列）
+-- 现存的表名都已带层前缀，因此改单库不需要改任何表名。
+--
+-- 【库名为什么是 zing_ccr_db_prod】
+-- 沿用院方实测的命名规律 zing_<系统>_db_<环境>：
+--   zing_icu_db_prod / zing_doctor_db_prod / zing_sci_db_prod / zing_api_db_prod
+-- ccr = 本平台（critical care research），与镜像名 zing-ccr-platform 一致。
+-- 不用 icu_ 前缀：实例里 icu_ 是院方「重症临床系统」的语义
+-- （zing_icu_db_prod），我们的科研库若叫 icu_* 会被误认为属于临床主库。
 --
 -- 【为什么一律写小写】
 -- 方案 §11 方言铁律⑤：A 院 MariaDB 为 lower_case_table_names=0，
--- 表名/schema 名**大小写敏感**——配置写 icu_stg 而对象名叫 ICU_STG 时，
--- 查询报 1146「表不存在」。若实例是 lower_case_table_names=1，
--- 大写会被静默折叠成小写、看起来又能用，于是同一套脚本在两院表现不同。
--- 只有「配置、建库脚本、DDL 全部小写」在两种配置下都稳定。
+-- 表名/schema 名**大小写敏感**——配置写 zing_ccr_db_prod 而对象名叫
+-- ZING_CCR_DB_PROD 时，查询报 1146「表不存在」。若实例是
+-- lower_case_table_names=1，大写会被静默折叠成小写、看起来又能用，
+-- 于是同一套脚本在两院表现不同。只有「配置、建库脚本、DDL 全部小写」
+-- 在两种配置下都稳定。
 --
 -- 注意：启动自检 SchemaVerifier 比较时统一 toUpperCase，
 -- 所以它**通过并不代表对象可访问**——那只说明名字"对得上"，
@@ -16,29 +36,31 @@
 --
 -- 【schema 与账号的归属关系】
 -- MySQL 里 database 就是 schema，CREATE DATABASE 不需要 AUTHORIZATION。
--- 但应用账号 datasources.research.username 必须被授予这些库的读写权限，
+-- 但应用账号 datasources.research.username 必须被授予该库的读写权限，
 -- 否则建库成功、表也建好，应用一写入仍报 1142（拒绝访问）。
--- 授权语句需 DBA 按院内规范执行（grant 范围不宜在此写死）：
---     GRANT ALL PRIVILEGES ON icu_stg.*      TO '<RESEARCH_RW_USER>'@'<HOST>';
---     GRANT ALL PRIVILEGES ON icu_core.*     TO '<RESEARCH_RW_USER>'@'<HOST>';
---     GRANT ALL PRIVILEGES ON icu_derived.*  TO '<RESEARCH_RW_USER>'@'<HOST>';
---     GRANT ALL PRIVILEGES ON icu_research.* TO '<RESEARCH_RW_USER>'@'<HOST>';
+-- 授权语句需 DBA 按院内规范执行：
+--     GRANT ALL PRIVILEGES ON zing_ccr_db_prod.* TO '<RESEARCH_RW_USER>'@'<HOST>';
+--
+-- 【单库下研究者只读如何隔离】
+-- 四库方案靠 GRANT SELECT ON icu_research.* 一次性隔离；
+-- 单库下同一个库里既有事实表也有研究表，不能再整库授权只读。
+-- 研究者账号须逐表授权 research_* 前缀的表，或用视图收口：
+--     GRANT SELECT ON zing_ccr_db_prod.research_* TO '<RESEARCH_RO_USER>'@'<HOST>';
+-- 新增研究表时要记得补授权，否则研究者看不到——
+-- 这与四库方案相比是一个真实的运维负担，交付文档必须写明。
+-- 调度状态表 job_etl_task 不得授予研究者（内部运行信息）。
 --
 -- 【utf8mb4 不可省】
 -- 默认字符集若是 utf8（即 utf8mb3），存不下 emoji 与部分生僻汉字，
--- 写入报 1366「Incorrect string value」。icu_unit 这类列会出现
+-- 写入报 1366「Incorrect string value」。unit 这类列会出现
 -- μmol/L 等特殊符号，必须用 utf8mb4。
 --
 -- 【幂等性】
 -- MySQL 的 CREATE DATABASE 不带 IF NOT EXISTS 时重跑报 1007，
--- 加了则静默跳过。这里加，因为重跑是常见操作（例如新增第四个库后整脚本再跑）。
--- DM8 侧不支持该子句，故两侧脚本形态不同，属方言差异而非不一致。
+-- 加了则静默跳过。
 
-CREATE DATABASE IF NOT EXISTS icu_stg      CHARACTER SET utf8mb4;
-CREATE DATABASE IF NOT EXISTS icu_core     CHARACTER SET utf8mb4;
-CREATE DATABASE IF NOT EXISTS icu_derived  CHARACTER SET utf8mb4;
-CREATE DATABASE IF NOT EXISTS icu_research CHARACTER SET utf8mb4;
+CREATE DATABASE IF NOT EXISTS zing_ccr_db_prod CHARACTER SET utf8mb4;
 
--- 执行后验证（应返回 4 行，且 SCHEMA_NAME 为小写）：
--- SELECT SCHEMA_NAME FROM information_schema.SCHEMATA
---  WHERE SCHEMA_NAME IN ('icu_stg','icu_core','icu_derived','icu_research');
+-- 执行后验证（应返回 1 行，且 SCHEMA_NAME 为小写）：
+-- SELECT SCHEMA_NAME, DEFAULT_CHARACTER_SET_NAME FROM information_schema.SCHEMATA
+--  WHERE SCHEMA_NAME = 'zing_ccr_db_prod';

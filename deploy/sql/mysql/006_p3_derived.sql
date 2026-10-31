@@ -8,7 +8,7 @@
 --
 -- derived_* 不享受 fact_* 例外（命名规范 §3.1）：必须有 id 主键 + 审计字段全套。
 
-CREATE TABLE icu_derived.derived_sofa (
+CREATE TABLE zing_ccr_db_prod.derived_sofa (
     id                 BIGINT AUTO_INCREMENT NOT NULL,
     stay_id            BIGINT       NOT NULL,
     score_time         TIMESTAMP    NOT NULL,
@@ -60,7 +60,7 @@ CREATE TABLE icu_derived.derived_sofa (
 -- ============ derived_kdigo ============
 -- 与 dm/006 逐列一致，仅自增写法、索引内联与表选项不同。
 -- 列含义与版本化设计理由见 dm 侧注释。
-CREATE TABLE icu_derived.derived_kdigo (
+CREATE TABLE zing_ccr_db_prod.derived_kdigo (
     id                  BIGINT AUTO_INCREMENT NOT NULL,
     stay_id             BIGINT        NOT NULL,
     score_time          TIMESTAMP     NOT NULL,
@@ -104,7 +104,7 @@ CREATE TABLE icu_derived.derived_kdigo (
 -- ============ derived_apache2 ============
 -- 与 dm/006 逐列一致，仅自增写法、索引内联与表选项不同。
 -- 列含义与设计理由见 dm 侧注释。
-CREATE TABLE icu_derived.derived_apache2 (
+CREATE TABLE zing_ccr_db_prod.derived_apache2 (
     id                  BIGINT AUTO_INCREMENT NOT NULL,
     stay_id             BIGINT        NOT NULL,
     score_time          TIMESTAMP     NOT NULL,

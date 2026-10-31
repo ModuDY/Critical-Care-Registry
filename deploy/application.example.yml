@@ -32,15 +32,20 @@ datasources:
     username: "<RESEARCH_RW_USER>"
     password: "${RESEARCH_PWD}"
     schemas:
-      # 必须全小写（方案 §11 方言铁律⑤）。
-      # A 院 MariaDB 在 lower_case_table_names=0 下对对象名大小写敏感，
-      # 配置写 icu_stg 而库对象叫 ICU_STG 时，查询报 1146「表不存在」。
-      # 建库脚本用双引号钉死小写（DM 不加引号会把标识符折叠成大写），
-      # 这三处——配置文件、建库脚本、DDL——必须完全一致。
-      stg: icu_stg
-      core: icu_core
-      derived: icu_derived
-      research: icu_research
+      # 单库方案：四层共用一个库，靠表名前缀区分
+      # （stg_ / map_ / dim_ / fact_ / derived_ / research_ / job_）。
+      # 四个字段必须取同一个值——不同值意味着四库分家，启动期会被拒绝。
+      #
+      # 库名沿用院方 zing_<系统>_db_<环境> 规律；ccr = 本平台，
+      # 与镜像名 zing-ccr-platform 一致。不用 icu_ 前缀：实例里 icu_ 是
+      # 院方「重症临床系统」的语义，科研库叫 icu_* 会被误认为临床主库的一部分。
+      #
+      # 全小写（方案 §11 方言铁律⑤）。三者——配置文件、建库脚本、DDL——
+      # 必须完全一致，且一律裸写不加引号。
+      stg: zing_ccr_db_prod
+      core: zing_ccr_db_prod
+      derived: zing_ccr_db_prod
+      research: zing_ccr_db_prod
     readonly: false                   # 目标库必须为 false，为 true 则拒绝启动
 
 # ETL 资源闸门（方案 §16.1.5）

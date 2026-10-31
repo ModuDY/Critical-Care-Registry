@@ -13,7 +13,7 @@
 -- derived_* 不享受 fact_* 的例外（命名规范 §3.1）：
 -- 必须有 id 代理主键 + 审计字段全套。
 
-CREATE TABLE icu_derived.derived_sofa (
+CREATE TABLE zing_ccr_db_prod.derived_sofa (
     id                 BIGINT IDENTITY(1,1) NOT NULL,
     stay_id            BIGINT       NOT NULL,
     score_time         TIMESTAMP    NOT NULL,
@@ -66,16 +66,16 @@ CREATE TABLE icu_derived.derived_sofa (
         UNIQUE (stay_id, score_time, algorithm_version, window_rule, baseline_rule, load_batch)
 );
 
-COMMENT ON TABLE icu_derived.derived_sofa IS 'SOFA 评分（按算法版本并行保留，不覆盖历史）';
-COMMENT ON COLUMN icu_derived.derived_sofa.sofa_total IS '总分；分项缺失时不做 0 填充';
-COMMENT ON COLUMN icu_derived.derived_sofa.missing_item_count IS '缺失项数，DQ 6 判据（>=2 告警）';
-COMMENT ON COLUMN icu_derived.derived_sofa.algorithm_version IS 'sofa_1996 / sofa2_2025，同一停留可并存';
-COMMENT ON COLUMN icu_derived.derived_sofa.window_rule IS '如 24h-worst / first-24h / daily-worst，学术上不等价';
-COMMENT ON COLUMN icu_derived.derived_sofa.baseline_rule IS '基线取值规则，肾项依赖肌酐基线定义';
+COMMENT ON TABLE zing_ccr_db_prod.derived_sofa IS 'SOFA 评分（按算法版本并行保留，不覆盖历史）';
+COMMENT ON COLUMN zing_ccr_db_prod.derived_sofa.sofa_total IS '总分；分项缺失时不做 0 填充';
+COMMENT ON COLUMN zing_ccr_db_prod.derived_sofa.missing_item_count IS '缺失项数，DQ 6 判据（>=2 告警）';
+COMMENT ON COLUMN zing_ccr_db_prod.derived_sofa.algorithm_version IS 'sofa_1996 / sofa2_2025，同一停留可并存';
+COMMENT ON COLUMN zing_ccr_db_prod.derived_sofa.window_rule IS '如 24h-worst / first-24h / daily-worst，学术上不等价';
+COMMENT ON COLUMN zing_ccr_db_prod.derived_sofa.baseline_rule IS '基线取值规则，肾项依赖肌酐基线定义';
 
 -- 派生层最常按停留+版本取数，DQ 6 扫全表
-CREATE INDEX idx_derived_sofa_stay ON icu_derived.derived_sofa (stay_id, score_time);
-CREATE INDEX idx_derived_sofa_ver ON icu_derived.derived_sofa (algorithm_version, load_batch);
+CREATE INDEX idx_derived_sofa_stay ON zing_ccr_db_prod.derived_sofa (stay_id, score_time);
+CREATE INDEX idx_derived_sofa_ver ON zing_ccr_db_prod.derived_sofa (algorithm_version, load_batch);
 
 -- ============ derived_kdigo ============
 -- KDIGO AKI 分期（方案 §5.1、§13.5）。与 derived_sofa 同构：版本化三列参与唯一键。
@@ -90,7 +90,7 @@ CREATE INDEX idx_derived_sofa_ver ON icu_derived.derived_sofa (algorithm_version
 -- 双标准取较高期会掩盖信息：一个肌酐 0 期、尿量 3 期的患者与
 -- 一个肌酐 3 期、尿量 3 期的患者总期相同，但临床意义完全不同。
 -- 分项留着，临床复核才能看出是哪条标准触发的。
-CREATE TABLE icu_derived.derived_kdigo (
+CREATE TABLE zing_ccr_db_prod.derived_kdigo (
     id                 BIGINT IDENTITY(1,1) NOT NULL,
     stay_id            BIGINT       NOT NULL,
     score_time         TIMESTAMP    NOT NULL,
@@ -132,15 +132,15 @@ CREATE TABLE icu_derived.derived_kdigo (
         UNIQUE (stay_id, score_time, algorithm_version, window_rule, baseline_rule, load_batch)
 );
 
-COMMENT ON TABLE icu_derived.derived_kdigo IS 'KDIGO AKI 分期（基线口径与算法版本并行保留）';
-COMMENT ON COLUMN icu_derived.derived_kdigo.stage IS '总期 0-3；NULL 表示双项都缺，不是 0 期';
-COMMENT ON COLUMN icu_derived.derived_kdigo.creatinine_stage IS '仅肌酐标准的期，保留以区分触发来源';
-COMMENT ON COLUMN icu_derived.derived_kdigo.urine_stage IS '仅尿量标准的期';
-COMMENT ON COLUMN icu_derived.derived_kdigo.baseline_rule IS 'admission_first / min_3d_before_icu / mdrd_egfr75；分类误差主要来源';
-COMMENT ON COLUMN icu_derived.derived_kdigo.missing_item_count IS '缺项数；肌酐缺时分期只是已知部分的下界';
+COMMENT ON TABLE zing_ccr_db_prod.derived_kdigo IS 'KDIGO AKI 分期（基线口径与算法版本并行保留）';
+COMMENT ON COLUMN zing_ccr_db_prod.derived_kdigo.stage IS '总期 0-3；NULL 表示双项都缺，不是 0 期';
+COMMENT ON COLUMN zing_ccr_db_prod.derived_kdigo.creatinine_stage IS '仅肌酐标准的期，保留以区分触发来源';
+COMMENT ON COLUMN zing_ccr_db_prod.derived_kdigo.urine_stage IS '仅尿量标准的期';
+COMMENT ON COLUMN zing_ccr_db_prod.derived_kdigo.baseline_rule IS 'admission_first / min_3d_before_icu / mdrd_egfr75；分类误差主要来源';
+COMMENT ON COLUMN zing_ccr_db_prod.derived_kdigo.missing_item_count IS '缺项数；肌酐缺时分期只是已知部分的下界';
 
-CREATE INDEX idx_derived_kdigo_stay ON icu_derived.derived_kdigo (stay_id, score_time);
-CREATE INDEX idx_derived_kdigo_ver ON icu_derived.derived_kdigo (algorithm_version, baseline_rule);
+CREATE INDEX idx_derived_kdigo_stay ON zing_ccr_db_prod.derived_kdigo (stay_id, score_time);
+CREATE INDEX idx_derived_kdigo_ver ON zing_ccr_db_prod.derived_kdigo (algorithm_version, baseline_rule);
 
 -- ============ derived_apache2 ============
 -- APACHE II 评分（方案 §5.2）。与 derived_sofa / derived_kdigo 同构。
@@ -154,7 +154,7 @@ CREATE INDEX idx_derived_kdigo_ver ON icu_derived.derived_kdigo (algorithm_versi
 -- 原模型预测终点是院内死亡；缺项时总分只是下界，代入原式会系统性低估，
 -- 因此算法在缺项时返回 null。列可空正是为了承载这个语义，
 -- 不能写 0 或写默认值。
-CREATE TABLE icu_derived.derived_apache2 (
+CREATE TABLE zing_ccr_db_prod.derived_apache2 (
     id                 BIGINT IDENTITY(1,1) NOT NULL,
     stay_id            BIGINT       NOT NULL,
     score_time         TIMESTAMP    NOT NULL,
@@ -221,11 +221,11 @@ CREATE TABLE icu_derived.derived_apache2 (
         UNIQUE (stay_id, score_time, algorithm_version, window_rule, baseline_rule, load_batch)
 );
 
-COMMENT ON TABLE icu_derived.derived_apache2 IS 'APACHE II 评分（12 项生理分逐列保留，供与 doctor 记录逐项核对）';
-COMMENT ON COLUMN icu_derived.derived_apache2.gcs_score IS '15-GCS 线性映射；与 SOFA 的 5 档不同，不可互换';
-COMMENT ON COLUMN icu_derived.derived_apache2.creatinine_score IS '已含急性肾衰加倍（ARF 时基础分×2）';
-COMMENT ON COLUMN icu_derived.derived_apache2.predicted_mortality IS '院内死亡预测；缺项时为 NULL，不写默认值';
-COMMENT ON COLUMN icu_derived.derived_apache2.baseline_rule IS 'APACHE II 无基线概念，固定填 not_applicable';
+COMMENT ON TABLE zing_ccr_db_prod.derived_apache2 IS 'APACHE II 评分（12 项生理分逐列保留，供与 doctor 记录逐项核对）';
+COMMENT ON COLUMN zing_ccr_db_prod.derived_apache2.gcs_score IS '15-GCS 线性映射；与 SOFA 的 5 档不同，不可互换';
+COMMENT ON COLUMN zing_ccr_db_prod.derived_apache2.creatinine_score IS '已含急性肾衰加倍（ARF 时基础分×2）';
+COMMENT ON COLUMN zing_ccr_db_prod.derived_apache2.predicted_mortality IS '院内死亡预测；缺项时为 NULL，不写默认值';
+COMMENT ON COLUMN zing_ccr_db_prod.derived_apache2.baseline_rule IS 'APACHE II 无基线概念，固定填 not_applicable';
 
-CREATE INDEX idx_derived_apache2_stay ON icu_derived.derived_apache2 (stay_id, score_time);
-CREATE INDEX idx_derived_apache2_ver ON icu_derived.derived_apache2 (algorithm_version, load_batch);
+CREATE INDEX idx_derived_apache2_stay ON zing_ccr_db_prod.derived_apache2 (stay_id, score_time);
+CREATE INDEX idx_derived_apache2_ver ON zing_ccr_db_prod.derived_apache2 (algorithm_version, load_batch);

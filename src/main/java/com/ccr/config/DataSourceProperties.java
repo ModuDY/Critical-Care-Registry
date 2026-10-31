@@ -71,14 +71,24 @@ public class DataSourceProperties {
         public void setPool(PoolConfig pool) { this.pool = pool; }
 
         public static class Schemas {
-            // 全小写。依据《工程方案》§11 方言铁律⑤：A 院 MariaDB
-            // lower_case_table_names=0 时对大小写敏感，大写表名报 1146；
-            // 而 MySQL 实例若为 lower_case_table_names=1 又会把大写折叠成小写。
-            // 只有小写在两种配置下都能工作，是两边唯一安全的选择。
-            private String stg = "icu_stg";
-            private String core = "icu_core";
-            private String derived = "icu_derived";
-            private String research = "icu_research";
+            // 【单库方案】四层共用一个库，靠表名前缀分层：
+            //   stg_* / map_* / dim_* / fact_* / derived_* / research_* / job_*
+            // 四个字段保留是为了不改动 DQ 模板变量、ETL store 等既有调用点，
+            // 但它们必须取同一个值——不同值意味着"四层分库"，那是另一套方案，
+            // 启动期会被 TargetSchemaGuard 拦下，避免半改半不改的混合状态。
+            //
+            // 命名沿用院方 zing_<系统>_db_<环境> 的规律（实测两院：
+            // zing_icu_db_prod / zing_doctor_db_prod / zing_sci_db_prod / zing_api_db_prod）。
+            // ccr = 本平台（critical care research），与镜像名 zing-ccr-platform 一致。
+            // 不用 icu_ 前缀：实例里 icu_ 是院方"重症临床系统"的语义，
+            // 我们的科研库叫 icu_* 会让人误认为属于 zing_icu_db_prod。
+            //
+            // 全小写。A 院 MariaDB lower_case_table_names=0 时大小写敏感，大写报 1146；
+            // 而 MySQL 实例若为 =1 又会把大写折叠成小写。只有小写在两种配置下都能工作。
+            private String stg = "zing_ccr_db_prod";
+            private String core = "zing_ccr_db_prod";
+            private String derived = "zing_ccr_db_prod";
+            private String research = "zing_ccr_db_prod";
 
             public String getStg() { return stg; }
             public void setStg(String stg) { this.stg = stg; }

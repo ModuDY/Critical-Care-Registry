@@ -6,7 +6,7 @@
 -- MySQL 分区硬约束：分区列必须是每个唯一键的一部分。
 -- 本表主键已含 item_time，满足要求（DM8 侧无此限制，但仍统一写法）。
 
-CREATE TABLE icu_core.fact_observation (
+CREATE TABLE zing_ccr_db_prod.fact_observation (
     stay_id         BIGINT        NOT NULL,
     patient_id      BIGINT        NOT NULL,
     encounter_id    BIGINT        NOT NULL,
@@ -43,7 +43,7 @@ PARTITION BY RANGE (item_time) (
 --
 -- 不分区：方案 §13.4 要求容量按 ICU 白名单实测行数估算，
 -- ICU 相关 LIS 规模在百万级而非亿级，分区收益不足以承担维护成本。
-CREATE TABLE icu_core.fact_lab (
+CREATE TABLE zing_ccr_db_prod.fact_lab (
     patient_id      BIGINT        NOT NULL,
     encounter_id    BIGINT        NOT NULL,
     item_id         BIGINT        NOT NULL,

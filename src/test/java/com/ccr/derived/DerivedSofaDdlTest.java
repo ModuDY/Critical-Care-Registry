@@ -10,6 +10,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -49,7 +50,10 @@ class DerivedSofaDdlTest {
     @DisplayName("两张 DDL 必须存在且都建 derived_sofa")
     void bothDialectsExist() throws IOException {
         for (Path p : List.of(DM, MYSQL)) {
-            assertTrue(sql(p).contains("create table icu_derived.derived_sofa"),
+            // 不写死 schema 前缀：单库方案下四层同库（zing_ccr_db_prod），
+            // 再往后还可能再调整库名。这里守的是「建了这张表」，不是「库叫什么」。
+            assertTrue(Pattern.compile("create\\s+table\\s+\\S+\\.derived_sofa")
+                            .matcher(sql(p)).find(),
                     p + " 未建 derived_sofa");
         }
     }

@@ -34,7 +34,7 @@
         (async function () {
             await CCR.shell('variables');
             document.getElementById('noticeSlot').appendChild(
-                CCR.placeholderNotice('变量清单为占位数据，实际变量以 ICU_CORE 落地结果为准。')
+                CCR.placeholderNotice('变量清单为占位数据，实际变量以核心层表落地结果为准。')
             );
 
             var data = await CCR.api('/api/variables');

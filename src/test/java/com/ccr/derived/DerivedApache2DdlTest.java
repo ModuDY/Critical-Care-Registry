@@ -38,8 +38,11 @@ class DerivedApache2DdlTest {
     }
 
     private static String block(String ddl) {
-        int start = ddl.indexOf("create table icu_derived.derived_apache2");
-        assertTrue(start >= 0, "未找到 derived_apache2 建表语句");
+        // 不写死 schema 前缀：单库方案下四层同库，库名还可能在部署时调整。
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("create\\s+table\\s+\\S+\\.derived_apache2").matcher(ddl);
+        assertTrue(m.find(), "未找到 derived_apache2 建表语句");
+        int start = m.start();
         int end = ddl.indexOf(';', start);
         return ddl.substring(start, end < 0 ? ddl.length() : end);
     }
@@ -48,7 +51,10 @@ class DerivedApache2DdlTest {
     @DisplayName("两侧 DDL 都建 derived_apache2")
     void bothDialectsExist() throws IOException {
         for (Path p : List.of(DM, MYSQL)) {
-            assertTrue(sql(p).contains("create table icu_derived.derived_apache2"), p + " 未建 derived_apache2");
+            assertTrue(java.util.regex.Pattern
+                            .compile("create\\s+table\\s+\\S+\\.derived_apache2")
+                            .matcher(sql(p)).find(),
+                    p + " 未建 derived_apache2");
         }
     }
 
@@ -80,9 +86,13 @@ class DerivedApache2DdlTest {
     @DisplayName("creatinine_score 注释必须说明已含 ARF 加倍")
     void creatinineNotesArfDoubling() throws IOException {
         String dm = Files.readString(DM, StandardCharsets.UTF_8).toLowerCase(Locale.ROOT);
-        int i = dm.indexOf("comment on column icu_derived.derived_apache2.creatinine_score");
-        assertTrue(i >= 0, "DM 侧缺 creatinine_score 的列注释");
-        String line = dm.substring(i, Math.min(i + 220, dm.length()));
+        // 用正则跳过 schema 前缀：注释语句形如
+        //   comment on column <schema>.derived_apache2.creatinine_score is '...'
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("comment\\s+on\\s+column\\s+\\S+\\.derived_apache2\\.creatinine_score")
+                .matcher(dm);
+        assertTrue(m.find(), "DM 侧缺 creatinine_score 的列注释");
+        String line = dm.substring(m.start(), Math.min(m.start() + 220, dm.length()));
         assertTrue(line.contains("加倍") || line.contains("arf"),
                 "注释须说明已含 ARF 加倍，否则复核者会重复加一次：" + line);
     }

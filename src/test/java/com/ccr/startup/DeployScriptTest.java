@@ -31,13 +31,17 @@ class DeployScriptTest {
     private static final Path MYSQL_DIR = Path.of("deploy/sql/mysql");
 
     /**
-     * 四个目标 schema，全小写（方案 §11 方言铁律⑤）。
+     * 目标库名，全小写（方案 §11 方言铁律⑤）。
      * <p>
      * 不能写大写：A 院 MariaDB 在 {@code lower_case_table_names=0} 下
-     * 对对象名大小写敏感，配置写 {@code icu_stg} 而库对象叫 {@code ICU_STG}
-     * 时查询报 1146。这里是「配置、建库脚本、DDL」三者必须同名的锚点。
+     * 对对象名大小写敏感，配置写 {@code zing_ccr_db_prod} 而库对象叫
+     * {@code ZING_CCR_DB_PROD} 时查询报 1146。这里是「配置、建库脚本、DDL」
+     * 三者必须同名的锚点。
+     * <p>
+     * <b>单库方案</b>：四层共用一个库，靠表名前缀区分
+     * （{@code stg_ / map_ / dim_ / fact_ / derived_ / research_ / job_}）。
      */
-    private static final String TARGETS = "icu_stg|icu_core|icu_derived|icu_research";
+    private static final String TARGET = "zing_ccr_db_prod";
 
     private static String read(Path p) throws IOException {
         assertTrue(Files.exists(p), "交付脚本不存在: " + p);
@@ -57,21 +61,19 @@ class DeployScriptTest {
     }
 
     @Test
-    @DisplayName("两侧 001 建库脚本必须各自建齐四个 schema")
-    void bothDialectsCreateFourSchemas() throws IOException {
+    @DisplayName("两侧 001 建库脚本必须建出目标库")
+    void bothDialectsCreateTargetSchema() throws IOException {
         List<Path> files = List.of(DM_DIR.resolve("001_schemas.sql"), MYSQL_DIR.resolve("001_schemas.sql"));
 
         for (Path p : files) {
             String sql = executable(read(p));
-            for (String target : TARGETS.split("\\|")) {
-                // 引号设为可选，是为了让本断言在两种写法下都能匹配到名字本身；
-                // 「是否允许加引号」由 identifierStyleIsConsistentAcrossScripts 单独把关。
-                // 注：曾在此注释里写「DM 侧强制小写必须加引号」，该说法已被实测推翻——
-                // DM 8.1.4.80 + CASE_SENSITIVE=0 上裸写小写即保持小写（见 001 脚本顶部实测记录）。
-                assertTrue(Pattern.compile("CREATE\\s+(SCHEMA|DATABASE)(\\s+IF\\s+NOT\\s+EXISTS)?\\s+\"?\\s*"
-                                + Pattern.quote(target) + "\"?", Pattern.CASE_INSENSITIVE).matcher(sql).find(),
-                        p + " 未创建 " + target);
-            }
+            // 引号设为可选，是为了让本断言在两种写法下都能匹配到名字本身；
+            // 「是否允许加引号」由 identifierStyleIsConsistentAcrossScripts 单独把关。
+            // 注：曾在此注释里写「DM 侧强制小写必须加引号」，该说法已被实测推翻——
+            // DM 8.1.4.80 + CASE_SENSITIVE=0 上裸写小写即保持小写（见 001 脚本顶部实测记录）。
+            assertTrue(Pattern.compile("CREATE\\s+(SCHEMA|DATABASE)(\\s+IF\\s+NOT\\s+EXISTS)?\\s+\"?\\s*"
+                            + Pattern.quote(TARGET) + "\"?", Pattern.CASE_INSENSITIVE).matcher(sql).find(),
+                    p + " 未创建 " + TARGET);
         }
     }
 
@@ -119,7 +121,7 @@ class DeployScriptTest {
                 "schema 若归 SYSDBA 所有，应用账号无权在内部建表，"
                         + "ETL 第一次写入就会报权限不足，而建库本身看起来是成功的。");
         assertTrue(sql.contains("AUTHORIZATION <RESEARCH_RW_USER>"),
-                "四条 CREATE SCHEMA 都应带 AUTHORIZATION <RESEARCH_RW_USER>");
+                "CREATE SCHEMA 应带 AUTHORIZATION <RESEARCH_RW_USER>");
     }
 
     @Test
@@ -132,7 +134,7 @@ class DeployScriptTest {
         long charsetCount = Pattern.compile("CHARACTER\\s+SET\\s+utf8mb4", Pattern.CASE_INSENSITIVE)
                 .matcher(sql).results().count();
 
-        assertEquals(4, createCount, "应创建四个 database");
+        assertEquals(1, createCount, "单库方案下应只创建 1 个 database");
         assertEquals(createCount, charsetCount,
                 "每个 CREATE DATABASE 都要显式声明 utf8mb4。默认 utf8mb3 写入 μmol/L、"
                         + "生僻汉字会报 1366，而报错发生在 ETL 阶段，不是建库阶段。");
@@ -223,7 +225,7 @@ class DeployScriptTest {
                             + "全仓必须统一裸写（这不是因为「裸写必然转大写」，那条已被实测证伪，"
                             + "而是因为三处必须同规则才必然同对象）。");
         }
-        assertEquals(4, count, "应恰好四条 CREATE SCHEMA");
+        assertEquals(1, count, "单库方案下应恰好一条 CREATE SCHEMA");
     }
 
     @Test
