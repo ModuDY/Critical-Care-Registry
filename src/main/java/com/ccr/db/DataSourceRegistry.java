@@ -10,6 +10,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 import javax.sql.DataSource;
+import java.sql.Connection;
+import java.sql.SQLException;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -107,11 +109,52 @@ public class DataSourceRegistry {
         hc.setMinimumIdle(Math.min(pool.getMinIdle(), pool.getMaxSize()));
         hc.setConnectionTimeout(pool.getConnectionTimeoutMs());
 
+        // 源库：HikariConfig.setReadOnly 对 MariaDB 驱动**不下发到服务器**，
+        // 实测 setReadOnly(true) 后 UPDATE 仍能执行成功。因此必须按方言在建连时
+        // 额外下发会话级只读（见 SourceReadOnlyGuard 的实测表）。
+        // 用 connectionInitSql 而不是「取连接后手动设」：前者对池中每条物理连接
+        // 都保证执行一次，后者一旦某条路径忘记调用就留下一条可写连接。
+        String initSql = readOnly ? SourceReadOnlyGuard.initSqlFor(url) : null;
+        boolean isMysql = initSql != null;
+        if (isMysql) {
+            hc.setConnectionInitSql(initSql);
+        }
+
         log.info("建立连接池 {}: max={} minIdle={} readOnly={}",
                 hc.getPoolName(), hc.getMaximumPoolSize(), hc.getMinimumIdle(), readOnly);
 
         // 构造即启动：库不可达时在这里快速失败，而不是等到第一次业务查询
-        return new HikariDataSource(hc);
+        HikariDataSource datasource = new HikariDataSource(hc);
+
+        // 源库建池后立刻用服务端状态证明只读真的生效，而不是只看客户端标志
+        if (readOnly) {
+            verifyReadOnly(name, datasource, isMysql);
+        }
+        return datasource;
+    }
+
+    /**
+     * 用服务端状态验证连接确实只读，不通过就关闭池并抛错。
+     * <p>
+     * 为什么不信任 {@code HikariConfig.setReadOnly(true)}：MariaDB 实测该配置下
+     * {@code Connection.isReadOnly()} 返回 true，而 UPDATE 照样执行成功——
+     * 那是客户端标志，不是服务器约束。用超级账号连生产库时，这种「假只读」
+     * 是唯一防线，必须在启动期用可执行证据戳穿它。
+     */
+    private void verifyReadOnly(String name, HikariDataSource datasource, boolean isMysql) {
+        try (Connection conn = datasource.getConnection()) {
+            if (!SourceReadOnlyGuard.verify(conn, isMysql)) {
+                datasource.close();
+                throw new IllegalStateException(
+                        "数据源 " + name + " 声称只读，但服务端未处于只读状态。"
+                        + "拒绝使用一条可能写入生产库的连接。"
+                        + "DM 应支持 setReadOnly；MariaDB 需 SET SESSION TRANSACTION READ ONLY");
+            }
+        } catch (SQLException e) {
+            datasource.close();
+            throw new IllegalStateException(
+                    "数据源 " + name + " 只读状态校验失败: " + e.getMessage(), e);
+        }
     }
 
     @PreDestroy
