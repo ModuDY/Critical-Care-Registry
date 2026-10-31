@@ -29,6 +29,48 @@ const RULES = [
 
 const hits = [];
 
+/**
+ * 该路径是否被 .gitignore 忽略。
+ * <p>
+ * 用 `git check-ignore` 而不是自己解析 .gitignore：忽略规则支持通配、目录继承、
+ * 否定模式等，手写一套只会漏判，而漏判的后果是「本该扫的文件被跳过」。
+ * <p>
+ * 失败方向必须保守：git 不存在或调用失败时返回 false（即「未忽略、照常扫描」）。
+ * 宁可多扫一遍，不可误跳过——扫描器的错误方向决定了它是保护还是隐患。
+ * <p>
+ * 结果按目录缓存：walk 会逐文件调用，逐个起进程会慢到不可接受。
+ */
+const ignoreCache = new Map();
+let gitUsable = null;
+
+function isGitIgnored(absPath) {
+    // 先确认 git 可用（只探一次）。不可用时不做任何跳过。
+    if (gitUsable === null) {
+        try {
+            require('child_process').execFileSync('git', ['--version'], { stdio: 'ignore' });
+            gitUsable = true;
+        } catch {
+            gitUsable = false;
+        }
+    }
+    if (!gitUsable) return false;
+
+    const rel = path.relative(ROOT, absPath).replace(/\\/g, '/');
+    if (ignoreCache.has(rel)) return ignoreCache.get(rel);
+
+    let ignored = false;
+    try {
+        // 退出码 0 = 被忽略，1 = 未被忽略，128 = 出错（按未忽略处理）
+        require('child_process').execFileSync(
+            'git', ['-C', ROOT, 'check-ignore', '-q', rel], { stdio: 'ignore' });
+        ignored = true;
+    } catch (e) {
+        ignored = false;
+    }
+    ignoreCache.set(rel, ignored);
+    return ignored;
+}
+
 function walk(dir) {
     for (const f of fs.readdirSync(dir)) {
         if (SKIP_DIRS.test(f)) continue;
@@ -38,6 +80,13 @@ function walk(dir) {
         if (st.isDirectory()) { walk(p); continue; }
         if (!/\.(md|yml|yaml|java|js|sh|sql|html|css|xml|properties|txt|json)$/.test(f)) continue;
         if (st.size > 3 * 1024 * 1024) continue;
+
+        // 被 .gitignore 忽略的本地文件不参与扫描。
+        // 理由：这类文件（如 dm-probe.local.properties）本来就是本机连库用的凭据，
+        // 它绝不会进仓库，扫它只会产生一个永远无法清除的阻断——
+        // 结果是门禁长期红着，人们开始习惯性忽略告警，真正该拦的反而被淹掉。
+        // 判定交给 git 自己（git check-ignore），不在这里重新实现一套匹配规则。
+        if (isGitIgnored(p)) continue;
 
         let text;
         try { text = fs.readFileSync(p, 'utf8'); } catch { continue; }
