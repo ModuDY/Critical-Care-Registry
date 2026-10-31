@@ -15,10 +15,19 @@
 ## 打包速查
 
 ```bash
-node tools/check-version.js              # 开发期校验
-node tools/check-version.js --release    # 出包校验（禁止 -SNAPSHOT）
+node tools/check-all.js                  # 一次跑完全部静态检查（推荐）
+node tools/check-all.js --release        # 出包前，版本检查禁止 -SNAPSHOT
+
+# 单项检查（排查时用）
+node tools/check-version.js              # 版本一致性
 node tools/check-naming.js               # 表/字段命名校验（对照 308 张源表规律）
+node tools/check-eol.js                  # 交付脚本行尾（仓库内须 LF）
+node tools/scan-secrets.js               # 涉密与敏感信息扫描
 ```
+
+`check-all.js` 汇总 4 项：命名、行尾、版本、涉密。任一阻断即退出码 1，
+但**不会中断其余项**——一次就能看到全部问题。注意涉密扫描的【确认】项
+（如文档里的 `<DM_HOST>` 占位示例）需人工判断，不是阻断。
 
 交付包名固定为 **`zing-ccr-platform-v1.0.0.zip`**（版本取自 `pom.xml`）。
 当前 `pom.xml` 为 `1.0.0-SNAPSHOT`，**开发期不升版本、不出包**；交付院方前须定版并升号，规则见规范 §1.4、§3.2。
