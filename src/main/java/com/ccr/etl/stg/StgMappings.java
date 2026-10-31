@@ -45,12 +45,13 @@ public final class StgMappings {
     private StgMappings() {
     }
 
-    /** 十张表全部映射，顺序与脚本编号一致 */
+    /** 十一张表全部映射，顺序与脚本编号一致 */
     public static List<StgMapping> all() {
         return List.of(
                 observe(), io(), measure(),
                 crrt(), ecmo(), abs(), lis(),
-                patientInfo(), advice(), tube());
+                patientInfo(), advice(), tube(),
+                docScore());
     }
 
     /** 观测记录（A 院 1,810 万行） */
@@ -422,6 +423,71 @@ public final class StgMappings {
                         col("is_add_tube_num", cast("is_add_tube_num", 20)),
                         col("load_batch", batchPlaceholder())),
                 NOT_DELETED);
+    }
+
+    /**
+     * 文书评分（GCS / RASS / CPOT / CAM / APACHE / SOFA）。
+     * <p>
+     * <b>这是全项目唯一一处「明细表没有时间也没有分项」的双表铺平。</b>
+     * {@code patient_doc_record_score} 13 列里只有 {@code score_value} 与
+     * {@code score_json_value}，既无 {@code record_time} 也无 {@code doc_code}——
+     * 两者都在上级 {@code patient_doc_record}。若不在此 JOIN 铺平，
+     * 下游每次取数都要重做一遍关联，而该关联键在源表实测无索引。
+     * <p>
+     * <b>实测关联结果（全量，不是抽样）：</b>
+     * <pre>
+     *   明细未删总数      1,040,247
+     *   关联成功          1,040,247   ← 孤儿 0 行
+     *   其中上级已作废       19,603
+     *   其中上级有效      1,020,644
+     * </pre>
+     * 孤儿为 0 说明本 JOIN 不会偷偷丢行；但「上级已作废」那 19,603 行
+     * 是被我们主动排除的，必须作为「明确过滤」计数，否则对账会永远差一截。
+     * <p>
+     * <b>{@code src_patient_id} 存原文不转数值：</b>实测两种形态混存
+     * （19 位雪花 / 32 位 UUID）。转数值会让 UUID 形态那批变成 NULL，
+     * CORE 层就分不清「填了但填错形态」与「根本没填」——排查方向完全不同。
+     */
+    public static StgMapping docScore() {
+        return new StgMapping(
+                "stg_doc_record_score",
+                "patient_doc_record_score",
+                List.of(
+                        // JOIN 场景下所有源侧列必须全限定为 s.：
+                        // 上级表同样有 id / del_flag / patient_id，不限定会报 ambiguous column
+                        col("src_record_id", cast("s.id", 96)),
+                        col("src_doc_record_id", cast("s.doc_record_id", 96)),
+                        // 患者标识取上级的：明细表也有 patient_id，但实测存在两者不一致的行，
+                        // 归属应以文书头为准
+                        col("src_patient_id", cast("d.patient_id", 96)),
+                        col("doc_code", cast("d.doc_code", 96)),
+                        // 时点只能来自上级 record_time（明细无时间列）
+                        col("record_time", "d.record_time"),
+                        // 存盘时间取文书头的 create_time；明细自身的 create_time 是记录行创建时间
+                        col("store_time", "d.create_time"),
+                        col("score_value", cast("s.score_value", 500)),
+                        col("score_json_value", cast("s.score_json_value", 1500)),
+                        col("src_del_flag", cast("s.del_flag", 1)),
+                        col("src_del_time", "s.del_time"),
+                        col("load_batch", batchPlaceholder())),
+                NOT_DELETED,
+                // 只取上级有效的文书：单子作废了，明细跟着不采。
+                // 放在 JOIN 条件里而不是 WHERE，这样「作废」的明细仍能被
+                // unmatchedRules 按「明确过滤」计数，而不是变成关联不上、
+                // 被误算成孤儿。
+                " JOIN {srcDb}.patient_doc_record d ON d.id = s.doc_record_id",
+                List.of(
+                        new StgMapping.Unmatched(
+                                "上级文书已作废（del_flag<>0），明细随之不采",
+                                "EXISTS (SELECT 1 FROM {srcDb}.patient_doc_record x"
+                                        + "         WHERE x.id = s.doc_record_id"
+                                        + "           AND x.del_flag <> 0)",
+                                false),
+                        new StgMapping.Unmatched(
+                                "上级文书不存在（源数据缺陷），明细无法归属时点与评分类型",
+                                "NOT EXISTS (SELECT 1 FROM {srcDb}.patient_doc_record y"
+                                        + "         WHERE y.id = s.doc_record_id)",
+                                true)));
     }
 
     /** 批次占位符：由 StgExtractor 在执行前替换为实际 load_batch */

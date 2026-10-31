@@ -89,4 +89,16 @@ public class StgEtlConfig {
     public EtlTaskHandler etlStgTube(StgExtractor ex) {
         return StgTableHandler.forTable(StgMappings.tube(), ex);
     }
+
+    /**
+     * 文书评分（第 11 张 STG 表）。
+     * <p>
+     * 不能漏：{@link com.ccr.core.CoreDimHandler} 的前置依赖由
+     * {@link StgMappings#all()} 派生，少注册这一个，CORE 会因「依赖未注册的通道」
+     * 在启动期直接抛异常；即便闸门放宽，GCS/RASS 一类评分也会整批缺失。
+     */
+    @Bean
+    public EtlTaskHandler etlStgDocScore(StgExtractor ex) {
+        return StgTableHandler.forTable(StgMappings.docScore(), ex);
+    }
 }

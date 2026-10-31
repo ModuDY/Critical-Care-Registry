@@ -74,14 +74,14 @@ public final class FactLabMapper {
 
         String itemCode = key(row.lisItemCode());
         if (itemCode.isEmpty()) {
-            return quarantined("lis_item_code 为空，无法关联检验项目");
+            return filtered("检验项目编码为空，不属于科研检验白名单");
         }
         if (itemCode.length() > MAX_ITEM_CODE_LENGTH) {
-            return quarantined("lis_item_code 超过 64 字符，禁止静默截断");
+            return filtered("检验项目编码超过白名单上限，不按科研项目入仓");
         }
         Long itemId = itemIdsByCode.get(itemCode);
         if (itemId == null) {
-            return quarantined("dim_item 缺少 source_module=lab 的项目: " + itemCode);
+            return filtered("非 dim_item(source_module=lab) 科研检验白名单: " + itemCode);
         }
         if (row.checkTime() == null) {
             return quarantined("check_time 为空，不能伪造临床时点");

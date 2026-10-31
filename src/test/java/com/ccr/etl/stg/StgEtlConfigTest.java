@@ -22,7 +22,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class StgEtlConfigTest {
 
     @Test
-    @DisplayName("Spring 上下文应注入十个 STG 通道，且 taskCode 互不相同")
+    @DisplayName("Spring 上下文应注入与映射数量一致的 STG 通道，且 taskCode 互不相同")
     void registersTenHandlers() {
         try (AnnotationConfigApplicationContext ctx = new AnnotationConfigApplicationContext()) {
             // 只注册配置类，不启动整个应用——避免触发启动自检与数据库连接
@@ -34,13 +34,14 @@ class StgEtlConfigTest {
             List<EtlTaskHandler> handlers = ctx.getBeansOfType(EtlTaskHandler.class)
                     .values().stream().toList();
 
-            assertEquals(10, handlers.size(),
-                    "应注入 10 个通道（十张 STG 表各一个）。若为 0，"
+            int mapped = StgMappings.all().size();
+            assertEquals(mapped, handlers.size(),
+                    "注入的通道数必须等于映射表数量（当前 " + mapped + " 张）。若为 0，"
                             + "多半是把通道声明成了 List 类型的 Bean——"
                             + "Spring 不会把它展开成元素，调度器收到空列表且启动不报错");
 
             long distinct = handlers.stream().map(EtlTaskHandler::taskCode).distinct().count();
-            assertEquals(10, distinct, "taskCode 必须互不相同，否则调度器构造时抛异常");
+            assertEquals(mapped, distinct, "taskCode 必须互不相同，否则调度器构造时抛异常");
 
             for (EtlTaskHandler h : handlers) {
                 assertTrue(h.taskCode().startsWith("etl_stg_"),

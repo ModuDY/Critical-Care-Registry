@@ -7,6 +7,7 @@ import com.ccr.etl.EtlScheduler;
 import com.ccr.etl.EtlTask;
 import com.ccr.etl.EtlTaskStatus;
 import com.ccr.etl.stg.StgEtlConfig;
+import com.ccr.etl.stg.StgMappings;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
@@ -34,7 +35,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class CoreDimHandlerTest {
 
     @Test
-    @DisplayName("即便 CORE 排在输入最前面，调度器也必须把它排到十张 STG 之后")
+    @DisplayName("即便 CORE 排在输入最前面，调度器也必须把它排到全部 STG 之后")
     void schedulerPutsCoreAfterAllStg() {
         Map<String, EtlTaskHandler> byCode = new LinkedHashMap<>();
         CoreDimHandler core = new CoreDimHandler(null);
@@ -49,7 +50,8 @@ class CoreDimHandlerTest {
 
         assertEquals(ordered.size() - 1, coreIdx,
                 "CORE 必须是最后一个，实际顺序: " + ordered);
-        assertEquals(11, ordered.size(), "应为 10 张 STG + 1 个 CORE");
+        assertEquals(StgMappings.all().size() + 1, ordered.size(),
+                "应为全部 STG 表 + 1 个 CORE，实际顺序: " + ordered);
     }
 
     @Test
@@ -61,7 +63,8 @@ class CoreDimHandlerTest {
             expected.add(h.taskCode());
         }
 
-        assertEquals(10, expected.size(), "STG 通道应为 10 个");
+        assertEquals(StgMappings.all().size(), expected.size(),
+                "STG 通道数必须等于映射表数量");
         assertEquals(expected, core.requiredPredecessors(),
                 "两边各拼一次字符串，拼法不同就会让闸门永远判不满足，"
                         + "CORE 从此不再执行，而任务表只显示「前置未成功」");

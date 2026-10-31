@@ -6,6 +6,9 @@ import com.ccr.derived.ScoreValueParser;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
@@ -38,19 +41,25 @@ public final class FactScoreMapper {
     private static final int MAX_SCORE_TEXT_LENGTH = 150;
     private static final int MAX_SCORE_JSON_LENGTH = 760;
 
-    private final Map<Long, StayWindow> staysByPatientId;
+    private final Map<Long, List<StayWindow>> staysByPatientId;
     private final String loadBatch;
 
     /**
-     * @param staysByPatientId 源 {@code patient_info.id} → 该患者的 ICU 停留时段
+     * @param staysByPatientId 源 {@code patient_info.id} → 该患者**全部** ICU 停留时段。
+     *                         <b>一个患者可能有多次入 ICU</b>（实测 3,328 人只有 1 次，
+     *                         2 人有 4 次以上）。用单个窗口会让多次入科的患者
+     *                         全部归到其中一次，把另一段住院的评分记错停留。
      * @param loadBatch        本批标识
      */
-    public FactScoreMapper(Map<Long, StayWindow> staysByPatientId, String loadBatch) {
+    public FactScoreMapper(Map<Long, List<StayWindow>> staysByPatientId, String loadBatch) {
         Objects.requireNonNull(staysByPatientId, "staysByPatientId");
         if (loadBatch == null || loadBatch.isBlank()) {
             throw new IllegalArgumentException("loadBatch 不能为空");
         }
-        this.staysByPatientId = Map.copyOf(staysByPatientId);
+        Map<Long, List<StayWindow>> copy = new LinkedHashMap<>();
+        staysByPatientId.forEach((k, v) ->
+                copy.put(k, v == null ? List.of() : List.copyOf(v)));
+        this.staysByPatientId = Map.copyOf(copy);
         this.loadBatch = loadBatch;
     }
 
@@ -166,16 +175,32 @@ public final class FactScoreMapper {
             return quarantined("score_json 超过 760 字符，禁止静默截断");
         }
 
-        StayWindow stay = staysByPatientId.get(patientId);
-        if (stay == null) {
+        List<StayWindow> stays = staysByPatientId.get(patientId);
+        if (stays == null || stays.isEmpty()) {
             return filtered("患者 " + patientId + " 无 ICU 停留记录，不属于 ICU 白名单");
         }
-        if (!stay.contains(row.recordTime())) {
-            // 落在停留外的评分不入仓，也不挪到最近停留
-            return filtered("评分时点 " + row.recordTime() + " 不在停留窗口 ["
-                    + stay.inDepartTime() + ", " + (stay.outDepartTime() == null
-                    ? "未出科" : stay.outDepartTime()) + "] 内");
+
+        // 找出该时点落在其内的全部停留
+        List<StayWindow> hits = new ArrayList<>();
+        for (StayWindow s : stays) {
+            if (s.contains(row.recordTime())) {
+                hits.add(s);
+            }
         }
+
+        if (hits.isEmpty()) {
+            // 落在所有停留之外：不入仓，也不挪到最近停留
+            return filtered("评分时点 " + row.recordTime() + " 不在患者 " + patientId
+                    + " 的任何停留窗口内（共 " + stays.size() + " 个停留）");
+        }
+        if (hits.size() > 1) {
+            // 窗口重叠无法判定归属。猜测会造成「行数对得上、归属错」这类
+            // 最难发现的错误，故隔离而不是选最早/最晚那个。
+            return quarantined("评分时点 " + row.recordTime() + " 同时落在 " + hits.size()
+                    + " 个停留窗口内，归属歧义未裁决（停留 "
+                    + hits.stream().map(StayWindow::stayId).toList() + "）");
+        }
+        StayWindow stay = hits.get(0);
 
         Parsed parsed = parse(row.scoreValue(), kind);
         String text = parsed.text();
@@ -256,6 +281,18 @@ public final class FactScoreMapper {
             return new Parsed(null, s,
                     looksCoded ? ScoreParseStatus.MALFORMED : ScoreParseStatus.TEXT);
         }
+    }
+
+    /**
+     * 把源停留键（{@code dim_stay.src_stay_id}，即源 {@code patient_info.id}）
+     * 转成与评分 {@code src_patient_id} 可比的 snowflake 键。
+     *
+     * <p>两侧都是「19 位雪花 / 32 位 UUID」混存，只有雪花形态能互相比对。
+     * UUID 形态返回 {@code null} 表示该停留无法参与关联——
+     * 调用方应跳过而不是猜测映射关系。
+     */
+    static Long parseStayKey(String raw) {
+        return isSnowflakeId(raw) ? Long.valueOf(raw.trim()) : null;
     }
 
     /**

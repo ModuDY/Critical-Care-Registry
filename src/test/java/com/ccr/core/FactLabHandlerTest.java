@@ -15,12 +15,12 @@ import static org.mockito.Mockito.*;
 class FactLabHandlerTest {
 
     @Test
-    @DisplayName("检验事实必须等待同批 CORE 维表成功")
+    @DisplayName("检验事实必须等待同批 CORE 维表与 LIS 白名单成功")
     void declaresCoreDependency() {
         FactLabHandler handler = new FactLabHandler(mock(FactLabLoader.class));
 
         assertEquals("etl_fact_lab", handler.taskCode());
-        assertEquals(Set.of("etl_core_dims"), handler.requiredPredecessors());
+        assertEquals(Set.of("etl_core_dims", "etl_dim_lab_items"), handler.requiredPredecessors());
         assertNull(handler.reconcile(task("20261101")), "未执行不能伪造对账通过");
     }
 

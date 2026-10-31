@@ -28,7 +28,7 @@ public class FactLabHandler implements EtlTaskHandler {
 
     @Override
     public Set<String> requiredPredecessors() {
-        return Set.of("etl_core_dims");
+        return Set.of("etl_core_dims", "etl_dim_lab_items");
     }
 
     @Override

@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -33,7 +34,7 @@ class FactScoreMapperTest {
     private static FactScoreMapper mapper() {
         FactScoreMapper.StayWindow w = new FactScoreMapper.StayWindow(
                 1001L, 2001L, 3001L, IN, OUT);
-        return new FactScoreMapper(Map.of(SRC_PATIENT_ID, w), "batch-1");
+        return new FactScoreMapper(Map.of(SRC_PATIENT_ID, List.of(w)), "batch-1");
     }
 
     private static FactScoreMapper.Outcome mapAt(String docCode, String value, Instant at) {
@@ -172,7 +173,7 @@ class FactScoreMapperTest {
             FactScoreMapper.Outcome o = mapAt("Z_ICU_GCS", "E4V5M6",
                     Instant.parse("2024-12-20T00:00:00Z"));
             assertEquals(FactScoreMapper.Status.FILTERED, o.status());
-            assertTrue(o.reason().contains("不在停留窗口"));
+            assertTrue(o.reason().contains("停留窗口"), "原因须说明是时点不在窗口内");
         }
 
         @Test
@@ -190,7 +191,7 @@ class FactScoreMapperTest {
             // 若要求 out 非空，这 13% 会被整体过滤掉。
             FactScoreMapper.StayWindow open = new FactScoreMapper.StayWindow(
                     1002L, 2002L, 3002L, IN, null);
-            FactScoreMapper m = new FactScoreMapper(Map.of(SRC_PATIENT_ID, open), "batch-1");
+            FactScoreMapper m = new FactScoreMapper(Map.of(SRC_PATIENT_ID, List.of(open)), "batch-1");
             FactScoreMapper.Outcome o = m.map(new FactScoreMapper.SourceRow(
                     SRC_PATIENT_STR, "Z_ICU_GCS", Instant.parse("2026-01-01T00:00:00Z"),
                     "E4V5M6", null, "rec-2"), LOADED);
@@ -219,6 +220,81 @@ class FactScoreMapperTest {
             assertEquals(FactScoreMapper.Status.QUARANTINED, o.status());
             assertTrue(o.reason().contains("UUID 形态"), "原因必须点明形态，不能笼统说为空");
             assertFalse(o.reason().contains("为空"), "不能与真空值混为一谈");
+        }
+
+        @Test
+        @DisplayName("同一患者多次入 ICU，评分各自归到正确的那次停留")
+        void multipleStaysRoutedCorrectly() {
+            // 实测 3,328 人只有 1 次停留，但 2 人有 4 次以上。
+            // 用单个窗口会让第二次入科的评分全落到第一次停留上——
+            // 行数对得上、归属错，这类错最难发现。
+            FactScoreMapper.StayWindow first = new FactScoreMapper.StayWindow(
+                    1001L, 2001L, 3001L,
+                    Instant.parse("2025-01-01T00:00:00Z"),
+                    Instant.parse("2025-01-10T00:00:00Z"));
+            FactScoreMapper.StayWindow second = new FactScoreMapper.StayWindow(
+                    1002L, 2001L, 3002L,
+                    Instant.parse("2025-03-01T00:00:00Z"),
+                    Instant.parse("2025-03-10T00:00:00Z"));
+
+            FactScoreMapper m = new FactScoreMapper(
+                    Map.of(SRC_PATIENT_ID, List.of(first, second)), "batch-1");
+
+            FactScoreMapper.Outcome a = m.map(new FactScoreMapper.SourceRow(
+                    SRC_PATIENT_STR, "Z_ICU_GCS",
+                    Instant.parse("2025-01-05T00:00:00Z"), "E4V5M6", null, "rec-a"), LOADED);
+            FactScoreMapper.Outcome b = m.map(new FactScoreMapper.SourceRow(
+                    SRC_PATIENT_STR, "Z_ICU_GCS",
+                    Instant.parse("2025-03-05T00:00:00Z"), "E4V5M6", null, "rec-b"), LOADED);
+
+            assertEquals(1001L, a.fact().stayId(), "1 月的评分属于第一次停留");
+            assertEquals(1002L, b.fact().stayId(), "3 月的评分属于第二次停留");
+        }
+
+        @Test
+        @DisplayName("两次停留窗口重叠时时点落在两者内，隔离而非猜一个")
+        void overlappingStaysQuarantined() {
+            // 重叠说明维表口径有问题（或源数据时点错），选最早/最晚都是猜。
+            // 猜错的后果是归属错误但不报错，故这里必须隔离。
+            FactScoreMapper.StayWindow a = new FactScoreMapper.StayWindow(
+                    1001L, 2001L, 3001L,
+                    Instant.parse("2025-01-01T00:00:00Z"),
+                    Instant.parse("2025-01-20T00:00:00Z"));
+            FactScoreMapper.StayWindow b = new FactScoreMapper.StayWindow(
+                    1002L, 2001L, 3002L,
+                    Instant.parse("2025-01-10T00:00:00Z"),
+                    Instant.parse("2025-02-01T00:00:00Z"));
+
+            FactScoreMapper m = new FactScoreMapper(
+                    Map.of(SRC_PATIENT_ID, List.of(a, b)), "batch-1");
+            FactScoreMapper.Outcome o = m.map(new FactScoreMapper.SourceRow(
+                    SRC_PATIENT_STR, "Z_ICU_GCS",
+                    Instant.parse("2025-01-15T00:00:00Z"), "E4V5M6", null, "rec-ov"), LOADED);
+
+            assertEquals(FactScoreMapper.Status.QUARANTINED, o.status());
+            assertTrue(o.reason().contains("归属歧义"));
+        }
+
+        @Test
+        @DisplayName("两次停留之间的空档，评分被过滤而非塞进邻近停留")
+        void gapBetweenStaysFiltered() {
+            FactScoreMapper.StayWindow a = new FactScoreMapper.StayWindow(
+                    1001L, 2001L, 3001L,
+                    Instant.parse("2025-01-01T00:00:00Z"),
+                    Instant.parse("2025-01-10T00:00:00Z"));
+            FactScoreMapper.StayWindow b = new FactScoreMapper.StayWindow(
+                    1002L, 2001L, 3002L,
+                    Instant.parse("2025-03-01T00:00:00Z"),
+                    Instant.parse("2025-03-10T00:00:00Z"));
+
+            FactScoreMapper m = new FactScoreMapper(
+                    Map.of(SRC_PATIENT_ID, List.of(a, b)), "batch-1");
+            FactScoreMapper.Outcome o = m.map(new FactScoreMapper.SourceRow(
+                    SRC_PATIENT_STR, "Z_ICU_GCS",
+                    Instant.parse("2025-02-01T00:00:00Z"), "E4V5M6", null, "rec-gap"), LOADED);
+
+            assertEquals(FactScoreMapper.Status.FILTERED, o.status(),
+                    "两次 ICU 之间的普通病房时段不属 ICU 白名单");
         }
 
         @Test

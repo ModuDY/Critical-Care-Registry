@@ -142,13 +142,18 @@ class FactLabMapperTest {
     }
 
     @Test
-    @DisplayName("缺 lab 字典必须隔离，不能写入 item_id=0 或丢弃")
-    void quarantinesUnknownItem() {
+    @DisplayName("小字典是科研白名单：非白名单项目明确过滤而非数据缺陷")
+    void filtersUnknownItem() {
         FactLabMapper.Outcome out = mapper().map(
                 row("src-1", "serial-1", "unknown", "1", null, CHECK_TIME), LOADED_AT);
 
-        assertEquals(FactLabMapper.Status.QUARANTINED, out.status());
-        assertTrue(out.reason().contains("dim_item"));
+        assertEquals(FactLabMapper.Status.FILTERED, out.status());
+        assertTrue(out.reason().contains("白名单"));
+        assertEquals(FactLabMapper.Status.FILTERED, mapper().map(
+                row("src-2", "serial-1", " ", "1", null, CHECK_TIME), LOADED_AT).status());
+        assertEquals(FactLabMapper.Status.FILTERED, mapper().map(
+                row("src-3", "serial-1", "x".repeat(65), "1", null, CHECK_TIME),
+                LOADED_AT).status());
     }
 
     @Test
@@ -166,10 +171,9 @@ class FactLabMapperTest {
     }
 
     @Test
-    @DisplayName("所有目标宽度溢出都先隔离，禁止数据库静默截断")
+    @DisplayName("白名单内目标字段宽度溢出先隔离，禁止数据库静默截断")
     void rejectsLengthOverflow() {
         assertQuarantined(row("x".repeat(33), "serial-1", "creatinine", "1", null, CHECK_TIME));
-        assertQuarantined(row("src-1", "serial-1", "x".repeat(65), "1", null, CHECK_TIME));
         assertQuarantined(row("src-1", "serial-1", "creatinine", "1", "u".repeat(33), CHECK_TIME));
         assertQuarantined(row("src-1", "serial-1", "creatinine", "x".repeat(501), null, CHECK_TIME));
         assertQuarantined(row("src-1", "serial-1", "creatinine", "阴".repeat(256), null, CHECK_TIME));

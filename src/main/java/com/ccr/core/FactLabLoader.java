@@ -132,7 +132,7 @@ public class FactLabLoader {
 
         Map<String, Long> items = new LinkedHashMap<>();
         String itemSql = "SELECT item_code, id FROM " + db + ".dim_item"
-                + " WHERE source_module = 'lab' AND del_flag = '0'";
+                + " WHERE source_module = 'lab'";
         try (PreparedStatement ps = c.prepareStatement(itemSql);
              ResultSet rs = ps.executeQuery()) {
             while (rs.next()) {
