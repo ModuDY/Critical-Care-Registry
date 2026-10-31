@@ -348,5 +348,43 @@ class SofaCalculatorTest {
             assertEquals(2, SofaCalculator.renal(2.5, null, SofaCalculator.Unit.CONVENTIONAL));
             assertEquals(3, SofaCalculator.renal(null, 400.0, SofaCalculator.Unit.CONVENTIONAL));
         }
+
+        /**
+         * 单次尿量必须汇总成 24h 总量再判分。
+         * <p>
+         * 实测 A 院尿量编码 {@code ii_nl} 是<b>单次值</b>（单条最大 5000 ml，
+         * 大量落在 0–500 ml）。若把单条值直接喂给 {@code renal()}，
+         * 每次排尿都会被判成 &lt;500 而成 3 分——几乎全库患者都是重度少尿。
+         */
+        @Test
+        @DisplayName("单次尿量求和后再判分：直接把单条值当 24h 会全员 3 分")
+        void urineMustBeSummedFirst() {
+            var c = SofaCalculator.Unit.CONVENTIONAL;
+
+            // 单条 200 ml：直接判分会得 3 分
+            assertEquals(3, SofaCalculator.renal(1.0, 200.0, c),
+                    "单条 200ml 若当作日总量，会被判成少尿");
+
+            // 但一天内 8 次共 1600 ml 是正常尿量，应为 0 分
+            java.util.List<Double> day = java.util.List.of(
+                    200.0, 250.0, 180.0, 300.0, 150.0, 220.0, 180.0, 120.0);
+            Double total = SofaCalculator.sumUrine24h(day);
+
+            assertEquals(1600.0, total, 1e-9);
+            assertEquals(0, SofaCalculator.renal(1.0, total, c),
+                    "合计 1600ml 属正常，不能因为单次值小而判成少尿");
+        }
+
+        @Test
+        @DisplayName("求和忽略 null，全部为 null 时返回 null 而不是 0")
+        void sumUrineHandlesNull() {
+            assertEquals(700.0, SofaCalculator.sumUrine24h(
+                    java.util.Arrays.asList(300.0, null, 400.0)), 1e-9);
+
+            assertNull(SofaCalculator.sumUrine24h(java.util.Arrays.asList(null, null)),
+                    "全为 null 说明该窗口无记录。返回 0 会被判成无尿（4 分），方向完全错");
+            assertNull(SofaCalculator.sumUrine24h(java.util.List.of()));
+            assertNull(SofaCalculator.sumUrine24h(null));
+        }
     }
 }

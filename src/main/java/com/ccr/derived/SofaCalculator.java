@@ -217,6 +217,10 @@ public final class SofaCalculator {
      * 原表写「肌酐 3.5–4.9 <b>或</b> 尿量 &lt;500」，是并集语义——
      * 少尿但肌酐正常的患者，肾功能同样是差的，取较低分会低估。
      * 因此这里取两者的较大值；两者都缺失时才算缺项。
+     * <p>
+     * <b>{@code urineMlPerDay} 必须是 24 小时合计，不能传单次尿量。</b>
+     * 实测 A 院尿量编码 {@code ii_nl} 是<b>单次值</b>（315,765 条，取值 0–5000 ml），
+     * 必须先用 {@link #sumUrine24h} 求和。直接传单条值会让几乎所有患者判成 3 分。
      *
      * @param creatinine 血肌酐，单位由 {@code unit} 指定
      * @param urineMlPerDay 24 小时尿量合计 mL，可为 null
@@ -231,6 +235,37 @@ public final class SofaCalculator {
             return byCreatinine;
         }
         return Math.max(byCreatinine, byUrine);
+    }
+
+    /**
+     * 把单次尿量记录汇总成 24 小时总量。
+     * <p>
+     * <b>为什么必须有这一步：</b>实测 A 院尿量编码 {@code ii_nl} 是单次值
+     * （315,765 条，单条最大 5000 ml、大量落在 0–500 ml），
+     * 不是日总量。SOFA 肾项的阈值是「24 小时尿量 &lt;500 / &lt;200 ml」，
+     * 拿单条值去比会让每次排尿都判成少尿。
+     * <p>
+     * <b>窗口必须写进 {@code window_rule} 留痕。</b>「入 ICU 后首个 24h」与
+     * 「任意滚动 24h」在学术上不等价，同一份数据能算出不同的肾项分值。
+     *
+     * @param mlValues 窗口内的各次尿量 mL，可含 null（该次未记录）
+     * @return 合计 mL；全部为 null 时返回 null（缺项），不是 0
+     */
+    public static Double sumUrine24h(java.util.List<Double> mlValues) {
+        if (mlValues == null || mlValues.isEmpty()) {
+            return null;
+        }
+        double sum = 0;
+        boolean any = false;
+        for (Double v : mlValues) {
+            if (v != null) {
+                sum += v;
+                any = true;
+            }
+        }
+        // 全部为 null 说明该窗口没有任何有效记录。返回 0 会被判成「无尿」，
+        // 那是 4 分——把一个未测量的窗口算成最重，方向完全错了。
+        return any ? sum : null;
     }
 
     /**

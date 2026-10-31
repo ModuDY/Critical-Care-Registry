@@ -3,6 +3,10 @@
 #
 #   cp dm-probe.local.properties.example dm-probe.local.properties
 #
+# 【重要】本文件是入库的模板，绝对不要在这里填真实口令——
+# 一旦提交，即使后来删掉，密码仍留在 git 历史里，只能改写历史才能清除。
+# 真实值只写进 dm-probe.local.properties。
+#
 # 也可以改用环境变量：DM_URL / DM_USER / DM_PWD / MY_URL / MY_USER / MY_PWD
 
 # 达梦 8（B 院 ICU 库 / 医生库）
