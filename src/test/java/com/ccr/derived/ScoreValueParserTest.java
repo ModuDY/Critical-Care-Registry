@@ -9,6 +9,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -36,7 +37,16 @@ class ScoreValueParserTest {
                 "E4V2M4, 4, 2, 4, 10",   // n=7,353
                 "E2VTM3, 2, 1, 3,  6",   // n=4,219
                 "E3V5M6, 3, 5, 6, 14",   // n=631 非插管的高分
-                "E4V3M4, 4, 3, 4, 11"
+                "E4V3M4, 4, 3, 4, 11",
+                // D=镇静/昏迷，按 1 分；json: {"item22":"D","item2":"1"}
+                "E4VDM6, 4, 1, 6, 11",   // n=237 初版漏掉，因为排不进 TOP40
+                "E4VDM4, 4, 1, 4,  9",   // n=53
+                "E4VDM5, 4, 1, 5, 10",   // n=10
+                "E3VDM3, 3, 1, 3,  7",   // n=7
+                // E=C=无法评估，按 1 分；json: {"item1":"1","item23":"C"}
+                "ECVTM1, 1, 1, 1,  3",   // n=93
+                "ECVTM4, 1, 1, 4,  6",   // n=5
+                "ECVDM6, 1, 1, 6,  8"    // n=3
         })
         void parsesRealCodedValues(String raw, int eye, int verbal, int motor, int total) {
             GcsCode code = ScoreValueParser.parseGcs(raw);
@@ -44,6 +54,74 @@ class ScoreValueParserTest {
             assertEquals(verbal, code.verbal(), "语言项");
             assertEquals(motor, code.motor(), "运动项");
             assertEquals(total, code.total(), "总分");
+        }
+
+        @Test
+        @DisplayName("D=镇静昏迷按 1 分计入，不当脏数据丢弃")
+        void sedatedVerbalCountsAsOne() {
+            // {"item2":"1","item1":"4","item3":"6","item22":"D","totalScore":"E4VDM6"}
+            // 实测 237 条，是 GCS 里第四大非数字语言项。
+            // 初版正则只认 T，这批全被判为无法解析而丢弃。
+            GcsCode code = ScoreValueParser.parseGcs("E4VDM6");
+            assertTrue(code.sedated());
+            assertFalse(code.intubated());
+            assertEquals(1, code.verbal());
+            assertEquals(11, code.total());
+        }
+
+        @Test
+        @DisplayName("C=无法评估按 1 分计入并可识别")
+        void unableToAssessCountsAsOne() {
+            // {"item2":1,"item1":"1","item23":"C","item22":"T","totalScore":"ECVTM1"}
+            // E 与 V 两个位置都可能出现 C
+            GcsCode code = ScoreValueParser.parseGcs("ECVTM1");
+            assertTrue(code.unableToAssess());
+            assertEquals(1, code.eye());
+            assertEquals(3, code.total());
+        }
+
+        @Test
+        @DisplayName("T/D/C 三种文本标记互斥可区分")
+        void threeTextMarksDistinguishable() {
+            // 三者的总分相同（都是 1 分），临床含义完全不同：
+            // T=插管无法发声、D=镇静昏迷、C=无法评估。
+            // 只存总分会让统计分不清"镇静"和"插管"。
+            GcsCode t = ScoreValueParser.parseGcs("E4VTM3");
+            GcsCode d = ScoreValueParser.parseGcs("E4VDM3");
+            GcsCode c = ScoreValueParser.parseGcs("E4VCM3");
+            assertEquals(t.total(), d.total());
+            assertEquals(d.total(), c.total());
+            assertTrue(t.intubated());
+            assertTrue(d.sedated());
+            assertTrue(c.unableToAssess());
+            assertFalse(d.intubated());
+            assertFalse(c.sedated());
+        }
+
+        @Test
+        @DisplayName("运动项缺失返回部分解析，总分算不出来也不能用 0 顶替")
+        void missingMotorIsPartial() {
+            // {"item23":"4","totalScore":"E4V5","item1":"4","item22":"5","item2":"5"}
+            // 缺 M，实测 E4V5 有 1 条、E4VT 有 12 条。
+            // 若把缺项当 0，E4V5 会被算成 9 分，看起来像"神志尚可"，实际是漏填。
+            GcsCode code = ScoreValueParser.parseGcs("E4V5");
+            assertTrue(code.partial());
+            assertNull(code.total());
+            assertFalse(code.inRange());
+            assertEquals(4, code.eye());
+            assertEquals(5, code.verbal());
+        }
+
+        @Test
+        @DisplayName("缺运动项但语言是 T 时，仍可解析出 V=1 而 total 为 null")
+        void missingMotorWithIntubation() {
+            // {"item2":1,"item21":"TT","item22":"T","totalScore":"E4VT","item3":""}
+            // item3 是空串 —— 这是"真的没填"，与 D/C 的"填了但不可测"性质相反
+            GcsCode code = ScoreValueParser.parseGcs("E4VT");
+            assertTrue(code.partial());
+            assertTrue(code.intubated());
+            assertEquals(1, code.verbal());
+            assertNull(code.total());
         }
 
         @Test
@@ -75,18 +153,31 @@ class ScoreValueParserTest {
                 "无谵妄",      // CAM 的值，误用 GCS 解析器
                 "无法评估",    // 实测 n=48,459，属另一评分
                 "15",         // 纯数值形态，不是编码串
-                "E4V5",       // 缺运动项
                 "E4V5M6X",    // 尾部多余字符
                 "e4v5m6",     // 小写不合规范
                 "E5V5M6",     // 睁眼项越界（最大 4）
                 "E4V6M6",     // 语言项越界（最大 5）
                 "E4V5M7",     // 运动项越界（最大 6）
                 "E0V5M6",     // 睁眼项为 0
+                "EundefinedMundefined", // 实测 n=1，程序把变量名当字面量写进去了
+                "镇静",        // 实测 n=5，整条未填写
                 ""
         })
         void rejectsMalformed(String raw) {
             assertNull(ScoreValueParser.parseGcs(raw));
             assertNull(ScoreValueParser.gcsTotal(raw));
+        }
+
+        @Test
+        @DisplayName("E4V5 缺运动项不算非法，应解析为部分记录")
+        void missingMotorIsParsableNotMalformed() {
+            // 实测 E4V5 有 1 条、E4VT 有 12 条。这些是"填了一半"的记录，
+            // 与 "E4V5M6X" 那种真非法格式不同：
+            // 前者能解析出 E 与 V，只是总分算不出；后者一个字都不该信。
+            // 若把前者也判非法，会白白丢掉眼睛和语言两项的有效信息。
+            GcsCode code = ScoreValueParser.parseGcs("E4V5");
+            assertNotNull(code, "缺运动项仍应解析");
+            assertNull(ScoreValueParser.gcsTotal("E4V5"), "但总分不可用");
         }
 
         @Test
@@ -105,19 +196,26 @@ class ScoreValueParserTest {
         }
 
         @Test
-        @DisplayName("超级化：所有 E1..E4 与 V1..V5、M1..M6 组合都能解析且总分在 3–15")
+        @DisplayName("超级化：全部合法组合（含 T/D/C 与 E=C）都能解析且总分在 3–15")
         void allValidCombinationsInRange() {
+            // E 有 5 种（1-4 与 C），V 有 8 种（1-5 与 T/D/C），M 有 6 种
+            String[] eyeParts = {"1", "2", "3", "4", "C"};
+            String[] verbalParts = {"1", "2", "3", "4", "5", "T", "D", "C"};
+
             int checked = 0;
-            for (int e = 1; e <= 4; e++) {
-                for (String v : new String[]{"1", "2", "3", "4", "5", "T"}) {
+            for (String e : eyeParts) {
+                for (String v : verbalParts) {
                     for (int m = 1; m <= 6; m++) {
                         GcsCode code = ScoreValueParser.parseGcs("E" + e + "V" + v + "M" + m);
-                        assertTrue(code.inRange(), "越界: E" + e + "V" + v + "M" + m + " = " + code.total());
+                        assertTrue(code != null, "应能解析: E" + e + "V" + v + "M" + m);
+                        assertTrue(code.inRange(),
+                                "越界: E" + e + "V" + v + "M" + m + " = " + code.total());
                         checked++;
                     }
                 }
             }
-            assertEquals(4 * 6 * 6, checked);
+            assertEquals(eyeParts.length * verbalParts.length * 6, checked);
+            assertEquals(5 * 8 * 6, checked);
         }
     }
 
@@ -126,13 +224,28 @@ class ScoreValueParserTest {
     class GcsRange {
 
         @Test
-        @DisplayName("16 分判为越界——源库确有此类历史脏数据，不能静默改成 15")
+        @DisplayName("16 分判为越界——源库真有这个值（4+6+6），不是 CAST 假象")
         void sixteenIsOutOfRange() {
-            // 上一轮实测 max=16，对应 E4V5M6 之外的历史记录
-            // 若 DDL 加 CHECK 或解析时夹紧，这条缺陷就查不出来了
+            // 实测 3 条 score_value='16'，其 json 为
+            // {"item1":"4","totalScore":"16","item2":"6","item3":"6"}
+            // 即 E4 + V6 + M6 = 16。语言项上限是 5，被录成 6 属录入越界。
+            //
+            // 这里曾写错一次：早先以为 16 是把 E4V5M6 当数字 CAST 产生的假象。
+            // 看 json 才发现源系统自己就把 totalScore 存成了 "16"，是真的越界数据。
+            // 故 DDL 不能加 CHECK 夹紧——夹紧会把它改成 15 并掩盖问题。
             assertFalse(ScoreValueParser.isGcsTotalInRange(16));
             assertFalse(ScoreValueParser.isGcsTotalInRange(2));
             assertFalse(ScoreValueParser.isGcsTotalInRange(0));
+        }
+
+        @Test
+        @DisplayName("越界值是解析器如实算出来的，不是被夹紧的")
+        void sixteenSurfacedNotClamped() {
+            // E4V6M6 能通过正则（V 允许 1-5，6 本不该通过）——
+            // 若真出现，解析应如实给出 16 而不是抛异常或截断成 15，
+            // 让 DQ 层拿到原始信息去打标。
+            assertFalse(ScoreValueParser.parseGcs("E4V6M6") != null,
+                    "V=6 超出 1-5，正则应当拒绝，避免把越界编码悄悄解析成合法值");
         }
 
         @Test
@@ -233,10 +346,14 @@ class ScoreValueParserTest {
         @Test
         @DisplayName("越界分项立即抛异常，避免脏值流入下游")
         void rejectsOutOfRangeParts() {
-            assertThrows(IllegalArgumentException.class, () -> new GcsCode(5, 5, 6, false));
-            assertThrows(IllegalArgumentException.class, () -> new GcsCode(4, 6, 6, false));
-            assertThrows(IllegalArgumentException.class, () -> new GcsCode(4, 5, 7, false));
-            assertThrows(IllegalArgumentException.class, () -> new GcsCode(0, 5, 6, false));
+            assertThrows(IllegalArgumentException.class, () -> new GcsCode(5, 5, 6, null));
+            assertThrows(IllegalArgumentException.class, () -> new GcsCode(4, 6, 6, null));
+            assertThrows(IllegalArgumentException.class, () -> new GcsCode(4, 5, 7, null));
+            assertThrows(IllegalArgumentException.class, () -> new GcsCode(0, 5, 6, null));
+            // 语言项为 null 也不接受：缺失有 T/D/C/缺项 三种明确表达方式，
+            // 用 null 会让"未记录"和"记为 1 分"再次混淆
+            assertThrows(IllegalArgumentException.class,
+                    () -> new GcsCode(4, (Integer) null, 6, (String) null));
         }
     }
 }

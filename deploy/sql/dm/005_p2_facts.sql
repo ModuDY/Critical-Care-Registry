@@ -188,7 +188,13 @@ CREATE TABLE zing_ccr_db_prod.fact_score (
     src_record_id   VARCHAR(96)   NOT NULL,
     load_batch      VARCHAR(96)   NOT NULL,
     CONSTRAINT pk_fact_score
-        PRIMARY KEY (stay_id, score_code, score_time, src_record_id)
+        PRIMARY KEY (stay_id, score_code, score_time, src_record_id),
+    -- 取值域与 Java 枚举 ScoreParseStatus 逐字对齐。
+    -- 留自由文本的话，后续加一个拼写变体就会让下游过滤条件静默漏掉那一类。
+    CONSTRAINT ck_fact_score_parse_status
+        CHECK (parse_status IS NULL OR parse_status IN
+            ('numeric', 'coded', 'coded_partial', 'malformed',
+             'out_of_range', 'text', 'empty', 'unknown'))
 );
 
 COMMENT ON TABLE zing_ccr_db_prod.fact_score IS '评分事实（GCS/RASS/CPOT/CAM 等文书评分）';
@@ -197,7 +203,7 @@ COMMENT ON COLUMN zing_ccr_db_prod.fact_score.score_code IS '评分类型，取�
 COMMENT ON COLUMN zing_ccr_db_prod.fact_score.score_text IS '源值原文；GCS 为 E4VTM3 这类分项编码串，CAM 为文本';
 COMMENT ON COLUMN zing_ccr_db_prod.fact_score.score_value IS '解析出的数值；非数值为 NULL，须与 parse_status 一起读';
 COMMENT ON COLUMN zing_ccr_db_prod.fact_score.score_json IS '源 score_json_value 原文，实测最长 756 字符';
-COMMENT ON COLUMN zing_ccr_db_prod.fact_score.parse_status IS '取值域暂行 numeric/coded/text/empty，解析器落地后与 Java 枚举逐字对齐';
+COMMENT ON COLUMN zing_ccr_db_prod.fact_score.parse_status IS '解析状态，取值域见 ScoreParseStatus 枚举（8 种），NULL 的 score_value 必须靠它区分原因';
 
 CREATE INDEX idx_fact_score_stay_time ON zing_ccr_db_prod.fact_score (stay_id, score_code, score_time);
 CREATE INDEX idx_fact_score_code_time ON zing_ccr_db_prod.fact_score (score_code, score_time);

@@ -167,5 +167,10 @@ CREATE TABLE zing_ccr_db_prod.fact_score (
     load_batch      VARCHAR(32)   NOT NULL,
     PRIMARY KEY (stay_id, score_code, score_time, src_record_id),
     KEY idx_fact_score_stay_time (stay_id, score_code, score_time),
-    KEY idx_fact_score_code_time (score_code, score_time)
+    KEY idx_fact_score_code_time (score_code, score_time),
+    -- 取值域与 Java 枚举 ScoreParseStatus 逐字对齐，理由同 fact_lab.parse_status
+    CONSTRAINT ck_fact_score_parse_status
+        CHECK (parse_status IS NULL OR parse_status IN
+            ('numeric', 'coded', 'coded_partial', 'malformed',
+             'out_of_range', 'text', 'empty', 'unknown'))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='评分事实（GCS/RASS/CPOT/CAM 等文书评分）';

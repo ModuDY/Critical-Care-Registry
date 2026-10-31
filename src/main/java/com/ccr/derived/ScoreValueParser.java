@@ -25,16 +25,27 @@ import java.util.regex.Pattern;
  * 后者是 RASS，各自都完全合法。所以本类的方法按评分种类分开，
  * 不做"一个正则打天下"。
  *
- * <p><b>第二容易犯的错：解析失败时返回 0。</b>
+ * <p><b>第二容易犯的错：只处理最常见的形态。</b>
+ * 初版只认 {@code E1-4V(T|1-5)M1-6}，漏掉了 {@code E4VDM6}(237 条)、
+ * {@code ECVTM1}(93 条)——当时只看取值 TOP40，而 237 条排不进前 40。
+ * D/C 是 ICU 标准 GCS 记法（镇静昏迷 / 无法评估），不是脏数据。
+ *
+ * <p><b>第三容易犯的错：解析失败时返回 0。</b>
  * 返回 0 会让"未记录"和"已记录且为 0 分"混在一起。所有无法解析的情况
- * 一律返回 {@code null}，并抛给调用方一个明确的空值，
- * 由 {@code fact_score.parse_status} 记录原因。
+ * 一律返回 {@code null}，由 {@code fact_score.parse_status} 记录原因。
  */
 public final class ScoreValueParser {
 
-    /** {@code E<n>V<n>M<n>}，语言项允许 {@code T}（插管） */
-    private static final Pattern GCS_CODED =
-            Pattern.compile("^E([1-4])V(T|[1-5])M([1-6])$");
+    /**
+     * GCS 编码串。
+     * <ul>
+     *   <li>E 项：1–4；{@code C} 表示无法评估（实测 {@code ECVTM1}）</li>
+     *   <li>V 项：1–5；{@code T} 插管 / {@code D} 镇静昏迷 / {@code C} 无法评估</li>
+     *   <li>M 项：1–6；可缺失（实测 {@code E4V5}）</li>
+     * </ul>
+     */
+    private static final Pattern GCS_CODED = Pattern.compile(
+            "^(?:E([1-4]|C))V([1-5]|T|D|C)(?:M([1-6]))?$");
 
     /** 纯整数（可带负号）。RASS 有 −5..−1，不能只匹配无符号。 */
     private static final Pattern PLAIN_INT = Pattern.compile("^-?[0-9]+$");
@@ -45,7 +56,7 @@ public final class ScoreValueParser {
     /**
      * 解析 GCS 编码串。
      *
-     * @param raw 源值，如 {@code E4V5M6}、{@code E1VTM1}
+     * @param raw 源值，如 {@code E4V5M6}、{@code E4VTM1}、{@code E4VDM6}、{@code E4V5}
      * @return 解析结果；形态不符返回 {@code null}（不抛异常——脏值不该中断整批抽取）
      */
     public static GcsCode parseGcs(String raw) {
@@ -60,21 +71,46 @@ public final class ScoreValueParser {
         if (!m.matches()) {
             return null;
         }
-        boolean intubated = "T".equals(m.group(2));
-        int verbal = intubated ? GcsCode.VERBAL_INTUBATED : Integer.parseInt(m.group(2));
-        return new GcsCode(Integer.parseInt(m.group(1)), verbal, Integer.parseInt(m.group(3)), intubated);
+
+        String eRaw = m.group(1);
+        String vRaw = m.group(2);
+        String mRaw = m.group(3);
+
+        // E 为 C 时按 1 分计入：json {"item1":"1","item23":"C"} 已证实
+        String eyeMark = null;
+        int eye;
+        if (Character.isDigit(eRaw.charAt(0))) {
+            eye = Integer.parseInt(eRaw);
+        } else {
+            eyeMark = eRaw;
+            eye = GcsCode.TEXT_MARK_SCORE;
+        }
+
+        String verbalMark = null;
+        int verbal;
+        if (Character.isDigit(vRaw.charAt(0))) {
+            verbal = Integer.parseInt(vRaw);
+        } else {
+            // T / D / C 三种文本标记，json 里对应 item2 恒为 "1"
+            verbalMark = vRaw;
+            verbal = GcsCode.TEXT_MARK_SCORE;
+        }
+
+        Integer motor = mRaw == null ? null : Integer.valueOf(mRaw);
+        return new GcsCode(eye, verbal, motor, verbalMark, eyeMark);
     }
 
     /**
      * GCS 总分，供 {@link SofaCalculator#cns(Integer)} 与 {@link Apache2Score#gcs(int)} 使用。
      *
-     * <p><b>不夹紧到 3–15。</b>实测源库存在 {@code E1VTM1}=3 这类合法下限，
-     * 也出现过总分为 16 的历史脏数据。
-     * 这里如实返回，越界由 {@link #isGcsTotalInRange(int)} 单独判定并交 DQ 打标——
+     * <p><b>不夹紧到 3–15。</b>实测源库确实存在总分为 16 的记录
+     * （{@code score_json_value} 为 {@code {"item1":"4","item2":"6","item3":"6"}}，
+     * 即 E4+V6+M6，语言项被录成了 6——语言项上限是 5，这是录入越界）。
+     * 这里如实返回 16，越界由 {@link #isGcsTotalInRange(int)} 判定并交 DQ 打标。
      * 若在此处静默改成 15，源数据缺陷会被掩盖成"合法值"。
      *
      * @param raw 源值
-     * @return 总分；无法解析返回 {@code null}
+     * @return 总分；无法解析或运动项缺失时返回 {@code null}
      */
     public static Integer gcsTotal(String raw) {
         GcsCode code = parseGcs(raw);
