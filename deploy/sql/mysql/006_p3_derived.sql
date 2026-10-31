@@ -100,3 +100,71 @@ CREATE TABLE icu_derived.derived_kdigo (
     KEY idx_derived_kdigo_stay (stay_id, score_time),
     KEY idx_derived_kdigo_ver (algorithm_version, baseline_rule)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='KDIGO AKI 分期（基线口径与算法版本并行保留）';
+
+-- ============ derived_apache2 ============
+-- 与 dm/006 逐列一致，仅自增写法、索引内联与表选项不同。
+-- 列含义与设计理由见 dm 侧注释。
+CREATE TABLE icu_derived.derived_apache2 (
+    id                  BIGINT AUTO_INCREMENT NOT NULL,
+    stay_id             BIGINT        NOT NULL,
+    score_time          TIMESTAMP     NOT NULL,
+
+    age_score           INT,
+    chronic_score       INT,
+    gcs_score           INT,
+    physiology_score    INT,
+    total_score         INT,
+
+    temp_score          INT,
+    map_score           INT,
+    hr_score            INT,
+    rr_score            INT,
+    oxygenation_score   INT,
+    ph_score            INT,
+    sodium_score        INT,
+    potassium_score     INT,
+    creatinine_score    INT,
+    hematocrit_score    INT,
+    wbc_score           INT,
+
+    temp_value          DECIMAL(8,2),
+    map_value           DECIMAL(8,2),
+    hr_value            DECIMAL(8,2),
+    rr_value            DECIMAL(8,2),
+    pao2_value          DECIMAL(8,2),
+    fio2_value          DECIMAL(8,4),
+    ph_value            DECIMAL(8,4),
+    sodium_value        DECIMAL(10,2),
+    potassium_value     DECIMAL(8,2),
+    creatinine_value    DECIMAL(12,4),
+    hematocrit_value    DECIMAL(8,2),
+    wbc_value           DECIMAL(10,2),
+    gcs_value           INT,
+    acute_renal_failure CHAR(1)       DEFAULT '0',
+
+    predicted_mortality DECIMAL(8,6),
+    missing_item_count  INT           NOT NULL,
+    missing_item_codes  VARCHAR(255),
+
+    algorithm_version   VARCHAR(32)   NOT NULL,
+    window_rule         VARCHAR(128)  NOT NULL,
+    baseline_rule       VARCHAR(128)  NOT NULL,
+
+    load_batch          VARCHAR(32)   NOT NULL,
+    tenant_id           VARCHAR(32),
+    del_flag            CHAR(1)       DEFAULT '0',
+    del_by              VARCHAR(32),
+    del_time            TIMESTAMP NULL,
+    create_by           VARCHAR(32),
+    create_time         TIMESTAMP NULL,
+    update_by           VARCHAR(32),
+    update_time         TIMESTAMP NULL,
+    sort_no             INT,
+    status              VARCHAR(16),
+
+    PRIMARY KEY (id),
+    CONSTRAINT uq_derived_apache2_ver
+        UNIQUE (stay_id, score_time, algorithm_version, window_rule, baseline_rule, load_batch),
+    KEY idx_derived_apache2_stay (stay_id, score_time),
+    KEY idx_derived_apache2_ver (algorithm_version, load_batch)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='APACHE II 评分（12 项生理分逐列保留，供与 doctor 记录逐项核对）';

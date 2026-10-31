@@ -141,3 +141,91 @@ COMMENT ON COLUMN icu_derived.derived_kdigo.missing_item_count IS '缺项数；�
 
 CREATE INDEX idx_derived_kdigo_stay ON icu_derived.derived_kdigo (stay_id, score_time);
 CREATE INDEX idx_derived_kdigo_ver ON icu_derived.derived_kdigo (algorithm_version, baseline_rule);
+
+-- ============ derived_apache2 ============
+-- APACHE II 评分（方案 §5.2）。与 derived_sofa / derived_kdigo 同构。
+--
+-- 【为什么 12 项生理分要逐列存而不是只存总分】
+-- 方案 §5.2 要求「SOFA 分项核对、doctor 记录差异有解释」。
+-- 只存总分时，与 doctor 的 88 条对照记录出现差异就无法定位是哪一项错了；
+-- 逐列存才能逐项比对。这是 12 列存在的唯一理由，不是设计冗余。
+--
+-- 【为什么 predicted_mortality 可空】
+-- 原模型预测终点是院内死亡；缺项时总分只是下界，代入原式会系统性低估，
+-- 因此算法在缺项时返回 null。列可空正是为了承载这个语义，
+-- 不能写 0 或写默认值。
+CREATE TABLE icu_derived.derived_apache2 (
+    id                 BIGINT IDENTITY(1,1) NOT NULL,
+    stay_id            BIGINT       NOT NULL,
+    score_time         TIMESTAMP    NOT NULL,
+
+    -- 四部分（A 年龄 / B 慢性健康 / C GCS / D 12 项生理）
+    age_score          INT,
+    chronic_score      INT,
+    gcs_score          INT,          -- 15 - GCS，0-12
+    physiology_score   INT,          -- 12 项之和，0-48
+    total_score        INT,
+
+    -- 12 项生理分，供逐项复核。缺项写 NULL 而不是 0。
+    temp_score         INT,
+    map_score          INT,
+    hr_score           INT,
+    rr_score           INT,
+    oxygenation_score  INT,
+    ph_score           INT,
+    sodium_score       INT,
+    potassium_score    INT,
+    creatinine_score   INT,
+    hematocrit_score   INT,
+    wbc_score          INT,
+
+    -- 原始值，供复核与差异诊断
+    temp_value         DECIMAL(8,2),
+    map_value          DECIMAL(8,2),
+    hr_value           DECIMAL(8,2),
+    rr_value           DECIMAL(8,2),
+    pao2_value         DECIMAL(8,2),
+    fio2_value         DECIMAL(8,4),
+    ph_value           DECIMAL(8,4),
+    sodium_value       DECIMAL(10,2),
+    potassium_value    DECIMAL(8,2),
+    creatinine_value   DECIMAL(12,4),
+    hematocrit_value   DECIMAL(8,2),
+    wbc_value          DECIMAL(10,2),
+    gcs_value          INT,
+    acute_renal_failure CHAR(1)     DEFAULT '0',
+
+    predicted_mortality DECIMAL(8,6),  -- 0-1；缺项时 NULL，不写默认值
+    missing_item_count INT          NOT NULL,
+    missing_item_codes VARCHAR(765),
+
+    -- 版本化三列（§5.1、§13.5）
+    algorithm_version  VARCHAR(96)  NOT NULL,   -- apache2_1985
+    window_rule        VARCHAR(384) NOT NULL,   -- first_24h_worst / admission
+    baseline_rule      VARCHAR(384) NOT NULL,   -- 本评分无基线概念，填 not_applicable
+
+    load_batch         VARCHAR(96)  NOT NULL,
+    tenant_id          VARCHAR(96),
+    del_flag           CHAR(1)      DEFAULT '0',
+    del_by             VARCHAR(96),
+    del_time           TIMESTAMP,
+    create_by          VARCHAR(96),
+    create_time        TIMESTAMP,
+    update_by          VARCHAR(96),
+    update_time        TIMESTAMP,
+    sort_no            INT,
+    status             VARCHAR(48),
+
+    CONSTRAINT pk_derived_apache2 PRIMARY KEY (id),
+    CONSTRAINT uq_derived_apache2_ver
+        UNIQUE (stay_id, score_time, algorithm_version, window_rule, baseline_rule, load_batch)
+);
+
+COMMENT ON TABLE icu_derived.derived_apache2 IS 'APACHE II 评分（12 项生理分逐列保留，供与 doctor 记录逐项核对）';
+COMMENT ON COLUMN icu_derived.derived_apache2.gcs_score IS '15-GCS 线性映射；与 SOFA 的 5 档不同，不可互换';
+COMMENT ON COLUMN icu_derived.derived_apache2.creatinine_score IS '已含急性肾衰加倍（ARF 时基础分×2）';
+COMMENT ON COLUMN icu_derived.derived_apache2.predicted_mortality IS '院内死亡预测；缺项时为 NULL，不写默认值';
+COMMENT ON COLUMN icu_derived.derived_apache2.baseline_rule IS 'APACHE II 无基线概念，固定填 not_applicable';
+
+CREATE INDEX idx_derived_apache2_stay ON icu_derived.derived_apache2 (stay_id, score_time);
+CREATE INDEX idx_derived_apache2_ver ON icu_derived.derived_apache2 (algorithm_version, load_batch);
