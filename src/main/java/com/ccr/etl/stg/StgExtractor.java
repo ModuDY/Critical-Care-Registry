@@ -1,6 +1,7 @@
 package com.ccr.etl.stg;
 
 import com.ccr.config.DataSourceProperties;
+import com.ccr.db.DataSourceRegistry;
 import com.ccr.etl.Reconciliation;
 import com.ccr.etl.EtlTask;
 import org.slf4j.Logger;
@@ -12,6 +13,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.function.Supplier;
 
 /**
  * STG 抽取的通用执行器（任务 T2.5）。
@@ -40,20 +42,29 @@ public class StgExtractor {
     /** 单次 INSERT ... SELECT 的行数上限。太小则批次过多，太大则事务过长 */
     private static final int DEFAULT_CHUNK = 100_000;
 
-    private final DataSource research;
+    /**
+     * 目标库数据源的提供者。
+     * <p>
+     * <b>为什么存 Supplier 而不是 DataSource：</b>{@code DataSourceRegistry} 的
+     * {@code getResearch()} 一旦调用就立刻建连接池（构造 HikariDataSource 会连库）。
+     * 若在 Bean 构造时取，开发模式（{@code deployment.skip-db-checks=true}）
+     * 会因为「库连不上」而无法启动——那正是开发模式要避免的事。
+     * 改成取连接时才求值，启动期完全不碰数据库。
+     */
+    private final Supplier<DataSource> researchProvider;
     private final String researchDb;
     private final String sourceDb;
     private final boolean mysqlDialect;
 
     /**
-     * @param research      目标库数据源（可写）
-     * @param researchDb    目标库名（单库方案下四层同库）
-     * @param sourceDb      源库名（配置给出，不写死）
-     * @param mysqlDialect  源与目标是否都是 MySQL/MariaDB
+     * @param researchProvider 目标库数据源的惰性提供者
+     * @param researchDb       目标库名（单库方案下四层同库）
+     * @param sourceDb         源库名（配置给出，不写死）
+     * @param mysqlDialect     源与目标是否都是 MySQL/MariaDB
      */
-    public StgExtractor(DataSource research, String researchDb, String sourceDb,
+    public StgExtractor(Supplier<DataSource> researchProvider, String researchDb, String sourceDb,
                         boolean mysqlDialect) {
-        this.research = research;
+        this.researchProvider = researchProvider;
         this.researchDb = researchDb;
         this.sourceDb = sourceDb;
         this.mysqlDialect = mysqlDialect;
@@ -65,14 +76,17 @@ public class StgExtractor {
      * 源库与目标库是否同实例由 {@code deployment.mode} 决定，但抽取语句本身
      * 两种形态相同（同实例时是跨库 SELECT，分机时源表不在本实例、语句根本发不出去）。
      * 因此这里不做分机判断——分机部署需要同步工具（方案 §17.5），不在本类职责内。
+     * <p>
+     * <b>传 Supplier 而不是 registry.getResearch()：</b>后者会立即建池连库，
+     * 让开发模式无法启动。
      */
-    public static StgExtractor from(DataSourceProperties props, DataSource research) {
+    public static StgExtractor from(DataSourceProperties props, DataSourceRegistry registry) {
         String db = props.getResearch().getSchemas().getStg();
         String src = props.getIcu().getSchema();
         boolean mysql = props.getIcu().getUrl() != null
                 && (props.getIcu().getUrl().startsWith("jdbc:mysql:")
                     || props.getIcu().getUrl().startsWith("jdbc:mariadb:"));
-        return new StgExtractor(research, db, src, mysql);
+        return new StgExtractor(registry::getResearch, db, src, mysql);
     }
 
     /**
@@ -94,7 +108,8 @@ public class StgExtractor {
 
         long sourceValid;
         long filtered;
-        try (Connection c = research.getConnection()) {
+        // 取连接时才建池：启动期完全不碰数据库，开发模式才能无库运行
+        try (Connection c = researchProvider.get().getConnection()) {
             c.setAutoCommit(false);
             try {
                 sourceValid = countSourceValid(c, source, mapping.sourceFilter());
