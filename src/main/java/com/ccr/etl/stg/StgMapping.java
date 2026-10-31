@@ -29,7 +29,8 @@ public record StgMapping(
         String srcTable,
         List<Column> columns,
         String sourceFilter,
-        String joinClause
+        String joinClause,
+        List<Unmatched> unmatchedRules
 ) {
 
     public StgMapping {
@@ -46,16 +47,53 @@ public record StgMapping(
         columns = List.copyOf(columns);
         sourceFilter = sourceFilter == null ? "" : sourceFilter.trim();
         joinClause = joinClause == null ? "" : joinClause.trim();
+        unmatchedRules = unmatchedRules == null ? List.of() : List.copyOf(unmatchedRules);
     }
 
     /** 单表抽取（无 JOIN）的便捷构造 */
     public StgMapping(String stgTable, String srcTable, List<Column> columns, String sourceFilter) {
-        this(stgTable, srcTable, columns, sourceFilter, "");
+        this(stgTable, srcTable, columns, sourceFilter, "", List.of());
+    }
+
+    /** 带 JOIN、不声明不匹配原因的便捷构造（仅用于 JOIN 不会丢行的场景） */
+    public StgMapping(String stgTable, String srcTable, List<Column> columns,
+                      String sourceFilter, String joinClause) {
+        this(stgTable, srcTable, columns, sourceFilter, joinClause, List.of());
     }
 
     /** 是否需要 JOIN 上级表 */
     public boolean hasJoin() {
         return !joinClause.isEmpty();
+    }
+
+    /**
+     * 一条「源行没进目标表」的可解释原因。
+     * <p>
+     * <b>为什么需要它：</b>INNER JOIN 会把关联不上的源行静默丢掉。
+     * 实测血气明细 1,536,286 行里少了 1,715 行，若不声明原因，
+     * 对账只能记成「1,715 行去向不明」——而实际情况是两种完全不同的东西：
+     * <pre>
+     *   1,714 行  上级单已作废（del_flag&lt;&gt;0）   ← 我们主动执行的规则，属「明确过滤」
+     *       1 行  上级单根本不存在                  ← 源数据缺陷，属「明确隔离」，需人工核查
+     * </pre>
+     * 把两者混为一谈的后果是双向的：把作废单也列进待核查清单，人工核对一批
+     * 本来就有答案的行；或者反过来把真孤儿当成正常过滤，从此没人去追那笔丢掉的检验。
+     *
+     * @param reason 原因说明，写进对账结果供人阅读
+     * @param predicate 判定为「该原因」的 SQL 条件（不含 WHERE），作用于源表别名与 JOIN；
+     *                  必须与 {@code sourceFilter} 同时满足
+     * @param quarantined true 表示算「隔离」（需人工核查），false 表示算「明确过滤」
+     */
+    public record Unmatched(String reason, String predicate, boolean quarantined) {
+        public Unmatched {
+            if (reason == null || reason.isBlank()) {
+                throw new IllegalArgumentException("不匹配原因不能为空，否则对账无法解释差额");
+            }
+            if (predicate == null || predicate.isBlank()) {
+                throw new IllegalArgumentException(
+                        "原因「" + reason + "」缺少判定条件，无法计算行数");
+            }
+        }
     }
 
     /**

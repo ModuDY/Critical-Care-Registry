@@ -13,6 +13,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.List;
 import java.util.function.Supplier;
 
 /**
@@ -108,12 +109,35 @@ public class StgExtractor {
 
         long sourceValid;
         long filtered;
+        long quarantined;
         // 取连接时才建池：启动期完全不碰数据库，开发模式才能无库运行
         try (Connection c = researchProvider.get().getConnection()) {
             c.setAutoCommit(false);
             try {
-                sourceValid = countSourceValid(c, source, mapping.sourceFilter());
-                filtered = countSourceTotal(c, source) - sourceValid;
+                // 【口径】sourceValid = 满足 sourceFilter 的源行数，**不含 JOIN 的影响**。
+                //
+                // Reconciliation 的等式是「源有效数 = 入仓 + 过滤 + 隔离」，
+                // 而 JOIN 丢掉的行属于等式右边（过滤或隔离），必须仍留在左边。
+                // 若把 sourceValid 取成 JOIN 之后的行数（1,534,571），
+                // 右边再减 1,715，就会得到 -1,715 的负差额——测试直接抓到了这一点。
+                //
+                // 实测数字：1,536,286 = 1,534,571（入仓）+ 1,714（作废单，过滤）+ 1（孤儿，隔离）
+                sourceValid = countSourceValid(c, mapping, source);
+                long sourceTotal = countSourceTotal(c, source);
+                long filterLoss = Math.max(0, sourceTotal - sourceValid);
+
+                UnmatchedTally tally = tallyUnmatched(c, mapping, source);
+
+                // 有 JOIN 时必须逐因归因，否则差额只能记成「去向不明」。
+                // 无 JOIN 时差额全部来自 sourceFilter，本身就是明确的。
+                List<String> reasons = new java.util.ArrayList<>(tally.reasons());
+                if (mapping.hasJoin()) {
+                    filtered = filterLoss + tally.filtered();
+                    quarantined = tally.quarantined();
+                } else {
+                    filtered = filterLoss;
+                    quarantined = 0;
+                }
 
                 // 清本批：重跑幂等的前提
                 long deleted = deleteBatch(c, target, batch);
@@ -125,7 +149,8 @@ public class StgExtractor {
                 c.commit();
 
                 Reconciliation rec = new Reconciliation(
-                        task.taskCode(), batch, sourceValid, loaded, filtered, 0, java.util.List.of());
+                        task.taskCode(), batch, sourceValid, loaded, filtered, quarantined,
+                        tally.reasons());
                 if (!rec.balanced()) {
                     // 不抛异常：对账不通过要让任务标为失败并由人核查，
                     // 而不是让调度器重试——重试只会得到同样的结果。
@@ -141,11 +166,103 @@ public class StgExtractor {
         }
     }
 
-    /** 源侧有效行数（应用与抽取相同的过滤条件） */
-    private long countSourceValid(Connection c, String source, String filter) throws SQLException {
-        String sql = "SELECT COUNT(*) FROM " + source + (filter.isEmpty() ? "" : " WHERE " + filter);
-        try (Statement st = c.createStatement(); ResultSet rs = st.executeQuery(sql)) {
-            return rs.next() ? rs.getLong(1) : 0;
+    /** 归因结果：过滤数、隔离数、以及可读的原因清单 */
+    private record UnmatchedTally(long filtered, long quarantined, List<String> reasons) {
+    }
+
+    /**
+     * 逐条统计「源行没进目标表」的原因。
+     *
+     * <p><b>为什么每条规则都单独 COUNT 而不是算总数再相减：</b>
+     * 相减只能得到一个总数，说不出是什么原因。而对账的意义恰恰是
+     * 「每一行没进仓的数据都能指到一个有名字的原因」——
+     * 一个说不清构成的总数，与「去向不明」没有区别。
+     *
+     * <p><b>【关键】统计必须基于 JOIN 之前的源集。</b>
+     * 我第一版用了和 insert 相同的 FROM（含 INNER JOIN）去数，
+     * 结果两条规则都返回 0——因为 JOIN 已经把孤儿行丢掉了，
+     * 再在结果集上判「NOT EXISTS 上级单」永远为假。
+     * 归因的对象本来就是「被 JOIN 丢掉的那些行」，必须在丢之前数。
+     *
+     * @param mapping 映射（提供不匹配规则）
+     * @param source  源表全名
+     */
+    private UnmatchedTally tallyUnmatched(Connection c, StgMapping mapping, String source)
+            throws SQLException {
+        if (mapping.unmatchedRules().isEmpty()) {
+            return new UnmatchedTally(0, 0, List.of());
+        }
+
+        // 只取主表、不加 JOIN：统计的是「源行」的去向，不是「JOIN 结果」的去向
+        String fromClause = mapping.hasJoin() ? source + " s" : source;
+        String filter = mapping.sourceFilter();
+        if (mapping.hasJoin() && !filter.isEmpty()) {
+            filter = filter.replaceAll("\\bdel_flag\\b", "s.del_flag");
+        }
+
+        long filtered = 0;
+        long quarantined = 0;
+        List<String> reasons = new java.util.ArrayList<>();
+
+        for (StgMapping.Unmatched rule : mapping.unmatchedRules()) {
+            String predicate = rule.predicate().replace("{srcDb}", sourceDb);
+
+            StringBuilder where = new StringBuilder();
+            if (!filter.isEmpty()) {
+                where.append("(").append(filter).append(") AND ");
+            }
+            where.append("(").append(predicate).append(")");
+
+            String sql = "SELECT COUNT(*) FROM " + fromClause + " WHERE " + where;
+            long n;
+            try (Statement st = c.createStatement()) {
+                st.setQueryTimeout(600);
+                try (ResultSet rs = st.executeQuery(sql)) {
+                    n = rs.next() ? rs.getLong(1) : 0;
+                }
+            }
+
+            if (rule.quarantined()) {
+                quarantined += n;
+            } else {
+                filtered += n;
+            }
+            if (n > 0) {
+                reasons.add(n + " 行：" + rule.reason());
+            }
+            log.info("{} 归因「{}」= {} 行（{}）", mapping.stgTable(), rule.reason(), n,
+                    rule.quarantined() ? "隔离" : "过滤");
+        }
+        return new UnmatchedTally(filtered, quarantined, reasons);
+    }
+
+    /**
+     * 源侧有效行数：满足 {@code sourceFilter} 的行数，<b>不含 JOIN 的影响</b>。
+     * <p>
+     * <b>为什么刻意不 JOIN：</b>对账等式是「源有效数 = 入仓 + 过滤 + 隔离」。
+     * JOIN 丢掉的行属于右边的「过滤/隔离」，只是它们的成因写在
+     * {@code unmatchedRules} 里。如果这里也带上 JOIN，那批行会从左边消失、
+     * 右边又减一次，差额变成负数。
+     * <p>
+     * 这个错误我第一版就写反了，是 {@code StgUnmatchedTest} 用实测数字复演时
+     * 报出 {@code -1,715} 才发现的。负差额的提示语是「入仓数比源有效数多，
+     * 疑似重复写入」——它会把人引向一个完全不存在的问题。
+     */
+    private long countSourceValid(Connection c, StgMapping mapping, String source) throws SQLException {
+        String filter = mapping.sourceFilter();
+        // JOIN 场景下过滤条件里的 del_flag 有两张表都有，必须限定主表别名，
+        // 否则报 ambiguous column。这里不带 JOIN 子句，但仍需限定，
+        // 因为规则里的谓词统一写成 s.xxx 的形态时语义要一致。
+        if (mapping.hasJoin() && !filter.isEmpty()) {
+            filter = filter.replaceAll("\\bdel_flag\\b", "s.del_flag");
+        }
+        String from = mapping.hasJoin() ? source + " s" : source;
+        String sql = "SELECT COUNT(*) FROM " + from + (filter.isEmpty() ? "" : " WHERE " + filter);
+        try (Statement st = c.createStatement()) {
+            st.setQueryTimeout(600);
+            try (ResultSet rs = st.executeQuery(sql)) {
+                return rs.next() ? rs.getLong(1) : 0;
+            }
         }
     }
 
@@ -187,7 +304,7 @@ public class StgExtractor {
         // 起别名的原因：JOIN 子句里已有别名 p（上级表），主表列若不限定，
         // 两边同名的列（如 del_flag、id）会产生歧义错误。
         String fromClause = mapping.hasJoin()
-                ? source + " s" + mapping.joinClause().replace("{srcDb}", sourceDb)
+                ? source + " s " + mapping.joinClause().replace("{srcDb}", sourceDb)
                 : source;
 
         // JOIN 场景下所有源侧列都要限定为 s.：

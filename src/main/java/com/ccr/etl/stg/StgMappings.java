@@ -227,7 +227,30 @@ public final class StgMappings {
                 " JOIN (SELECT record_no, MAX(simple_time) AS simple_time"
                         + " FROM {srcDb}.patient_abs_record"
                         + " WHERE del_flag = 0 GROUP BY record_no) p"
-                        + " ON p.record_no = s.record_id");
+                        + " ON p.record_no = s.record_id",
+                // INNER JOIN 会丢掉关联不上的明细。实测 1,536,286 行里少 1,715，
+                // 拆开是两件完全不同的事，必须分别计数：
+                //   1,714 行 —— 上级单被作废（del_flag<>0）。这是我们主动执行的规则：
+                //               单子作废了，明细跟着不采，天经地义 → 明确过滤
+                //       1 行 —— 上级单根本不存在。这是源数据缺陷，需要信息科核查
+                //               → 明确隔离
+                // 若一律记成「过滤」，第 1 行那类缺陷就永远没人追；
+                // 若一律记成「隔离」，人工要去核对 1,714 行本来就有答案的数据。
+                List.of(
+                        new StgMapping.Unmatched(
+                                "上级血气单已作废（del_flag<>0），明细随之不采",
+                                "EXISTS (SELECT 1 FROM {srcDb}.patient_abs_record d"
+                                        + "         WHERE d.record_no = s.record_id"
+                                        + "           AND d.del_flag <> 0)"
+                                        + " AND NOT EXISTS (SELECT 1 FROM {srcDb}.patient_abs_record a"
+                                        + "         WHERE a.record_no = s.record_id"
+                                        + "           AND a.del_flag = 0)",
+                                false),
+                        new StgMapping.Unmatched(
+                                "上级血气单不存在（源数据缺陷），明细无法归属时点与标本号",
+                                "NOT EXISTS (SELECT 1 FROM {srcDb}.patient_abs_record x"
+                                        + "         WHERE x.record_no = s.record_id)",
+                                true)));
     }
 
     /**
