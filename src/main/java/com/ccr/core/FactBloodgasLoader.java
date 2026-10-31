@@ -1,0 +1,359 @@
+package com.ccr.core;
+
+import com.ccr.etl.Reconciliation;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import javax.sql.DataSource;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Timestamp;
+import java.sql.Types;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.function.Supplier;
+
+/**
+ * 将本批 {@code stg_abs_record_item} 写入住院级 {@code fact_bloodgas}（任务 T3.1）。
+ *
+ * <p>装载骨架与 {@link FactScoreLoader} / {@link FactLabLoader} 一致
+ * （主键游标分页、同批幂等、逐块提交、对账），差异在三处：
+ * 归属靠患者 + 时间窗、指标走 {@code dim_item(source_module='abs')} 白名单、
+ * 时点缺失一律隔离。
+ *
+ * <p><b>【对账口径的关键点】源总数必须覆盖整个批次，包括不在取数范围的那 11 项。</b>
+ * 血气面板实测 14 项、单表 153 万行，本层只收 3 项。若把「源总数」定义成
+ * 「面板三项的行数」，那 122 万行非取数项就<b>既不进任一桶、也不出现在原因里</b>——
+ * 对账等式永远对不上，而且没人知道差额去哪了。正确做法是把它们作为
+ * 「明确过滤」计入：这是我们主动决定的取数范围，不是丢数据。
+ */
+public class FactBloodgasLoader {
+
+    public static final String TASK_CODE = "etl_fact_bloodgas";
+
+    /** dim_item 里血气字典的模块名，与 {@code DimAbsItemLoader.SOURCE_MODULE} 必须一致 */
+    public static final String ITEM_SOURCE_MODULE = "abs";
+
+    static final int CHUNK_SIZE = 5_000;
+    private static final int MAX_REASON_KINDS = 20;
+    private static final Logger log = LoggerFactory.getLogger(FactBloodgasLoader.class);
+
+    private final Supplier<DataSource> researchProvider;
+    private final String db;
+    private final boolean mysqlDialect;
+
+    public FactBloodgasLoader(Supplier<DataSource> researchProvider, String db,
+                              boolean mysqlDialect) {
+        if (researchProvider == null) {
+            throw new IllegalArgumentException("researchProvider 不能为空");
+        }
+        if (db == null || db.isBlank()) {
+            throw new IllegalArgumentException("科研库名不能为空");
+        }
+        this.researchProvider = researchProvider;
+        this.db = db;
+        this.mysqlDialect = mysqlDialect;
+    }
+
+    public Reconciliation load(String loadBatch) throws SQLException {
+        if (loadBatch == null || loadBatch.isBlank()) {
+            throw new IllegalArgumentException("loadBatch 不能为空");
+        }
+
+        try (Connection c = researchProvider.get().getConnection()) {
+            c.setAutoCommit(false);
+            try {
+                long source = countSource(c, loadBatch, null);
+                if (source == 0) {
+                    return new Reconciliation(TASK_CODE, loadBatch, 0, 0, 0, 0,
+                            List.of("源批次为空"));
+                }
+
+                // 前置校验必须早于删除旧事实：顺序反了会先毁掉上一批再报错
+                Map<Long, List<FactScoreMapper.StayWindow>> stays = readStays(c);
+                if (stays.isEmpty()) {
+                    throw new SQLException("fact_bloodgas 源批次非空，但 dim_stay 为空；请先完成 CORE 维表");
+                }
+                Map<String, Long> items = readItems(c);
+                if (items.isEmpty()) {
+                    throw new SQLException("dim_item 没有 source_module=abs 的项目；"
+                            + "请先跑 etl_dim_abs_items 同步血气字典");
+                }
+                for (String code : FactBloodgasMapper.PANEL) {
+                    if (!items.containsKey(code)) {
+                        throw new SQLException("dim_item(abs) 缺少本次取数项 " + code
+                                + "；缺项会让该指标整段丢失且不报错，故直接失败。"
+                                + "请检查 config_abs_item 是否有该编码后重跑 etl_dim_abs_items");
+                    }
+                }
+
+                FactBloodgasMapper mapper = new FactBloodgasMapper(stays, items, loadBatch);
+
+                long deleted = deleteBatch(c, loadBatch);
+                if (deleted > 0) {
+                    log.info("fact_bloodgas 清理批次 {} 的旧数据 {} 行", loadBatch, deleted);
+                }
+
+                Tally tally = new Tally();
+                // 非取数面板项：明确过滤，计入对账，不让差额悬空
+                long outOfPanel = source - countSource(c, loadBatch, FactBloodgasMapper.PANEL);
+                if (outOfPanel > 0) {
+                    tally.filtered += outOfPanel;
+                    tally.note("过滤", "血气面板其余项不在本层取数范围（只收 PaO2/FiO2/Lac）");
+                }
+
+                long cursor = 0;
+                while (true) {
+                    List<SourceRow> rows = readChunk(c, loadBatch, cursor);
+                    if (rows.isEmpty()) {
+                        break;
+                    }
+                    cursor = rows.get(rows.size() - 1).id();
+                    insertChunk(c, mapper, rows, tally);
+                    c.commit();
+                }
+
+                Reconciliation rec = new Reconciliation(TASK_CODE, loadBatch, source,
+                        tally.loaded, tally.filtered, tally.quarantined, tally.reasons());
+                if (rec.balanced()) {
+                    log.info("fact_bloodgas 加载完成：{}", rec.describeImbalance());
+                } else {
+                    log.error(rec.describeImbalance());
+                }
+                return rec;
+            } catch (SQLException | RuntimeException e) {
+                c.rollback();
+                throw e;
+            }
+        }
+    }
+
+    /**
+     * 统计本批行数。
+     *
+     * @param panelCodes 为 {@code null} 表示整批；否则只统计这些编码
+     */
+    private long countSource(Connection c, String loadBatch, List<String> panelCodes)
+            throws SQLException {
+        String sql = "SELECT COUNT(*) FROM " + db + ".stg_abs_record_item WHERE load_batch = ?"
+                + (panelCodes == null ? ""
+                : " AND item_code IN ('" + String.join("','", panelCodes) + "')");
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, loadBatch);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getLong(1) : 0;
+            }
+        }
+    }
+
+    /**
+     * 读停留窗口。与 {@link FactScoreLoader} 完全同一套口径——
+     * 评分与血气都要处理「一个患者多段停留」，两处若口径不一致，
+     * 同一患者在两张事实表里会被归到不同停留，交叉分析就错了。
+     */
+    private Map<Long, List<FactScoreMapper.StayWindow>> readStays(Connection c)
+            throws SQLException {
+        Map<Long, List<FactScoreMapper.StayWindow>> stays = new LinkedHashMap<>();
+        String sql = "SELECT s.id AS stay_id, s.patient_id, s.encounter_id,"
+                + " s.in_depart_time, s.out_depart_time, s.src_stay_id"
+                + " FROM " + db + ".dim_stay s"
+                + " WHERE s.del_flag = '0' AND s.in_depart_time IS NOT NULL";
+
+        try (PreparedStatement ps = c.prepareStatement(sql);
+             ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) {
+                Long key = FactScoreMapper.parseStayKey(rs.getString("src_stay_id"));
+                if (key == null) {
+                    continue;
+                }
+                stays.computeIfAbsent(key, k -> new ArrayList<>()).add(
+                        new FactScoreMapper.StayWindow(
+                                rs.getLong("stay_id"), rs.getLong("patient_id"),
+                                rs.getLong("encounter_id"),
+                                instant(rs, "in_depart_time"), instant(rs, "out_depart_time")));
+            }
+        }
+        return stays;
+    }
+
+    private Map<String, Long> readItems(Connection c) throws SQLException {
+        Map<String, Long> items = new LinkedHashMap<>();
+        String sql = "SELECT item_code, id FROM " + db + ".dim_item"
+                + " WHERE source_module = '" + ITEM_SOURCE_MODULE + "' AND del_flag = '0'";
+        try (PreparedStatement ps = c.prepareStatement(sql);
+             ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) {
+                String code = rs.getString("item_code");
+                if (code != null) {
+                    items.put(code.trim(), rs.getLong("id"));
+                }
+            }
+        }
+        return items;
+    }
+
+    private long deleteBatch(Connection c, String loadBatch) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement(
+                "DELETE FROM " + db + ".fact_bloodgas WHERE load_batch = ?")) {
+            ps.setString(1, loadBatch);
+            return ps.executeUpdate();
+        }
+    }
+
+    /**
+     * 分页读 STG 血气。
+     *
+     * <p><b>只取面板三项，过滤放在 SQL 里：</b>STG 血气表实测 153 万行、
+     * 14 项面板。全量读进来再在 Java 里筛会让装载时间放大 4 倍以上，
+     * 且毫无收益。放 SQL 里后通道从「读 153 万」降到「读 31 万」。
+     *
+     * <p><b>{@code src_patient_id} 必须由 STG 提供</b>（见 {@code StgMappings.abs()}）：
+     * 源明细表 21 列里既无 {@code patient_id} 也无时间列，两者都在上级单。
+     * 若 STG 没有铺平这一列，本层就只能再关联一次源库，而那条关联键
+     * 在源侧没有索引——实测 200 行要 8 秒。
+     */
+    private List<SourceRow> readChunk(Connection c, String loadBatch, long cursor)
+            throws SQLException {
+        String select = "SELECT id, src_record_id, src_patient_id, abs_patient_count,"
+                + " src_abs_record_id, sample_time, item_code, item_value, item_unit"
+                + " FROM " + db + ".stg_abs_record_item"
+                + " WHERE load_batch = ? AND id > ? AND item_code IN ('"
+                + String.join("','", FactBloodgasMapper.PANEL) + "') ORDER BY id";
+        String sql = mysqlDialect
+                ? select + " LIMIT " + CHUNK_SIZE
+                : "SELECT * FROM (" + select + ") WHERE ROWNUM <= " + CHUNK_SIZE;
+
+        List<SourceRow> rows = new ArrayList<>();
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, loadBatch);
+            ps.setLong(2, cursor);
+            ps.setFetchSize(CHUNK_SIZE);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    rows.add(new SourceRow(rs.getLong("id"), rs.getString("src_record_id"),
+                            rs.getString("src_patient_id"),
+                            intOrNull(rs, "abs_patient_count"),
+                            rs.getString("src_abs_record_id"),
+                            rs.getString("item_code"), rs.getString("item_value"),
+                            rs.getString("item_unit"), instant(rs, "sample_time")));
+                }
+            }
+        }
+        return rows;
+    }
+
+    private static Integer intOrNull(ResultSet rs, String column) throws SQLException {
+        int v = rs.getInt(column);
+        return rs.wasNull() ? null : Integer.valueOf(v);
+    }
+
+    private void insertChunk(Connection c, FactBloodgasMapper mapper, List<SourceRow> rows,
+                             Tally tally) throws SQLException {
+        String sql = "INSERT INTO " + db + ".fact_bloodgas (stay_id, patient_id, encounter_id,"
+                + " item_id, item_time, store_time, item_value, item_json_value, item_unit,"
+                + " source_type, del_flag, src_record_id, load_batch)"
+                + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+        Instant loadedAt = Instant.now();
+
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
+            int pending = 0;
+            for (SourceRow source : rows) {
+                FactBloodgasMapper.Outcome outcome = mapper.map(source.toStgRow(), loadedAt);
+                switch (outcome.status()) {
+                    case ACCEPTED -> {
+                        bind(ps, outcome.row());
+                        ps.addBatch();
+                        pending++;
+                        tally.loaded++;
+                        if (outcome.reason() != null) {
+                            tally.note("DQ标记", outcome.reason());
+                        }
+                    }
+                    case FILTERED -> {
+                        tally.filtered++;
+                        tally.note("过滤", outcome.reason());
+                    }
+                    case QUARANTINED -> {
+                        tally.quarantined++;
+                        tally.note("隔离", outcome.reason());
+                    }
+                }
+            }
+            if (pending > 0) {
+                ps.executeBatch();
+            }
+        }
+    }
+
+    private static void bind(PreparedStatement ps, FactBloodgasMapper.FactRow row)
+            throws SQLException {
+        ps.setLong(1, row.stayId());
+        ps.setLong(2, row.patientId());
+        ps.setLong(3, row.encounterId());
+        ps.setLong(4, row.itemId());
+        ps.setTimestamp(5, Timestamp.from(row.itemTime()));
+        if (row.storeTime() == null) {
+            ps.setNull(6, Types.TIMESTAMP);
+        } else {
+            ps.setTimestamp(6, Timestamp.from(row.storeTime()));
+        }
+        if (row.itemValue() == null) {
+            ps.setNull(7, Types.DECIMAL);
+        } else {
+            ps.setBigDecimal(7, row.itemValue());
+        }
+        ps.setString(8, row.itemJsonValue());
+        ps.setString(9, row.itemUnit());
+        ps.setString(10, row.sourceType());
+        ps.setString(11, row.delFlag());
+        ps.setString(12, row.srcRecordId());
+        ps.setString(13, row.loadBatch());
+    }
+
+    private static Instant instant(ResultSet rs, String column) throws SQLException {
+        Timestamp value = rs.getTimestamp(column);
+        return value == null ? null : value.toInstant();
+    }
+
+    /** 一行 STG 血气；{@code patientId} 由 STG 铺平的上级 {@code patient_id}。 */
+    private record SourceRow(long id, String srcRecordId, String patientId,
+                             Integer absPatientCount, String srcAbsRecordId, String itemCode,
+                             String itemValue, String itemUnit, Instant sampleTime) {
+        FactBloodgasMapper.StgRow toStgRow() {
+            return new FactBloodgasMapper.StgRow(srcRecordId, patientId, absPatientCount,
+                    srcAbsRecordId, itemCode, itemValue, itemUnit, sampleTime);
+        }
+    }
+
+    private static final class Tally {
+        private long loaded;
+        private long filtered;
+        private long quarantined;
+        private final Map<String, Long> reasonCounts = new LinkedHashMap<>();
+        private long omittedReasonRows;
+
+        private void note(String category, String reason) {
+            String key = category + "：" + reason;
+            if (!reasonCounts.containsKey(key) && reasonCounts.size() >= MAX_REASON_KINDS) {
+                omittedReasonRows++;
+                return;
+            }
+            reasonCounts.merge(key, 1L, Long::sum);
+        }
+
+        private List<String> reasons() {
+            List<String> out = new ArrayList<>();
+            reasonCounts.forEach((reason, count) -> out.add(count + " 行：" + reason));
+            if (omittedReasonRows > 0) {
+                out.add("另有 " + omittedReasonRows + " 行未展开原因（原因种类超过 "
+                        + MAX_REASON_KINDS + "，行数已计入对账）");
+            }
+            return out;
+        }
+    }
+}

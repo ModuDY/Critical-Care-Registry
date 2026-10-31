@@ -105,12 +105,16 @@ CREATE UNIQUE INDEX uq_stg_ecmo_src ON zing_ccr_db_prod.stg_ecmo_module_item_rec
 CREATE TABLE zing_ccr_db_prod.stg_abs_record_item (
     id                BIGINT IDENTITY(1,1) NOT NULL,
     src_record_id     VARCHAR(96)   NOT NULL,   -- 源 patient_abs_record_item.id
-    -- 本表刻意不放 src_patient_id：源明细表 21 列里没有 patient_id（实测确认），
-    -- 要拿患者只能经 src_abs_record_id 去关联上级 patient_abs_record。
-    -- 在 STG 阶段做这次关联等于给"一对一映射"加了 JOIN，
-    -- 一旦 JOIN 漏行，丢的是血气记录本身而不是某个字段，很难发现。
-    -- 患者归属统一在 CORE 层按停留集合完成（方案 L914 也把 fact_bloodgas
-    -- 的取数源定为 patient_abs_record_item，归属本就在 CORE）。
+    -- 【决策反转，记录原因】本表最初刻意不放 src_patient_id，理由写的是
+    -- 「STG 阶段做这次关联等于给一对一映射加了 JOIN，一旦漏行丢的是血气记录本身」。
+    -- 那个前提在实现 abs() 时被推翻了：
+    --   1. 标量子查询关联上级表实测 200 行要 8.1 秒（record_no 无索引），
+    --      全量 153 万外推约 17 小时。JOIN 已是唯一可行方案，不是可选项。
+    --   2. 既然 JOIN 已在做，漏行风险已经存在且必须靠 unmatchedRules 计数，
+    --      此时不取 patient_id 只剩「事实层无法完成归属」这一个结果。
+    -- 因此补上这一列，并保留 abs_patient_count 让跨患者共单的歧义可见。
+    src_patient_id    VARCHAR(96),              -- 来自上级 patient_abs_record.patient_id
+    abs_patient_count INT,                      -- 上级同号不同患者数；>1 即源数据缺陷
     src_abs_record_id VARCHAR(96)   NOT NULL,   -- 源 record_id，指向 patient_abs_record
     sample_time       TIMESTAMP,                -- 回填自上级 simple_time，见上
     record_no         VARCHAR(765),             -- 标本号，来自上级

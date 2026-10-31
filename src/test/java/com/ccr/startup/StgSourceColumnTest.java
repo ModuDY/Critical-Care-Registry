@@ -72,8 +72,12 @@ class StgSourceColumnTest {
             "src_patient_tube_id", // 源 patient_tube_id 改名（加 src_ 前缀统一风格）
             "birth_time",      // 源 birthday 改名（规范 §3.3 时间列须 _time 结尾）
             // 血气：明细表无时间列，时点与标本号来自上级 patient_abs_record
-            "sample_time",     // 回填自 patient_abs_record.simple_time
-            "record_no",       // 来自上级 patient_abs_record
+            "sample_time",          // 回填自 patient_abs_record.simple_time
+            "record_no",            // 来自上级 patient_abs_record
+            // 上级同号的去重计数：源表没有这一列，是 JOIN 子查询算出来的。
+            // 它存在的意义是让「跨患者共用单号」在事实层可见——
+            // 实测 114 个重复 record_no 全部患者不一致，影响 480 条面板明细。
+            "abs_patient_count",
             "load_batch",      // 批次
             "create_time",
             "create_by",

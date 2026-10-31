@@ -225,16 +225,23 @@ class StgMappingTest {
     }
 
     @Test
-    @DisplayName("stg_abs_record_item 刻意不含 src_patient_id——源明细表没有这列，患者归属在 CORE 完成")
-    void absHasNoPatientIdByDesign() {
+    @DisplayName("stg_abs_record_item 必须含 src_patient_id 与 abs_patient_count")
+    void absCarriesPatientIdAndAmbiguityCount() {
+        // 【决策反转】本表最初刻意不含 src_patient_id，理由是「STG 加 JOIN 补患者
+        // 会把 JOIN 漏行变成丢血气记录」。那个前提在实现 abs() 时被推翻：
+        //   1. 标量子查询关联上级表实测 200 行要 8.1 秒（record_no 无索引），
+        //      全量 153 万外推约 17 小时 → JOIN 是唯一可行方案，不是可选项；
+        //   2. JOIN 既然已在做，漏行风险已存在且必须靠 unmatchedRules 计数，
+        //      此时再不取 patient_id 只剩「事实层无法完成归属」这一个结果。
+        // 因此改为必须含这两列，并保留原记录用于溯源。
         StgMapping m = StgMappings.abs();
         assertTrue(m.columns().stream().anyMatch(c -> "src_abs_record_id".equals(c.stgColumn())),
                 "stg_abs_record_item 必须有 src_abs_record_id 指向上级血气单");
-        assertTrue(m.columns().stream().noneMatch(c -> "src_patient_id".equals(c.stgColumn())),
-                "该表刻意不放 src_patient_id：源明细表 21 列里没有 patient_id，"
-                        + "在 STG 加 JOIN 补患者会把「JOIN 漏行」变成「丢血气记录」；"
-                        + "且实测 record_id 与上级 id 不同域（前者是 16 位业务单号，"
-                        + "后者是 19 位雪花 ID），JOIN id 会 0 行命中");
+        assertTrue(m.columns().stream().anyMatch(c -> "src_patient_id".equals(c.stgColumn())),
+                "缺 src_patient_id 会让 fact_bloodgas 整段丢失患者维度，且不报错");
+        assertTrue(m.columns().stream().anyMatch(c -> "abs_patient_count".equals(c.stgColumn())),
+                "缺 abs_patient_count 无法识别跨患者共用单号（实测 114/114 患者不一致），"
+                        + "事实层会把 A 的化验静默挂到 B 名下");
     }
 
     @Test

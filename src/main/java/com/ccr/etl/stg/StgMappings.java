@@ -210,6 +210,15 @@ public final class StgMappings {
                         // JOIN 场景下源侧列必须全限定为 s.：
                         // 上级表也有 id / del_flag，不限定会报 ambiguous column
                         col("src_record_id", cast("s.id", 96)),
+                        // 患者标识来自上级单：源明细表 21 列里没有 patient_id。
+                        // 不铺平这一列，事实层要么再关联一次无索引的源表，
+                        // 要么整段丢失患者维度——后者不报错，只是血气全变孤儿。
+                        col("src_patient_id", cast("p.patient_id", 96)),
+                        // 上级单同号跨患者的数量：>1 时事实层必须隔离。
+                        // 实测 114 个重复 record_no 中 114 个患者不一致，
+                        // 影响 480 条面板明细。只取 MAX(patient_id) 会把明细
+                        // 静默归到错误患者且不报错。
+                        col("abs_patient_count", "p.patient_count"),
                         col("src_abs_record_id", cast("s.record_id", 96)),
                         col("sample_time", "p.simple_time"),
                         col("record_no", "p.record_no"),
@@ -225,7 +234,12 @@ public final class StgMappings {
                 NOT_DELETED,
                 // 用 JOIN 代替标量子查询：见方法注释里的实测数据。
                 // 子查询先按 record_no 聚合，保证一条明细最多对一条上级单。
-                " JOIN (SELECT record_no, MAX(simple_time) AS simple_time"
+                // 聚合同时带出 patient_id 与 patient_count：
+                //   MAX(patient_id)    —— 同号同患者时无影响；跨患者时记数 >1 供隔离
+                //   COUNT(DISTINCT patient_id) —— 判定是否跨患者共用单号
+                " JOIN (SELECT record_no, MAX(simple_time) AS simple_time,"
+                        + "             MAX(patient_id) AS patient_id,"
+                        + "             COUNT(DISTINCT patient_id) AS patient_count"
                         + " FROM {srcDb}.patient_abs_record"
                         + " WHERE del_flag = 0 GROUP BY record_no) p"
                         + " ON p.record_no = s.record_id",

@@ -73,6 +73,15 @@ CREATE TABLE zing_ccr_db_prod.stg_abs_record_item (
     src_abs_record_id VARCHAR(96)   NOT NULL,
     sample_time       TIMESTAMP NULL,
     record_no         VARCHAR(255),
+    -- 上级单的患者标识。源明细表 21 列里没有 patient_id，只能由上级
+    -- patient_abs_record 铺平；不铺平的话事实层要么再关联一次无索引的源表，
+    -- 要么整段丢失患者维度。
+    src_patient_id    VARCHAR(96),
+    -- 上级单同号多行时不同患者的数量。实测 114 个重复 record_no 中
+    -- 114 个（100%）患者不一致——同一单号被多个患者共用，是源数据缺陷。
+    -- 记下这个数而不是只取一个 MAX(patient_id)：后者会把明细静默归到
+    -- 错误患者，且不报错。>1 时事实层必须隔离，交由源系统核查。
+    abs_patient_count INT,
     depart_code       VARCHAR(96),
     item_code         VARCHAR(96)   NOT NULL,
     item_name         VARCHAR(50),
