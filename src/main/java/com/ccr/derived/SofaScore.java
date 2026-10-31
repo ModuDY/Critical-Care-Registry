@@ -1,5 +1,6 @@
 package com.ccr.derived;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -110,4 +111,43 @@ public record SofaScore(
     /** 器官项名称清单，与字段声明顺序一致，供 {@link #missingItems} 使用 */
     public static final List<String> ITEM_NAMES =
             List.of("resp", "coag", "liver", "cardio", "cns", "renal");
+
+    /** 神经项在 {@link #ITEM_NAMES} 中的名称，供 {@link #fillCns} 使用 */
+    private static final String CNS_ITEM = "cns";
+
+    /**
+     * 用 {@link CnsItemExtractor} 的取数结果回填神经项。
+     *
+     * <p><b>为什么要这个方法：</b>神经项是六项里唯一需要"先解析编码串再打分"的
+     * （源值 {@code E4VTM3} 是三元编码，不是分数）。调用方若直接写
+     * {@code new SofaScore(..., cnsResult.score(), ...)} 并手工维护
+     * {@code missingItems}，很容易出现"分数为 null 但 missingItems 里忘了加 cns"
+     * 的不一致——那样 SOFA 看起来是 5/6 完整，实际缺了一项，
+     * {@link #researchUsable()} 会误判为可用。
+     *
+     * <p>本方法保证 score 与 missingItems 的对应关系由代码推导，不由调用方记忆。
+     *
+     * @param result 神经项取数结果
+     * @return 回填后的新实例；缺口未被取数时原样返回
+     */
+    public SofaScore fillCns(CnsItemExtractor.Result result) {
+        if (result == null || !result.present()) {
+            // 无可用 GCS：保留原 cns 值（通常已是 null），确保 cns 在 missingItems 里
+            List<String> missing = new ArrayList<>(missingItems);
+            if (cns != null) {
+                // 原来有值却取不到新值，属于调用方逻辑错误，但这里不静默清除
+                return this;
+            }
+            if (!missing.contains(CNS_ITEM)) {
+                missing.add(CNS_ITEM);
+            }
+            return new SofaScore(resp, coag, liver, cardio, null, renal,
+                    missing, algorithmVersion, windowRule, baselineRule);
+        }
+
+        List<String> missing = new ArrayList<>(missingItems);
+        missing.remove(CNS_ITEM);
+        return new SofaScore(resp, coag, liver, cardio, result.score(), renal,
+                missing, algorithmVersion, windowRule, baselineRule);
+    }
 }
