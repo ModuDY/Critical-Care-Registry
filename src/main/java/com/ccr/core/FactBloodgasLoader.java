@@ -40,6 +40,9 @@ public class FactBloodgasLoader {
     public static final String ITEM_SOURCE_MODULE = "abs";
 
     static final int CHUNK_SIZE = 5_000;
+
+    /** 单条 DELETE 行数上限，理由同 {@code FactScoreLoader} */
+    static final int DELETE_CHUNK = 20_000;
     private static final int MAX_REASON_KINDS = 20;
     private static final Logger log = LoggerFactory.getLogger(FactBloodgasLoader.class);
 
@@ -65,8 +68,10 @@ public class FactBloodgasLoader {
             throw new IllegalArgumentException("loadBatch 不能为空");
         }
 
+        // 外层只做统计与清理，保持自动提交；每批读写在独立连接内完成，
+        // 避免「单连接总生命周期过长被服务端切断」（同 FactScoreLoader 的实测结论）
         try (Connection c = researchProvider.get().getConnection()) {
-            c.setAutoCommit(false);
+            c.setAutoCommit(true);
             try {
                 long source = countSource(c, loadBatch, null);
                 if (source == 0) {
@@ -109,13 +114,12 @@ public class FactBloodgasLoader {
 
                 long cursor = 0;
                 while (true) {
-                    List<SourceRow> rows = readChunk(c, loadBatch, cursor);
+                    List<SourceRow> rows = readChunkFresh(cursor, loadBatch);
                     if (rows.isEmpty()) {
                         break;
                     }
                     cursor = rows.get(rows.size() - 1).id();
-                    insertChunk(c, mapper, rows, tally);
-                    c.commit();
+                    insertChunkFresh(mapper, rows, tally);
                 }
 
                 Reconciliation rec = new Reconciliation(TASK_CODE, loadBatch, source,
@@ -127,7 +131,10 @@ public class FactBloodgasLoader {
                 }
                 return rec;
             } catch (SQLException | RuntimeException e) {
-                c.rollback();
+                // 外层是自动提交连接，不能 rollback；各批已在自己的事务里提交或回滚。
+                // 失败后以同批号重跑即可（开头会清理本批全部行）。
+                log.error("fact_bloodgas 装载失败，已落库批次需以同批号重跑（batch={}）: {}",
+                        loadBatch, e.toString());
                 throw e;
             }
         }
@@ -197,12 +204,48 @@ public class FactBloodgasLoader {
         return items;
     }
 
-    private long deleteBatch(Connection c, String loadBatch) throws SQLException {
-        try (PreparedStatement ps = c.prepareStatement(
-                "DELETE FROM " + db + ".fact_bloodgas WHERE load_batch = ?")) {
-            ps.setString(1, loadBatch);
-            return ps.executeUpdate();
+    /** 用新连接读一批，避免单连接跨批存活 */
+    private List<SourceRow> readChunkFresh(long cursor, String loadBatch) throws SQLException {
+        try (Connection c = researchProvider.get().getConnection()) {
+            return readChunk(c, loadBatch, cursor);
         }
+    }
+
+    /** 用新连接写一批；独立事务，写完即提交 */
+    private void insertChunkFresh(FactBloodgasMapper mapper, List<SourceRow> rows, Tally tally)
+            throws SQLException {
+        try (Connection c = researchProvider.get().getConnection()) {
+            c.setAutoCommit(false);
+            try {
+                insertChunk(c, mapper, rows, tally);
+                c.commit();
+            } catch (SQLException | RuntimeException e) {
+                c.rollback();
+                throw e;
+            }
+        }
+    }
+
+    /**
+     * 分批清理本批旧数据，理由同 {@code FactScoreLoader.deleteBatch()}：
+     * 重跑时本批可能有数十万行，单条 DELETE 会撞 A 院约 15 秒的单语句窗口。
+     */
+    private long deleteBatch(Connection c, String loadBatch) throws SQLException {
+        long total = 0;
+        String sql = "DELETE FROM " + db + ".fact_bloodgas WHERE load_batch = ? LIMIT "
+                + DELETE_CHUNK;
+        while (true) {
+            int n;
+            try (PreparedStatement ps = c.prepareStatement(sql)) {
+                ps.setString(1, loadBatch);
+                n = ps.executeUpdate();
+            }
+            total += n;
+            if (n < DELETE_CHUNK) {
+                break;
+            }
+        }
+        return total;
     }
 
     /**

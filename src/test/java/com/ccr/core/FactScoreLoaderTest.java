@@ -50,7 +50,22 @@ class FactScoreLoaderTest {
         verify(f.insert).setString(6, "Z_ICU_GCS");
         verify(f.connection).commit();
         verify(f.connection, never()).rollback();
-        assertTrue(f.sql.stream().anyMatch(s -> s.contains("id > ?") && s.endsWith("LIMIT 5000")));
+        assertTrue(f.sql.stream().anyMatch(s -> s.contains("id > ?") && s.endsWith("LIMIT 2000")));
+    }
+
+    @Test
+    @DisplayName("清理必须分批带 LIMIT——单条 DELETE 会撞 A 院 15 秒窗口")
+    void deleteIsChunked() throws Exception {
+        // 实测：重跑时本批已有 57 万行，一条 DELETE ... WHERE load_batch=? 直接
+        // Socket timeout，整个装载连第一批都进不去。改成带 LIMIT 分批后通过。
+        Fixture f = new Fixture(true, Stays.SINGLE);
+
+        f.loader.load("20261101");
+
+        assertTrue(f.sql.stream().anyMatch(s -> s.startsWith("DELETE FROM")
+                        && s.contains("LIMIT")),
+                "清理必须分批；不带 LIMIT 的 DELETE 在大批上会超时。实际 SQL: "
+                        + f.sql.stream().filter(s -> s.startsWith("DELETE")).toList());
     }
 
     @Test
@@ -63,7 +78,7 @@ class FactScoreLoaderTest {
         assertTrue(rec.balanced(), rec.describeImbalance());
         assertEquals(1, rec.loadedCount());
         assertTrue(f.sql.stream().anyMatch(s -> s.contains("ORDER BY id")
-                && s.contains("ROWNUM <= 5000")));
+                && s.contains("ROWNUM <= 2000")));
     }
 
     @Test

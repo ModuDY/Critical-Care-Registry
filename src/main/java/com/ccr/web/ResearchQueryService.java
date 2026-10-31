@@ -1,0 +1,444 @@
+package com.ccr.web;
+
+import com.ccr.db.DataSourceRegistry;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * 页面真实数据查询。
+ *
+ * <p><b>本类的核心原则：查不到就如实说查不到，绝不退回占位数据。</b>
+ * 占位数据的危险在于——它看起来像真数据。一个有 6,609 个停留的数据库
+ * 和一个硬编码「6,609」的页面，在截图里完全一样。若接口在数据库连不上时
+ * 静默回退到占位值，评审的人会以为看到了真实队列。
+ *
+ * <p>因此每个响应都带两个诚实标记：
+ * <ul>
+ *   <li>{@code placeholder: false} —— 这不是演示数据；</li>
+ *   <li>{@code degraded: true} + {@code note} —— 数据不全的原因。</li>
+ * </ul>
+ * 数据库连不上时返回 {@code error} 字段和空数据，而不是假数据。
+ */
+@Service
+public class ResearchQueryService {
+
+    /**
+     * 评分解析「成功」的状态取值。
+     *
+     * <p><b>实测四种，不是单一的 {@code ok}：</b>
+     * {@code coded}(228,719) / {@code numeric}(271,138) / {@code text}(68,287)
+     * / {@code coded_partial}(47)。若按 {@code parse_status='ok'} 判定，
+     * 57 万行会全部变「不通过」——一个看起来极严重、实际只是判据写错的结论。
+     */
+    static final List<String> PARSE_OK = List.of("coded", "numeric", "text", "coded_partial");
+
+    /** 评分解析「失败」的状态取值：空值与数值越界。 */
+    static final List<String> PARSE_FAIL = List.of("empty", "out_of_range");
+
+    /** SOFA「完整」的缺项阈值：六项全有才算，缺任一项都只是已知部分的下界。 */
+    static final int SOFA_COMPLETE_MISSING = 0;
+
+    /** 趋势图窗口：源库跨度 66 个月，只展示近 24 个月 */
+    static final int TREND_MONTHS = 24;
+
+    private static final Logger log = LoggerFactory.getLogger(ResearchQueryService.class);
+    private static final DateTimeFormatter DATE =
+            DateTimeFormatter.ofPattern("yyyy-MM-dd").withZone(ZoneId.systemDefault());
+
+    private final DataSourceRegistry registry;
+    private final String db;
+
+    public ResearchQueryService(DataSourceRegistry registry,
+                                com.ccr.config.DataSourceProperties props) {
+        this.registry = registry;
+        this.db = props.getResearch().getSchemas().getCore();
+    }
+
+    /** 首页 KPI：全部来自真实表，每个数值都写明它代表什么 */
+    public Map<String, Object> kpis() {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("placeholder", false);
+        List<Map<String, Object>> items = new ArrayList<>();
+
+        try (Connection c = registry.getResearch().getConnection()) {
+            long stays = scalar(c, "SELECT COUNT(*) FROM " + db
+                    + ".dim_stay WHERE del_flag = '0'");
+            long patients = scalar(c, "SELECT COUNT(DISTINCT patient_id) FROM " + db
+                    + ".dim_stay WHERE del_flag = '0'");
+            long scores = scalar(c, "SELECT COUNT(*) FROM " + db + ".fact_score");
+            long sofa = scalar(c, "SELECT COUNT(*) FROM " + db + ".derived_sofa");
+            // 「可用于研究」= 六项齐全。阈值必须写清：若含糊地说「可用」，
+            // 用户会以为 6,623 个停留都能拿去建模，实际只有 0 个。
+            long sofaComplete = scalar(c, "SELECT COUNT(*) FROM " + db
+                    + ".derived_sofa WHERE missing_item_count = " + SOFA_COMPLETE_MISSING);
+
+            items.add(item("ICU 停留", String.format("%,d", stays),
+                    "去重患者 " + String.format("%,d", patients) + " 人", "例"));
+            items.add(item("评分记录", String.format("%,d", scores),
+                    "六种评分，按 score_code 区分", "条"));
+            items.add(item("SOFA 已算", String.format("%,d", sofa),
+                    "六项齐全的 " + String.format("%,d", sofaComplete) + " 个", "例"));
+            items.add(item("血气记录", String.format("%,d", scalar(c, "SELECT COUNT(*) FROM "
+                    + db + ".fact_bloodgas")), "PaO2 / FiO2 / 乳酸 三项", "条"));
+            m.put("items", items);
+
+            // 数据完整性是评审最先问的问题，放在 KPI 里最合适
+            m.put("dataNote", "实验室与观测事实层未装载：凝血/肝/肾三项与 MAP、尿量暂无来源，"
+                    + "因此 SOFA 的 4 项与 KDIGO 无法算出");
+        } catch (SQLException e) {
+            log.error("KPI 查询失败", e);
+            m.put("error", "数据库查询失败：" + e.getMessage());
+            m.put("items", List.of());
+        }
+        return m;
+    }
+
+    /** 首页趋势：近 12 个月每月入 ICU 停留数（真实按月聚合，不是硬编码 7 个点） */
+    public Map<String, Object> trend() {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("placeholder", false);
+        List<String> labels = new ArrayList<>();
+        List<Long> values = new ArrayList<>();
+
+        // 只取近 24 个月：实测源库跨度 2020-11 至 2026-05 共 66 个月，
+        // 全塞给一条趋势线会让最近的变化被压成一条平线，页面也放不下。
+        // 按时间倒序取 24 个月再正序展示，保证最新月份留在图上。
+        String sql = "SELECT ym, n FROM ("
+                + " SELECT DATE_FORMAT(in_depart_time, '%Y-%m') AS ym, COUNT(*) AS n"
+                + " FROM " + db + ".dim_stay WHERE del_flag = '0'"
+                + " AND in_depart_time IS NOT NULL"
+                + " GROUP BY DATE_FORMAT(in_depart_time, '%Y-%m')"
+                + " ORDER BY ym DESC LIMIT " + TREND_MONTHS + ") t ORDER BY ym";
+        try (Connection c = registry.getResearch().getConnection();
+             PreparedStatement ps = c.prepareStatement(sql);
+             ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) {
+                labels.add(rs.getString("ym"));
+                values.add(rs.getLong("n"));
+            }
+            m.put("labels", labels);
+            m.put("values", values);
+            if (labels.isEmpty()) {
+                m.put("degraded", true);
+                m.put("note", "dim_stay 里没有入科时间，无法按月聚合");
+            }
+        } catch (SQLException e) {
+            log.error("趋势查询失败", e);
+            m.put("error", "数据库查询失败：" + e.getMessage());
+            m.put("labels", List.of());
+            m.put("values", List.of());
+        }
+        return m;
+    }
+
+    /**
+     * 真实队列表。
+     *
+     * <p><b>只列出有真实停留的患者，不做任何编造。</p>
+     * 年龄由 {@code dim_patient} 出生日期推算；诊断与结局当前事实层无来源，
+     * 返回 null 而不是「重症肺炎」「存活」这类看起来合理的假值。
+     */
+    public Map<String, Object> cohort(String q, int limit) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("placeholder", false);
+        List<Map<String, Object>> rows = new ArrayList<>();
+
+        // dim_patient 只有 birth_year（没有出生日期），也没有姓名字段——
+        // 后者是脱敏要求，前者是源系统只存年份。年龄按「入科年 - 出生年」估算，
+        // 误差最多 1 岁，且必须在 note 里写明，不能让人当成精确年龄。
+        String sql = "SELECT s.id AS stay_id, s.patient_id, s.encounter_id,"
+                + " s.in_depart_time, s.out_depart_time,"
+                + " p.gender, p.birth_year, p.is_deceased"
+                + " FROM " + db + ".dim_stay s"
+                + " LEFT JOIN " + db + ".dim_patient p ON p.id = s.patient_id"
+                + " WHERE s.del_flag = '0'"
+                + (q != null && !q.isBlank()
+                   // 只按真实存在的列过滤，避免「搜不到」被误认为「没有这个病人」
+                   ? " AND (CAST(s.patient_id AS CHAR) LIKE ?"
+                     + " OR CAST(s.encounter_id AS CHAR) LIKE ?)"
+                   : "")
+                + " ORDER BY s.in_depart_time DESC LIMIT " + Math.max(1, Math.min(limit, 500));
+
+        try (Connection c = registry.getResearch().getConnection();
+             PreparedStatement ps = c.prepareStatement(sql)) {
+            if (q != null && !q.isBlank()) {
+                ps.setString(1, "%" + q.trim() + "%");
+                ps.setString(2, "%" + q.trim() + "%");
+            }
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    rows.add(cohortRow(rs));
+                }
+            }
+            m.put("rows", rows);
+            m.put("total", rows.size());
+            m.put("note", "诊断与结局当前事实层无来源，故留空而不是填示例值");
+        } catch (SQLException e) {
+            log.error("队列查询失败", e);
+            m.put("error", "数据库查询失败：" + e.getMessage());
+            m.put("rows", List.of());
+            m.put("total", 0);
+        }
+        return m;
+    }
+
+    private Map<String, Object> cohortRow(ResultSet rs) throws SQLException {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("stayId", rs.getLong("stay_id"));
+        row.put("patientId", rs.getObject("patient_id"));
+        row.put("sex", gender(rs.getString("gender")));
+
+        int birthYear = rs.getInt("birth_year");
+        boolean birthMissing = rs.wasNull();
+        Instant in = rs.getTimestamp("in_depart_time") == null ? null
+                : rs.getTimestamp("in_depart_time").toInstant();
+        // 只有出生年份：按年相减，误差 ≤1 岁。写进 note 而不是假装精确
+        row.put("age", birthMissing || in == null ? null
+                : in.atZone(ZoneId.systemDefault()).getYear() - birthYear);
+        row.put("ageApproximate", true);
+
+        row.put("inDepart", fmt(in));
+        row.put("outDepart", fmt(rs.getTimestamp("out_depart_time") == null
+                ? null : rs.getTimestamp("out_depart_time").toInstant()));
+
+        // is_deceased 是真实列，但只有「是否死亡」没有「何时」和「何因」，
+        // 且它不等同于本次住院结局（可能死在后来的住院）。照实返回，
+        // 由页面显示为「已故」而不是「本次结局：死亡」。
+        String deceased = rs.getString("is_deceased");
+        row.put("deceased", deceased == null ? null
+                : (deceased.trim().equals("1") || deceased.trim().equalsIgnoreCase("true")));
+
+        // 这两项确实没有数据来源：留 null 让页面显示「—」，不填假值
+        row.put("diagnosis", null);
+        row.put("outcome", null);
+        return row;
+    }
+
+    private static String fmt(Instant t) {
+        return t == null ? null : DATE.format(t);
+    }
+
+    private static String gender(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        return switch (raw.trim()) {
+            case "1", "M", "m", "男" -> "男";
+            case "2", "F", "f", "女" -> "女";
+            default -> raw;
+        };
+    }
+
+    private static String instant(ResultSet rs, String col) throws SQLException {
+        java.sql.Timestamp t = rs.getTimestamp(col);
+        return t == null ? null : DATE.format(t.toInstant());
+    }
+
+    /**
+     * 变量目录：以真实 {@code dim_item} 的项目为准。
+     *
+     * <p><b>为什么按 dim_item 而不是按疗效分类硬编码：</b>硬编码的目录会列出
+     * 「乳酸」「血小板」等项，即使库里一条都没有——使用者点了变量却查不到数，
+     * 会误以为是查询条件写错。按 dim_item 列出，看到的就是真能查到的。
+     */
+    public Map<String, Object> variables() {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("placeholder", false);
+        List<Map<String, Object>> groups = new ArrayList<>();
+
+        String sql = "SELECT source_module, COUNT(*) AS n FROM " + db + ".dim_item"
+                + " WHERE del_flag = '0' GROUP BY source_module ORDER BY source_module";
+        try (Connection c = registry.getResearch().getConnection();
+             PreparedStatement ps = c.prepareStatement(sql);
+             ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) {
+                String module = rs.getString("source_module");
+                long count = rs.getLong("n");
+                List<String> items = itemNames(c, module, 30);
+                Map<String, Object> g = new LinkedHashMap<>();
+                g.put("name", moduleLabel(module));
+                g.put("module", module);
+                g.put("count", count);
+                g.put("items", items);
+                groups.add(g);
+            }
+            m.put("groups", groups);
+            if (groups.isEmpty()) {
+                m.put("degraded", true);
+                m.put("note", "dim_item 为空：需先跑各模块的字典同步任务");
+            }
+        } catch (SQLException e) {
+            log.error("变量目录查询失败", e);
+            m.put("error", "数据库查询失败：" + e.getMessage());
+            m.put("groups", List.of());
+        }
+        return m;
+    }
+
+    private List<String> itemNames(Connection c, String module, int limit) throws SQLException {
+        List<String> names = new ArrayList<>();
+        String sql = "SELECT item_name FROM " + db + ".dim_item"
+                + " WHERE del_flag = '0' AND source_module = ? AND item_name IS NOT NULL"
+                + " ORDER BY item_code LIMIT " + limit;
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, module);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    names.add(rs.getString(1));
+                }
+            }
+        }
+        return names;
+    }
+
+    private static String moduleLabel(String module) {
+        if (module == null) {
+            return "未分类";
+        }
+        return switch (module) {
+            case "lab" -> "实验室";
+            case "abs" -> "血气";
+            case "obs", "observation" -> "观测";
+            case "io" -> "出入量";
+            case "measure" -> "测量";
+            case "doc" -> "文书评分";
+            case "crrt" -> "CRRT";
+            case "ecmo" -> "ECMO";
+            default -> module;
+        };
+    }
+
+    /**
+     * 数据质量：全部按真实数据算，不用固定分数。
+     *
+     * <p><b>为什么不用「82 分」这种单一评分：</b>一个分数既不告诉人哪条规则不过，
+     * 也无法验证。这里每条规则都给出「已通过 / 不通过」的实际行数和口径说明，
+     * 评审时可以逐条对照 SQL。
+     *
+     * <p>规则选取的是<b>当前事实层真能算的</p>：评分缺项率、SOFA 缺项率、
+     * 血气三项配对完整率、停留-患者比。不能算的（如外键完整性需 LIS 数据）
+     * 不出现在列表里，而不是给个 0/0 的假通过。
+     */
+    public Map<String, Object> quality() {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("placeholder", false);
+        List<Map<String, Object>> rules = new ArrayList<>();
+
+        try (Connection c = registry.getResearch().getConnection()) {
+            // 1. 评分解析成功率。
+            //
+            // 【实测纠正】成功取值不是单一的 'ok'，而是四种：
+            //   coded(228,719) / numeric(271,138) / text(68,287) / coded_partial(47)
+            // 若按 parse_status='ok' 判定，全部 57 万行都会被计成「不通过」——
+            // 一个看起来异常严重、实际是判据写错的结论。失败取值才是三种：
+            //   empty(2,346) / out_of_range(3)。
+            long scoreTotal = scalar(c, "SELECT COUNT(*) FROM " + db + ".fact_score");
+            long scoreBad = scalar(c, "SELECT COUNT(*) FROM " + db + ".fact_score"
+                    + " WHERE parse_status IN ('empty','out_of_range')");
+            rules.add(rule("评分解析成功率",
+                    scoreTotal - scoreBad, scoreBad,
+                    "成功=coded/numeric/text/coded_partial；失败=empty(空值)、"
+                            + "out_of_range(数值越界)"));
+
+            // 2. SOFA 完整性：六项齐全才算完整。
+            //
+            // 【实测纠正】原写「缺项 ≤1 视为可用」，但实测缺项分布是
+            // 4 项=120、5 项=2,821、6 项=3,682 —— 全是 4 项以上，
+            // 因为呼吸/神经两项有数据、其余四项（凝血/肝/循环/肾）
+            // 依赖尚未装载的实验室与观测事实层。所以「≤1 项」永远是 0，
+            // 那个阈值在当前数据下没有意义。改为按「六项齐全」判定，
+            // 让 0 这个结果如实指向真实原因（事实层未装载），而不是阈值错觉。
+            long sofaTotal = scalar(c, "SELECT COUNT(*) FROM " + db + ".derived_sofa");
+            long sofaUsable = scalar(c, "SELECT COUNT(*) FROM " + db
+                    + ".derived_sofa WHERE missing_item_count = " + SOFA_COMPLETE_MISSING);
+            rules.add(rule("SOFA 完整性",
+                    sofaUsable, sofaTotal - sofaUsable,
+                    "六项齐全为通过；当前全部缺 4–6 项，因实验室与观测事实层未装载"));
+
+            // 3. 血气三项配对：同一 (停留, 时点) 上 PaO2 与 FiO2 同时存在
+            long bgTotal = scalar(c, "SELECT COUNT(DISTINCT CONCAT(stay_id, '|', item_time))"
+                    + " FROM " + db + ".fact_bloodgas WHERE del_flag = '0'");
+            long bgPaired = pairedBloodgas(c);
+            rules.add(rule("PaO2/FiO2 配对率",
+                    bgPaired, Math.max(0, bgTotal - bgPaired),
+                    "同一停留同一时点上两项同时存在，否则算不出氧合指数"));
+
+            // 4. 停留-患者比：一个患者多次入 ICU 是正常的，但比值异常说明维表有问题
+            long stays = scalar(c, "SELECT COUNT(*) FROM " + db + ".dim_stay WHERE del_flag = '0'");
+            long patients = scalar(c, "SELECT COUNT(DISTINCT patient_id) FROM " + db
+                    + ".dim_stay WHERE del_flag = '0'");
+            rules.add(rule("停留归属唯一性",
+                    patients, Math.max(0, stays - patients),
+                    "同一患者多次入 ICU 属正常；此处「不通过」数是多停留人次，供交叉核对"));
+
+            m.put("rules", rules);
+            m.put("note", "每条规则均可对照 SQL 复核；未装载的数据源对应的规则不在此列出，"
+                    + "而不是以 0/0 显示为通过");
+        } catch (SQLException e) {
+            log.error("质量统计失败", e);
+            m.put("error", "数据库查询失败：" + e.getMessage());
+            m.put("rules", List.of());
+        }
+        return m;
+    }
+
+    /** 同一停留同一时点上 PaO2 与 FiO2 都存在的血气泡数 */
+    private long pairedBloodgas(Connection c) throws SQLException {
+        // 注意：两个 CASE 拼串时不能有裸露的换行缩进，否则会把 SQL 拆断
+        String sql = "SELECT COUNT(*) FROM ("
+                + " SELECT f.stay_id, f.item_time,"
+                + " SUM(CASE WHEN i.item_code = '" + com.ccr.derived.SofaItemCodes.PAO2
+                + "' THEN 1 ELSE 0 END) AS pao2,"
+                + " SUM(CASE WHEN i.item_code = '" + com.ccr.derived.SofaItemCodes.FIO2_BLOODGAS
+                + "' THEN 1 ELSE 0 END) AS fio2"
+                + " FROM " + db + ".fact_bloodgas f JOIN " + db + ".dim_item i ON i.id = f.item_id"
+                + " WHERE f.del_flag = '0'"
+                + " GROUP BY f.stay_id, f.item_time) t"
+                + " WHERE t.pao2 > 0 AND t.fio2 > 0";
+        try (Statement st = c.createStatement();
+             ResultSet rs = st.executeQuery(sql)) {
+            return rs.next() ? rs.getLong(1) : 0;
+        }
+    }
+
+    private static Map<String, Object> rule(String name, long passed, long failed,
+                                            String definition) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("name", name);
+        m.put("passed", passed);
+        m.put("failed", failed);
+        m.put("definition", definition);
+        return m;
+    }
+
+    private static Map<String, Object> item(String label, String value, String delta,
+                                            String icon) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("label", label);
+        m.put("value", value);
+        m.put("delta", delta);
+        m.put("icon", icon);
+        return m;
+    }
+
+    private long scalar(Connection c, String sql) throws SQLException {
+        try (Statement st = c.createStatement();
+             ResultSet rs = st.executeQuery(sql)) {
+            return rs.next() ? rs.getLong(1) : 0;
+        }
+    }
+}

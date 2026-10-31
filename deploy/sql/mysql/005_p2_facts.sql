@@ -119,7 +119,15 @@ CREATE TABLE zing_ccr_db_prod.fact_bloodgas (
     del_flag        CHAR(1)       DEFAULT '0',
     src_record_id   VARCHAR(32)   NOT NULL,
     load_batch      VARCHAR(32)   NOT NULL,
-    PRIMARY KEY (stay_id, item_id, item_time, source_type, src_record_id),
+    -- 【主键必须含 load_batch】原主键 (stay_id,item_id,item_time,source_type,src_record_id)
+    -- 不含批号，与装载器的幂等承诺相矛盾：
+    --   装载器清理只 `DELETE ... WHERE load_batch = ?`，
+    --   但换一个批号重跑时，同一源行的业务键完全相同 → 撞主键失败。
+    -- 实测踩到：e2e-bg-20261101 的 9,474 行残留让 prod-20261101 整批装载
+    -- 在第一条 INSERT 就报 Duplicate entry。
+    -- 加上 load_batch 后，批号天然隔离，清理按批号就是完整的，
+    -- 且不同批次各自保留（这正是 load_batch 存在的意义）。
+    PRIMARY KEY (stay_id, item_id, item_time, source_type, src_record_id, load_batch),
     KEY idx_fact_bg_stay_time (stay_id, item_time),
     KEY idx_fact_bg_item_time (item_id, item_time)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='血气事实（PaO2/FiO2/Lac，时点为采样时间）'
@@ -165,7 +173,9 @@ CREATE TABLE zing_ccr_db_prod.fact_score (
     del_flag        CHAR(1)       DEFAULT '0',
     src_record_id   VARCHAR(32)   NOT NULL,
     load_batch      VARCHAR(32)   NOT NULL,
-    PRIMARY KEY (stay_id, score_code, score_time, src_record_id),
+    -- 同 fact_bloodgas：主键必须含 load_batch，否则换批号重跑撞键。
+    -- 装载器清理按批号，批号不进主键时「幂等」只对同批号成立
+    PRIMARY KEY (stay_id, score_code, score_time, src_record_id, load_batch),
     KEY idx_fact_score_stay_time (stay_id, score_code, score_time),
     KEY idx_fact_score_code_time (score_code, score_time),
     -- 取值域与 Java 枚举 ScoreParseStatus 逐字对齐，理由同 fact_lab.parse_status

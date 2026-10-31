@@ -19,50 +19,35 @@ public class ApiController {
 
     private final AuthService auth;
     private final DeploymentProperties deploy;
+    private final ResearchQueryService query;
 
-    public ApiController(AuthService auth, DeploymentProperties deploy) {
+    public ApiController(AuthService auth, DeploymentProperties deploy,
+                         ResearchQueryService query) {
         this.auth = auth;
         this.deploy = deploy;
+        this.query = query;
     }
 
     @GetMapping("/dashboard/kpis")
     public Map<String, Object> kpis() {
-        return PlaceholderData.kpis();
+        return query.kpis();
     }
 
-    /** 首页趋势图：近 7 日入 ICU 人数 */
+    /** 首页趋势图：按月聚合真实入科数（原先硬编码 7 个点） */
     @GetMapping("/dashboard/trend")
     public Map<String, Object> trend() {
-        Map<String, Object> m = new LinkedHashMap<>();
-        m.put("placeholder", true);
-        m.put("labels", new String[]{"03-02", "03-05", "03-08", "03-11", "03-15", "03-18", "03-21"});
-        m.put("values", new int[]{12, 9, 14, 11, 8, 13, 10});
-        return m;
+        return query.trend();
     }
 
     @GetMapping("/cohort")
-    public Map<String, Object> cohort(@RequestParam(defaultValue = "") String q) {
-        if (q == null || q.isBlank()) {
-            return PlaceholderData.cohortRows();
-        }
-        // 简单过滤：验证前后端参数传递链路是通的
-        Map<String, Object> all = PlaceholderData.cohortRows();
-        @SuppressWarnings("unchecked")
-        var rows = (java.util.List<Map<String, Object>>) all.get("rows");
-        var filtered = rows.stream()
-                .filter(r -> r.values().stream()
-                        .anyMatch(v -> String.valueOf(v).contains(q)))
-                .toList();
-        Map<String, Object> m = new LinkedHashMap<>();
-        m.put("placeholder", true);
-        m.put("total", filtered.size());
-        m.put("rows", filtered);
-        return m;
+    public Map<String, Object> cohort(@RequestParam(defaultValue = "") String q,
+                                      @RequestParam(defaultValue = "100") int limit) {
+        return query.cohort(q, limit);
     }
 
     @GetMapping("/variables")
     public Map<String, Object> variables() {
-        return PlaceholderData.variables();
+        return query.variables();
     }
 
     @GetMapping("/projects")
@@ -72,7 +57,7 @@ public class ApiController {
 
     @GetMapping("/quality")
     public Map<String, Object> quality() {
-        return PlaceholderData.quality();
+        return query.quality();
     }
 
     /** 运行态信息：真实值，用于验证部署形态配置已生效 */

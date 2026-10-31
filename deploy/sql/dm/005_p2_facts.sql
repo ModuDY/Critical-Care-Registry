@@ -131,8 +131,10 @@ CREATE TABLE zing_ccr_db_prod.fact_bloodgas (
     del_flag        CHAR(1)       DEFAULT '0',
     src_record_id   VARCHAR(96)   NOT NULL,
     load_batch      VARCHAR(96)   NOT NULL,
+    -- 主键必须含 load_batch：装载器清理只按批号删除，批号不进主键时
+    -- 换批号重跑会撞同一业务键。MySQL 侧同列，理由见那里注释
     CONSTRAINT pk_fact_bloodgas
-        PRIMARY KEY (stay_id, item_id, item_time, source_type, src_record_id)
+        PRIMARY KEY (stay_id, item_id, item_time, source_type, src_record_id, load_batch)
 )
 PARTITION BY RANGE (item_time) (
     PARTITION p_2024h2 VALUES LESS THAN (TIMESTAMP '2025-01-01 00:00:00'),
@@ -187,8 +189,9 @@ CREATE TABLE zing_ccr_db_prod.fact_score (
     del_flag        CHAR(1)       DEFAULT '0',
     src_record_id   VARCHAR(96)   NOT NULL,
     load_batch      VARCHAR(96)   NOT NULL,
+    -- 同 fact_bloodgas：主键须含 load_batch
     CONSTRAINT pk_fact_score
-        PRIMARY KEY (stay_id, score_code, score_time, src_record_id),
+        PRIMARY KEY (stay_id, score_code, score_time, src_record_id, load_batch),
     -- 取值域与 Java 枚举 ScoreParseStatus 逐字对齐。
     -- 留自由文本的话，后续加一个拼写变体就会让下游过滤条件静默漏掉那一类。
     CONSTRAINT ck_fact_score_parse_status

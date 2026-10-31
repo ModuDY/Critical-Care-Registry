@@ -40,7 +40,17 @@ import java.util.function.Supplier;
 public class FactScoreLoader {
 
     public static final String TASK_CODE = "etl_fact_score";
-    static final int CHUNK_SIZE = 5_000;
+    /**
+     * 单批读/写行数。
+     *
+     * <p>原为 5,000。实测 104 万行 × 5,000 = 208 批仍有批次被切断，
+     * 降到 2,000 把单语句时长压到窗口内（批数增至 520，但每批只建一次连接，
+     * 代价是几百毫秒 × 520 ≈ 数分钟，相比整表失败可以接受）。
+     */
+    static final int CHUNK_SIZE = 2_000;
+
+    /** 单条 DELETE 的行数上限，理由同 {@link #CHUNK_SIZE} */
+    static final int DELETE_CHUNK = 20_000;
     private static final int MAX_REASON_KINDS = 20;
     private static final Logger log = LoggerFactory.getLogger(FactScoreLoader.class);
 
@@ -68,8 +78,12 @@ public class FactScoreLoader {
             throw new IllegalArgumentException("loadBatch 不能为空");
         }
 
+        // 外层连接只做统计与清理，保持自动提交：
+        // 它要活到整个装载结束，若开事务就是一个横跨 208 批的长事务，
+        // 会与各批的独立连接产生锁等待（StgExtractor 实测过，
+        // 长事务会让所有表报 Socket timeout）。
         try (Connection c = researchProvider.get().getConnection()) {
-            c.setAutoCommit(false);
+            c.setAutoCommit(true);
             try {
                 long source = countSource(c, loadBatch);
                 if (source == 0) {
@@ -91,13 +105,17 @@ public class FactScoreLoader {
                 Tally tally = new Tally();
                 long cursor = 0;
                 while (true) {
-                    List<SourceRow> rows = readChunk(c, loadBatch, cursor);
+                    // 【每批用新连接】A 院 MariaDB 上单连接的总生命周期过长会被切断
+                    // （实测 Connection is closed / Socket timeout，单语句约 15 秒窗口）。
+                    // 104 万行 × 每批 5,000 = 208 批，复用同一连接必然在中途断开——
+                    // 实测就是这样失败的。StgExtractor 早已采用「每批新连接」，
+                    // 事实层此前没有，这是本轮修掉的真机缺陷。
+                    List<SourceRow> rows = readChunkFresh(cursor, loadBatch);
                     if (rows.isEmpty()) {
                         break;
                     }
                     cursor = rows.get(rows.size() - 1).id();
-                    insertChunk(c, mapper, rows, tally);
-                    c.commit();
+                    insertChunkFresh(mapper, rows, tally);
                 }
 
                 Reconciliation rec = new Reconciliation(TASK_CODE, loadBatch, source,
@@ -109,7 +127,11 @@ public class FactScoreLoader {
                 }
                 return rec;
             } catch (SQLException | RuntimeException e) {
-                c.rollback();
+                // 无法整体回滚：每批用独立连接、独立事务，已成功的批次已落库。
+                // 靠 load_batch 幂等——重跑时开头会 DELETE 本批全部行再重搬。
+                // 若这里宣称「已回滚」，会让人以为失败是原子的从而不去重跑。
+                log.error("fact_score 装载失败，已落库批次需以同批号重跑（batch={}）: {}",
+                        loadBatch, e.toString());
                 throw e;
             }
         }
@@ -165,11 +187,61 @@ public class FactScoreLoader {
         return stays;
     }
 
+    /**
+     * 分批清理本批旧数据。
+     *
+     * <p><b>为什么必须分批：</b>实测 A 院 MariaDB 单语句约 15 秒就被切断
+     * （{@code Socket timeout}）。重跑时本批已有 57 万行，
+     * 一条 {@code DELETE ... WHERE load_batch = ?} 必然撞上窗口，
+     * 而它失败意味着整个装载连第一批都进不去。按 2 万行一批删，
+     * 每批都在窗口内。
+     *
+     * <p>用 {@code LIMIT} 而不是游标：删除后该行不再满足条件，
+     * 天然不会重复删同一行；循环直到影响行数小于批量。
+     */
     private long deleteBatch(Connection c, String loadBatch) throws SQLException {
-        try (PreparedStatement ps = c.prepareStatement(
-                "DELETE FROM " + db + ".fact_score WHERE load_batch = ?")) {
-            ps.setString(1, loadBatch);
-            return ps.executeUpdate();
+        long total = 0;
+        String sql = "DELETE FROM " + db + ".fact_score WHERE load_batch = ? LIMIT "
+                + DELETE_CHUNK;
+        while (true) {
+            int n;
+            try (PreparedStatement ps = c.prepareStatement(sql)) {
+                ps.setString(1, loadBatch);
+                n = ps.executeUpdate();
+            }
+            total += n;
+            if (n < DELETE_CHUNK) {
+                break;
+            }
+        }
+        return total;
+    }
+
+    /**
+     * 用新连接读一批。
+     *
+     * <p><b>为什么每批都新建连接：</b>见 {@code load()} 里的说明——
+     * 单连接在 A 院活不过整表装载。读与写各用独立连接，
+     * 且两者都不跨批存活，这样任何一批失败只影响本批。
+     */
+    private List<SourceRow> readChunkFresh(long cursor, String loadBatch) throws SQLException {
+        try (Connection c = researchProvider.get().getConnection()) {
+            return readChunk(c, loadBatch, cursor);
+        }
+    }
+
+    /** 用新连接写一批；独立事务，写完即提交。 */
+    private void insertChunkFresh(FactScoreMapper mapper, List<SourceRow> rows, Tally tally)
+            throws SQLException {
+        try (Connection c = researchProvider.get().getConnection()) {
+            c.setAutoCommit(false);
+            try {
+                insertChunk(c, mapper, rows, tally);
+                c.commit();
+            } catch (SQLException | RuntimeException e) {
+                c.rollback();
+                throw e;
+            }
         }
     }
 
