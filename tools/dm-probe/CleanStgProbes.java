@@ -4,14 +4,22 @@ import java.nio.charset.StandardCharsets;
 import java.sql.*;
 
 /**
- * 清理 STG 表里的探针残留数据（load_batch 以 probe_ 开头）。
+ * 清理 STG 表里的探针残留数据。
  *
  * <p>前置的 {@link StgInsertSelectProbe} 在 MariaDB 上因比对查询超时，
- * 连接被服务端断开，导致最后的 DELETE 没执行，留下 100 行 probe 数据。
- * 本类只删 load_batch LIKE 'probe_%' 的行——按批次前缀精确限定，
- * 不碰任何真实批次的数据。
+ * 连接被服务端断开，导致最后的 DELETE 没执行，留下 probe 数据。
+ *
+ * <p><b>前缀有两套，必须都删：</b>第一版这里只认 {@code probe_%}，
+ * 而 {@link StgExtractProbe} 用的是 {@code smoke_} 前缀（它自己删本批，
+ * 但超时中断时就删不掉）。实测 MariaDB 的 {@code stg_abs_record_item}
+ * 留下 4 个 smoke 批次共 800 行，清理脚本静默跳过，
+ * 「清理后复核全空」这一步看起来通过、实际有数据留着。
+ * 正式批次号是 8 位日期（{@code BASIC_ISO_DATE}），不会撞上这两个前缀。
  */
 public class CleanStgProbes {
+
+    /** 探针专用批次前缀；正式批次形如 20261031，与之不重叠 */
+    private static final String[] PROBE_PREFIXES = {"probe_", "smoke_"};
 
     private static final String DB = "zing_ccr_db_prod";
     private static final String[] TABLES = {
@@ -51,15 +59,24 @@ public class CleanStgProbes {
             if (before <= 0) {
                 continue;
             }
-            try (Statement st = c.createStatement()) {
-                st.setQueryTimeout(30);
-                int n = st.executeUpdate("DELETE FROM " + DB + "." + t
-                        + " WHERE load_batch LIKE 'probe_%'");
-                long after = count(c, t);
-                out.println("  " + String.format("%-34s", t)
-                        + "删除 " + n + " 行，余 " + after);
-            } catch (SQLException e) {
-                out.println("  " + t + " 清理失败 -> " + e.getErrorCode() + " " + one(e.getMessage()));
+            for (String prefix : PROBE_PREFIXES) {
+                try (Statement st = c.createStatement()) {
+                    st.setQueryTimeout(60);
+                    int n = st.executeUpdate("DELETE FROM " + DB + "." + t
+                            + " WHERE load_batch LIKE '" + prefix + "%'");
+                    if (n > 0) {
+                        out.println("  " + String.format("%-34s", t)
+                                + "删除 " + n + " 行（" + prefix + "*）");
+                    }
+                } catch (SQLException e) {
+                    out.println("  " + t + " 清理失败（" + prefix + "）-> "
+                            + e.getErrorCode() + " " + one(e.getMessage()));
+                }
+            }
+            long after = count(c, t);
+            if (after > 0) {
+                out.println("  " + String.format("%-34s", t) + "余 " + after
+                        + " 行（非探针批次，未动）");
             }
         }
         out.println("  --- 最终各表行数 ---");

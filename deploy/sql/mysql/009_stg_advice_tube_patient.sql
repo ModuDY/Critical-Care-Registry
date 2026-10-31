@@ -17,6 +17,15 @@ CREATE TABLE zing_ccr_db_prod.stg_patient_info (
     src_record_id     VARCHAR(96)   NOT NULL,
     in_hospital_no    VARCHAR(96),
     in_hospital_serial_no VARCHAR(96),
+    -- 患者注册号：crosswalk 判「患者级」用的是这一列，不是 in_hospital_no。
+    -- 两者粒度不同：A 院实测 6,623 次停留里 distinct his_no 只有 6,279，
+    -- 即同一患者多次入 ICU 是常态。用 in_hospital_no 当患者键，
+    -- 会把同一患者的多次入院算成多个人，样本量直接算错。
+    in_hospital_his_no VARCHAR(96),
+    -- 性别：dim_patient 必用列。源取值实测只有「男」「女」两种（4,027 / 2,596），
+    -- 不做编码翻译，原样搬运——翻译要有个地方落映射表，而映射错了
+    -- 就是从「女」变成「男」这种一眼看不出的错误。
+    gender            VARCHAR(30),
     age               VARCHAR(10),
     age_unit          VARCHAR(10),
     -- DATETIME 而非 TIMESTAMP：82.5% 的患者生于 1970 年前，见文件头实测
@@ -27,6 +36,9 @@ CREATE TABLE zing_ccr_db_prod.stg_patient_info (
     depart_name       VARCHAR(50),
     bed_code          VARCHAR(20),
     in_hospital_time  TIMESTAMP NULL,
+    -- 出院时间：dim_encounter.discharge_time 的唯一来源。
+    -- 不能拿 out_depart_time 代替——那是出 ICU 的时间，不等于出院。
+    out_hospital_time TIMESTAMP NULL,
     in_depart_time    TIMESTAMP NULL,
     out_depart_time   TIMESTAMP NULL,
     out_vest_type     CHAR(1),

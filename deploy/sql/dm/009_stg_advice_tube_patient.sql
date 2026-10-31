@@ -19,6 +19,15 @@ CREATE TABLE zing_ccr_db_prod.stg_patient_info (
     src_record_id     VARCHAR(96)   NOT NULL,   -- 源 patient_info.id，语义是「一次停留」
     in_hospital_no    VARCHAR(96),
     in_hospital_serial_no VARCHAR(96),          -- 每一次住院产生一个，用于区分住院次
+    -- 患者注册号：crosswalk 判「患者级」用的是这一列，不是 in_hospital_no。
+    -- 两者粒度不同：A 院实测 6,623 次停留里 distinct his_no 只有 6,279，
+    -- 即同一患者多次入 ICU 是常态。用 in_hospital_no 当患者键，
+    -- 会把同一患者的多次入院算成多个人，样本量直接算错。
+    in_hospital_his_no VARCHAR(96),
+    -- 性别：dim_patient 必用列。源取值实测只有「男」「女」两种（4,027 / 2,596），
+    -- 不做编码翻译，原样搬运——翻译要有个地方落映射表，而映射错了
+    -- 就是从「女」变成「男」这种一眼看不出的错误。
+    gender            VARCHAR(30),
     age               VARCHAR(30),              -- 源为字符串 + 单位，转数值在 CORE
     age_unit          VARCHAR(30),
     -- 源列名 birthday；按规范 §3.3「时间列须以 _time/_date 结尾」改为 birth_time。
@@ -37,6 +46,10 @@ CREATE TABLE zing_ccr_db_prod.stg_patient_info (
     depart_name       VARCHAR(150),
     bed_code          VARCHAR(60),
     in_hospital_time  TIMESTAMP,
+    -- 出院时间：dim_encounter.discharge_time 的唯一来源。
+    -- 不能拿 out_depart_time 代替——那是出 ICU 的时间，不等于出院；
+    -- 用错会把「转去普通病房后再住 10 天」的住院时长整体算短。
+    out_hospital_time TIMESTAMP,
     -- 源列名 in_depart_time（入科时间），不是 transfer_in_time。
     -- 我第一版按语义猜名写错了，实际源表没有 transfer_in_time 这一列。
     in_depart_time    TIMESTAMP,

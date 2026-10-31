@@ -237,6 +237,46 @@ class StgMappingTest {
     }
 
     @Test
+    @DisplayName("stg_patient_info 必须映射患者级键与性别——CORE 三个维表全靠这两列")
+    void patientInfoCarriesPatientKeyAndGender() {
+        StgMapping m = StgMappings.patientInfo();
+
+        String hisNo = m.columns().stream()
+                .filter(c -> "in_hospital_his_no".equals(c.stgColumn()))
+                .map(StgMapping.Column::srcExpr).findFirst().orElse("");
+        String gender = m.columns().stream()
+                .filter(c -> "gender".equals(c.stgColumn()))
+                .map(StgMapping.Column::srcExpr).findFirst().orElse("");
+
+        assertTrue(hisNo.contains("in_hospital_his_no"),
+                "必须映射患者注册号 in_hospital_his_no：CrosswalkResolver 判患者级用的是它，"
+                        + "不是 in_hospital_no。实测 6,623 次停留只有 6,279 个注册号，"
+                        + "两者粒度不同——用住院号当患者键会把多次入院算成多个人。实际: " + hisNo);
+        assertTrue(gender.contains("gender"),
+                "必须映射 gender：dim_patient 的性别只能来自源表这一列。实际: " + gender);
+
+        // 两列都必须在 DDL 里真的存在，否则映射写了也插不进去
+        assertTrue(ddlColumnsContain("stg_patient_info", "in_hospital_his_no"),
+                "DDL 里缺 in_hospital_his_no 列");
+        assertTrue(ddlColumnsContain("stg_patient_info", "gender"),
+                "DDL 里缺 gender 列");
+    }
+
+    /** 某张表在 DDL 里是否有某列（供上面那条用例做双向核对） */
+    private static boolean ddlColumnsContain(String table, String column) {
+        try {
+            for (String[] c : columnsOf(ddl(), table)) {
+                if (column.equals(c[0])) {
+                    return true;
+                }
+            }
+        } catch (IOException e) {
+            throw new IllegalStateException(e);
+        }
+        return false;
+    }
+
+    @Test
     @DisplayName("不得用 CAST(... AS CHAR(n))——DM 的 CHAR 定长补空格，逐值比对会全不一致")
     void neverCastsToChar() {
         for (StgMapping m : StgMappings.all()) {

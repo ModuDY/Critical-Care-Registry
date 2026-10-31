@@ -277,6 +277,13 @@ public final class StgMappings {
                         col("src_record_id", cast("id", 96)),
                         col("in_hospital_no", cast("in_hospital_no", 96)),
                         col("in_hospital_serial_no", cast("in_hospital_serial_no", 96)),
+                        // 患者级键：crosswalk 判患者用的是它，不是 in_hospital_no。
+                        // 漏了这列，dim_patient 只能退回用住院号当患者键，
+                        // 同一患者的多次入 ICU 会被算成多个人。
+                        col("in_hospital_his_no", cast("in_hospital_his_no", 96)),
+                        // dim_patient.gender 的唯一直达来源。原样搬运不做编码翻译：
+                        // 源取值实测只有「男」「女」，翻译反而多一处可能错的映射。
+                        col("gender", cast("gender", 30)),
                         col("age", cast("age", 30)),
                         col("age_unit", cast("age_unit", 30)),
                         col("birth_time", "birthday"),
@@ -288,6 +295,9 @@ public final class StgMappings {
                         col("depart_name", cast("depart_name", 150)),
                         col("bed_code", cast("bed_code", 60)),
                         col("in_hospital_time", "in_hospital_time"),
+                        // 出院时间：dim_encounter.discharge_time 的唯一来源。
+                        // 别拿 out_depart_time 顶替，那是出 ICU、不是出院。
+                        col("out_hospital_time", "out_hospital_time"),
                         col("in_depart_time", "in_depart_time"),
                         col("out_depart_time", "out_depart_time"),
                         // transfer_in_time 已删除：源表 patient_info 没有这一列，
