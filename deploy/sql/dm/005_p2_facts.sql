@@ -102,3 +102,102 @@ COMMENT ON COLUMN zing_ccr_db_prod.fact_lab.check_time IS '检验时点，替代
 CREATE INDEX idx_fact_lab_enc_time ON zing_ccr_db_prod.fact_lab (encounter_id, check_time);
 CREATE INDEX idx_fact_lab_item_time ON zing_ccr_db_prod.fact_lab (item_id, check_time);
 CREATE INDEX idx_fact_lab_lis ON zing_ccr_db_prod.fact_lab (lis_item_code, check_time);
+
+-- ============ fact_bloodgas ============
+-- 列契约 §2.1：沿用 fact_observation 骨架，item_time 取血气采样时间，
+-- 不新增任何列。源表 patient_abs_record_item 本身没有时间列（21 列实测确认），
+-- 时点由上级 patient_abs_record.simple_time 回填（采样时间，
+-- 不是 report_time —— 上午抽血下午出报告，用报告时间会让整条血气时间轴后移）。
+--
+-- 源侧项目命名随软件版本变过，同一 item_code 有三种名称：
+--   502842  病人温度校正氧分压 / PO2ct          ← PaO2
+--   11010272 吸氧浓度 / FiO2                    ← FiO2
+--   505845  全血乳酸 / LA                       ← Lac
+-- 因此 item_id 只能由 item_code 映射，**不能按 item_name 匹配**：
+-- 按名称匹配会只命中当前版本的那一小部分，历史数据整段丢失且不报错。
+--
+-- 分区与 fact_observation 同构：血气 153 万行，按年切分的维护成本低于全表扫描。
+CREATE TABLE zing_ccr_db_prod.fact_bloodgas (
+    stay_id         BIGINT        NOT NULL,
+    patient_id      BIGINT        NOT NULL,
+    encounter_id    BIGINT        NOT NULL,
+    item_id         BIGINT        NOT NULL,
+    item_time       TIMESTAMP     NOT NULL,
+    store_time      TIMESTAMP,
+    item_value      DECIMAL(12,4),
+    item_json_value VARCHAR(765),
+    item_unit       VARCHAR(96),
+    source_type     VARCHAR(48)   NOT NULL,
+    del_flag        CHAR(1)       DEFAULT '0',
+    src_record_id   VARCHAR(96)   NOT NULL,
+    load_batch      VARCHAR(96)   NOT NULL,
+    CONSTRAINT pk_fact_bloodgas
+        PRIMARY KEY (stay_id, item_id, item_time, source_type, src_record_id)
+)
+PARTITION BY RANGE (item_time) (
+    PARTITION p_2024h2 VALUES LESS THAN (TIMESTAMP '2025-01-01 00:00:00'),
+    PARTITION p_2025   VALUES LESS THAN (TIMESTAMP '2026-01-01 00:00:00'),
+    PARTITION p_2026   VALUES LESS THAN (TIMESTAMP '2027-01-01 00:00:00'),
+    PARTITION p_max    VALUES LESS THAN (MAXVALUE)
+);
+
+COMMENT ON TABLE zing_ccr_db_prod.fact_bloodgas IS '血气事实（PaO2/FiO2/Lac 等，时点为采样时间）';
+COMMENT ON COLUMN zing_ccr_db_prod.fact_bloodgas.item_time IS '血气采样时间，回填自 patient_abs_record.simple_time；不是报告时间';
+COMMENT ON COLUMN zing_ccr_db_prod.fact_bloodgas.src_record_id IS '血气明细源 id，一次分析的多项测量共享同一上级单号';
+
+CREATE INDEX idx_fact_bg_stay_time ON zing_ccr_db_prod.fact_bloodgas (stay_id, item_time);
+CREATE INDEX idx_fact_bg_item_time ON zing_ccr_db_prod.fact_bloodgas (item_id, item_time);
+
+-- ============ fact_score ============
+-- 列契约 §2.1：用 score_time，增 score_code / score_value / score_json。
+-- 但实测发现一个契约没覆盖、且按契约建表会静默丢数据的事实：
+--
+--   patient_doc_record_score.score_value 是 text，**不是总分**。
+--   GCS 存的是分项编码串（E4VTM3：E=4、V=插管、M=3），
+--   CAM 存的是「无谵妄」。实测 229,040 条 GCS 里 229,009 条（99.99%）
+--   不是纯数值；CAM 68,326 条里 68,324 条不是纯数值。
+--
+-- 所以若只建 score_value DECIMAL(12,4)，GCS 会显示为「完全没有 GCS 数据」。
+-- 这正是本项目反复出现的失效模式：解析不了就变 NULL，报表看到的是空，
+-- 而不是错误。故并列三列：
+--   score_text   源值原文，永不修剪（E4VTM3 / 无谵妄 / 「15」都在这里）
+--   score_value  解析出的纯数值，非数值时为 NULL
+--   parse_status 区分 NULL 的原因
+--
+-- 另：GCS 实测出现 0 与 16（理论 3~15），这是源数据缺陷，交由 DQ 打标，
+-- 不在 DDL 里夹紧——夹紧会把真实的越界记录改成合法值，掩盖问题。
+--
+-- 时点同样不在明细表：明细 13 列无时间列，score_time 回填自
+-- 上级 patient_doc_record.record_time（文书时间点，实测 1,039,905 行全非空）。
+-- score_code 取上级 doc_code（Z_ICU_GCS / Z_ICU_RASS / Z_ICU_SCORE_CPOT ...）。
+--
+-- 不分区：103 万行，未到需要分区维护的量级。
+CREATE TABLE zing_ccr_db_prod.fact_score (
+    stay_id         BIGINT        NOT NULL,
+    patient_id      BIGINT        NOT NULL,
+    encounter_id    BIGINT        NOT NULL,
+    score_time      TIMESTAMP     NOT NULL,
+    store_time      TIMESTAMP,
+    score_code      VARCHAR(96)   NOT NULL,
+    score_value     DECIMAL(12,4),
+    score_text      VARCHAR(450),
+    score_json      VARCHAR(2280),
+    parse_status    VARCHAR(48),
+    source_type     VARCHAR(48)   NOT NULL,
+    del_flag        CHAR(1)       DEFAULT '0',
+    src_record_id   VARCHAR(96)   NOT NULL,
+    load_batch      VARCHAR(96)   NOT NULL,
+    CONSTRAINT pk_fact_score
+        PRIMARY KEY (stay_id, score_code, score_time, src_record_id)
+);
+
+COMMENT ON TABLE zing_ccr_db_prod.fact_score IS '评分事实（GCS/RASS/CPOT/CAM 等文书评分）';
+COMMENT ON COLUMN zing_ccr_db_prod.fact_score.score_time IS '评分时点，回填自 patient_doc_record.record_time';
+COMMENT ON COLUMN zing_ccr_db_prod.fact_score.score_code IS '评分类型，取上级 doc_code（Z_ICU_GCS 等）';
+COMMENT ON COLUMN zing_ccr_db_prod.fact_score.score_text IS '源值原文；GCS 为 E4VTM3 这类分项编码串，CAM 为文本';
+COMMENT ON COLUMN zing_ccr_db_prod.fact_score.score_value IS '解析出的数值；非数值为 NULL，须与 parse_status 一起读';
+COMMENT ON COLUMN zing_ccr_db_prod.fact_score.score_json IS '源 score_json_value 原文，实测最长 756 字符';
+COMMENT ON COLUMN zing_ccr_db_prod.fact_score.parse_status IS '取值域暂行 numeric/coded/text/empty，解析器落地后与 Java 枚举逐字对齐';
+
+CREATE INDEX idx_fact_score_stay_time ON zing_ccr_db_prod.fact_score (stay_id, score_code, score_time);
+CREATE INDEX idx_fact_score_code_time ON zing_ccr_db_prod.fact_score (score_code, score_time);

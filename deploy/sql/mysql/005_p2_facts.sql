@@ -25,10 +25,20 @@ CREATE TABLE zing_ccr_db_prod.fact_observation (
     KEY idx_fact_obs_stay_time (stay_id, item_time),
     KEY idx_fact_obs_encounter (encounter_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='观测事实（observe/measure/crrt/ecmo 当前值）'
-PARTITION BY RANGE (item_time) (
-    PARTITION p_2024h2 VALUES LESS THAN ('2025-01-01 00:00:00'),
-    PARTITION p_2025   VALUES LESS THAN ('2026-01-01 00:00:00'),
-    PARTITION p_2026   VALUES LESS THAN ('2027-01-01 00:00:00'),
+-- RANGE 分区必须用整数边界。这里保留 TIMESTAMP 类型（规范 §3.3 禁 DATETIME），
+-- 靠 UNIX_TIMESTAMP() 转成秒数做分区键 —— MariaDB 10.5 实测可用。
+--
+-- 两种看似更"标准"的写法都建不起来，且报错都不指向真实原因：
+--   PARTITION BY RANGE (item_time) + ('2025-01-01 ...')  → 1697 "必须为 INT"
+--   PARTITION BY RANGE COLUMNS (item_time)             → 1659
+--       "item_time 的类型不允许此分区"（RANGE COLUMNS 不支持 TIMESTAMP）
+-- 只有 RANGE COLUMNS + DATETIME 能用，但那要违反"时间列一律 TIMESTAMP"，
+-- 所以选整数表达式分区。边界值即 UNIX 秒，皆为 UTC：
+--   2025-01-01 = 1735689600 / 2026-01-01 = 1767225600 / 2027-01-01 = 1798761600
+PARTITION BY RANGE (UNIX_TIMESTAMP(item_time)) (
+    PARTITION p_2024h2 VALUES LESS THAN (1735689600),
+    PARTITION p_2025   VALUES LESS THAN (1767225600),
+    PARTITION p_2026   VALUES LESS THAN (1798761600),
     PARTITION p_max    VALUES LESS THAN (MAXVALUE)
 );
 
@@ -83,3 +93,79 @@ CREATE TABLE zing_ccr_db_prod.fact_lab (
             ('numeric', 'below_limit', 'above_limit', 'text', 'empty',
              'overflow_scale', 'overflow_range'))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='检验事实（原始值与解析结果并存）';
+
+-- ============ fact_bloodgas ============
+-- 列契约 §2.1：沿用 fact_observation 骨架，item_time 取血气采样时间，不增列。
+-- 源表 patient_abs_record_item 无时间列（21 列实测确认），
+-- 时点由上级 patient_abs_record.simple_time 回填（采样时间，不是 report_time）。
+--
+-- 源侧同一 item_code 有三种名称形态，是软件版本差异：
+--   502842   病人温度校正氧分压 / PO2ct   ← PaO2
+--   11010272 吸氧浓度 / FiO2              ← FiO2
+--   505845   全血乳酸 / LA                ← Lac
+-- item_id 只能由 item_code 映射。按 item_name 匹配只会命中当前版本那一小部分，
+-- 历史数据整段丢失且不报错。
+CREATE TABLE zing_ccr_db_prod.fact_bloodgas (
+    stay_id         BIGINT        NOT NULL,
+    patient_id      BIGINT        NOT NULL,
+    encounter_id    BIGINT        NOT NULL,
+    item_id         BIGINT        NOT NULL,
+    item_time       TIMESTAMP     NOT NULL,
+    store_time      TIMESTAMP NULL,
+    item_value      DECIMAL(12,4),
+    item_json_value VARCHAR(255),
+    item_unit       VARCHAR(32),
+    source_type     VARCHAR(16)   NOT NULL,
+    del_flag        CHAR(1)       DEFAULT '0',
+    src_record_id   VARCHAR(32)   NOT NULL,
+    load_batch      VARCHAR(32)   NOT NULL,
+    PRIMARY KEY (stay_id, item_id, item_time, source_type, src_record_id),
+    KEY idx_fact_bg_stay_time (stay_id, item_time),
+    KEY idx_fact_bg_item_time (item_id, item_time)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='血气事实（PaO2/FiO2/Lac，时点为采样时间）'
+-- 分区写法同 fact_observation，理由见那里的注释
+PARTITION BY RANGE (UNIX_TIMESTAMP(item_time)) (
+    PARTITION p_2024h2 VALUES LESS THAN (1735689600),
+    PARTITION p_2025   VALUES LESS THAN (1767225600),
+    PARTITION p_2026   VALUES LESS THAN (1798761600),
+    PARTITION p_max    VALUES LESS THAN (MAXVALUE)
+);
+
+-- ============ fact_score ============
+-- 列契约 §2.1：用 score_time，增 score_code / score_value / score_json。
+-- 但实测发现契约未覆盖的一点，按契约建表会静默丢绝大多数评分：
+--
+--   patient_doc_record_score.score_value 是 text，不是总分。
+--   GCS 存分项编码串（E4VTM3 = E4 / V插管 / M3），CAM 存「无谵妄」。
+--   实测 229,040 条 GCS 中 229,009 条（99.99%）非纯数值；
+--   CAM 68,326 条中 68,324 条非纯数值。
+--
+-- 若只保留 score_value DECIMAL，GCS 会表现为「该院没有 GCS 数据」——
+-- 解析不了就变 NULL，报表看到空而不是报错，这是本项目反复出现的失效模式。
+-- 故三列并列：score_text 存原文、score_value 存解析值、parse_status 存原因。
+--
+-- GCS 实测出现 0 与 16（理论 3~15），属源数据缺陷，交 DQ 打标；
+-- 不在 DDL 里夹 CHECK 范围——夹紧会把越界记录改成合法值，掩盖问题。
+--
+-- 时点不在明细表（13 列无时间列），score_time 回填上级
+-- patient_doc_record.record_time（实测 1,039,905 行全非空）；
+-- score_code 取上级 doc_code。
+CREATE TABLE zing_ccr_db_prod.fact_score (
+    stay_id         BIGINT        NOT NULL,
+    patient_id      BIGINT        NOT NULL,
+    encounter_id    BIGINT        NOT NULL,
+    score_time      TIMESTAMP     NOT NULL,
+    store_time      TIMESTAMP NULL,
+    score_code      VARCHAR(32)   NOT NULL,
+    score_value     DECIMAL(12,4),
+    score_text      VARCHAR(150),
+    score_json      VARCHAR(760),
+    parse_status    VARCHAR(16),
+    source_type     VARCHAR(16)   NOT NULL,
+    del_flag        CHAR(1)       DEFAULT '0',
+    src_record_id   VARCHAR(32)   NOT NULL,
+    load_batch      VARCHAR(32)   NOT NULL,
+    PRIMARY KEY (stay_id, score_code, score_time, src_record_id),
+    KEY idx_fact_score_stay_time (stay_id, score_code, score_time),
+    KEY idx_fact_score_code_time (score_code, score_time)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='评分事实（GCS/RASS/CPOT/CAM 等文书评分）';

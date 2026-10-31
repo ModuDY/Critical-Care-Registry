@@ -3,6 +3,11 @@
 -- 依据《工程方案》§5 的 DDL 与 §4.5 结局规则。
 
 -- ============ dim_patient ============
+-- patient_hash = HMAC(in_hospital_his_no)，患者稳定标识。
+-- 【实测订正 2026-10-31】原先按旧文档用 HMAC(in_hospital_no)，不成立：
+-- A 院 in_hospital_no 是病案号（同一人跨 2022–2026 只有一个值），
+-- B 院 in_hospital_no 是 ICU 停留号（= his_no + 3 位序号）。
+-- 两侧唯一稳定的是 in_hospital_his_no。详见 dm/004_p1_dims.sql。
 CREATE TABLE zing_ccr_db_prod.dim_patient (
     id           BIGINT AUTO_INCREMENT NOT NULL,
     patient_hash CHAR(64)    NOT NULL,
@@ -24,13 +29,30 @@ CREATE TABLE zing_ccr_db_prod.dim_patient (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='患者维度（HMAC 脱敏）';
 
 -- ============ dim_encounter ============
--- 不用 serial_no 生成住院标识：§1.4 结论四实测它一半 UUID 一半数字，
--- 按它 join 只能匹配上新格式那一半（3,606 / 6,615）。
+-- 唯一键 (patient_id, in_hospital_serial_no) —— 注意是 serial_no，不是 in_hospital_no。
+--
+-- 【实测订正 2026-10-31】原先是 (patient_id, in_hospital_no)，依据旧文档
+-- 「in_hospital_no 是源住院标识」。两院实测证明不成立，且两侧语义相反：
+--
+--   列               A 院 distinct   B 院 distinct   实际语义
+--   in_hospital_no        6,027           3,255      A：病案号（跨年不变）／B：ICU 停留号
+--   serial_no             6,483           3,026      两侧都是每住一次院一个
+--   his_no                6,279           3,027      两侧都是患者注册号
+--
+-- A 院样例（his_no=300128296）：in_hospital_no 从 2022-10 到 2026-09 只有 1 个值，
+-- 同期 serial_no 有 12 个，对应 12 次独立住院。按 in_hospital_no 建唯一键，
+-- 这 12 次会被合并成 1 次，住院次数与再入院率全部算错，且不报任何错。
+-- B 院相反：in_hospital_no = his_no + 3 位序号，是 ICU 停留号，
+-- 按它建会把一次住院的多次 ICU 停留拆成多次住院。
+--
+-- 不用 serial_no 做「关联键」的旧结论仍然成立（一半 UUID 一半数字），
+-- 但那是说别拿它 JOIN 源表，不影响它作为本层业务键的唯一性。
 CREATE TABLE zing_ccr_db_prod.dim_encounter (
     id                    BIGINT AUTO_INCREMENT NOT NULL,
     patient_id            BIGINT       NOT NULL,
-    in_hospital_no        VARCHAR(64)  NOT NULL,
-    in_hospital_serial_no VARCHAR(64),
+    -- 追溯用：A 院是病案号（跨住院不变），B 院是 ICU 停留号
+    in_hospital_no        VARCHAR(64),
+    in_hospital_serial_no VARCHAR(64)  NOT NULL,
     admit_time            TIMESTAMP NULL,
     discharge_time        TIMESTAMP NULL,
     discharge_type        VARCHAR(32),
@@ -45,8 +67,8 @@ CREATE TABLE zing_ccr_db_prod.dim_encounter (
     sort_no               INT,
     status                VARCHAR(16),
     PRIMARY KEY (id),
-    CONSTRAINT uq_dim_encounter_no UNIQUE (patient_id, in_hospital_no)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='住院维度（一次住院）';
+    CONSTRAINT uq_dim_encounter_serial UNIQUE (patient_id, in_hospital_serial_no)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='住院维度（一次住院）；唯一键用 serial_no，见建表注释';
 
 -- ============ dim_stay ============
 -- 行粒度是「一次 ICU 停留」，不是一次住院（§1.1 注 4）。

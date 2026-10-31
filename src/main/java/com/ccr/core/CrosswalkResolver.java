@@ -29,8 +29,13 @@ public class CrosswalkResolver {
     /**
      * 解析一批源停留。
      * <p>
-     * 患者级用注册号（{@code his_no}）：方案 §1.4 明确它是患者级键。
-     * 住院级用住院流水号（{@code serial_no}）：它是住院次级键，
+     * 患者级用注册号（{@code in_hospital_his_no}）：方案 §1.4 的原始结论，
+     * 2026-10-31 两院实测复核仍成立。之所以不能改用 {@code in_hospital_no}：
+     * A 院它是病案号（一人跨 4 年只一个值），B 院它是 ICU 停留号（= his_no + 序号），
+     * 两侧语义相反，只有 his_no 在两侧都是患者级（详见 {@link SrcStay} 类注释）。
+     * <p>
+     * 住院级用住院流水号（{@code in_hospital_serial_no}）：两院实测都是
+     * 每住一次院一个值，是唯一在两侧同粒度可作为住院键的列。
      * 但<b>格式不一致</b>，因此同日同患者下若两种格式并存，判为歧义而非猜测。
      *
      * @param stays 源停留清单

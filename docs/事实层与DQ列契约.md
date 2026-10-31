@@ -108,6 +108,63 @@ DQ 规则已经写好（7 个模板，双方言），它们假定了以下列。
 `LabComparator` / `LabParseStatus` 逐字一致。只靠人工同步的话，
 新增一个枚举值时忘记改 DDL，入库会报"CHECK 约束冲突"——这条错误信息完全不指向真实原因。
 
+### 2.3 `fact_bloodgas`：时点在上级，项目名随版本变过
+
+| 事项 | 实测结论 |
+|---|---|
+| 时间列 | 明细表 `patient_abs_record_item` **21 列无任何时间列**；时点回填上级 `patient_abs_record.simple_time`（采样时间） |
+| 为什么不用 `report_time` | 上午抽血、下午出报告，用报告时间会让整条血气的时间轴后移，与同时刻其他观测对不上，P/F 比值也跟着偏 |
+| 关联键 | 上级 `record_no` ↔ 明细 `record_id`。**不能用 `p.id = record_id`**：`id` 是 19 位雪花 ID、`record_id` 是 16 位业务单号，两者不同域，实测 0 行命中 |
+| 性能 | 不能用标量子查询：`record_no` 无索引，实测 200 行 8.1 秒，全量外推约 17 小时。改 JOIN 上级表后降为一次哈希连接 |
+| 去重 | 上级 `record_no` 有重复（最多 3 次），须先按 `record_no` 聚合再 JOIN，否则血气指标计数翻倍 |
+| JOIN 丢行 | 源有效 1,536,256 行 → JOIN 后 1,534,541 行，少 1,715 行孤儿明细。**这 1,715 行必须计入「明确过滤数」**，否则对账出现无法解释的差额 |
+
+**取数项只能按 `item_code` 映射，不能按 `item_name`**：源侧同一 code 有三种名称形态（软件版本差异）。
+
+| 指标 | item_code | 源侧曾用名 |
+|---|---|---|
+| PaO2 | `502842` | 病人温度校正氧分压 / `PO2ct` |
+| FiO2 | `11010272` | 吸氧浓度 / `FiO2` |
+| Lac | `505845` | 全血乳酸 / `LA` |
+
+按名称匹配只会命中当前版本那一小部分，历史数据整段丢失且**不报错**。
+
+### 2.4 `fact_score`：`score_value` 不是总分
+
+按契约原样建表会静默丢掉 **99.99% 的 GCS 数据**，因为源列语义与列名不符：
+
+| 评分 | 实测内容 | 条数 | 非纯数值占比 |
+|---|---|---|---|
+| GCS | `E4VTM3` 这类**分项编码串**（E/V/M，V 可为 `T`=插管） | 229,040 | 229,009（99.99%） |
+| CAM | `无谵妄` 等文本 | 68,326 | 68,324（99.99%） |
+| RASS | `-5` ~ `4`，纯数值 | 63,380 | 0 |
+| CPOT | `0` ~ `7`，纯数值 | 202,508 | 0 |
+
+因此 `fact_score` 并列三列：`score_text`（源原文，永不修剪）、`score_value`（解析值，非数值为 NULL）、`parse_status`（区分 NULL 原因）。只留 `score_value DECIMAL` 的话，报表只会显示「该院没有 GCS 数据」——空而不是错误。
+
+其余实测：
+
+- 时点不在明细表（13 列无时间列），`score_time` 回填上级 `patient_doc_record.record_time`；实测 1,039,905 行**全部命中且全非空**，`doc_record_id` 无重复。
+- `score_code` 取上级 `doc_code`：`Z_ICU_GCS`(22.6 万) / `Z_ICU_SCORE_CPOT`(20.0 万) / `Z_ICU_SCORE_YYNSPF`(15.6 万) / `Z_ICU_ZWPF_CAM`(6.6 万) / `Z_ICU_RASS`(6.2 万) 等。
+- **GCS 实测出现 `0` 与 `16`**，理论范围 3~15，属源数据缺陷。不在 DDL 里加 `CHECK` 夹紧——夹紧会把越界记录改成合法值，刚好掩盖要查的问题；应交 DQ 打标。
+- `score_json_value` 实测最长 756 字符，`score_value` 最长 150。
+
+> 附带发现：方案 §2.1 说「APACHE II 88 条、SOFA 84 条，覆盖率 1.3%」指的是 **doctor 库**的 `patient_doc_apache2_score_record`。
+> ICU 库的文书评分是**常规记录**，GCS 单项就有 22.6 万条。两处结论不矛盾，但引用覆盖率时必须说清是哪个库。
+
+### 2.5 MySQL 分区语法：三种写法只有一种能建成
+
+`fact_observation` 在 MariaDB 侧**曾经一直没建成**，而测试与命名门禁全绿——因为没有任何断言看分区语法。
+
+| 写法 | 结果 |
+|---|---|
+| `RANGE (item_time)` + `('2025-01-01 ...')` | ❌ `1697 must have type INT` |
+| `RANGE COLUMNS (item_time)`，列为 `TIMESTAMP` | ❌ `1659 not allowed type for this type of partitioning` |
+| `RANGE COLUMNS (item_time)`，列改成 `DATETIME` | ✅ 能建成，但违反「时间列一律 TIMESTAMP」 |
+| `RANGE (UNIX_TIMESTAMP(item_time))` + 整数边界 | ✅ 能建成，且保留 `TIMESTAMP` |
+
+采用最后一种。分区列必须参与主键（MySQL 硬约束，已满足）。`FactPartitionDdlTest` 固化这三条约束。
+
 ---
 
 ## 3. 必须裁决的冲突（已发现的缺陷）
@@ -346,5 +403,5 @@ commit `463a6f5` 中修复，当前 `node tools/check-naming.js` 全部通过（
 | Q2 | `item_value` 的 CAST 规则 | 源是 `varchar(500)`，需要唯一一种明确的十进制格式；无法解析时落 `item_json_value` 并打标，不在 ETL 里兜底 |
 | Q3 | `src_record_id` 取哪个源列 | 现定为 `VARCHAR(32)`。必须实测源侧标识类型：若是 `BIGINT` 应改数值；若源单号含字母则 32 位可能不足 |
 | Q4 | `derived_sofa` 的窗口规则取值 | `24h-worst` / `first-24h` / `daily-worst` 在学术上不等价，必须定死后写入 `window_rule` 列 |
-| Q5 | 其余 5 张事实表的列清单 | 方案 §4.3 只给了 `fact_observation` 完整 DDL，其余仅文字规则。CodeBuddy 已明确不在臆造之列，需先确认 |
+| Q5 | 其余 5 张事实表的列清单 | 方案 §4.3 只给了 `fact_observation` 完整 DDL，其余仅文字规则。**已由实测推进一部分**：`fact_bloodgas` 与 `fact_score` 已按本节骨架 + 实测落 DDL（见 §2.3、§2.4）；`fact_output / fact_input / fact_medication` 仍在 `fact_observation` 骨架内，可直接落地；`fact_procedure` 需先确认源（方案 §L912 定为 measure/crrt/ecmo/tube 多源区间事件，不是单表，须单独设计） |
 | Q6 | `source_type` 是否只有两值 | DQ 只认 `device` / `nurse`（§3.4）。若源侧确有第三种来源，两条 DQ 都会漏检 |

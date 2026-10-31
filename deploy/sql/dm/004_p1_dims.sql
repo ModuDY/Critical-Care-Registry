@@ -9,7 +9,15 @@
 -- 代理键统一 BIGINT IDENTITY(1,1)；审计字段十项全套。
 
 -- ============ dim_patient ============
--- 患者维度。patient_hash = HMAC(in_hospital_no)，患者稳定标识。
+-- 患者维度。patient_hash = HMAC(in_hospital_his_no)，患者稳定标识。
+--
+-- 【实测订正 2026-10-31】原注释写的是 HMAC(in_hospital_no)，不成立。
+-- A 院 in_hospital_no 是病案号，在同一人身上跨 2022–2026 年只有一个值
+-- （样例 300128296），而同期 serial_no 有 12 个、对应 12 次住院；
+-- 用它做患者哈希，同一患者的每次住院都会落成同一条 dim_patient，
+-- 看似"合并正确"，实际把「住院」当成了「患者」，再入院分析根本做不了。
+-- 两侧唯一稳定的是 in_hospital_his_no（A 6,279 / B 3,027，且 B 院
+-- in_hospital_no = his_no + 3 位序号，直接证明层级关系）。
 CREATE TABLE zing_ccr_db_prod.dim_patient (
     id           BIGINT IDENTITY(1,1) NOT NULL,
     patient_hash CHAR(64)    NOT NULL,
@@ -30,18 +38,37 @@ CREATE TABLE zing_ccr_db_prod.dim_patient (
     CONSTRAINT uq_dim_patient_hash UNIQUE (patient_hash)
 );
 COMMENT ON TABLE zing_ccr_db_prod.dim_patient IS '患者维度（HMAC 脱敏）';
-COMMENT ON COLUMN zing_ccr_db_prod.dim_patient.patient_hash IS 'HMAC-SHA256(in_hospital_no)；不可用裸 SHA-256，连续整数可整表反查';
+COMMENT ON COLUMN zing_ccr_db_prod.dim_patient.patient_hash IS 'HMAC-SHA256(in_hospital_his_no)；不可用裸 SHA-256，连续整数可整表反查；也不可用 in_hospital_no（A 院是病案号、B 院是停留号）';
 COMMENT ON COLUMN zing_ccr_db_prod.dim_patient.is_deceased IS '是否死亡 0否1是；跨库统一 CHAR(1)';
 
 -- ============ dim_encounter ============
--- 住院维度。唯一键 (patient_id, in_hospital_no)。
--- 不用 serial_no 生成住院标识：§1.4 结论四实测它一半 UUID 一半数字，
--- 按它 join 只能匹配上新格式那一半（3,606 / 6,615）。
+-- 住院维度。唯一键 (patient_id, in_hospital_serial_no) —— 注意是 serial_no，不是 in_hospital_no。
+--
+-- 【实测订正 2026-10-31】原先写的是 (patient_id, in_hospital_no)，
+-- 依据是旧文档「in_hospital_no 是源住院标识」。两院实测证明不成立，且两侧语义相反：
+--
+--   列               A 院 distinct   B 院 distinct   实际语义
+--   in_hospital_no        6,027           3,255      A：病案号（跨年不变）／B：ICU 停留号
+--   serial_no             6,483           3,026      两侧都是每住一次院一个
+--   his_no                6,279           3,027      两侧都是患者注册号
+--
+-- A 院样例（his_no=300128296）：in_hospital_no 从 2022 到 2026 一共只 1 个值，
+-- 而 serial_no 12 个，对应 12 次独立住院。按 (patient_id, in_hospital_no) 建唯一键，
+-- 这 12 次住院会被合并成 1 次 —— 住院次数、再入院率、每次住院的时长全部算错，
+-- 而且 dim_encounter 行数「看起来正常」（少了一大截但不会报错）。
+--
+-- B 院相反：in_hospital_no = his_no + 3 位序号（1000624493 → 1000624493003/004/005），
+-- 是 ICU 停留号而不是住院号；按它建唯一键会把一次住院的多次 ICU 停留拆成多次住院。
+--
+-- serial_no 在两侧都满足「每住一次院一个」，故用它做住院键。
+-- 不用它做「关联键」的旧结论仍然成立（格式一半 UUID 一半数字），
+-- 但那是说别拿它去 JOIN 源表，不影响它作为本层业务键的唯一性。
 CREATE TABLE zing_ccr_db_prod.dim_encounter (
     id                    BIGINT IDENTITY(1,1) NOT NULL,
     patient_id            BIGINT       NOT NULL,
-    in_hospital_no        VARCHAR(192) NOT NULL,
-    in_hospital_serial_no VARCHAR(192),
+    -- 保留 in_hospital_no 供追溯：A 院是病案号，跨多次住院不变，是「同一病案」的线索
+    in_hospital_no        VARCHAR(192),
+    in_hospital_serial_no VARCHAR(192) NOT NULL,
     admit_time            TIMESTAMP,
     discharge_time        TIMESTAMP,
     discharge_type        VARCHAR(96),
@@ -56,10 +83,13 @@ CREATE TABLE zing_ccr_db_prod.dim_encounter (
     sort_no               INT,
     status                VARCHAR(48),
     CONSTRAINT pk_dim_encounter PRIMARY KEY (id),
-    CONSTRAINT uq_dim_encounter_no UNIQUE (patient_id, in_hospital_no)
+    CONSTRAINT uq_dim_encounter_serial UNIQUE (patient_id, in_hospital_serial_no)
 );
-COMMENT ON TABLE zing_ccr_db_prod.dim_encounter IS '住院维度（一次住院）';
-COMMENT ON COLUMN zing_ccr_db_prod.dim_encounter.in_hospital_serial_no IS '源住院流水号，格式不统一（一半 UUID 一半数字），仅作追溯不用于关联';
+COMMENT ON TABLE zing_ccr_db_prod.dim_encounter IS '住院维度（一次住院）；唯一键用 serial_no，见建表注释';
+COMMENT ON COLUMN zing_ccr_db_prod.dim_encounter.in_hospital_serial_no
+    IS '住院键：两院实测都是每住一次院一个值。A 院格式一半 UUID 一半数字，仅在本层作业务键，不用于 JOIN 源表';
+COMMENT ON COLUMN zing_ccr_db_prod.dim_encounter.in_hospital_no
+    IS 'A 院=病案号（跨住院不变）／B 院=ICU 停留号（每停留一个），语义两侧不同，仅作追溯线索，不作唯一键';
 
 -- ============ dim_stay ============
 -- ICU 停留维度。行粒度是「一次 ICU 停留」，不是一次住院（§1.1 注 4）。
