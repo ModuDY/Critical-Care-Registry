@@ -1,13 +1,14 @@
 /**
  * 真实浏览器验证：登录 → 逐个导航 7 个页面 → 检查渲染与无 JS 报错。
  * 通过 CDP 直连，复用已登录的会话。
+ * 用法：node tests/e2e/browser-verify.js [baseUrl]，默认 http://127.0.0.1:2010
  */
 
 const { spawn } = require('child_process');
 const fs = require('fs');
 
 const AB = 'C:\\Users\\11515\\AppData\\Roaming\\npm\\agent-browser.cmd';
-const BASE = 'http://127.0.0.1:2010';
+const BASE = process.argv[2] || 'http://127.0.0.1:2010';
 
 function run(args, timeoutMs = 25000) {
     return new Promise((resolve) => {

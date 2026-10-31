@@ -48,6 +48,10 @@ datasources:
       research: zing_ccr_db_prod
     readonly: false                   # 目标库必须为 false，为 true 则拒绝启动
 
+# 患者标识脱敏密钥由 ccr.env 注入，至少 32 字节；首次建库后必须永久保持不变
+deid:
+  hmac-key: "${CCR_DEID_KEY:}"
+
 # ETL 资源闸门（方案 §16.1.5）
 # 同机部署时容器与院方数据库抢同一台机器，这是最容易拖垮临床业务的地方
 etl:

@@ -4,15 +4,16 @@
 # 设计要点：
 #   1. 容器内只有「应用 + 轮询线程 + 本地缓存」，不装 Nginx / Redis / 调度器进程
 #   2. 镜像内不含任何 IP、库名、口令 —— 配置一律外挂到 /app/config（只读）
-#   3. 多阶段构建：构建阶段带走 Maven 仓库与源码，运行阶段只留 jar + 前端静态资源
+#   3. 运行时镜像只留 jar + 前端静态资源；Maven 构建在镜像外完成
 #
-# 构建（离线交付前在联网机器执行一次）。
+# 构建（在仓库根目录执行，离线交付前先完成 mvn package）。
 # 版本号不写死，从 pom.xml 派生后以构建参数注入（《打包与版本管理规范》§1.1）：
 #   APP_VER=$(node tools/check-version.js --print-version)
-#   docker build -t zing-ccr-platform:v${APP_VER} \
-#     --build-arg APP_VERSION=${APP_VER} \
-#     --build-arg APP_JAR=./target/app.jar \
-#     --build-arg WEB_DIST=./build/dist .
+#   docker build -f deploy/Dockerfile -t zing-ccr-platform:v${APP_VER} \
+#     --build-arg APP_VERSION=${APP_VER} .
+#
+# 构建上下文必须是仓库根目录：target/app.jar、src/main/resources/static
+# 与 deploy/entrypoint.sh 都从这里复制，不再依赖未生成的 build/dist。
 
 ARG JRE_IMAGE=eclipse-temurin:21-jre-alpine
 
@@ -46,13 +47,13 @@ RUN addgroup -g 10001 -S app \
 
 WORKDIR /app
 
-ARG APP_JAR=./build/app.jar
-ARG WEB_DIST=./build/dist
+ARG APP_JAR=target/app.jar
+ARG WEB_DIST=src/main/resources/static
 
 COPY --chown=10001:10001 ${APP_JAR} /app/lib/app.jar
 COPY --chown=10001:10001 ${WEB_DIST} /app/lib/web/
 
-COPY --chown=10001:10001 entrypoint.sh /app/entrypoint.sh
+COPY --chown=10001:10001 deploy/entrypoint.sh /app/entrypoint.sh
 RUN chmod 0755 /app/entrypoint.sh
 
 USER 10001

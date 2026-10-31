@@ -14,12 +14,12 @@
 
 | 文件 | 作用 |
 |---|---|
-| `Dockerfile` | 运行镜像（多阶段，仅 jar + 前端静态资源） |
+| `Dockerfile` | 运行镜像（仅 jar + 前端静态资源；从仓库根目录构建） |
 | `entrypoint.sh` | 容器内启动前置检查，失败即 `exit 1` |
 | `application.example.yml` | 配置样例，**含占位符，实施时须替换** |
 | `run.sh` | 宿主机启动脚本，带内存/CPU 限流 |
-| `sql/<dm\|mysql>/001_schemas.sql` | DBA 首次创建四个科研 schema（全小写，DM 侧需替换账号占位符） |
-| `sql/<dm\|mysql>/002_p1_identity.sql` | P1 患者/住院/停留 crosswalk |
+| `sql/<dm\|mysql>/001_schemas.sql` | DBA 首次创建单一科研库 `zing_ccr_db_prod`（DM 侧需替换账号占位符） |
+| `sql/<dm\|mysql>/002_*.sql` 及后续脚本 | 按编号创建 crosswalk、任务队列、维表、事实表、派生表和 STG 表 |
 
 ## 部署步骤
 
@@ -37,23 +37,24 @@ cat > /opt/ccr/ccr.env <<'EOF'
 ICU_PWD=xxx
 DOC_PWD=xxx
 RESEARCH_PWD=xxx
+# 用密码学安全随机源生成，至少 32 字节；建库后不可更换
+CCR_DEID_KEY=<至少32字节随机密钥>
 EOF
 chmod 600 /opt/ccr/ccr.env
 
 # 3. DBA 按目标库方言执行初始化（仅首次；脚本不会由应用自动执行）
 #    DM8 先替换 001_schemas.sql 中的 <RESEARCH_RW_USER>（仅此一处，全量替换即可）
-#    sql/<dm|mysql>/001_schemas.sql
-#    P1 再执行 sql/<dm|mysql>/002_p1_identity.sql
+#    在 sql/<dm|mysql>/ 下按编号执行 001 及当前交付包内全部后续脚本。
+#    只执行 001/002 会让 ETL 因任务队列表或 STG 表缺失而失败。
 #
-#    注意：schema 名一律**全小写**（icu_stg/icu_core/icu_derived/icu_research），
-#    必须与 application.yml 的 datasources.research.schemas 逐字一致。
-#    DM8 侧脚本已用双引号强制保留小写——不加引号时 DM 会自动转大写存储，
-#    与配置的小写对不上，应用启动报「模式不存在」。
-#    MySQL 侧 001 带 IF NOT EXISTS 可重跑；DM8 侧不支持该子句，重跑会报「模式已存在」，
-#    请先按脚本内的注释做执行前自检，只执行缺失的那几条。
+#    单库方案：stg/core/derived/research 四个配置值均为 zing_ccr_db_prod，
+#    四层靠 stg_ / dim_ / fact_ / derived_ / research_ / job_ 等表名前缀区分。
+#    配置、建库和建表脚本统一裸写小写，不加双引号。
+#    MySQL 侧 001 带 IF NOT EXISTS 可重跑；DM8 侧不支持该子句，重跑会报「模式已存在」。
+#    后续建表脚本是否可重跑以各文件头部说明为准，不要盲目重复执行。
 
-# 4. 启动
-sh run.sh
+# 4. 启动（tag 必须与 docker load 后的实际镜像一致）
+IMAGE=zing-ccr-platform:v1.0.0 sh run.sh
 ```
 
 ## 三条不可违背的约束
@@ -90,7 +91,7 @@ INFO  deployment.mode=colocated
 INFO  dialect=dm  (DM DBMS 8.1.4.80)
 INFO  icu  : DAMENG @ xxx, create=...
 INFO  research: 指纹一致 → 同实例 ✅
-INFO  schemas: ICU_STG/ICU_CORE/ICU_DERIVED/ICU_RESEARCH 就绪
+INFO  research schema 校验通过: zing_ccr_db_prod（四层共库）
 ```
 
 ## 常见启动失败
@@ -100,6 +101,7 @@ INFO  schemas: ICU_STG/ICU_CORE/ICU_DERIVED/ICU_RESEARCH 就绪
 | `application.yml 未挂载` | 卷未挂载或路径错 | 检查 `-v /opt/ccr/config:/app/config:ro` |
 | `application.yml 不可读` | 宿主机文件权限 600 | `chmod 0644` 或属主改 10001 |
 | `/app/data 不可写` | 宿主机目录属主不对 | `chown -R 10001:10001 /opt/ccr/data` |
+| `deid.hmac-key 未配置` 或长度不足 | `ccr.env` 缺少有效 `CCR_DEID_KEY` | 注入至少 32 字节随机密钥并永久保管，不要在建库后更换 |
 | 反复重启、日志无自检输出 | 内存不足被 OOM kill | 查 `docker inspect ccr --format '{{.State.OOMKilled}}'` |
 | 时区 WARN | 未传 `TZ` | 补 `-e TZ=Asia/Shanghai` |
 

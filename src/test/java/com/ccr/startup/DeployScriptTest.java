@@ -261,6 +261,28 @@ class DeployScriptTest {
     }
 
     @Test
+    @DisplayName("Docker 根上下文必须引用真实产物，部署说明必须包含脱敏密钥")
+    void dockerBuildInputsAndRunbookAreComplete() throws IOException {
+        String dockerfile = read(Path.of("deploy/Dockerfile"));
+        assertTrue(dockerfile.contains("ARG APP_JAR=target/app.jar"),
+                "默认 jar 路径应对应 pom.xml 的 target/app.jar");
+        assertTrue(dockerfile.contains("ARG WEB_DIST=src/main/resources/static"),
+                "前端应直接来自仓库现有静态资源，不依赖未生成的 build/dist");
+        assertTrue(dockerfile.contains("COPY --chown=10001:10001 deploy/entrypoint.sh"),
+                "根目录构建上下文下，入口脚本必须带 deploy/ 前缀");
+        assertTrue(dockerfile.contains("docker build -f deploy/Dockerfile"),
+                "构建示例必须显式指定 Dockerfile 位置");
+
+        String runbook = read(Path.of("deploy/README.md"));
+        assertTrue(runbook.contains("CCR_DEID_KEY="),
+                "环境变量示例缺少脱敏密钥时，应用会按预期拒绝启动");
+        assertTrue(runbook.contains(TARGET),
+                "部署说明必须使用当前单一科研库");
+        assertFalse(runbook.contains("icu_stg/icu_core/icu_derived/icu_research"),
+                "部署说明不得再引导 DBA 创建旧四库");
+    }
+
+    @Test
     @DisplayName("每个交付脚本的编号与文件名在两个方言目录必须成对出现")
     void scriptSetsAreSymmetric() throws IOException {
         List<String> dm = names(DM_DIR);

@@ -44,15 +44,15 @@ node tools/scan-secrets.js               # 涉密与敏感信息扫描
 | **登录 + 服务端鉴权** | ✅ | 浏览器实测：未登录 302、API 401 |
 | **7 个功能页面** | ✅ | 浏览器逐页导航 43 项通过 |
 | **视觉规范 B 落地** | ✅ | 字号/主色/字体实测符合 |
-| 单容器部署产物 | ⚠️ | 本机无 Docker，仅静态检查 |
+| 单容器部署产物 | ⚠️ | jar 可构建；本机无 Docker，镜像与健康检查未实测 |
 | 页面接入真实数据 | ⬜ | 现有页面为占位数据（界面已标注） |
-| ETL / 事实层 / 派生层 | ⬜ | 阻塞于 `ICU_*` schema 未创建 |
+| ETL / 事实层 / 派生层 | 🔄 | 单一科研库已建；STG 落地与对账开发中，真实数据链路尚未闭环 |
 
 ## 构建与测试
 
 ```bash
-mvn clean package            # 产出 target/app.jar
-mvn test                     # 225 项单测
+mvn clean package            # 运行全量单测并产出 target/app.jar
+mvn test                     # 仅运行全量单测
 
 # 以下需先启动服务（见「演示模式」）；脚本放在 tests/e2e/，从仓库根执行
 node tests/e2e/e2e-test.js         # 61 项：登录→7 页→鉴权→退出
@@ -88,7 +88,7 @@ java -jar target/app.jar --spring.config.additional-location=file:/app/config/ap
 
 ### 演示模式（仅流程测试）
 
-目标 schema 尚未创建时，自检会正确拒绝启动，页面也就无法测试。此时可临时跳过连库检查：
+仅做页面和接口流程测试时，可临时跳过连库检查：
 
 ```yaml
 deployment:
@@ -99,7 +99,7 @@ deployment:
 跳过时**日志打出醒目告警框，设置页常驻黄色警示条**。配置合法性（只读标志、必填项、占位符、schema 命名）仍会校验，只跳过连库部分。
 
 > 这一步的诱惑在于「让自检通过」。**它不验证任何数据库能力**，不能作为交付依据。
-> 真实原因是 `ICU_*` 四个 schema 未创建——正确做法是建 schema，而不是关掉自检。
+> 正式测试或生产部署必须关闭该开关，完成单库 `zing_ccr_db_prod` 初始化，并注入有效的 `CCR_DEID_KEY`。
 
 ## 演示账号
 
