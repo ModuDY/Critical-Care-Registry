@@ -125,6 +125,54 @@ class EtlSchedulerTest {
     }
 
     @Test
+    @DisplayName("对账有未解释差异时不得标记成功——否则少掉的行再也没人追")
+    void rejectsBatchWhenReconciliationHasUnexplainedRows() {
+        // 数据已写进事实表，但对不上账。这是最危险的一类：任务表显示绿色，
+        // 而事实表少了几行，下游统计分母偏小且事后无法还原。
+        EtlTaskHandler h = handlerWithReconcile("stg_observation",
+                // 源有效 100，入仓 90，过滤 6 —— 还差 4 行没有解释
+                new Reconciliation("stg_observation", "20261030", 100, 90, 6, 0, List.of()));
+
+        EtlScheduler s = scheduler(new EtlProperties(), new DeploymentProperties(), h);
+        EtlScheduler.RunResult r = s.runOnce(IN_WINDOW);
+
+        assertEquals(1, r.failed(), "对账未通过应计为失败");
+        assertEquals(0, r.succeeded());
+        assertEquals(EtlTaskStatus.FAILED, store.statusOf("stg_observation"));
+        assertTrue(store.lastErrorOf("stg_observation").contains("去向不明"),
+                "未解释差额的原因要落到 last_error：" + store.lastErrorOf("stg_observation"));
+    }
+
+    @Test
+    @DisplayName("对账平衡时正常标记成功")
+    void succeedsWhenReconciliationBalances() {
+        EtlTaskHandler h = handlerWithReconcile("stg_observation",
+                new Reconciliation("stg_observation", "20261030", 100, 90, 10, 0, List.of()));
+
+        EtlScheduler s = scheduler(new EtlProperties(), new DeploymentProperties(), h);
+        EtlScheduler.RunResult r = s.runOnce(IN_WINDOW);
+
+        assertEquals(1, r.succeeded());
+        assertEquals(0, r.failed());
+        assertEquals(EtlTaskStatus.SUCCESS, store.statusOf("stg_observation"));
+    }
+
+    @Test
+    @DisplayName("通道未提供对账（返回 null）时沿用原有成功判定，不误判为失败")
+    void nullReconciliationDoesNotFailTask() {
+        // 现在还没有任何真实通道落地，reconcile 默认返回 null。
+        // 若把 null 当作"对账失败"，所有占位通道都会失败，调度器日志全是假告警，
+        // 真正的对账问题反而被淹没。缺对账是"待补齐"，不是"不平衡"。
+        EtlScheduler s = scheduler(new EtlProperties(), new DeploymentProperties(),
+                handler("stg_observation", () -> { }));
+
+        EtlScheduler.RunResult r = s.runOnce(IN_WINDOW);
+
+        assertEquals(1, r.succeeded());
+        assertEquals(EtlTaskStatus.SUCCESS, store.statusOf("stg_observation"));
+    }
+
+    @Test
     @DisplayName("队列里有任务但没有对应处理器时置 failed，而不是留在 running 等租约")
     void failsTaskWithoutHandler() {
         store.enqueue("ghost_channel", "20261030", IN_WINDOW, IN_WINDOW, IN_WINDOW);
@@ -204,6 +252,26 @@ class EtlSchedulerTest {
             @Override
             public void execute(EtlTask task) throws Exception {
                 body.run();
+            }
+        };
+    }
+
+    /** 带对账结果的通道：用来验证 §6.1 的对账门禁是否真的生效 */
+    private EtlTaskHandler handlerWithReconcile(String code, Reconciliation rec) {
+        return new EtlTaskHandler() {
+            @Override
+            public String taskCode() {
+                return code;
+            }
+
+            @Override
+            public void execute(EtlTask task) {
+                // 执行本身成功，问题只出在对账
+            }
+
+            @Override
+            public Reconciliation reconcile(EtlTask task) {
+                return rec;
             }
         };
     }

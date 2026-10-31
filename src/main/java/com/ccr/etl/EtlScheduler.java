@@ -174,6 +174,21 @@ public class EtlScheduler {
 
             try {
                 handler.execute(task);
+
+                // 对账是入仓之后的第二道关：数据已经写进去了，但差额无法解释时
+                // 这一批不能算成功。方案 §6.1「无法解释的差异不得通过」——
+                // 若这里仍 markSuccess，任务表会显示绿色，而事实表里少掉的行
+                // 永远不会再有人去追。对账失败按失败处理，让批次可重跑。
+                Reconciliation rec = handler.reconcile(task);
+                if (rec != null && !rec.balanced()) {
+                    String reason = rec.describeImbalance();
+                    store.markFailed(task.id(), workerId, reason, now);
+                    failed++;
+                    log.error("任务 {}（{}）对账未通过: {}",
+                            task.id(), task.taskCode(), reason);
+                    continue;
+                }
+
                 if (store.markSuccess(task.id(), workerId, now)) {
                     succeeded++;
                 }

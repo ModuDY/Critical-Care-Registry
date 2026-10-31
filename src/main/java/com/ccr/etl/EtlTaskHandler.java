@@ -23,4 +23,24 @@ public interface EtlTaskHandler {
      * @param task 已抢占的任务
      */
     void execute(EtlTask task) throws Exception;
+
+    /**
+     * 该通道本批的对账结果（任务 T2.5，方案 §6.1）。
+     * <p>
+     * 用默认方法而不是强制返回值，是为了不破坏已有的实现与测试：
+     * 现在还没有任何真实通道落地，强行改签名会让所有占位实现失去编译期意义。
+     * <p>
+     * <b>但默认实现返回 {@code null} 是一个必须交代清楚的取舍</b>：
+     * 它意味着「本通道未提供对账」。调度器拿到 null 时<b>不能</b>当作对账通过——
+     * 否则所有没写对账的通道都会静默地"对账成功"，而方案 §6.1 的原话是
+     * 「无法解释的差异不得通过」。缺对账是一种待补齐的状态，不是通过。
+     * <p>
+     * 因此这里的约定是：只要通道真有数据流入事实表，就必须实现本方法并返回
+     * 一个 {@link Reconciliation}；返回 null 只允许出现在「本通道尚未接通」的阶段。
+     *
+     * @return 对账结果；尚未实现时返回 null
+     */
+    default Reconciliation reconcile(EtlTask task) {
+        return null;
+    }
 }
