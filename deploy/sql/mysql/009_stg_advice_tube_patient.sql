@@ -1,5 +1,16 @@
 -- MariaDB/MySQL：STG 医嘱 / 导管 / 患者主表（任务 T2.5）
 -- 与 dm/009_stg_advice_tube_patient.sql 逐列一致；列裁剪与隐私红线的理由见 DM 侧文件头。
+--
+-- ============ birth_time 必须是 DATETIME，不能是 TIMESTAMP（实测） ============
+-- MySQL/MariaDB 的 TIMESTAMP 范围是 1970-01-01 ~ 2038-01-19。
+-- 实测 A 院 patient_info 6,623 人里 5,467 人（82.5%）出生于 1970 年之前，
+-- 最早 1922-08-19。用 TIMESTAMP 存 birth_time，第一次全量抽取就会报
+--   1292 Incorrect datetime value: '1950-04-02 00:00:00'
+-- 整批失败——这不是边缘数据，是 ICU 患者的主路径。
+-- DATETIME 范围是 1000-01-01 ~ 9999-12-31，无此问题。
+-- DM 侧 TIMESTAMP 本身支持 1922 年，故 DM 侧保持 TIMESTAMP，两侧语义一致。
+--
+-- 其余时间列（入科/入科时间/出科/死亡）均在 1970 年后，TIMESTAMP 足够；详见各列注释。
 
 CREATE TABLE zing_ccr_db_prod.stg_patient_info (
     id                BIGINT AUTO_INCREMENT NOT NULL,
@@ -8,14 +19,16 @@ CREATE TABLE zing_ccr_db_prod.stg_patient_info (
     in_hospital_serial_no VARCHAR(96),
     age               VARCHAR(10),
     age_unit          VARCHAR(10),
-    birth_time          TIMESTAMP NULL,
+    -- DATETIME 而非 TIMESTAMP：82.5% 的患者生于 1970 年前，见文件头实测
+    birth_time        DATETIME      NULL,
     ward_code         VARCHAR(96),
     ward_name         VARCHAR(50),
-    department_code   VARCHAR(90),
-    department_name   VARCHAR(150),
+    depart_code       VARCHAR(32),
+    depart_name       VARCHAR(50),
     bed_code          VARCHAR(20),
     in_hospital_time  TIMESTAMP NULL,
-    transfer_in_time  TIMESTAMP NULL,
+    in_depart_time    TIMESTAMP NULL,
+    out_depart_time   TIMESTAMP NULL,
     out_vest_type     CHAR(1),
     out_vest_remark   VARCHAR(200),
     die_time          TIMESTAMP NULL,

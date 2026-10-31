@@ -1,0 +1,268 @@
+package com.ccr.etl.stg;
+
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * STG 映射与 DDL 的一致性守护（任务 T2.5）。
+ * <p>
+ * <b>这组用例守的是「两处同一事实」</b>：目标列写在 DDL 里，源列表达式写在
+ * {@link StgMappings} 里。分开维护必然漂移，而漂移的后果很隐蔽——
+ * 抽取能跑通、对账行数也平衡，只是某几列永远为空，直到写论文才发现。
+ * <p>
+ * 因此这里做双向核对：
+ * <ol>
+ *   <li>映射里出现的每个目标列，DL 里必须真有（防拼错列名）；</li>
+ *   <li>DDL 里的每个业务列，映射里必须覆盖（防漏映射）；</li>
+ *   <li>唯一允许不映射的是 id（自增）与审计字段（由 STG 层自己填）。</li>
+ * </ol>
+ */
+class StgMappingTest {
+
+    private static final Path DM_DIR = Path.of("deploy/sql/dm");
+    private static final String[] SCRIPTS = {
+            "007_stg_events.sql", "008_stg_pipeline_lab.sql", "009_stg_advice_tube_patient.sql"
+    };
+
+    /** 由 STG 层自己填、不需要从源映射的列 */
+    private static final Set<String> NOT_MAPPED = Set.of(
+            "id", "tenant_id", "del_flag", "del_by", "del_time",
+            "create_by", "create_time", "update_by", "update_time", "sort_no", "status");
+
+    private static String ddl() throws IOException {
+        StringBuilder sb = new StringBuilder();
+        for (String f : SCRIPTS) {
+            Path p = DM_DIR.resolve(f);
+            assertTrue(Files.exists(p), "脚本不存在: " + p);
+            sb.append(stripComments(Files.readString(p, StandardCharsets.UTF_8))).append('\n');
+        }
+        return sb.toString().toLowerCase(Locale.ROOT);
+    }
+
+    private static String stripComments(String sql) {
+        return sql.replaceAll("(?m)--.*$", "").replaceAll("(?s)/\\*.*?\\*/", "");
+    }
+
+    /** 取某张表的列定义（列名 -> 类型声明） */
+    private static List<String[]> columnsOf(String ddl, String table) {
+        Matcher m = Pattern.compile(
+                "(?is)create\\s+table\\s+\\S+\\." + Pattern.quote(table) + "\\s*\\(").matcher(ddl);
+        assertTrue(m.find(), "DDL 里找不到 " + table);
+        int start = m.end();
+        int depth = 1;
+        int i = start;
+        while (i < ddl.length() && depth > 0) {
+            char c = ddl.charAt(i);
+            if (c == '(') {
+                depth++;
+            } else if (c == ')') {
+                depth--;
+            }
+            i++;
+        }
+        String body = ddl.substring(start, Math.max(start, i - 1));
+
+        List<String[]> cols = new ArrayList<>();
+        for (String line : body.split(",")) {
+            String t = line.trim();
+            if (t.isEmpty() || t.startsWith("constraint") || t.startsWith("primary")
+                    || t.startsWith("unique") || t.startsWith("key") || t.startsWith("index")) {
+                continue;
+            }
+            String[] parts = t.split("\\s+", 2);
+            if (parts.length == 2 && parts[0].matches("\\w+")) {
+                cols.add(new String[]{parts[0], parts[1]});
+            }
+        }
+        return cols;
+    }
+
+    @Test
+    @DisplayName("映射里的每个目标列都必须在 DDL 中存在——防拼错列名")
+    void everyMappedColumnExistsInDdl() throws IOException {
+        String ddl = ddl();
+        for (StgMapping m : StgMappings.all()) {
+            Set<String> actual = new LinkedHashSet<>();
+            for (String[] c : columnsOf(ddl, m.stgTable())) {
+                actual.add(c[0]);
+            }
+            for (StgMapping.Column c : m.columns()) {
+                assertTrue(actual.contains(c.stgColumn()),
+                        m.stgTable() + " 映射了列 " + c.stgColumn()
+                                + "，但 DDL 里没有这一列。实际列: " + actual);
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("DDL 里的业务列都必须被映射覆盖——防漏映射导致某列永远为空")
+    void everyBusinessColumnIsMapped() throws IOException {
+        String ddl = ddl();
+        for (StgMapping m : StgMappings.all()) {
+            Set<String> mapped = new LinkedHashSet<>();
+            for (StgMapping.Column c : m.columns()) {
+                mapped.add(c.stgColumn());
+            }
+            for (String[] col : columnsOf(ddl, m.stgTable())) {
+                String name = col[0];
+                if (NOT_MAPPED.contains(name)) {
+                    continue;
+                }
+                assertTrue(mapped.contains(name),
+                        m.stgTable() + " 的 DDL 列 " + name + " 没有映射。"
+                                + "漏映射不会报错，只会让该列永远为空，直到分析时才发现");
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("每张表都必须映射 load_batch——没有它就无法按批次重做与对账")
+    void everyTableMapsLoadBatch() {
+        for (StgMapping m : StgMappings.all()) {
+            boolean has = m.columns().stream()
+                    .anyMatch(c -> "load_batch".equals(c.stgColumn()));
+            assertTrue(has, m.stgTable() + " 未映射 load_batch");
+        }
+    }
+
+    @Test
+    @DisplayName("load_batch 的源表达式必须是 {batch} 占位符，不能映射成某个源列")
+    void loadBatchUsesPlaceholder() {
+        for (StgMapping m : StgMappings.all()) {
+            String expr = m.columns().stream()
+                    .filter(c -> "load_batch".equals(c.stgColumn()))
+                    .map(StgMapping.Column::srcExpr)
+                    .findFirst().orElse("");
+            assertEquals(StgMappings.batchPlaceholder(), expr,
+                    m.stgTable() + " 的 load_batch 应写成占位符，由抽取器在执行时替换；"
+                            + "若映射成源列，同一次抽取里所有行会用源值而非批次号，"
+                            + "重跑时就无法按批清理");
+        }
+    }
+
+    @Test
+    @DisplayName("每张表都必须映射 src_record_id——它是 (src_record_id, load_batch) 唯一键的一半")
+    void everyTableMapsSourceRecordId() {
+        for (StgMapping m : StgMappings.all()) {
+            boolean has = m.columns().stream()
+                    .anyMatch(c -> "src_record_id".equals(c.stgColumn()));
+            assertTrue(has, m.stgTable() + " 未映射 src_record_id，重跑幂等的唯一键就缺了一半");
+        }
+    }
+
+    @Test
+    @DisplayName("所有源表过滤条件都必须排除逻辑删除的行")
+    void everyFilterExcludesDeleted() {
+        for (StgMapping m : StgMappings.all()) {
+            assertTrue(m.sourceFilter().contains("del_flag"),
+                    m.stgTable() + " 的过滤条件 " + m.sourceFilter()
+                            + " 没排除 del_flag。源侧已删除的行进了 STG，"
+                            + "CORE 的每处查询都要记得再过滤一遍，漏一处就是统计错误");
+            assertTrue(m.sourceFilter().contains("0"),
+                    m.stgTable() + " 的过滤条件应取 del_flag = 0，实际: " + m.sourceFilter());
+        }
+    }
+
+    @Test
+    @DisplayName("不得映射直接标识列——隐私红线在映射层就要守住")
+    void neverMapsDirectIdentifiers() {
+        String[] forbidden = {"name", "idcard", "contact_phone", "contact_address",
+                "contact_people", "phone", "mobile", "address"};
+        for (StgMapping m : StgMappings.all()) {
+            for (StgMapping.Column c : m.columns()) {
+                String expr = c.srcExpr().toLowerCase(Locale.ROOT);
+                for (String bad : forbidden) {
+                    // "name" 要精确比对表达式里的列名，避免误伤 item_name / lis_item_name
+                    if (expr.contains(bad)) {
+                        assertFalse(
+                                expr.matches(".*[\\s(.（]" + Pattern.quote(bad) + "[\\s,)]*"),
+                                m.stgTable() + " 映射了直接标识列 " + bad + "（表达式 " + c.srcExpr()
+                                        + "）。患者姓名/身份证/电话/地址不得进入 STG");
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("stg_patient_info 的科室列必须来自 depart_code/depart_name，不是 department_*")
+    void patientInfoUsesRealColumnNames() {
+        StgMapping m = StgMappings.patientInfo();
+        // 目标列名与源列同名，都是 depart_code/depart_name。
+        // 这里原先按 department_code 筛，永远筛不到，orElse("") 让断言以
+        // 「实际: 空串」的形式失败——看起来像映射有问题，其实是筛错了名字。
+        String deptCode = m.columns().stream()
+                .filter(c -> "depart_code".equals(c.stgColumn()))
+                .map(StgMapping.Column::srcExpr).findFirst().orElse("");
+        String deptName = m.columns().stream()
+                .filter(c -> "depart_name".equals(c.stgColumn()))
+                .map(StgMapping.Column::srcExpr).findFirst().orElse("");
+        String birth = m.columns().stream()
+                .filter(c -> "birth_time".equals(c.stgColumn()))
+                .map(StgMapping.Column::srcExpr).findFirst().orElse("");
+
+        assertTrue(deptCode.contains("depart_code"),
+                "科室编码应来自源列 depart_code，实际: " + deptCode);
+        assertTrue(deptName.contains("depart_name"),
+                "科室名称应来自源列 depart_name，实际: " + deptName);
+        assertEquals("birthday", birth,
+                "出生日期源列名是 birthday，映射到 birth_time；写错会报列不存在");
+    }
+
+    @Test
+    @DisplayName("stg_abs_record_item 刻意不含 src_patient_id——源明细表没有这列，患者归属在 CORE 完成")
+    void absHasNoPatientIdByDesign() {
+        StgMapping m = StgMappings.abs();
+        assertTrue(m.columns().stream().anyMatch(c -> "src_abs_record_id".equals(c.stgColumn())),
+                "stg_abs_record_item 必须有 src_abs_record_id 指向上级血气单");
+        assertTrue(m.columns().stream().noneMatch(c -> "src_patient_id".equals(c.stgColumn())),
+                "该表刻意不放 src_patient_id：源明细表 21 列里没有 patient_id，"
+                        + "在 STG 加 JOIN 补患者会把「JOIN 漏行」变成「丢血气记录」；"
+                        + "且实测 record_id 与上级 id 不同域（前者是 16 位业务单号，"
+                        + "后者是 19 位雪花 ID），JOIN id 会 0 行命中");
+    }
+
+    @Test
+    @DisplayName("不得用 CAST(... AS CHAR(n))——DM 的 CHAR 定长补空格，逐值比对会全不一致")
+    void neverCastsToChar() {
+        for (StgMapping m : StgMappings.all()) {
+            for (StgMapping.Column c : m.columns()) {
+                String expr = c.srcExpr().toUpperCase(Locale.ROOT);
+                assertFalse(expr.matches(".*AS\\s+CHAR\\s*\\(.*"),
+                        m.stgTable() + "." + c.stgColumn() + " 用了 CAST AS CHAR："
+                                + "DM 的 CHAR 定长、不足补空格，读回来 'abc' 会变成 'abc   '，"
+                                + "逐值核对会全部不一致。改用 VARCHAR。实际: " + c.srcExpr());
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("十张 STG 表必须全部有映射——少一张就是某层数据缺失")
+    void allTenTablesMapped() {
+        Set<String> expected = Set.of(
+                "stg_observe_module_item_record", "stg_io_module_item_record",
+                "stg_measure_module_item_record", "stg_abs_record_item",
+                "stg_crrt_module_item_record", "stg_ecmo_module_item_record",
+                "stg_patient_info_lis_item", "stg_advice_execute",
+                "stg_tube_record", "stg_patient_info");
+        Set<String> actual = new LinkedHashSet<>();
+        for (StgMapping m : StgMappings.all()) {
+            actual.add(m.stgTable());
+        }
+        assertEquals(expected, actual, "STG 表映射集合与 DDL 不一致");
+    }
+}

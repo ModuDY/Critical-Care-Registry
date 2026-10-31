@@ -1,0 +1,383 @@
+package com.ccr.etl.stg;
+
+import java.util.List;
+
+/**
+ * 十张 STG 表的源表映射（任务 T2.5）。
+ * <p>
+ * <b>列名来自实测，不是推断。</b>源表列清单由 tools/dm-probe/DumpSrcColumns 从
+ * A 院 MariaDB 的 information_schema 导出（见 src-columns.txt），目标列来自
+ * deploy/sql/{dm,mysql}/007~009。任何一侧改了而另一侧没跟上，
+ * {@code StgMappingTest} 会在构建期失败——否则抽取能跑通、行数也对，
+ * 但某些列永远为空，直到写论文时才发现。
+ *
+ * <p><b>几个容易写错的地方（都是按想象写就会踩的）：</b>
+ * <ul>
+ *   <li>{@code stg_patient_info.age} 源是 varchar(10) 且带单位列 age_unit，
+ *       不能在 STG 转数值——转坏了就找不回原值；</li>
+ *   <li>{@code stg_patient_info.birth_time} 对应源列名 {@code birthday}，
+ *       按规范 §3.3「时间列以 _time 结尾」改名，映射时必须显式写出对应关系；</li>
+ *   <li>{@code stg_patient_info} 的科室列是 {@code depart_code/depart_name}，
+ *       不是 {@code department_*}；</li>
+ *   <li>{@code stg_abs_record_item} 的上级是 {@code record_id}（血气分析单），
+ *       不是 patient_id——该源表确实没有 patient_id 列；</li>
+ *   <li>{@code stg_advice_execute} 来自 {@code patient_advice_execute}，
+ *       它的 {@code drug_start_speed} 是 double，目标按 varchar 落地保留原始精度表述；</li>
+ *   <li>{@code stg_tube_record} 的 {@code del_flag} 源值是 0/1/2（2=已拔管），
+ *       目标列是 CHAR(3) 而非 CHAR(1)，不能当布尔用。</li>
+ * </ul>
+ *
+ * <p><b>关于 CAST：</b>源多数字段是 varchar(32)，目标按 DM 的
+ * {@code LENGTH_IN_CHAR=0} 声明为 96（字符×3）。显式 CAST 让宽度换算是刻意的；
+ * 目标列若被改窄，这里会立刻报错而不是静默截断。
+ * <b>不用 {@code CHAR(n)}</b>：DM 的 CHAR 是定长会补空格，
+ * {@code 'abc'} 读出来变成 {@code 'abc  '}，逐值比对会全不一致。
+ *
+ * <p><b>关于过滤：</b>{@code del_flag = 0} 必须加——源侧逻辑删除的行进了 STG，
+ * CORE 每处查询都要记得再过滤一遍，漏一处就是统计错误。
+ * 被过滤的行数作为「明确过滤数」进入对账，差额仍可解释。
+ */
+public final class StgMappings {
+
+    /** 源侧统一过滤：只取未逻辑删除的行 */
+    private static final String NOT_DELETED = "del_flag = 0";
+
+    private StgMappings() {
+    }
+
+    /** 十张表全部映射，顺序与脚本编号一致 */
+    public static List<StgMapping> all() {
+        return List.of(
+                observe(), io(), measure(),
+                crrt(), ecmo(), abs(), lis(),
+                patientInfo(), advice(), tube());
+    }
+
+    /** 观测记录（A 院 1,810 万行） */
+    public static StgMapping observe() {
+        return new StgMapping(
+                "stg_observe_module_item_record",
+                "patient_observe_module_item_record",
+                List.of(
+                        col("src_record_id", cast("id", 96)),
+                        col("src_patient_id", cast("patient_id", 96)),
+                        col("item_code", cast("item_code", 96)),
+                        // 源 item_name 实测 100% 为 NULL，仍原样搬运：
+                        // 让「源确实为空」可验证，而不是靠文档断言
+                        col("item_name", cast("item_name", 150)),
+                        col("item_value", cast("item_value", 1500)),
+                        col("item_json_value", cast("item_json_value", 900)),
+                        col("item_unit", cast("item_unit", 96)),
+                        col("item_time", "item_time"),
+                        col("is_auto", cast("is_auto", 1)),
+                        col("doc_record_id", cast("doc_record_id", 96)),
+                        col("src_del_flag", cast("del_flag", 1)),
+                        col("src_del_time", "del_time"),
+                        col("load_batch", batchPlaceholder())),
+                NOT_DELETED);
+    }
+
+    /** 出入量（127 万行）；item_value 源为 double，转字符串保留原样 */
+    public static StgMapping io() {
+        return new StgMapping(
+                "stg_io_module_item_record",
+                "patient_io_module_item_record",
+                List.of(
+                        col("src_record_id", cast("id", 96)),
+                        col("src_patient_id", cast("patient_id", 96)),
+                        col("item_code", cast("item_code", 96)),
+                        col("item_name", cast("item_name", 96)),
+                        col("item_value", cast("item_value", 96)),
+                        col("item_json_value", cast("item_json_value", 765)),
+                        col("item_unit", cast("item_unit", 90)),
+                        col("item_time", "item_time"),
+                        col("item_remark", cast("item_remark", 96)),
+                        col("item_out_remark", cast("item_out_remark", 96)),
+                        col("drainage_remark", cast("drainage_remark", 1500)),
+                        col("is_auto", cast("is_auto", 1)),
+                        col("record_type", cast("record_type", 96)),
+                        col("src_del_flag", cast("del_flag", 1)),
+                        col("src_del_time", "del_time"),
+                        col("load_batch", batchPlaceholder())),
+                NOT_DELETED);
+    }
+
+    /** 措施记录（980 万行） */
+    public static StgMapping measure() {
+        return new StgMapping(
+                "stg_measure_module_item_record",
+                "patient_measure_module_item_record",
+                List.of(
+                        col("src_record_id", cast("id", 96)),
+                        col("src_patient_id", cast("patient_id", 96)),
+                        col("item_code", cast("item_code", 96)),
+                        col("item_name", cast("item_name", 150)),
+                        col("item_value", cast("item_value", 1500)),
+                        col("item_json_value", cast("item_json_value", 1500)),
+                        col("item_unit", cast("item_unit", 96)),
+                        col("item_time", "item_time"),
+                        col("is_auto", cast("is_auto", 1)),
+                        col("doc_record_id", cast("doc_record_id", 96)),
+                        col("src_del_flag", cast("del_flag", 1)),
+                        col("src_del_time", "del_time"),
+                        col("load_batch", batchPlaceholder())),
+                NOT_DELETED);
+    }
+
+    /** CRRT（81 万行）；item_unit 源侧全为 NULL，仍保留以便 CORE 判断「源为空」 */
+    public static StgMapping crrt() {
+        return new StgMapping(
+                "stg_crrt_module_item_record",
+                "patient_crrt_module_item_record",
+                List.of(
+                        col("src_record_id", cast("id", 96)),
+                        col("src_patient_id", cast("patient_id", 96)),
+                        col("computer_record_id", cast("computer_record_id", 96)),
+                        col("item_code", cast("item_code", 96)),
+                        col("item_name", cast("item_name", 96)),
+                        col("item_value", cast("item_value", 90)),
+                        col("item_json_value", cast("item_json_value", 900)),
+                        col("item_time", "item_time"),
+                        col("item_unit", cast("item_unit", 90)),
+                        col("record_type", cast("record_type", 96)),
+                        col("doc_record_id", cast("doc_record_id", 96)),
+                        col("src_del_flag", cast("del_flag", 1)),
+                        col("src_del_time", "del_time"),
+                        col("load_batch", batchPlaceholder())),
+                NOT_DELETED);
+    }
+
+    /** ECMO（6.4 万行） */
+    public static StgMapping ecmo() {
+        return new StgMapping(
+                "stg_ecmo_module_item_record",
+                "patient_ecmo_module_item_record",
+                List.of(
+                        col("src_record_id", cast("id", 96)),
+                        col("src_patient_id", cast("patient_id", 96)),
+                        col("computer_record_id", cast("computer_record_id", 96)),
+                        col("item_code", cast("item_code", 96)),
+                        col("item_name", cast("item_name", 96)),
+                        col("item_value", cast("item_value", 90)),
+                        col("item_json_value", cast("item_json_value", 900)),
+                        col("item_time", "item_time"),
+                        col("item_unit", cast("item_unit", 90)),
+                        col("record_type", cast("record_type", 96)),
+                        col("doc_record_id", cast("doc_record_id", 96)),
+                        col("src_del_flag", cast("del_flag", 1)),
+                        col("src_del_time", "del_time"),
+                        col("load_batch", batchPlaceholder())),
+                NOT_DELETED);
+    }
+
+    /**
+     * 血气/检验单明细（153 万行）。
+     * <p>
+     * <b>该源表没有 patient_id，也没有任何时间列</b>（实测 21 列里两者都不存在）。
+     * 时点与标本号在上级单 {@code patient_abs_record}。
+     * <p>
+     * <b>关联键是 {@code record_no}，不是 {@code id}——实测：</b>
+     * 明细 {@code record_id} 形如 {@code 2024101300170495}（16 位业务单号），
+     * 而上报表 {@code id} 是 19 位雪花 ID，两者不同域。
+     * 按 {@code p.id = record_id} 关联实测 <b>0 行命中</b>，
+     * sample_time / record_no 会静默全为 NULL——不报错，只是时间轴整段丢失。
+     * <p>
+     * <b>不能用标量子查询：</b>第一版写成
+     * {@code (SELECT MAX(p.simple_time) FROM ... WHERE p.record_no = record_id)}，
+     * 实测执行计划为 {@code DEPENDENT SUBQUERY ... type=ALL}（全表扫 14 万行），
+     * 因为 {@code record_no} 上<b>没有索引</b>。
+     * 200 行耗时 8.1 秒，1000 行直接超时——按此比例全量 153 万行需约 17 小时。
+     * 改成 JOIN 上级表（一次哈希连接）后，代价从「每行一次全表扫」降到「一次全表扫」。
+     * <p>
+     * <b>JOIN 的去重：</b>上级表 {@code record_no} 有重复（实测最多 3 次），
+     * 直接 JOIN 会让同一份明细被复制多行，血气指标计数翻倍。
+     * 因此先在子查询里按 {@code record_no} 聚合去重，再 JOIN——
+     * 这既解决行数放大，也让「一条明细只对一条上级单」成为确定性行为。
+     * <p>
+     * <b>取 simple_time 而非 report_time：</b>上午抽血、下午出报告，
+     * 用报告时间会把整条血气的时间轴后移，与同一时点的其他观测对不上。
+     * <p>
+     * <b>已知数据质量：</b>上级表 record_no 重复率约 (166256-166101)/166256 ≈ 0.09%，
+     * 去重后取 MAX 意味着同号多单时取较小的时间值。这是源数据缺陷，
+     * 已记入待确认事项；若需精确应按停留时间窗择优，那属于 CORE 层职责。
+     */
+    public static StgMapping abs() {
+        return new StgMapping(
+                "stg_abs_record_item",
+                "patient_abs_record_item",
+                List.of(
+                        // JOIN 场景下源侧列必须全限定为 s.：
+                        // 上级表也有 id / del_flag，不限定会报 ambiguous column
+                        col("src_record_id", cast("s.id", 96)),
+                        col("src_abs_record_id", cast("s.record_id", 96)),
+                        col("sample_time", "p.simple_time"),
+                        col("record_no", "p.record_no"),
+                        col("depart_code", cast("s.depart_code", 96)),
+                        col("item_code", cast("s.item_code", 96)),
+                        col("item_name", cast("s.item_name", 150)),
+                        col("item_value", cast("s.item_value", 1500)),
+                        col("item_unit", cast("s.item_unit", 96)),
+                        col("src_del_flag", cast("s.del_flag", 1)),
+                        col("src_del_time", "s.del_time"),
+                        col("load_batch", batchPlaceholder())),
+                // 过滤条件同样要限定，StgExtractor 会替换 del_flag -> s.del_flag
+                NOT_DELETED,
+                // 用 JOIN 代替标量子查询：见方法注释里的实测数据。
+                // 子查询先按 record_no 聚合，保证一条明细最多对一条上级单。
+                " JOIN (SELECT record_no, MAX(simple_time) AS simple_time"
+                        + " FROM {srcDb}.patient_abs_record"
+                        + " WHERE del_flag = 0 GROUP BY record_no) p"
+                        + " ON p.record_no = s.record_id");
+    }
+
+    /**
+     * LIS 检验（行数极大，实测整表 COUNT 都会超时）。
+     * <p>
+     * 该表以 {@code in_hospital_no} 关联住院，无 patient_id。
+     */
+    public static StgMapping lis() {
+        return new StgMapping(
+                "stg_patient_info_lis_item",
+                "patient_info_lis_item",
+                List.of(
+                        col("src_record_id", cast("id", 96)),
+                        col("in_hospital_no", cast("in_hospital_no", 96)),
+                        col("in_hospital_serial_no", cast("in_hospital_serial_no", 96)),
+                        col("lis_code", cast("lis_code", 96)),
+                        col("lis_item_code", cast("lis_item_code", 96)),
+                        col("lis_item_name", cast("lis_item_name", 765)),
+                        col("lis_item_result", cast("lis_item_result", 765)),
+                        col("lis_item_alarm_flag", cast("lis_item_alarm_flag", 96)),
+                        col("lis_item_unit", cast("lis_item_unit", 96)),
+                        col("lis_item_low_value", cast("lis_item_low_value", 96)),
+                        col("lis_item_height_value", cast("lis_item_height_value", 96)),
+                        col("check_time", "check_time"),
+                        col("save_time", "save_time"),
+                        col("src_del_flag", cast("del_flag", 1)),
+                        col("src_del_time", "del_time"),
+                        col("load_batch", batchPlaceholder())),
+                NOT_DELETED);
+    }
+
+    /**
+     * 患者/停留主表（6,616 行）。
+     * <p>
+     * <b>隐私红线：</b>不映射 name / idcard / contact_phone / contact_address。
+     * 源表 123 列里这些直接标识一律不搬——一旦进了 STG，
+     * 后面每层都要靠纪律记得别带出去；更稳的做法是压根不搬。
+     * <p>
+     * <b>列名差异：</b>科室是 {@code depart_code/depart_name}（不是 department_*），
+     * 出生日期是 {@code birthday}，映射到 {@code birth_time}。
+     */
+    public static StgMapping patientInfo() {
+        return new StgMapping(
+                "stg_patient_info",
+                "patient_info",
+                List.of(
+                        col("src_record_id", cast("id", 96)),
+                        col("in_hospital_no", cast("in_hospital_no", 96)),
+                        col("in_hospital_serial_no", cast("in_hospital_serial_no", 96)),
+                        col("age", cast("age", 30)),
+                        col("age_unit", cast("age_unit", 30)),
+                        col("birth_time", "birthday"),
+                        col("ward_code", cast("ward_code", 96)),
+                        col("ward_name", cast("ward_name", 150)),
+                        // 注意：DDL 里的列名是 depart_code/depart_name（与源表同名），
+                        // 不是 department_*。按想象写会报「列不存在」。
+                        col("depart_code", cast("depart_code", 90)),
+                        col("depart_name", cast("depart_name", 150)),
+                        col("bed_code", cast("bed_code", 60)),
+                        col("in_hospital_time", "in_hospital_time"),
+                        col("in_depart_time", "in_depart_time"),
+                        col("out_depart_time", "out_depart_time"),
+                        // transfer_in_time 已删除：源表 patient_info 没有这一列，
+                        // 入科时间就是 in_depart_time。留着它会在建表/抽取时直接报「列不存在」。
+                        col("out_vest_type", cast("out_vest_type", 1)),
+                        col("out_vest_remark", cast("out_vest_remark", 600)),
+                        col("die_time", "die_time"),
+                        col("is_in_hospital", cast("is_in_hospital", 1)),
+                        col("src_del_flag", cast("del_flag", 1)),
+                        col("src_del_time", "del_time"),
+                        col("load_batch", batchPlaceholder())),
+                NOT_DELETED);
+    }
+
+    /**
+     * 医嘱执行（液体平衡与血管活性药的来源）。
+     * <p>
+     * 源 94 列里的人员字段（open_staff_* / check_staff_* / reviewer_staff_* 等）
+     * 全部舍弃：与科研分析无关，且人员标识属隐私，保留只会扩大泄露面。
+     */
+    public static StgMapping advice() {
+        return new StgMapping(
+                "stg_advice_execute",
+                "patient_advice_execute",
+                List.of(
+                        col("src_record_id", cast("id", 96)),
+                        col("src_patient_id", cast("patient_id", 96)),
+                        col("in_hospital_no", cast("in_hospital_no", 96)),
+                        col("in_hospital_serial_no", cast("in_hospital_serial_no", 96)),
+                        col("name", cast("name", 1500)),
+                        col("his_id", cast("his_id", 300)),
+                        col("open_time", "open_time"),
+                        col("stop_advice_time", "stop_advice_time"),
+                        col("check_time", "check_time"),
+                        col("plan_start_time", "plan_start_time"),
+                        col("plan_end_time", "plan_end_time"),
+                        col("start_time", "start_time"),
+                        col("end_time", "end_time"),
+                        col("drug_start_speed", cast("drug_start_speed", 1500)),
+                        col("drug_now_speed", cast("drug_now_speed", 1500)),
+                        col("src_del_flag", cast("del_flag", 1)),
+                        col("src_del_time", "del_time"),
+                        col("load_batch", batchPlaceholder())),
+                NOT_DELETED);
+    }
+
+    /**
+     * 管路记录。
+     * <p>
+     * <b>该表的 del_flag 是 0/1/2，不是布尔：2 表示已拔管。</b>
+     * 因此目标列是 CHAR(3)，且过滤条件必须只取 0（未删除）；
+     * 已拔管的 2 属于正常业务状态，不能当删除处理——若误把 2 过滤掉，
+     * 管路日统计会系统性地少算。
+     */
+    public static StgMapping tube() {
+        return new StgMapping(
+                "stg_tube_record",
+                "patient_tube_record",
+                List.of(
+                        col("src_record_id", cast("id", 96)),
+                        col("src_patient_id", cast("patient_id", 96)),
+                        col("src_patient_tube_id", cast("patient_tube_id", 96)),
+                        col("record_user_id", cast("record_user_id", 96)),
+                        col("audit_staff_code", cast("audit_staff_code", 96)),
+                        col("record_time", "record_time"),
+                        col("ca_record_id", cast("ca_record_id", 96)),
+                        col("src_del_flag", cast("del_flag", 3)),
+                        col("src_del_time", "del_time"),
+                        col("is_add_tube_num", cast("is_add_tube_num", 20)),
+                        col("load_batch", batchPlaceholder())),
+                NOT_DELETED);
+    }
+
+    /** 批次占位符：由 StgExtractor 在执行前替换为实际 load_batch */
+    public static String batchPlaceholder() {
+        return "{batch}";
+    }
+
+    private static StgMapping.Column col(String stgColumn, String srcExpr) {
+        return new StgMapping.Column(stgColumn, srcExpr);
+    }
+
+    /**
+     * CAST 到指定字符宽度。
+     * <p>
+     * <b>用 {@code VARCHAR} 不用 {@code CHAR}：</b>DM 的 CHAR 是定长，
+     * 不足部分补空格，读回来 {@code 'abc'} 会变成 {@code 'abc   '}；
+     * 逐值比对会全部不一致，而且这个差异在有索引比较时还会导致命中失败。
+     */
+    private static String cast(String column, int width) {
+        return "CAST(" + column + " AS VARCHAR(" + width + "))";
+    }
+}

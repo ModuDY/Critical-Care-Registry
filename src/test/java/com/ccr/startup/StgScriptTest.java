@@ -181,7 +181,7 @@ class StgScriptTest {
     }
 
     @Test
-    @DisplayName("时间列类型只允许 TIMESTAMP，不得出现 DATETIME")
+    @DisplayName("时间列一律 TIMESTAMP，唯一例外是 birth_time 必须 DATETIME（实测 82.5% 患者越界）")
     void timeColumnsAreTimestamp() throws IOException {
         // 两侧必须都写 TIMESTAMP：DM 的 DATETIME 精度与 MySQL 不同，
         // 混用会让「同一时点」在两侧比较时出现毫秒级差异。
@@ -189,13 +189,36 @@ class StgScriptTest {
         // 只查非注释行。第一版没排除注释，结果文件头「源 datetime 转 TIMESTAMP」
         // 这句说明本身触发了断言——把一条正确的文档说明判成了缺陷。
         // 注释里出现源类型名是必要的（不写清来源就没法核对映射），不能为过测试删掉。
+        //
+        // 【唯一例外：birth_time 必须 DATETIME】
+        // MySQL/MariaDB 的 TIMESTAMP 范围是 1970-01-01 ~ 2038-01-19。
+        // 实测 A 院 patient_info 6,623 人里 5,467 人（82.5%）出生于 1970 年前，
+        // 最早 1922-08-19。用 TIMESTAMP 存出生日期，第一次全量抽取就报
+        //   1292 Incorrect datetime value: '1950-04-02 00:00:00'
+        // 整批失败——这不是边缘数据，是 ICU 患者的主路径。
+        // 因此 MySQL 侧允许且要求 birth_time 用 DATETIME；DM 侧 TIMESTAMP 本身
+        // 支持 1922 年，保持 TIMESTAMP 即可。
         for (String f : STG_FILES) {
             for (Path dir : new Path[]{DM_DIR, MY_DIR}) {
                 String sql = stripComments(read(dir.resolve(f)));
-                assertFalse(Pattern.compile("(?i)\\bDATETIME\\b").matcher(sql).find(),
-                        dir.getFileName() + "/" + f + " 使用了 DATETIME，STG 统一用 TIMESTAMP");
+                // 去掉 birth_time 那一行后再检查，其余时间列不得出现 DATETIME
+                String withoutBirth = sql.replaceAll(
+                        "(?im)^\\s*birth_time\\s+DATETIME[^,\\n]*[,]?", "");
+                assertFalse(Pattern.compile("(?i)\\bDATETIME\\b").matcher(withoutBirth).find(),
+                        dir.getFileName() + "/" + f + " 使用了 DATETIME，STG 时间列统一用 TIMESTAMP"
+                                + "（唯一例外 birth_time：TIMESTAMP 存不下 1970 年前的生日）");
             }
         }
+    }
+
+    @Test
+    @DisplayName("MySQL 侧 birth_time 必须是 DATETIME——TIMESTAMP 下界 1970，实测 82.5% 患者越界")
+    void mysqlBirthTimeIsDatetime() throws IOException {
+        String sql = stripComments(read(MY_DIR.resolve("009_stg_advice_tube_patient.sql")));
+        assertTrue(Pattern.compile("(?im)^\\s*birth_time\\s+DATETIME").matcher(sql).find(),
+                "MySQL 侧 birth_time 必须声明为 DATETIME。实测 6,623 名患者中 5,467 人"
+                        + "（82.5%）出生于 1970 年前，用 TIMESTAMP 会导致抽取整批报 1292 失败。"
+                        + "这不是边缘情况——排除掉就等于把绝大多数老年 ICU 患者拒之门外");
     }
 
     /** 去掉 -- 行注释与块注释，只保留可执行部分 */

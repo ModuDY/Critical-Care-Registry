@@ -24,14 +24,26 @@ CREATE TABLE zing_ccr_db_prod.stg_patient_info (
     -- 源列名 birthday；按规范 §3.3「时间列须以 _time/_date 结尾」改为 birth_time。
     -- 该列只被 dim_patient 使用，CORE 层会用它重算年龄，
     -- 所以改名不会切断任何既有引用；LD 侧同样改。
+    -- DM 的 TIMESTAMP 支持 1922 年起的日期，故保持 TIMESTAMP；
+    -- MySQL 侧必须是 DATETIME（TIMESTAMP 下界 1970，实测 82.5% 患者越界），
+    -- 两侧取值语义一致，仅存储类型不同。
     birth_time        TIMESTAMP,
     ward_code         VARCHAR(96),
     ward_name         VARCHAR(150),
-    department_code   VARCHAR(90),
-    department_name   VARCHAR(150),
+    -- 源列名是 depart_code / depart_name（不是 department_）。
+    -- 这里沿用源名：规范 §3.2 的引用字段要求"全部沿用源表写法"，
+    -- 擅自展开成 department_ 会让 ETL 映射多写一层改名，且与源库对不上账。
+    depart_code       VARCHAR(90),
+    depart_name       VARCHAR(150),
     bed_code          VARCHAR(60),
     in_hospital_time  TIMESTAMP,
-    transfer_in_time  TIMESTAMP,
+    -- 源列名 in_depart_time（入科时间），不是 transfer_in_time。
+    -- 我第一版按语义猜名写错了，实际源表没有 transfer_in_time 这一列。
+    in_depart_time    TIMESTAMP,
+    -- 出科时间：dim_stay 的停留终点必须靠它。
+    -- 第一版整列漏掉了——只记入科不记出科，算不出 ICU 停留时长，
+    -- 而停留时长是几乎所有围术期指标的分母。
+    out_depart_time   TIMESTAMP,
     -- 结局三件套：out_vest_type 是唯一可靠结局来源
     -- （patient_doc_out_hospital_case 两院全空，实测确认）。
     out_vest_type     CHAR(1),                  -- 1转科 2出院 3死亡 4临终 5自动转院
