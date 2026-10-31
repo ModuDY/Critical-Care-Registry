@@ -64,7 +64,10 @@ class DeployScriptTest {
         for (Path p : files) {
             String sql = executable(read(p));
             for (String target : TARGETS.split("\\|")) {
-                // 名称可能带双引号（DM 侧强制小写必须加引号），故引号需可选匹配
+                // 引号设为可选，是为了让本断言在两种写法下都能匹配到名字本身；
+                // 「是否允许加引号」由 identifierStyleIsConsistentAcrossScripts 单独把关。
+                // 注：曾在此注释里写「DM 侧强制小写必须加引号」，该说法已被实测推翻——
+                // DM 8.1.4.80 + CASE_SENSITIVE=0 上裸写小写即保持小写（见 001 脚本顶部实测记录）。
                 assertTrue(Pattern.compile("CREATE\\s+(SCHEMA|DATABASE)(\\s+IF\\s+NOT\\s+EXISTS)?\\s+\"?\\s*"
                                 + Pattern.quote(target) + "\"?", Pattern.CASE_INSENSITIVE).matcher(sql).find(),
                         p + " 未创建 " + target);
@@ -202,18 +205,23 @@ class DeployScriptTest {
         while (m.find()) {
             count++;
             String name = m.group(1);
-            // 这条断言的方向曾被我写反过，代价很大，所以留下原因：
-            // DM8 的引号会「保留」原样大小写，裸写则折叠成大写。于是：
-            //   CREATE SCHEMA "icu_stg"  -> 对象 icu_stg（小写）
-            //   CREATE TABLE icu_core.x  -> 对象 ICU_CORE.X（大写，002~006 全都是裸写）
-            //   运行期 SqlTemplate 只发裸标识符 -> 折叠成 ICU_CORE.X
-            // 三者中只有 001 加引号，就成了全仓唯一的不一致点：
-            // 在 CASE_SENSITIVE=1 的实例上，建库成功但之后每条语句都报「模式不存在」。
-            // B 院实测 CASE_SENSITIVE=0，混写可访问，恰好把这错误掩盖住。
+            // 结论「必须裸写」成立，但理由不是「裸写会被折叠成大写」——那条已在实测中证伪：
+            // DM 8.1.4.80 + CASE_SENSITIVE=0 上，CREATE SCHEMA icu_probe_tmp（裸写）
+            // 在 SYS.SYSOBJECTS 中存储名就是 icu_probe_tmp，保持小写（见 001 顶部实测记录）。
+            // 真正的判据是「三处写法要落在同一个对象上」：
+            //   002~006 建表全部裸写，运行期 SqlTemplate 也只发裸标识符（禁引号）。
+            // 于是只要 001 也裸写，无论实例折叠规则如何，三者必然指向同一对象；
+            // 若只有 001 加引号，它就成了全仓唯一的不一致点，在敏感实例上
+            // 建库看似成功、之后每条语句都报「模式不存在」。
+            // 也就是说：这里守的是「一致性」，不是「必然转大写」。把它写成后者，
+            // 会让人以为在非折叠实例上可以随意加引号——那正是最危险的读法。
             assertFalse(name.startsWith("\""),
                     "CREATE SCHEMA 的名字 " + name + " 带了双引号。"
-                            + "引号会保留小写，而 002~006 建表与运行期都裸写（折叠成大写），"
-                            + "建库与建表会落到两个不同对象上。全仓必须统一裸写。");
+                            + "002~006 建表与运行期 SqlTemplate 都只发裸标识符，"
+                            + "只有 001 加引号就会成为全仓唯一的不一致点——"
+                            + "在标识符折叠规则与建表侧不同的实例上，建库与建表会落到两个对象上。"
+                            + "全仓必须统一裸写（这不是因为「裸写必然转大写」，那条已被实测证伪，"
+                            + "而是因为三处必须同规则才必然同对象）。");
         }
         assertEquals(4, count, "应恰好四条 CREATE SCHEMA");
     }
