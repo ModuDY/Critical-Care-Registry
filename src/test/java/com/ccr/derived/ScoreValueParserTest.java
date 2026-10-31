@@ -7,6 +7,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -161,6 +162,8 @@ class ScoreValueParserTest {
                 "E0V5M6",     // 睁眼项为 0
                 "EundefinedMundefined", // 实测 n=1，程序把变量名当字面量写进去了
                 "镇静",        // 实测 n=5，整条未填写
+                "VTM",        // 只有标记没有分值
+                "EV",
                 ""
         })
         void rejectsMalformed(String raw) {
@@ -169,15 +172,60 @@ class ScoreValueParserTest {
         }
 
         @Test
-        @DisplayName("E4V5 缺运动项不算非法，应解析为部分记录")
-        void missingMotorIsParsableNotMalformed() {
-            // 实测 E4V5 有 1 条、E4VT 有 12 条。这些是"填了一半"的记录，
-            // 与 "E4V5M6X" 那种真非法格式不同：
-            // 前者能解析出 E 与 V，只是总分算不出；后者一个字都不该信。
-            // 若把前者也判非法，会白白丢掉眼睛和语言两项的有效信息。
-            GcsCode code = ScoreValueParser.parseGcs("E4V5");
-            assertNotNull(code, "缺运动项仍应解析");
-            assertNull(ScoreValueParser.gcsTotal("E4V5"), "但总分不可用");
+        @DisplayName("空串与纯字母返回 null，不产生三项全 null 的对象")
+        void blankAndBareLettersRejected() {
+            assertNull(ScoreValueParser.parseGcs(""));
+            assertNull(ScoreValueParser.parseGcs("   "));
+            assertNull(ScoreValueParser.parseGcs("E"));
+            assertNull(ScoreValueParser.parseGcs("V"));
+            assertNull(ScoreValueParser.parseGcs("M"));
+        }
+
+        @ParameterizedTest(name = "[{0}] 缺项 → partial，可解析但总分为 null")
+        @ValueSource(strings = {
+                // 缺运动项（实测 16 条）
+                "E4V5", "E4V3", "E4VT", "E1VT", "E2VT",
+                // 缺语言项（实测 15 条）：item2 是空串
+                "E4M6", "E4M3", "E4M4", "E1M1", "E1M3", "E1M6", "E2M3",
+                // 缺睁眼项（实测 13 条）：item1 是空串
+                "VTM3", "VTM6", "VTM4", "VTM2", "V5M6", "VT",
+                // 只剩单项（实测 3 条）
+                "E1", "M1"
+        })
+        void partialRecordsAreParsable(String raw) {
+            // 全量实测共 47 条"填了一半"的记录。它们与 E4V5M6X 那种真非法格式不同：
+            // 前者语法合法、能取出已填的分项，只是凑不出完整三元组；
+            // 后者一个字符都不该信。若把前者也判非法，会白白丢掉已填的分数。
+            GcsCode code = ScoreValueParser.parseGcs(raw);
+            assertNotNull(code, "缺项记录仍应解析");
+            assertTrue(code.partial(), "应标记为 partial");
+            assertNull(code.total(), "缺项时总分不可用");
+            assertFalse(code.inRange(), "缺项不进范围判定");
+        }
+
+        @Test
+        @DisplayName("缺项时已填的分项仍要取出来——不能整条丢掉")
+        void partialKeepsAvailableParts() {
+            // E4M6 实测 5 条，json {"item1":"4","item2":"","item3":"6"}：
+            // 眼睛 4 分、运动 6 分是真的填了，只有语言项是空串。
+            // 若整条判非法，这 10 个有效分值全部浪费。
+            GcsCode code = ScoreValueParser.parseGcs("E4M6");
+            assertEquals(4, code.eye(), "已填的睁眼项应保留");
+            assertNull(code.verbal(), "未填的语言项为 null");
+            assertEquals(6, code.motor(), "已填的运动项应保留");
+        }
+
+        @Test
+        @DisplayName("缺 E 与缺 V 的分类口径必须与缺 M 一致")
+        void missingAnyPartIsSameCategory() {
+            // 修改前：E4V5（缺M）→ CODED_PARTIAL，E4M6（缺V）→ MALFORMED。
+            // 同一种"录入不完整"落进两个桶，DQ 会把 31 条正常录入误报成程序缺陷。
+            // 修复后三者统一为 partial，MALFORMED 只留真正的语法错误。
+            for (String raw : new String[]{"E4V5", "E4M6", "VTM3", "E1", "M1"}) {
+                GcsCode code = ScoreValueParser.parseGcs(raw);
+                assertNotNull(code, raw + " 应能解析");
+                assertTrue(code.partial(), raw + " 应归为 partial");
+            }
         }
 
         @Test
@@ -350,10 +398,19 @@ class ScoreValueParserTest {
             assertThrows(IllegalArgumentException.class, () -> new GcsCode(4, 6, 6, null));
             assertThrows(IllegalArgumentException.class, () -> new GcsCode(4, 5, 7, null));
             assertThrows(IllegalArgumentException.class, () -> new GcsCode(0, 5, 6, null));
-            // 语言项为 null 也不接受：缺失有 T/D/C/缺项 三种明确表达方式，
-            // 用 null 会让"未记录"和"记为 1 分"再次混淆
+        }
+
+        @Test
+        @DisplayName("单项 null 合法（缺项），三项全 null 非法（等于什么都没解析出）")
+        void nullPartsAllowedButNotAllNull() {
+            // 缺项是实测存在的正常情况（E4M6 的 V 就是空串），所以单项可为 null。
+            // 但三项全 null 的对象看着合法、实则毫无信息，调用方无从判断
+            // 这是"没解析"还是"解析出了空"，必须拦住。
+            assertDoesNotThrow(() -> new GcsCode(4, null, 6, null),
+                    "缺语言项应允许构造");
             assertThrows(IllegalArgumentException.class,
-                    () -> new GcsCode(4, (Integer) null, 6, (String) null));
+                    () -> new GcsCode(null, null, null, null),
+                    "三项全 null 必须拒绝");
         }
     }
 }

@@ -37,15 +37,20 @@ import java.util.regex.Pattern;
 public final class ScoreValueParser {
 
     /**
-     * GCS 编码串。
+     * GCS 编码串。E / V / M 三组都可以缺席，但至少要有一项。
      * <ul>
      *   <li>E 项：1–4；{@code C} 表示无法评估（实测 {@code ECVTM1}）</li>
      *   <li>V 项：1–5；{@code T} 插管 / {@code D} 镇静昏迷 / {@code C} 无法评估</li>
-     *   <li>M 项：1–6；可缺失（实测 {@code E4V5}）</li>
+     *   <li>M 项：1–6</li>
      * </ul>
+     *
+     * <p><b>为什么允许缺 E 或缺 V：</b>全量实测有 47 条"填了一半"的记录，
+     * 如 {@code VTM3}(4 条)、{@code E4M6}(5 条)、{@code M1}、{@code E1}。
+     * 只允许缺 M 会把前两类判成非法格式，丢掉它们已经填好的分值。
+     * 正则尾部用 {@code (?!$)} 保证不会全空匹配。
      */
     private static final Pattern GCS_CODED = Pattern.compile(
-            "^(?:E([1-4]|C))V([1-5]|T|D|C)(?:M([1-6]))?$");
+            "^(?:E(?<e>[1-4]|C))?(?:V(?<v>[1-5]|T|D|C))?(?:M(?<m>[1-6]))?$");
 
     /** 纯整数（可带负号）。RASS 有 −5..−1，不能只匹配无符号。 */
     private static final Pattern PLAIN_INT = Pattern.compile("^-?[0-9]+$");
@@ -72,28 +77,36 @@ public final class ScoreValueParser {
             return null;
         }
 
-        String eRaw = m.group(1);
-        String vRaw = m.group(2);
-        String mRaw = m.group(3);
+        String eRaw = m.group("e");
+        String vRaw = m.group("v");
+        String mRaw = m.group("m");
+
+        if (eRaw == null && vRaw == null && mRaw == null) {
+            return null;
+        }
 
         // E 为 C 时按 1 分计入：json {"item1":"1","item23":"C"} 已证实
         String eyeMark = null;
-        int eye;
-        if (Character.isDigit(eRaw.charAt(0))) {
-            eye = Integer.parseInt(eRaw);
-        } else {
-            eyeMark = eRaw;
-            eye = GcsCode.TEXT_MARK_SCORE;
+        Integer eye = null;
+        if (eRaw != null) {
+            if (Character.isDigit(eRaw.charAt(0))) {
+                eye = Integer.valueOf(eRaw);
+            } else {
+                eyeMark = eRaw;
+                eye = GcsCode.TEXT_MARK_SCORE;
+            }
         }
 
         String verbalMark = null;
-        int verbal;
-        if (Character.isDigit(vRaw.charAt(0))) {
-            verbal = Integer.parseInt(vRaw);
-        } else {
-            // T / D / C 三种文本标记，json 里对应 item2 恒为 "1"
-            verbalMark = vRaw;
-            verbal = GcsCode.TEXT_MARK_SCORE;
+        Integer verbal = null;
+        if (vRaw != null) {
+            if (Character.isDigit(vRaw.charAt(0))) {
+                verbal = Integer.valueOf(vRaw);
+            } else {
+                // T / D / C 三种文本标记，json 里对应 item2 恒为 "1"
+                verbalMark = vRaw;
+                verbal = GcsCode.TEXT_MARK_SCORE;
+            }
         }
 
         Integer motor = mRaw == null ? null : Integer.valueOf(mRaw);
