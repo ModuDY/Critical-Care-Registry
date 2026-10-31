@@ -146,7 +146,25 @@ DQ 规则已经写好（7 个模板，双方言），它们假定了以下列。
 
 - 时点不在明细表（13 列无时间列），`score_time` 回填上级 `patient_doc_record.record_time`；实测 1,039,905 行**全部命中且全非空**，`doc_record_id` 无重复。
 - `score_code` 取上级 `doc_code`：`Z_ICU_GCS`(22.6 万) / `Z_ICU_SCORE_CPOT`(20.0 万) / `Z_ICU_SCORE_YYNSPF`(15.6 万) / `Z_ICU_ZWPF_CAM`(6.6 万) / `Z_ICU_RASS`(6.2 万) 等。
-- **GCS 实测出现 `0` 与 `16`**，理论范围 3~15，属源数据缺陷。不在 DDL 里加 `CHECK` 夹紧——夹紧会把越界记录改成合法值，刚好掩盖要查的问题；应交 DQ 打标。
+- **GCS 的分项编码必须解析，且要按 `doc_code` 分组统计**。按 `doc_code` 实测（A 院）：
+
+  | doc_code | 形态 | 样例 | 条数 |
+  |---|---|---|---|
+  | `Z_ICU_GCS` | 分项编码串 | `E4V5M6` | 228,583（99.78%，纯数值仅 31 条） |
+  | `Z_ICU_RASS` | 纯数值 −5..4 | `-2` | 63,380 |
+  | `Z_ICU_SCORE_CPOT` | 纯数值 0..7 | `0` | 202,552 |
+  | `Z_ICU_ZWPF_CAM` | 中文文本 | `无谵妄` / `谵妄` | 68,346 |
+  | `Z_ICU_SCORE_YYNSPF` | 纯数值 0..6 | `1` | 157,040 |
+
+  **一个曾经得出的错误结论**：若不分 `doc_code` 对所有评分一起统计"非数值"，会看到 48 万条 `0`、1.6 万条 `-1`，
+  误以为 GCS 大范围污染甚至"出现 0 分和 16 分"。实际上那些 `0` 属于 CPOT、`-1` 属于 RASS，
+  各自完全合法；`16` 是把 `E4V5M6` 当数字 CAST 产生的假象。**分组是判断真假脏数据的前提。**
+
+- **插管（V=T）按 1 分计入总分**。依据同一行的 `score_json_value`：
+  `{"item1":"4","item2":"1","item3":"3","item22":"T","totalScore":"E4VTM3"}`
+  —— 文本项 `item2` 存 `"1"`、展示项 `item22` 存 `"T"`，`E4VTM3` 的 `item2` 恒为 `"1"`（覆盖 45,216 条无一例外）。
+  解析器见 `ScoreValueParser.gcsTotal()`。不要把 `T` 当"无法评分"返回 null：插管患者正是最需要记录的那批，
+  丢他们会让 SOFA 神经项系统性缺失，而缺项在 SOFA 里按 0 分算，等于把最重的病人算成最轻。
 - `score_json_value` 实测最长 756 字符，`score_value` 最长 150。
 
 > 附带发现：方案 §2.1 说「APACHE II 88 条、SOFA 84 条，覆盖率 1.3%」指的是 **doctor 库**的 `patient_doc_apache2_score_record`。

@@ -79,15 +79,27 @@ public final class SofaItemCodes {
     // ---------- 神经项 ----------
 
     /**
-     * GCS 主编码。B 院（达梦）实测 50,978 条，A 院明细 0 条。
+     * 观测模块的 GCS 编码。B 院（达梦）实测 50,978 条，A 院明细 0 条。
      * <p>
-     * <b>A 院该编码从未被录入</b>，因此 A 院的神经项目前无法取数。
-     * 取值域是否为总分（3–15）在 B 院待验证。
+     * <b>这不是 A 院能用的 GCS 来源。</b>A 院的 GCS 记在文书评分里，
+     * 见 {@link #GCS_DOC_CODE}——两个库的采集途径不同，用错会得到「A 院没有 GCS」的结论。
      */
     public static final String GCS = "oi_GCSpf";
 
-    /** GCS 另一编码，与主编码同名，需确认哪个是总分 */
+    /** 观测模块 GCS 另一编码，与主编码同名，需确认哪个是总分 */
     public static final String GCS_ALTERNATE = "oi_gcs_nicu";
+
+    /**
+     * <b>A 院 GCS 的真实来源：文书评分表的 doc_code。</b>
+     * <p>
+     * 实测 229,093 条（{@code patient_doc_record.doc_code='Z_ICU_GCS'}），
+     * 占全部评分的绝大多数。取值形态是分项编码串 {@code E4V5M6} / {@code E4VTM3}，
+     * <b>不是总分</b>，必须经 {@link ScoreValueParser#gcsTotal(String)} 解析后才能
+     * 喂给 {@link SofaCalculator#cns(Integer)} 或 {@link Apache2Score#gcs(int)}。
+     * <p>
+     * 实测纯数值形态只有 31 条（占 0.014%），且源库出现过总分 16 的越界记录。
+     */
+    public static final String GCS_DOC_CODE = "Z_ICU_GCS";
 
     // ---------- 凝血 / 肝项 ----------
 
