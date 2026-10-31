@@ -67,6 +67,29 @@ public record StgMapping(
     }
 
     /**
+     * INSERT 时必须额外排除的行的条件（不含 WHERE）。
+     * <p>
+     * <b>为什么不能只靠 {@link #unmatchedRules()}：</b>规则只负责「说明为什么少」，
+     * 不会让 INSERT 少插。实测 {@code patient_advice_execute.start_time} 有 1 行
+     * 是 {@code 3025-11-16}，超出 {@code TIMESTAMP} 上界 2038——这一行会让
+     * <b>整批 106 万行一条都插不进去</b>（{@code 1292 Incorrect datetime value}）。
+     * 因此必须真的把它从 SELECT 里排除，同时声明规则把它计为隔离。
+     * <p>
+     * 这两件事必须成对出现，所以本方法直接从规则推导，不另开字段：
+     * 凡是标了 {@code quarantined=true} 的规则，其判定条件一律作为 INSERT 的排除条件。
+     * 若允许两边分开写，就会出现「声明了隔离但实际没排除」（整批失败）
+     * 或「排除了但没声明」（对账少算），两种都难查。
+     */
+    public String insertExclusion() {
+        return unmatchedRules.stream()
+                .filter(Unmatched::quarantined)
+                .map(r -> "(" + r.predicate() + ")")
+                .reduce((a, b) -> a + " OR " + b)
+                .map(s -> "NOT (" + s + ")")
+                .orElse("");
+    }
+
+    /**
      * 一条「源行没进目标表」的可解释原因。
      * <p>
      * <b>为什么需要它：</b>INNER JOIN 会把关联不上的源行静默丢掉。

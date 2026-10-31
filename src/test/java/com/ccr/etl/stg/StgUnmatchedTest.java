@@ -72,13 +72,47 @@ class StgUnmatchedTest {
         }
 
         @Test
-        @DisplayName("没有 JOIN 的表不需要声明不匹配规则——它们的差额就是 del_flag 过滤")
-        void singleTableNeedsNoRules() {
+        @DisplayName("有 JOIN 的表必须声明规则——JOIN 会静默丢行，不声明就只能记「去向不明」")
+        void joinedTablesMustDeclareRules() {
             for (StgMapping m : StgMappings.all()) {
-                if (!m.hasJoin()) {
-                    assertTrue(m.unmatchedRules().isEmpty(),
-                            m.stgTable() + " 没有 JOIN，差额来自 sourceFilter，"
-                                    + "多声明规则只会重复计数");
+                if (m.hasJoin()) {
+                    assertFalse(m.unmatchedRules().isEmpty(),
+                            m.stgTable() + " 有 JOIN 却没声明不匹配规则。"
+                                    + "JOIN 丢掉的行会全部记成「去向不明」，对账恒定不平，"
+                                    + "而且没人知道少的是作废单还是真孤儿");
+                }
+            }
+        }
+
+        @Test
+        @DisplayName("隔离规则必须真的把行从 INSERT 里排除——只声明不排除等于规则白写")
+        void quarantineRulesAlsoExcludeFromInsert() {
+            StgMapping advice = StgMappings.advice();
+
+            assertFalse(advice.unmatchedRules().isEmpty(),
+                    "advice 有 1 行 3025 年会超出 TIMESTAMP 上界，必须声明并隔离");
+            assertTrue(advice.unmatchedRules().get(0).quarantined(),
+                    "越界时间是源缺陷，应算隔离而非过滤");
+
+            String excl = advice.insertExclusion();
+            assertFalse(excl.isBlank(),
+                    "声明了隔离却不排除，那 1 行照旧会被 INSERT 带上，"
+                            + "结果是整批 106 万行因 1292 全部失败");
+            assertTrue(excl.startsWith("NOT ("), "排除条件应是 NOT (...)： " + excl);
+            assertTrue(excl.contains("2038-01-19"), excl);
+        }
+
+        @Test
+        @DisplayName("没有隔离规则的表，INSERT 不应附加排除条件")
+        void noQuarantineMeansNoExclusion() {
+            for (StgMapping m : StgMappings.all()) {
+                boolean hasQuarantine = m.unmatchedRules().stream()
+                        .anyMatch(StgMapping.Unmatched::quarantined);
+                if (!hasQuarantine) {
+                    assertTrue(m.insertExclusion().isEmpty(),
+                            m.stgTable() + " 没有隔离规则，却生成了排除条件："
+                                    + m.insertExclusion()
+                                    + "——那会把正常行也排除掉，且对账会显示为「过滤」");
                 }
             }
         }
@@ -134,19 +168,23 @@ class StgUnmatchedTest {
          * 总数仍然平衡（因为隔离与过滤之和不变），但**分配错了**——
          * 而这个错误在等式上看不出来。所以这里同时断言两个分量。
          * <p>
-         * <b>sourceValid 是 1,536,286 而不是 1,534,571：</b>对账等式左边是
-         * 「满足过滤条件的源行数」，JOIN 丢掉的行属于右边的过滤/隔离。
-         * 我第一版把左边取值成 JOIN 之后，测试立刻报出 -1,715 的负差额——
-         * 那个提示语是「疑似重复写入」，会把排查引向完全错误的方向。
+         * <b>口径（三次写错才定下来）：</b>
+         * <pre>
+         *   sourceValid = 源总行数（未经任何过滤）
+         *   filtered    = sourceFilter 过滤掉的 + JOIN 丢掉且属主动规则的
+         *   quarantined = JOIN 丢掉且属源缺陷的
+         * </pre>
+         * 取「过滤后」会让 patient_info 报「入仓比源多 1」；
+         * 取「JOIN 后」会让血气报 -1,715（提示「疑似重复写入」，指向不存在的问题）。
          */
         @Test
         @DisplayName("实测复演：1,536,286 源 = 1,534,571 入仓 + 1,714 过滤 + 1 隔离")
         void replaysRealNumbers() {
             Reconciliation rec = new Reconciliation("etl_stg_abs_record_item", "20261031",
-                    1_536_286L,   // 源有效数：满足 del_flag=0 的源行数（不含 JOIN 影响）
+                    1_536_286L,   // 源总行数（不经任何过滤）
                     1_534_571L,   // 入仓：INNER JOIN 后实际插入
-                    1_714L,       // 明确过滤：上级单已作废
-                    1L,           // 明确隔离：上级单不存在
+                    1_714L,       // 过滤：上级单已作废（主动规则）
+                    1L,           // 隔离：上级单不存在（源缺陷）
                     List.of("1714 行：上级血气单已作废", "1 行：上级血气单不存在"));
 
             assertTrue(rec.balanced(), rec.describeImbalance());
@@ -156,6 +194,19 @@ class StgUnmatchedTest {
             // 两个分量分别核对：只看总数会让「分配错了」这件事溜过去
             assertEquals(1_714L, rec.filteredCount(), "作废单应算过滤");
             assertEquals(1L, rec.quarantinedCount(), "真孤儿应算隔离");
+        }
+
+        @Test
+        @DisplayName("单表被 del_flag 过滤时，过滤数是相对源总行数的差额")
+        void singleTableFilterCountsAgainstTotal() {
+            // A 院 patient_info 实测：源总 6,624，其中 del_flag=0 是 6,623，
+            // 则 filtered=1、入仓 6,623，等式 6,624 = 6,623 + 1 闭合。
+            Reconciliation rec = new Reconciliation("etl_stg_patient_info", "20261031",
+                    6_624L, 6_623L, 1L, 0L, List.of());
+
+            assertTrue(rec.balanced(),
+                    "6,624 = 6,623 + 1 才闭合。若把左边取成 6,623（过滤后），"
+                            + "就会报「入仓比源有效数多 1 行」——那 1 行其实是被过滤掉的");
         }
 
         @Test

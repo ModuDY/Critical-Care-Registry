@@ -40,8 +40,31 @@ public class StgExtractor {
 
     private static final Logger log = LoggerFactory.getLogger(StgExtractor.class);
 
-    /** 单次 INSERT ... SELECT 的行数上限。太小则批次过多，太大则事务过长 */
-    private static final int DEFAULT_CHUNK = 100_000;
+    /**
+     * 单次 INSERT ... SELECT 的行数上限。
+     * <p>
+     * <b>这个值由「单条语句必须在约 15 秒内完成」这一硬约束反推而来，是实测的，
+     * 不是拍的。</b>
+     *
+     * <p>实测过程与数据（A 院 MariaDB 10.5.6，血气abs 153 万行）：
+     * <pre>
+     *   1 万行/批   → 14.68 s 成功（681 行/秒）
+     *   5 万行/批   → 15.01 s 成功（3,331 行/秒）
+     *   10 万行/批  → 约 15 s 后 Connection is closed
+     *   40 万行/批  → 15.0 s 时 Socket timeout
+     * </pre>
+     * 「5 万成功、10 万失败」的边界就是服务端的单语句超时窗口（约 15 秒）。
+     * 注意服务端 {@code wait_timeout=28800}（8 小时）并不是它；
+     * {@code net_write_timeout=60} 也不是——实测 15 秒就断。
+     *
+     * <p>因此批次不能靠「调大以减少轮数」来提速：
+     * 那是拿单批耗时去赌超时窗口。正确做法是让每批稳定落在窗口内，
+     * 并靠 {@link #insertInChunks} 的按批提交把事务切开。
+     *
+     * <p>5 万也是吞吐拐点：1 万→5 万吞吐提升 4.9 倍（固定开销被摊薄），
+     * 再往上就撞超时了。
+     */
+    private static final int DEFAULT_CHUNK = 50_000;
 
     /**
      * 目标库数据源的提供者。
@@ -114,30 +137,34 @@ public class StgExtractor {
         try (Connection c = researchProvider.get().getConnection()) {
             c.setAutoCommit(false);
             try {
-                // 【口径】sourceValid = 满足 sourceFilter 的源行数，**不含 JOIN 的影响**。
+                // 【口径定义】三个计数必须让等式 sourceValid = loaded + filtered + quarantined
+                // 成立，所以它们互不重叠：
                 //
-                // Reconciliation 的等式是「源有效数 = 入仓 + 过滤 + 隔离」，
-                // 而 JOIN 丢掉的行属于等式右边（过滤或隔离），必须仍留在左边。
-                // 若把 sourceValid 取成 JOIN 之后的行数（1,534,571），
-                // 右边再减 1,715，就会得到 -1,715 的负差额——测试直接抓到了这一点。
+                //   sourceValid  = 源总行数（未经任何过滤的全部行）
+                //   filtered     = sourceFilter 过滤掉的 + JOIN 丢掉且归因为「主动规则」的
+                //   quarantined  = JOIN 丢掉且归因为「源缺陷」的
+                //   loaded       = 实际插入（由目标表实测）
                 //
-                // 实测数字：1,536,286 = 1,534,571（入仓）+ 1,714（作废单，过滤）+ 1（孤儿，隔离）
-                sourceValid = countSourceValid(c, mapping, source);
+                // 【为什么左边取源总行数】前两版都错在这，两次都被对账数字抓出来：
+                // ① 取过滤后的行数 → stg_patient_info 报「入仓比源有效数多 1 行」
+                //    （6,623 = 6,623 + 1）。那 1 行是被 del_flag 过滤掉的，
+                //    它必须作为 filtered 出现在右边，才谈得上「等式闭合」。
+                // ② 取 JOIN 之后的行数 → 血气报 -1,715，提示语是「疑似重复写入」，
+                //    会把人引向一个根本不存在的问题。
+                // 只有「源总行数」能让三类去向刚好填满。
                 long sourceTotal = countSourceTotal(c, source);
-                long filterLoss = Math.max(0, sourceTotal - sourceValid);
+
+                // sourceFilter 过滤掉的行（如 del_flag<>0）
+                String filter = mapping.sourceFilter();
+                if (mapping.hasJoin() && !filter.isEmpty()) {
+                    filter = filter.replaceAll("\\bdel_flag\\b", "s.del_flag");
+                }
+                long filterLoss = filter.isEmpty() ? 0
+                        : sourceTotal - countWithFilter(c, mapping, source);
 
                 UnmatchedTally tally = tallyUnmatched(c, mapping, source);
-
-                // 有 JOIN 时必须逐因归因，否则差额只能记成「去向不明」。
-                // 无 JOIN 时差额全部来自 sourceFilter，本身就是明确的。
-                List<String> reasons = new java.util.ArrayList<>(tally.reasons());
-                if (mapping.hasJoin()) {
-                    filtered = filterLoss + tally.filtered();
-                    quarantined = tally.quarantined();
-                } else {
-                    filtered = filterLoss;
-                    quarantined = 0;
-                }
+                filtered = filterLoss + tally.filtered();
+                quarantined = tally.quarantined();
 
                 // 清本批：重跑幂等的前提
                 long deleted = deleteBatch(c, target, batch);
@@ -146,11 +173,47 @@ public class StgExtractor {
                 }
 
                 long loaded = insertInChunks(c, mapping, target, source, batch);
-                c.commit();
+
+                // 【活库校正】源表在抽取期间可能仍在写入——实测 patient_tube_record
+                // 在几分钟内从 864,415 涨到 864,419。若仍用插入前的 sourceTotal，
+                // 对账会报「入仓比源多 4 行」，看似重复写入，实际是期间增量。
+                //
+                // 做法：插入完再把「源总数」与「过滤后行数」成对重算一次，
+                // 保证三个数来自同一时刻。不能只补 sourceTotal——
+                // 新增行里若含 del_flag=1，它们是被过滤而不是入仓的，
+                // 只补左边会让等式又差回来。
+                long sourceTotalAfter = countSourceTotal(c, source);
+                if (sourceTotalAfter != sourceTotal) {
+                    long filteredAfter = filter.isEmpty() ? 0
+                            : sourceTotalAfter - countWithFilter(c, mapping, source);
+                    log.warn("{} 抽取期间源表变化 {} → {} 行（过滤数 {} → {}），"
+                                    + "已按插入后的快照重算对账基数",
+                            mapping.stgTable(), sourceTotal, sourceTotalAfter,
+                            filterLoss, filteredAfter);
+                    sourceTotal = sourceTotalAfter;
+                    filterLoss = filteredAfter;
+                    filtered = filterLoss + tally.filtered();
+                }
+                sourceValid = sourceTotal;
+
+                // 这里不再需要 commit：insertInChunks 已按批提交。
+                // 保留一次空提交是无害的，但删掉更清楚地表达「提交发生在批内」。
+
+                // 归因覆盖检查必须在插入之后：要拿实际入仓数反推真实损失，
+                // 而不是拿"预期入仓数"去猜。有 JOIN 却出现规则没覆盖的损失时，
+                // 差额会留在对账里 → 任务标失败 → 有人补规则。
+                List<String> reasons = new java.util.ArrayList<>(tally.reasons());
+                if (mapping.hasJoin()) {
+                    long actualLoss = sourceTotal - loaded;
+                    long explained = filtered + quarantined;
+                    if (explained < actualLoss) {
+                        reasons.add((actualLoss - explained)
+                                + " 行：未归因（出现了未声明的丢失原因，需补充 unmatchedRules）");
+                    }
+                }
 
                 Reconciliation rec = new Reconciliation(
-                        task.taskCode(), batch, sourceValid, loaded, filtered, quarantined,
-                        tally.reasons());
+                        task.taskCode(), batch, sourceValid, loaded, filtered, quarantined, reasons);
                 if (!rec.balanced()) {
                     // 不抛异常：对账不通过要让任务标为失败并由人核查，
                     // 而不是让调度器重试——重试只会得到同样的结果。
@@ -160,6 +223,13 @@ public class StgExtractor {
                 }
                 return rec;
             } catch (SQLException e) {
+                // 只能回滚「当前这一批」——前面的批次已提交。
+                // 这是分批提交的固有代价，靠 load_batch 重跑前清批来保证幂等：
+                // 重跑会先 DELETE 本批，再重新插入，不会留下半批脏数据。
+                // 若这里还宣称「整批已回滚」，会让人以为失败就是原子的，
+                // 从而不去重跑——那才是真正的数据缺口。
+                log.error("{} 抽取失败，已提交的批次需重跑本批清理（batch={}）: {}",
+                        mapping.stgTable(), batch, e.toString());
                 c.rollback();
                 throw e;
             }
@@ -237,27 +307,22 @@ public class StgExtractor {
     }
 
     /**
-     * 源侧有效行数：满足 {@code sourceFilter} 的行数，<b>不含 JOIN 的影响</b>。
+     * 满足 {@code sourceFilter} 的源行数（不含 JOIN）。
      * <p>
-     * <b>为什么刻意不 JOIN：</b>对账等式是「源有效数 = 入仓 + 过滤 + 隔离」。
-     * JOIN 丢掉的行属于右边的「过滤/隔离」，只是它们的成因写在
-     * {@code unmatchedRules} 里。如果这里也带上 JOIN，那批行会从左边消失、
-     * 右边又减一次，差额变成负数。
-     * <p>
-     * 这个错误我第一版就写反了，是 {@code StgUnmatchedTest} 用实测数字复演时
-     * 报出 {@code -1,715} 才发现的。负差额的提示语是「入仓数比源有效数多，
-     * 疑似重复写入」——它会把人引向一个完全不存在的问题。
+     * 用于算「sourceFilter 过滤掉了多少」：{@code 源总行数 - 本方法的返回值}。
+     * 刻意<b>不加 JOIN</b>——JOIN 丢掉的行由 {@code unmatchedRules} 归因，
+     * 若这里也带 JOIN，那批行会被算两次（一次在 filterLoss，一次在 tally）。
      */
-    private long countSourceValid(Connection c, StgMapping mapping, String source) throws SQLException {
+    private long countWithFilter(Connection c, StgMapping mapping, String source)
+            throws SQLException {
         String filter = mapping.sourceFilter();
-        // JOIN 场景下过滤条件里的 del_flag 有两张表都有，必须限定主表别名，
-        // 否则报 ambiguous column。这里不带 JOIN 子句，但仍需限定，
-        // 因为规则里的谓词统一写成 s.xxx 的形态时语义要一致。
+        // JOIN 场景下 del_flag 两张表都有，必须限定主表别名，否则报 ambiguous column
         if (mapping.hasJoin() && !filter.isEmpty()) {
             filter = filter.replaceAll("\\bdel_flag\\b", "s.del_flag");
         }
         String from = mapping.hasJoin() ? source + " s" : source;
-        String sql = "SELECT COUNT(*) FROM " + from + (filter.isEmpty() ? "" : " WHERE " + filter);
+        String sql = "SELECT COUNT(*) FROM " + from
+                + (filter.isEmpty() ? "" : " WHERE " + filter);
         try (Statement st = c.createStatement()) {
             st.setQueryTimeout(600);
             try (ResultSet rs = st.executeQuery(sql)) {
@@ -313,6 +378,14 @@ public class StgExtractor {
         if (mapping.hasJoin() && !filter.isEmpty()) {
             filter = filter.replaceAll("\\bdel_flag\\b", "s.del_flag");
         }
+
+        // 隔离规则必须真的从 SELECT 里排除，否则那批行照旧会被插入。
+        // 实测 advice 的 1 行 3025 年会因 TIMESTAMP 上界让整批 106 万行全部失败——
+        // 声明了规则却不排除，等于规则白写。
+        String exclusion = mapping.insertExclusion().replace("{srcDb}", sourceDb);
+        if (!exclusion.isEmpty()) {
+            filter = filter.isEmpty() ? exclusion : filter + " AND " + exclusion;
+        }
         String idRef = mapping.hasJoin() ? "s.id" : "id";
 
         while (true) {
@@ -349,6 +422,17 @@ public class StgExtractor {
                 st.setQueryTimeout(600);
                 n = st.executeUpdate(sql);
             }
+
+            // 【每批独立提交】不这样做，全部批次会挤在一个长事务里：
+            // A 院 MariaDB 的 net_write_timeout=60s，事务长时间无响应时服务端直接断开，
+            // 客户端拿到 Connection is closed（实测 abs/advice/tube 三张表都栽在这）。
+            //
+            // 代价：中途失败时已提交的批次不会回滚。这是可接受的——
+            // 重跑时会先按 load_batch 删本批（见 extract 的 deleteBatch），
+            // 唯一键 (src_record_id, load_batch) 也保证不会重复。
+            // 换来的是：单批事务只有数秒，不会撞上服务端超时。
+            c.commit();
+
             total += n;
             log.debug("{} 已插入 {} 行（本批 {}）", mapping.stgTable(), total, n);
 
@@ -356,12 +440,27 @@ public class StgExtractor {
                 break;
             }
 
-            // 游标推进：取源侧在相同过滤条件下的最大 id。
-            // 注意两条：① 不能带 ROWNUM/LIMIT——要的是「已处理到哪一行」的全局最大值；
-            // ② 必须复用 fromClause 而不是裸 source——JOIN 场景下过滤条件里
-            //    出现的是 s.del_flag，单写源表名会导致别名未定义。
-            String cursorSql = "SELECT MAX(" + idRef + ") FROM " + fromClause + whereClause;
-            try (Statement st = c.createStatement(); ResultSet rs = st.executeQuery(cursorSql)) {
+            // 游标推进：取【本批最后一次插入所覆盖的最大 id】，而不是全表 MAX。
+            //
+            // 【这是一个真机才暴露的严重缺陷】原写法取的是
+            //   SELECT MAX(s.id) FROM 源表 WHERE 过滤条件
+            // 那是全表最大值。第一轮插入 id 最小的 10 万行后，游标直接跳到全表最大 id，
+            // 第二轮 WHERE id > 全表最大 → 空集 → 退出。
+            // 结果是：814,427 行的表只搬了 100,000 行，然后对账报「71 万行去向不明」。
+            // 若没有对账，这批数据会以「跑成功了」的姿态少掉 88%。
+            //
+            // 正确写法：在【同样的 WHERE + ORDER BY + LIMIT】下取本批的最大 id。
+            // 用子查询包一层 SELECT MAX，避免 LIMIT 与聚合的语义冲突。
+            String lastIdOfChunk = mysqlDialect
+                    ? "SELECT MAX(chunk_id) FROM ("
+                      + "SELECT " + idRef + " AS chunk_id FROM " + fromClause + whereClause
+                      + " ORDER BY " + idRef + " LIMIT " + DEFAULT_CHUNK + ") t"
+                    : "SELECT MAX(chunk_id) FROM ("
+                      + "SELECT " + idRef + " AS chunk_id FROM " + fromClause + whereClause
+                      + " ORDER BY " + idRef
+                      + ") WHERE ROWNUM <= " + DEFAULT_CHUNK;
+
+            try (Statement st = c.createStatement(); ResultSet rs = st.executeQuery(lastIdOfChunk)) {
                 if (!rs.next()) {
                     throw new SQLException("游标查询无结果，中止以免死循环: " + mapping.stgTable());
                 }

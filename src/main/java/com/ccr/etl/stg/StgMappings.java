@@ -340,8 +340,22 @@ public final class StgMappings {
      * <p>
      * 源 94 列里的人员字段（open_staff_* / check_staff_* / reviewer_staff_* 等）
      * 全部舍弃：与科研分析无关，且人员标识属隐私，保留只会扩大泄露面。
+     * <p>
+     * <b>【已实测】两列时间会越界，必须显式隔离。</b>
+     * 源列是 {@code datetime}（支持到 9999 年），而目标列是 {@code TIMESTAMP}
+     * （上界 2038-01-19）。实测 {@code start_time}/{@code end_time} 各有 1 行
+     * 是 {@code 3025-11-16}，显然是 {@code 2025} 打成 {@code 3025}。
+     * <p>
+     * 这 1 行会让<b>整批 106 万行一条都进不去</b>——MariaDB 报
+     * {@code 1292 Incorrect datetime value}，整条 INSERT 回滚。
+     * 因此必须在源侧就排除并计为隔离，而不是指望数据库容错或事后截断。
+     * 截断（改成 2038 或 9999）等于把一个明显的录入错误伪装成正常数据，
+     * 而且没人会再去追查那条医嘱。
      */
     public static StgMapping advice() {
+        // TIMESTAMP 的上界，与 MySQL/MariaDB 一致
+        String maxTs = "'2038-01-19 03:14:07'";
+
         return new StgMapping(
                 "stg_advice_execute",
                 "patient_advice_execute",
@@ -364,7 +378,23 @@ public final class StgMappings {
                         col("src_del_flag", cast("del_flag", 1)),
                         col("src_del_time", "del_time"),
                         col("load_batch", batchPlaceholder())),
-                NOT_DELETED);
+                NOT_DELETED,
+                "",
+                // 【NULL 三值逻辑陷阱，实测踩到】最初写的是
+                //   (start_time > '2038-01-19' OR end_time > '2038-01-19')
+                // 在 DM 上，end_time 为 NULL 的行使整个 OR 表达式为 UNKNOWN，
+                // 而 NOT (UNKNOWN) 仍是 UNKNOWN —— 这些行<b>既不满足也不违反</b>，
+                // 于是被 WHERE 一起排除。实测 B 院白丢了 2,511 行
+                // （del_flag=0 有 475,993，只入仓 473,482，而「越界」却数出 0）。
+                //
+                // 必须把 NULL 显式折成「非越界」：COALESCE(x, 安全值) > 上界 为假。
+                // 两院行为一致，且语义正确——没有结束时间的医嘱不是越界。
+                List.of(new StgMapping.Unmatched(
+                        "时间越界（超出 TIMESTAMP 上界 2038-01-19），疑似将 2025 误录为 3025；"
+                                + "该行会使整批插入失败，故隔离待人工修正",
+                        "(COALESCE(start_time, '1970-01-02') > " + maxTs
+                                + " OR COALESCE(end_time, '1970-01-02') > " + maxTs + ")",
+                        true)));
     }
 
     /**
