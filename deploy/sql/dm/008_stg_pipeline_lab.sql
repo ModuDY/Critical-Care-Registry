@@ -89,18 +89,36 @@ CREATE INDEX idx_stg_ecmo_patient ON zing_ccr_db_prod.stg_ecmo_module_item_recor
 CREATE UNIQUE INDEX uq_stg_ecmo_src ON zing_ccr_db_prod.stg_ecmo_module_item_record (src_record_id, load_batch);
 
 -- 血气：patient_abs_record_item（21 列）。
--- 注意它的上级是 patient_abs_record（141,857 行），明细靠 record_id 挂靠；
--- CORE 的 fact_bloodgas 需要「一次血气」的粒度，故 STG 保留上级 id。
+--
+-- ============ 血气明细没有自己的时间列（实测） ============
+-- 明细表 21 列里没有任何时间列，我第一版写的 item_time 在源表根本不存在。
+-- 时点在上级 patient_abs_record：
+--   simple_time  采样时间   ← 血气分析的临床时点是这个
+--   send_time    送检时间
+--   report_time  报告日期   ← 这是出报告的时间，不是采样时间
+-- 科研要用采样时间：用报告时间会把「上午抽血、下午出报告」的血气算到下午，
+-- 与同一时点的其他观测对不上，算出的 P/F 比值时间轴整体偏移。
+-- 因此这里不叫 item_time（那会让人以为是明细自带），叫 sample_time，
+-- 并保留上级 id 供 CORE 回填与溯源。
+--
+-- 另补 depart_code：血气明细自带科室，跨科分析要用；源表确有此列。
 CREATE TABLE zing_ccr_db_prod.stg_abs_record_item (
     id                BIGINT IDENTITY(1,1) NOT NULL,
-    src_record_id     VARCHAR(96)   NOT NULL,
-    src_patient_id    VARCHAR(96)   NOT NULL,
-    src_abs_record_id VARCHAR(96),              -- 源 patient_abs_record.id，一次血气分析
+    src_record_id     VARCHAR(96)   NOT NULL,   -- 源 patient_abs_record_item.id
+    -- 本表刻意不放 src_patient_id：源明细表 21 列里没有 patient_id（实测确认），
+    -- 要拿患者只能经 src_abs_record_id 去关联上级 patient_abs_record。
+    -- 在 STG 阶段做这次关联等于给"一对一映射"加了 JOIN，
+    -- 一旦 JOIN 漏行，丢的是血气记录本身而不是某个字段，很难发现。
+    -- 患者归属统一在 CORE 层按停留集合完成（方案 L914 也把 fact_bloodgas
+    -- 的取数源定为 patient_abs_record_item，归属本就在 CORE）。
+    src_abs_record_id VARCHAR(96)   NOT NULL,   -- 源 record_id，指向 patient_abs_record
+    sample_time       TIMESTAMP,                -- 回填自上级 simple_time，见上
+    record_no         VARCHAR(765),             -- 标本号，来自上级
+    depart_code       VARCHAR(96),              -- 明细自带科室
     item_code         VARCHAR(96)   NOT NULL,
     item_name         VARCHAR(150),
     item_value        VARCHAR(1500),
     item_unit         VARCHAR(96),
-    item_time         TIMESTAMP,                -- 实际时点在上级，见注释
     src_del_flag      CHAR(1)       DEFAULT '0',
     src_del_time      TIMESTAMP,
     load_batch        VARCHAR(96)   NOT NULL,
@@ -118,12 +136,14 @@ CREATE TABLE zing_ccr_db_prod.stg_abs_record_item (
 );
 
 COMMENT ON TABLE zing_ccr_db_prod.stg_abs_record_item
-    IS 'STG：血气分析明细（源 patient_abs_record_item）';
+    IS 'STG：血气分析明细（源 patient_abs_record_item；时间来自上级 patient_abs_record）';
+COMMENT ON COLUMN zing_ccr_db_prod.stg_abs_record_item.sample_time
+    IS '采样时间，回填自 patient_abs_record.simple_time；不要用 report_time，那会让时间轴整体后移';
 COMMENT ON COLUMN zing_ccr_db_prod.stg_abs_record_item.src_abs_record_id
-    IS '血气单 id；时点若本表为空则回填上级 patient_abs_record，需在 CORE 层显式处理';
+    IS '血气单ID，回填时点与标本号的关联键';
 
-CREATE INDEX idx_stg_abs_time ON zing_ccr_db_prod.stg_abs_record_item (item_time);
-CREATE INDEX idx_stg_abs_patient ON zing_ccr_db_prod.stg_abs_record_item (src_patient_id, item_time);
+CREATE INDEX idx_stg_abs_time ON zing_ccr_db_prod.stg_abs_record_item (sample_time);
+CREATE INDEX idx_stg_abs_record ON zing_ccr_db_prod.stg_abs_record_item (src_abs_record_id, sample_time);
 CREATE UNIQUE INDEX uq_stg_abs_src ON zing_ccr_db_prod.stg_abs_record_item (src_record_id, load_batch);
 
 -- 检验：patient_info_lis_item（1.05 亿行 / 49.9 GB，是全库最大表）。

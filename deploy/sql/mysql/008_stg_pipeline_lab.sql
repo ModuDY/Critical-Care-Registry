@@ -70,13 +70,14 @@ CREATE TABLE zing_ccr_db_prod.stg_ecmo_module_item_record (
 CREATE TABLE zing_ccr_db_prod.stg_abs_record_item (
     id                BIGINT AUTO_INCREMENT NOT NULL,
     src_record_id     VARCHAR(96)   NOT NULL,
-    src_patient_id    VARCHAR(96)   NOT NULL,
-    src_abs_record_id VARCHAR(96),
+    src_abs_record_id VARCHAR(96)   NOT NULL,
+    sample_time       TIMESTAMP NULL,
+    record_no         VARCHAR(255),
+    depart_code       VARCHAR(96),
     item_code         VARCHAR(96)   NOT NULL,
     item_name         VARCHAR(50),
     item_value        VARCHAR(500),
     item_unit         VARCHAR(96),
-    item_time         TIMESTAMP NULL,
     src_del_flag      CHAR(1)       DEFAULT '0',
     src_del_time      TIMESTAMP NULL,
     load_batch        VARCHAR(96)   NOT NULL,
@@ -92,10 +93,10 @@ CREATE TABLE zing_ccr_db_prod.stg_abs_record_item (
     status            VARCHAR(16),
     PRIMARY KEY (id),
     UNIQUE KEY uq_stg_abs_src (src_record_id, load_batch),
-    KEY idx_stg_abs_time (item_time),
-    KEY idx_stg_abs_patient (src_patient_id, item_time)
+    KEY idx_stg_abs_time (sample_time),
+    KEY idx_stg_abs_record (src_abs_record_id, sample_time)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
-  COMMENT='STG：血气分析明细（源 patient_abs_record_item）';
+  COMMENT='STG：血气分析明细（源 patient_abs_record_item；时间来自上级 simple_time）';
 
 CREATE TABLE zing_ccr_db_prod.stg_patient_info_lis_item (
     id                BIGINT AUTO_INCREMENT NOT NULL,
