@@ -81,6 +81,14 @@ if (warns.length) {
     console.log('');
 }
 
+// 结论行必须无条件输出。
+// 原先只阻断项存在时才走到结尾的 exit 分支，只有【确认】项时脚本列完明细就结束，
+// 没有任何「结果：…」——单跑看不出问题，但接入 tools/check-all.js 后，
+// 聚合层拿不到结论行，只能把最后一条明细当结论显示，看起来像"通过"又像"阻断"。
+console.log(warns.length || blocks.length
+    ? '结果：' + (blocks.length ? '存在 ' + blocks.length + ' 处阻断' : '无阻断') + '，' + warns.length + ' 处待确认'
+    : '结果：未发现敏感信息');
+
 if (!blocks.length && !warns.length) {
     console.log('结果：未发现敏感内容');
 }

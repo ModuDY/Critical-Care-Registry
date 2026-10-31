@@ -1,0 +1,137 @@
+/**
+ * 本地门禁聚合入口：一次跑完全部静态检查，部署/交付前用这一条命令即可。
+ *
+ * 用法：
+ *   node tools/check-all.js              # 开发期（默认）
+ *   node tools/check-all.js --release    # 出包前（版本检查启用 --release，禁止 SNAPSHOT）
+ *
+ * 退出码：0 = 全部通过；1 = 至少一项阻断。
+ *
+ * 【为什么需要这一层】
+ * 4 个检查散在 tools/ 下，各自都要单独记命令、单独看输出。实际后果是：
+ * 部署前只跑了自己记得的那个，其余被漏掉——漏掉的恰好是最不容易想起来的
+ * （行尾、涉密）。聚合后只有一条命令，且**任一项失败不影响其余项跑完**：
+ * 一次就看到全部问题，而不是修一个跑一遍。
+ *
+ * 【为什么用子进程而不是 require】
+ * 各检查脚本都以 `process.exit(1)` 表达阻断，直接 require 会把本进程一起退出，
+ * 第 2 项失败后后面的项根本跑不到。子进程隔离后，每项都能独立完成并回报。
+ */
+
+const { spawnSync } = require('child_process');
+const path = require('path');
+
+const ROOT = path.resolve(__dirname, '..');
+
+const release = process.argv.includes('--release');
+
+/** 检查项。args 里放各自的必要参数，不在这里兜底猜。 */
+const CHECKS = [
+    {
+        name: '表与字段命名',
+        cmd: 'check-naming.js',
+        args: [],
+        why: '校验 deploy/sql 下的标识符写法与命名规范一致',
+    },
+    {
+        name: '交付脚本行尾',
+        cmd: 'check-eol.js',
+        args: [],
+        why: '仓库内必须为 LF；CRLF 会让 entrypoint.sh 在容器内报 bad interpreter',
+    },
+    {
+        name: '版本一致性',
+        cmd: 'check-version.js',
+        args: release ? ['--release'] : [],
+        why: release
+            ? '出包模式：pom/镜像 tag/文档版本三者一致，且禁止 SNAPSHOT'
+            : '开发模式：pom/镜像 tag/文档版本一致',
+    },
+    {
+        name: '涉密与敏感信息',
+        cmd: 'scan-secrets.js',
+        args: [],
+        why: '阻断项必须清零才能推送，确认项需人工判断',
+    },
+];
+
+function runOne(item) {
+    const script = path.join(ROOT, 'tools', item.cmd);
+    const started = Date.now();
+    const r = spawnSync(process.execPath, [script].concat(item.args), {
+        cwd: ROOT,
+        encoding: 'utf8',
+        // 输出可能较长；涉密扫描会列明细，不设上限避免截断关键行
+        maxBuffer: 32 * 1024 * 1024,
+    });
+
+    return {
+        item,
+        status: r.status,
+        stdout: r.stdout || '',
+        stderr: r.stderr || '',
+        ms: Date.now() - started,
+        missing: r.error && r.error.code === 'ENOENT',
+    };
+}
+
+function main() {
+    console.log('本地门禁检查' + (release ? '（出包模式）' : '（开发模式）'));
+    console.log('  根目录: ' + ROOT);
+    console.log('  共 ' + CHECKS.length + ' 项\n');
+
+    const results = CHECKS.map(runOne);
+
+    let failed = 0;
+    for (const r of results) {
+        const ok = r.status === 0;
+        if (!ok) failed++;
+        console.log((ok ? '[通过] ' : '[阻断] ') + r.item.name + '  (' + r.item.cmd + ', ' + r.ms + ' ms)');
+
+        if (r.missing) {
+            console.log('  脚本不存在，无法执行该项——这本身就是缺陷，不能当作通过。');
+            continue;
+        }
+        if (r.error) {
+            console.log('  无法启动: ' + r.error.message);
+            continue;
+        }
+
+        if (ok) {
+            // 通过时只显示结论行。
+            // 不能简单取最后两行：scan-secrets 的【确认】明细正好排在末尾，
+            // 直接取尾巴会把 17 条待人工确认项当成结论展示，看着像阻断。
+            // 优先认「结果：/通过/可出包」这类结论行，取不到才退回最后一行并标注。
+            const lines = r.stdout.trim().split(/\r?\n/).filter(Boolean);
+            // 各脚本结论措辞不统一（"全部通过"/"通过"/"可出包"/"无阻断"），
+            // 这里放宽到含「通过/可出包/结果」即可。曾用「全部通过」精确匹配，
+            // 结果 check-eol 的「行尾检查：通过」被判定为"未见结论行"。
+            const verdict = lines.filter((ln) =>
+                /结果[：:]|通过|可出包|无阻断|未发现/.test(ln));
+            if (verdict.length > 0) {
+                console.log('  ' + verdict[verdict.length - 1].trim());
+            } else if (lines.length > 0) {
+                console.log('  ' + lines[lines.length - 1].trim() + '（未见结论行）');
+            }
+        } else {
+            // 失败时给全量输出：此时明细就是修复线索，不能截断
+            const lines = r.stdout.trim().split(/\r?\n/).filter(Boolean);
+            lines.forEach((ln) => console.log('  ' + ln.replace(/\r/g, '').trim()));
+            if (r.stderr.trim()) {
+                console.log('  [stderr] ' + r.stderr.trim().split(/\r?\n/).slice(0, 5).join('\n  '));
+            }
+        }
+        console.log('');
+    }
+
+    if (failed === 0) {
+        console.log('结果：全部通过（' + results.length + ' 项）');
+        return;
+    }
+
+    console.log('结果：' + failed + ' / ' + results.length + ' 项阻断，修复后重跑本命令。');
+    // 各检查自己的退出码语义保持独立，这里只汇总
+    process.exit(1);
+}
+
+main();
