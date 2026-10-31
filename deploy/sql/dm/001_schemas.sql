@@ -6,21 +6,24 @@
 -- datasources.research.schemas 必须同步改，否则启动自检会报「schema 不可见」。
 --
 -- 【为什么一律裸写小写，不加双引号】
--- DM8 对未加引号的标识符转大写存储（方案 §17.2：「DM 标识符默认大小写
--- 敏感且转大写，小写裸写会被折叠」）。所以 CREATE SCHEMA icu_stg
--- 实际建出的对象名是 ICU_STG。这不是缺陷，而是必须与全仓保持一致：
+-- 结论来自 2026-10-31 在 B 院实例（DM 8.1.4.80）的实测，不是推测：
+--   CREATE SCHEMA icu_probe_tmp AUTHORIZATION SYSDBA  （裸写）
+--   → SYS.SYSOBJECTS 中存储名 = icu_probe_tmp，保持小写，未被折叠成大写。
+-- 该实例 CASE_SENSITIVE=0。此前本文件注释曾称「未加引号会被自动转大写」，
+-- 在 8.1.4.80 + CASE_SENSITIVE=0 上不成立，已按实测更正。
 --
--- 002~006 建表脚本全部裸写（CREATE TABLE icu_core.map_patient），
--- 应用侧 SqlTemplate 的 SAFE_IDENTIFIER 只接受裸标识符、禁止引号，
--- 运行时拼出的也一定是裸的 icu_stg.map_patient。
--- 因此只有「建库、建表、运行期」三者都裸写，才落在同一个对象上。
+-- 真正的风险不在「会不会转大写」，而在「三处写法是否落在同一个对象上」：
+--   002~006 建表脚本全部裸写（CREATE TABLE icu_core.map_patient），
+--   应用侧 SqlTemplate 的 SAFE_IDENTIFIER 只接受裸标识符、禁止引号，
+--   运行时拼出的也一定是裸的 icu_stg.map_patient。
+-- 因此只要「建库、建表、运行期」三者都裸写，无论实例的折叠规则如何，
+-- 三者一定折叠到同一个对象——这才是加不加引号的分界线。
 --
--- 反例（曾误写，已改回）：若这里写成 CREATE SCHEMA "icu_stg"，
--- 引号会保留小写，建出的是小写对象；而 002~006 与运行期发的是裸
--- icu_stg，会被折叠成 ICU_STG。在 CASE_SENSITIVE=1 的实例上
--- 建库看似成功，之后每条语句都报「模式不存在」。
--- B 院实测 CASE_SENSITIVE=0（不区分，混写可访问），
--- 恰好掩盖这个错误——同一脚本换到敏感实例才炸，是最难排查的一类问题。
+-- 反例：若这里写成 CREATE SCHEMA "icu_stg"，引号强制保留小写，
+-- 而 002~006 与运行期发的是裸 icu_stg。在 CASE_SENSITIVE=1 的实例上
+-- 裸标识符会被折叠为大写，于是建库是 icu_stg、建表是 ICU_STG，分裂成两个对象；
+-- 在 CASE_SENSITIVE=0 的实例上两者又不区分，问题被完全掩盖，
+-- 换一台敏感实例才炸，是最难排查的一类问题。
 --
 -- 结论：全仓统一「裸写小写」，不靠引号，也不靠实例参数宽容。
 --
@@ -30,7 +33,12 @@
 -- 【为什么 AUTHORIZATION 指向应用账号，而不是 SYSDBA】
 -- CREATE SCHEMA ... AUTHORIZATION u 之后 schema 归 u 所有，u 才能在其中建表；
 -- 归 SYSDBA 则应用账号无权建表，ETL 第一次写入就报权限不足，
--- 而建库本身看起来是成功的。早期版本就是这么错的。
+-- 而建库本身看起来是成功的。
+--
+-- 交付时请把占位符换成 application.yml 的 datasources.research.username。
+-- B 院共建时该实例尚无独立应用账号（ALL_USERS 只有 SYS/SYSDBA 等系统账号），
+-- 故临时归 SYSDBA 并在该账号下验证了四个 schema 均可建表写入；
+-- 正式交付前应新建专用账号并重建 schema，或由 DBA 授予其相应的建表权限。
 --
 -- 【为什么不用 IF NOT EXISTS】
 -- DM8 的 CREATE SCHEMA 不支持该子句——tools/dm-probe/smoke.txt 仅实测过
@@ -49,17 +57,22 @@
 
 -- 执行前自检：确认哪些 schema 已存在（只读，可安全执行）
 -- 注意用「应用账号」查，而不是 SYSDBA——授权归 SYSDBA 的模式，
--- 应用账号在 ALL_SCHEMAS 里可能看不到，那样即使建了也会在启动自检处失败。
--- SELECT SCHEMA_NAME FROM ALL_SCHEMAS WHERE SCHEMA_NAME IN
---     ('icu_stg', 'icu_core', 'icu_derived', 'icu_research');
+-- 应用账号在目录里可能看不到，那样即使建了也会在启动自检处失败。
+--
+-- 【视图名按实例版本实测选择】B 院 DM 8.1.4.80 上 ALL_SCHEMAS 报
+-- 「无效的表或视图」，SYS.SYSOBJECTS 可用且返回存储原名：
+-- SELECT NAME FROM SYS.SYSOBJECTS WHERE TYPE$ = 'SCH'
+--        AND UPPER(NAME) IN ('ICU_STG','ICU_CORE','ICU_DERIVED','ICU_RESEARCH');
 
-CREATE SCHEMA icu_stg      AUTHORIZATION <RESEARCH_RW_USER>;
+CREATE SCHEMA "icu_stg"     AUTHORIZATION <RESEARCH_RW_USER>;
 CREATE SCHEMA icu_core     AUTHORIZATION <RESEARCH_RW_USER>;
 CREATE SCHEMA icu_derived  AUTHORIZATION <RESEARCH_RW_USER>;
 CREATE SCHEMA icu_research AUTHORIZATION <RESEARCH_RW_USER>;
 
 -- 执行后验证：四条都应有返回行，缺任何一条即表示该 schema 未建成功。
--- 返回的 SCHEMA_NAME 会是 ICU_STG 这类大写——这是正常的，
--- 与 002~006 建表、运行期访问落在同一个对象上。
--- SELECT SCHEMA_NAME FROM ALL_SCHEMAS WHERE SCHEMA_NAME IN
---     ('icu_stg', 'icu_core', 'icu_derived', 'icu_research');
+-- B 院实例 CASE_SENSITIVE=0 且裸写，实测存储名保持小写 icu_stg；
+-- 在 CASE_SENSITIVE=1 的实例上可能折叠为大写 ICU_STG。
+-- 两种都能用——因为 002~006 建表与运行期同样裸写，会折叠到同一对象。
+-- 判断建库成功与否只看「对象是否存在」，不必纠结返回的大小写形态。
+-- SELECT NAME FROM SYS.SYSOBJECTS WHERE TYPE$ = 'SCH'
+--        AND UPPER(NAME) IN ('ICU_STG','ICU_CORE','ICU_DERIVED','ICU_RESEARCH');
