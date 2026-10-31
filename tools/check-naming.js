@@ -268,15 +268,22 @@ for (const file of files) {
     }
 
     // 5. 索引命名
-    const reIdx = /CREATE\s+(?:UNIQUE\s+)?INDEX\s+([A-Za-z0-9_]+)/gi;
+    // 唯一索引用 uq_ 前缀，普通索引用 idx_（规范 §3.3「约束命名」表）。
+    // 第一版对所有 CREATE INDEX 一律要求 idx_，把 uq_ 唯一索引误判为违规——
+    // 而唯一索引在本项目里是重跑幂等的关键（uq_<表>_src），
+    // 若为过检查改名为 idx_，会让人误以为它只是普通检索索引，从而不敢依赖其唯一性。
+    const reIdx = /CREATE\s+(UNIQUE\s+)?INDEX\s+([A-Za-z0-9_]+)/gi;
     while ((m = reIdx.exec(code))) {
-        const n = m[1];
+        const isUnique = Boolean(m[1]);
+        const n = m[2];
         const lineNo = code.slice(0, m.index).split('\n').length;
         if (n !== n.toLowerCase()) {
             bad(file, lineNo, `索引名 ${n} 含大写`);
         }
-        if (!n.startsWith('idx_')) {
-            bad(file, lineNo, `索引名 ${n} 应以 idx_ 开头`);
+        const wantPrefix = isUnique ? 'uq_' : 'idx_';
+        if (!n.startsWith(wantPrefix)) {
+            bad(file, lineNo, `索引名 ${n} 应以 ${wantPrefix} 开头`
+                    + (isUnique ? '（唯一索引）' : '（普通索引）'));
         }
     }
 }
