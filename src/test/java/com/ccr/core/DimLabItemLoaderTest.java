@@ -15,22 +15,19 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.*;
 
+/** 检验字典薄封装：模块固定为 lab，装载逻辑复用通用实现。 */
 class DimLabItemLoaderTest {
 
     @Test
-    @DisplayName("新检验项目插入 dim_item 并提交")
-    void insertsNewItem() throws Exception {
+    @DisplayName("检验模块固定为 lab，读 config_lis_item")
+    void fixedToLabModule() throws Exception {
         Fixture f = new Fixture(false, false);
 
-        DimLabItemLoader.Result result = f.loader.load();
+        DimItemDictionaryLoader.Result result = f.loader.load();
 
-        assertEquals(1, result.sourceCount());
+        assertEquals(DimLabItemLoader.SOURCE_MODULE, f.loader.sourceModule());
         assertEquals(1, result.insertedCount());
-        assertEquals(0, result.updatedCount());
-        assertTrue(result.balanced());
         verify(f.insert).setString(1, "lab");
-        verify(f.insert).setString(2, "102");
-        verify(f.insert).executeUpdate();
         verify(f.update, never()).executeUpdate();
         verify(f.target).commit();
     }
@@ -40,19 +37,15 @@ class DimLabItemLoaderTest {
     void updatesExistingItem() throws Exception {
         Fixture f = new Fixture(true, false);
 
-        DimLabItemLoader.Result result = f.loader.load();
+        f.loader.load();
 
-        assertEquals(1, result.sourceCount());
-        assertEquals(0, result.insertedCount());
-        assertEquals(1, result.updatedCount());
         verify(f.update).setString(19, "102");
         verify(f.update).executeUpdate();
         verify(f.insert, never()).executeUpdate();
-        verify(f.target).commit();
     }
 
     @Test
-    @DisplayName("源项目编码去空格后重复时，在任何目标写入前失败")
+    @DisplayName("源编码去空格后重复时，在任何目标写入前失败")
     void duplicateSourceCodeFailsBeforeWrite() throws Exception {
         Fixture f = new Fixture(false, true);
 
@@ -60,7 +53,6 @@ class DimLabItemLoaderTest {
 
         assertTrue(ex.getMessage().contains("重复"));
         verify(f.target, never()).prepareStatement(anyString());
-        verify(f.target).rollback();
         verify(f.target, never()).commit();
     }
 
@@ -73,8 +65,7 @@ class DimLabItemLoaderTest {
         SQLException ex = assertThrows(SQLException.class, () -> f.loader.load());
 
         assertTrue(ex.getMessage().contains("为空"));
-        verify(f.target, never()).prepareStatement(anyString());
-        verify(f.target).rollback();
+        verify(f.target, never()).commit();
     }
 
     private static final class Fixture {

@@ -1,45 +1,23 @@
 package com.ccr.core;
 
-import com.ccr.etl.EtlTask;
 import com.ccr.etl.EtlTaskHandler;
-import com.ccr.etl.Reconciliation;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
-import java.util.List;
-import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
+/**
+ * 检验科研白名单通道（标识 {@code etl_dim_lab_items}）。
+ *
+ * <p>标识取自 {@link DimItemEtlConfig#LAB_TASK_CODE} 而不是在这里再拼一次字符串：
+ * {@code FactLabHandler} 的同一个值就是前置依赖，两处各写一次必然漂。
+ */
+public class DimLabItemHandler extends DimItemDictionaryHandler {
 
-/** LIS 科研白名单通道，无前置任务，可供检验事实通道复用对账结果。 */
-public class DimLabItemHandler implements EtlTaskHandler {
-
-    public static final String TASK_CODE = "etl_dim_lab_items";
-    private static final Logger log = LoggerFactory.getLogger(DimLabItemHandler.class);
-    private final DimLabItemLoader loader;
-    private final Map<String, Reconciliation> lastResults = new ConcurrentHashMap<>();
+    public static final String TASK_CODE = DimItemEtlConfig.LAB_TASK_CODE;
 
     public DimLabItemHandler(DimLabItemLoader loader) {
-        this.loader = loader;
+        super(loader, TASK_CODE);
     }
 
-    @Override
-    public String taskCode() {
-        return TASK_CODE;
-    }
-
-    @Override
-    public void execute(EtlTask task) throws Exception {
-        DimLabItemLoader.Result result = loader.load();
-        Reconciliation rec = new Reconciliation(TASK_CODE, task.loadBatch(), result.sourceCount(),
-                result.processedCount(), 0, 0, List.of());
-        lastResults.put(task.loadBatch(), rec);
-        if (!rec.balanced()) {
-            log.error("LIS 白名单对账未通过：{}", rec.describeImbalance());
-        }
-    }
-
-    @Override
-    public Reconciliation reconcile(EtlTask task) {
-        return lastResults.get(task.loadBatch());
+    /** 保留旧工厂签名，供既有测试与探针按原方式构造。 */
+    public static EtlTaskHandler of(DimLabItemLoader loader) {
+        return new DimLabItemHandler(loader);
     }
 }

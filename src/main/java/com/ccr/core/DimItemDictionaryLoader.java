@@ -1,0 +1,299 @@
+package com.ccr.core;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import javax.sql.DataSource;
+import java.math.BigDecimal;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Timestamp;
+import java.sql.Types;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.Supplier;
+
+/**
+ * 把某个模块的源字典同步到 {@code dim_item}（任务 T2.4）。
+ *
+ * <p><b>为什么做成按模块参数化，而不是复制一份血气版：</b>
+ * 实测 A 院 {@code config_lis_item}（检验）与 {@code config_abs_item}（血气）
+ * 的字段结构除两个本层用不到的列外完全一致：
+ * <pre>
+ *   config_abs_item 多出 is_print_show、depart_code
+ *   两表其余列同名同型：item_code / item_name / item_unit / min_value /
+ *   max_value / sort_no / status / del_flag / del_by / del_time /
+ *   create_by / create_time / update_by / update_time / tenant_id
+ * </pre>
+ * 复制一份装载器意味着「改一处口径要记得改两处」——本项目已经因为
+ * 两处各拼同一套过滤条件而出过闸门永远不满足的问题，这里不再重演。
+ *
+ * <p><b>为什么模块与源表用白名单而不是自由传参：</b>
+ * 源表名会直接拼进 SQL。用白名单把「调用方传什么」收敛成两个确定组合，
+ * 既挡住拼接注入，也让「新增一个字典模块」必须先在这里登记——
+ * 漏登记会在启动期报错，而不是等到某次任务执行时才失败。
+ *
+ * <p><b>为什么软删项目也写入：</b>
+ * {@code del_flag<>0} 的项目在源侧已停用，但历史事实仍指向它。
+ * 不写进来的后果是：老数据在事实层找不到项目名，报表显示为编码；
+ * 或者更糟——被当成「非白名单」过滤掉，历史批次行数凭空变小。
+ * 删除标记照实写入 {@code dim_item.del_flag}，由下游自行决定是否展示。
+ */
+public class DimItemDictionaryLoader {
+
+    /** 模块 -> 源字典表。新增模块必须在此登记。 */
+    private static final Map<String, String> ALLOWED_SOURCES = Map.of(
+            "lab", "config_lis_item",
+            "abs", "config_abs_item");
+
+    private static final Logger log = LoggerFactory.getLogger(DimItemDictionaryLoader.class);
+
+    private final Supplier<DataSource> icuProvider;
+    private final Supplier<DataSource> researchProvider;
+    private final String sourceDb;
+    private final String targetDb;
+    private final String sourceModule;
+    private final String sourceTable;
+
+    public DimItemDictionaryLoader(Supplier<DataSource> icuProvider,
+                                   Supplier<DataSource> researchProvider,
+                                   String sourceDb, String targetDb,
+                                   String sourceModule) {
+        if (icuProvider == null || researchProvider == null) {
+            throw new IllegalArgumentException("源库与目标库连接提供者不能为空");
+        }
+        if (sourceDb == null || sourceDb.isBlank() || targetDb == null || targetDb.isBlank()) {
+            throw new IllegalArgumentException("源库与目标库名不能为空");
+        }
+        if (sourceModule == null || sourceModule.isBlank()) {
+            throw new IllegalArgumentException("字典模块不能为空");
+        }
+        String table = ALLOWED_SOURCES.get(sourceModule);
+        if (table == null) {
+            throw new IllegalArgumentException("未登记的字典模块: " + sourceModule
+                    + "，已登记: " + ALLOWED_SOURCES.keySet());
+        }
+        this.icuProvider = icuProvider;
+        this.researchProvider = researchProvider;
+        this.sourceDb = sourceDb;
+        this.targetDb = targetDb;
+        this.sourceModule = sourceModule;
+        this.sourceTable = table;
+    }
+
+    public String sourceModule() {
+        return sourceModule;
+    }
+
+    /** 字典量小，使用单事务逐行 INSERT/UPDATE，避开 DM 对 IDENTITY 的 MERGE 限制。 */
+    public Result load() throws SQLException {
+        try (Connection source = icuProvider.get().getConnection();
+             Connection target = researchProvider.get().getConnection()) {
+            target.setAutoCommit(false);
+            try {
+                Map<String, DictionaryItem> items = readSource(source);
+                Map<String, Long> existing = readExisting(target);
+                int inserted = 0;
+                int updated = 0;
+                for (DictionaryItem item : items.values()) {
+                    if (existing.containsKey(item.itemCode())) {
+                        update(target, item);
+                        updated++;
+                    } else {
+                        insert(target, item);
+                        inserted++;
+                    }
+                }
+                target.commit();
+                Result result = new Result(items.size(), inserted, updated);
+                log.info("dim_item 字典同步完成：module={}，源={}，新增={}，更新={}",
+                        sourceModule, result.sourceCount(), result.insertedCount(),
+                        result.updatedCount());
+                return result;
+            } catch (SQLException | RuntimeException e) {
+                target.rollback();
+                throw e;
+            }
+        }
+    }
+
+    private Map<String, DictionaryItem> readSource(Connection c) throws SQLException {
+        // 只取本层用到的列：两字典的公有列，多出来的 is_print_show/depart_code 与 dim_item 无关
+        String sql = "SELECT item_code, item_name, item_unit, min_value, max_value, sort_no,"
+                + " status, del_flag, tenant_id, del_by, del_time, create_by, create_time,"
+                + " update_by, update_time FROM " + sourceDb + "." + sourceTable
+                + " ORDER BY item_code";
+        Map<String, DictionaryItem> items = new LinkedHashMap<>();
+        try (PreparedStatement ps = c.prepareStatement(sql);
+             ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) {
+                DictionaryItem item = new DictionaryItem(trim(rs.getString("item_code")),
+                        rs.getString("item_name"), rs.getString("item_unit"),
+                        rs.getBigDecimal("min_value"), rs.getBigDecimal("max_value"),
+                        nullableInt(rs, "sort_no"), rs.getString("status"),
+                        rs.getString("del_flag"), rs.getString("tenant_id"), rs.getString("del_by"),
+                        rs.getTimestamp("del_time"), rs.getString("create_by"),
+                        rs.getTimestamp("create_time"), rs.getString("update_by"),
+                        rs.getTimestamp("update_time"));
+                validate(item);
+                DictionaryItem previous = items.putIfAbsent(item.itemCode(), item);
+                if (previous != null) {
+                    throw new SQLException(sourceTable + ".item_code 去空格后重复: "
+                            + item.itemCode());
+                }
+            }
+        }
+        if (items.isEmpty()) {
+            throw new SQLException(sourceTable + " 为空，拒绝清空或绕过 "
+                    + sourceModule + " 科研白名单");
+        }
+        return items;
+    }
+
+    private Map<String, Long> readExisting(Connection c) throws SQLException {
+        Map<String, Long> existing = new LinkedHashMap<>();
+        String sql = "SELECT item_code, id FROM " + targetDb
+                + ".dim_item WHERE source_module = '" + sourceModule + "'";
+        try (PreparedStatement ps = c.prepareStatement(sql);
+             ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) {
+                String code = trim(rs.getString("item_code"));
+                Long previous = existing.putIfAbsent(code, rs.getLong("id"));
+                if (previous != null && previous.longValue() != rs.getLong("id")) {
+                    throw new SQLException("dim_item 编码去空格后对应多个代理键: " + code);
+                }
+            }
+        }
+        return existing;
+    }
+
+    private void insert(Connection c, DictionaryItem item) throws SQLException {
+        String sql = "INSERT INTO " + targetDb + ".dim_item (source_module, item_code,"
+                + " item_name, item_unit, sign_code, val_min, val_max, risk_min, risk_max,"
+                + " is_number, tenant_id, del_flag, del_by, del_time, create_by, create_time,"
+                + " update_by, update_time, sort_no, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
+                + " ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, sourceModule);
+            ps.setString(2, item.itemCode());
+            bindValues(ps, item, 3);
+            ps.executeUpdate();
+        }
+    }
+
+    private void update(Connection c, DictionaryItem item) throws SQLException {
+        String sql = "UPDATE " + targetDb + ".dim_item SET item_name = ?, item_unit = ?,"
+                + " sign_code = ?, val_min = ?, val_max = ?, risk_min = ?, risk_max = ?,"
+                + " is_number = ?, tenant_id = ?, del_flag = ?, del_by = ?, del_time = ?,"
+                + " create_by = ?, create_time = ?, update_by = ?, update_time = ?,"
+                + " sort_no = ?, status = ? WHERE source_module = '" + sourceModule
+                + "' AND item_code = ?";
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
+            bindValues(ps, item, 1);
+            ps.setString(19, item.itemCode());
+            ps.executeUpdate();
+        }
+    }
+
+    private static void bindValues(PreparedStatement ps, DictionaryItem item, int offset)
+            throws SQLException {
+        ps.setString(offset, item.itemName());
+        ps.setString(offset + 1, item.itemUnit());
+        ps.setString(offset + 2, null);
+        setDecimal(ps, offset + 3, item.valMin());
+        setDecimal(ps, offset + 4, item.valMax());
+        setDecimal(ps, offset + 5, null);
+        setDecimal(ps, offset + 6, null);
+        ps.setNull(offset + 7, Types.CHAR);
+        ps.setString(offset + 8, item.tenantId());
+        ps.setString(offset + 9, item.delFlag());
+        ps.setString(offset + 10, item.delBy());
+        ps.setTimestamp(offset + 11, item.delTime());
+        ps.setString(offset + 12, item.createBy());
+        ps.setTimestamp(offset + 13, item.createTime());
+        ps.setString(offset + 14, item.updateBy());
+        ps.setTimestamp(offset + 15, item.updateTime());
+        if (item.sortNo() == null) {
+            ps.setNull(offset + 16, Types.INTEGER);
+        } else {
+            ps.setInt(offset + 16, item.sortNo());
+        }
+        ps.setString(offset + 17, item.status());
+    }
+
+    private void validate(DictionaryItem item) throws SQLException {
+        requireLength("item_code", item.itemCode(), 64, false);
+        requireLength("item_name", item.itemName(), 128, true);
+        requireLength("item_unit", item.itemUnit(), 32, true);
+        requireLength("tenant_id", item.tenantId(), 32, true);
+        requireLength("del_by", item.delBy(), 32, true);
+        requireLength("create_by", item.createBy(), 32, true);
+        requireLength("update_by", item.updateBy(), 32, true);
+        requireLength("status", item.status(), 16, true);
+        // 实测两字典的 del_flag / status 都是 tinyint（0/1），
+        // 但读成字符串后仍是 "0"/"1"；出现别的值说明源系统口径变了，必须显式失败
+        if (!"0".equals(item.delFlag()) && !"1".equals(item.delFlag())) {
+            throw new SQLException(sourceTable + ".del_flag 仅支持 0/1，项目=" + item.itemCode()
+                    + "，实际=" + item.delFlag());
+        }
+    }
+
+    private void requireLength(String column, String value, int max, boolean nullable)
+            throws SQLException {
+        if (value == null) {
+            if (nullable) {
+                return;
+            }
+            throw new SQLException(sourceTable + "." + column + " 不能为空");
+        }
+        if (value.isBlank() && !nullable) {
+            throw new SQLException(sourceTable + "." + column + " 不能为空白");
+        }
+        if (value.length() > max) {
+            throw new SQLException(sourceTable + "." + column + " 超过 " + max + " 字符，禁止截断");
+        }
+    }
+
+    private static Integer nullableInt(ResultSet rs, String column) throws SQLException {
+        int value = rs.getInt(column);
+        return rs.wasNull() ? null : value;
+    }
+
+    private static void setDecimal(PreparedStatement ps, int index, BigDecimal value)
+            throws SQLException {
+        if (value == null) {
+            ps.setNull(index, Types.DECIMAL);
+        } else {
+            ps.setBigDecimal(index, value);
+        }
+    }
+
+    private static String trim(String value) {
+        return value == null ? null : value.trim();
+    }
+
+    public record Result(int sourceCount, int insertedCount, int updatedCount) {
+        public int processedCount() {
+            return insertedCount + updatedCount;
+        }
+
+        public boolean balanced() {
+            return sourceCount == processedCount();
+        }
+    }
+
+    private record DictionaryItem(String itemCode, String itemName, String itemUnit,
+                                  BigDecimal valMin, BigDecimal valMax, Integer sortNo,
+                                  String status, String delFlag, String tenantId,
+                                  String delBy, Timestamp delTime, String createBy,
+                                  Timestamp createTime, String updateBy, Timestamp updateTime) {
+    }
+
+    /** 已登记模块，供配置类与测试断言用。 */
+    public static Set<String> registeredModules() {
+        return ALLOWED_SOURCES.keySet();
+    }
+}

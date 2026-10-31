@@ -13,6 +13,11 @@ import java.util.concurrent.ConcurrentHashMap;
 /** 检验事实通道；只有同批 CORE 维表成功后才能执行。 */
 public class FactLabHandler implements EtlTaskHandler {
 
+    /** 前置：CORE 维表（提供住院白名单）。 */
+    public static final String PREDECESSOR_CORE_DIMS = "etl_core_dims";
+    /** 前置：检验科研白名单字典；与 {@link DimLabItemHandler#TASK_CODE} 同一来源。 */
+    public static final String PREDECESSOR_LAB_DICT = DimItemEtlConfig.LAB_TASK_CODE;
+
     private static final Logger log = LoggerFactory.getLogger(FactLabHandler.class);
     private final FactLabLoader loader;
     private final Map<String, Reconciliation> lastResults = new ConcurrentHashMap<>();
@@ -28,7 +33,7 @@ public class FactLabHandler implements EtlTaskHandler {
 
     @Override
     public Set<String> requiredPredecessors() {
-        return Set.of("etl_core_dims", "etl_dim_lab_items");
+        return Set.of(PREDECESSOR_CORE_DIMS, PREDECESSOR_LAB_DICT);
     }
 
     @Override

@@ -1,0 +1,52 @@
+package com.ccr.core;
+
+import com.ccr.config.DataSourceProperties;
+import com.ccr.db.DataSourceRegistry;
+import com.ccr.etl.EtlTaskHandler;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+
+/**
+ * 字典同步通道注册（检验 / 血气）。
+ *
+ * <p><b>两个通道各自独立，不合并成一个 Bean：</b>
+ * 调度器按 {@code taskCode} 领取任务，事实层也要按标识声明前置。
+ * 合成一个「字典同步」通道看似省事，但会让检验事实被迫等待血气字典成功
+ * （或反之），一侧字典读取失败就拖死另一条本来完全无关的事实链路。
+ *
+ * <p><b>任务标识沿用 {@code etl_dim_lab_items}：</b>它已经写在
+ * {@code FactLabHandler.requiredPredecessors()} 与历史任务表里，
+ * 改名会让已有批次的前置判定全部失效。
+ */
+@Configuration
+public class DimItemEtlConfig {
+
+    public static final String LAB_TASK_CODE = "etl_dim_lab_items";
+    public static final String ABS_TASK_CODE = "etl_dim_abs_items";
+
+    @Bean
+    public DimItemDictionaryLoader dimLabItemLoader(DataSourceProperties props,
+                                                    DataSourceRegistry registry) {
+        return new DimItemDictionaryLoader(registry::getIcu, registry::getResearch,
+                props.getIcu().getSchema(), props.getResearch().getSchemas().getCore(),
+                DimLabItemLoader.SOURCE_MODULE);
+    }
+
+    @Bean
+    public DimItemDictionaryLoader dimAbsItemLoader(DataSourceProperties props,
+                                                    DataSourceRegistry registry) {
+        return new DimItemDictionaryLoader(registry::getIcu, registry::getResearch,
+                props.getIcu().getSchema(), props.getResearch().getSchemas().getCore(),
+                DimAbsItemLoader.SOURCE_MODULE);
+    }
+
+    @Bean
+    public EtlTaskHandler etlDimLabItems(DimItemDictionaryLoader dimLabItemLoader) {
+        return new DimItemDictionaryHandler(dimLabItemLoader, LAB_TASK_CODE);
+    }
+
+    @Bean
+    public EtlTaskHandler etlDimAbsItems(DimItemDictionaryLoader dimAbsItemLoader) {
+        return new DimItemDictionaryHandler(dimAbsItemLoader, ABS_TASK_CODE);
+    }
+}
