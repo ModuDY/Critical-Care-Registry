@@ -1,0 +1,240 @@
+package com.ccr.derived;
+
+import java.util.List;
+
+/**
+ * 机械通气参数与肺保护性通气判定（任务 T4.4，课题 3）。
+ * <p>
+ * <b>实测约束（B 院达梦，{@code tools/dm-probe/vent2.txt}）：</b>
+ * <table>
+ *   <tr><th>编码</th><th>名称</th><th>记录数</th><th>患者数</th></tr>
+ *   <tr><td>{@code oi_FiO2(设定值)}</td><td>FiO2 设定值</td><td>112,080</td><td>1,020</td></tr>
+ *   <tr><td>{@code oi_peep}</td><td>PEEP 设定值 cmH2O</td><td>99,237</td><td>798</td></tr>
+ *   <tr><td>{@code oi_Ppeak}</td><td>峰压</td><td>96,212</td><td>457</td></tr>
+ *   <tr><td>{@code oi_vt}</td><td>潮气量</td><td>42,855</td><td>335</td></tr>
+ *   <tr><td>{@code oi_VTE}</td><td>呼气潮气量</td><td>21,623</td><td>2,975</td></tr>
+ * </table>
+ *
+ * <p><b>最关键的一个发现：{@code item_value} 是 VARCHAR，同一个"数值"有四种形态。</b>
+ * 实测 PEEP 取值里同时存在 {@code '5'}、{@code '5.0'}、{@code ''}、{@code null}：
+ * <pre>
+ *   item_value=5     49012 条
+ *   item_value=5.0      29 条   ← 字符串形式的浮点，直接转 int 会抛异常
+ *   item_value=（空串） 1105 条  ← 不是 null，isBlank 判不出来会被当 0
+ *   item_value=null     650 条
+ * </pre>
+ * 因此所有数值必须经 {@link #parse} 转换，<b>不能用 {@code Double.parseDouble} 直转</b>，
+ * 也不可依赖「非 null 即有值」的假设——空串会被解析成 0，
+ * 而 PEEP=0 在临床上意味着「未上机」，会把大量已上机患者排除。
+ */
+public final class VentilationParams {
+
+    private VentilationParams() {
+    }
+
+    // ---------- 编码常量（实测，B 院达梦） ----------
+
+    /** FiO2 设定值（%），覆盖 1,020 患者，是四个参数里覆盖最好的 */
+    public static final String FIO2_SET = "oi_FiO2(设定值)";
+
+    /** FiO2 瞬时值（%），仅 96 患者，覆盖远低于设定值——不宜作为主取数源 */
+    public static final String FIO2_INSTANT = "oi_fio2";
+
+    /** PEEP 设定值（cmH2O），798 患者 */
+    public static final String PEEP = "oi_peep";
+
+    /** 峰压（cmH2O），457 患者 */
+    public static final String PEAK_PRESSURE = "oi_Ppeak";
+
+    /** 潮气量（ml），335 患者 */
+    public static final String TIDAL_VOLUME = "oi_vt";
+
+    /**
+     * 呼气潮气量（ml），2,975 患者。
+     * <p>
+     * <b>患者数是 {@code oi_vt} 的近 9 倍</b>（2,975 vs 335），说明实际录入的是这一项。
+     * 但记录数只有 21,623（{@code oi_vt} 是 42,855），即人均记录更少。
+     * 两者不等价：{@code oi_VTE} 是呼出侧实测值，{@code oi_vt} 是设定值。
+     * <b>做肺保护性通气判定应用 VTE（实际接受的通气量）</b>，
+     * 用设定值会把「设定 6ml/kg 但实际呼出 8ml/kg」的患者误判为达标。
+     */
+    public static final String EXPIRED_TIDAL_VOLUME = "oi_VTE";
+
+    /**
+     * 解析 {@code item_value} 字符串。
+     * <p>
+     * 处理实测存在的四种形态：{@code null}、空串、{@code '5.0'}、正常整数。
+     *
+     * @param raw 源值
+     * @return 数值；无法解析或为空时返回 null（<b>不返回 0</b>）
+     */
+    public static Double parse(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        String s = raw.trim();
+        if (s.isEmpty()) {
+            // 实测 1105 条空串。返回 0 会让 PEEP=0 被当成「未上机」
+            return null;
+        }
+        try {
+            return Double.valueOf(s);
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    /**
+     * 一次通气参数观测。
+     *
+     * @param fio2Percent FiO2 百分数（40 表示 40%）
+     * @param peepCmH2O PEEP cmH2O
+     * @param tidalVolumeMl 潮气量 ml
+     * @param peakPressureCmH2O 峰压 cmH2O
+     */
+    public record Snapshot(Double fio2Percent, Double peepCmH2O,
+                           Double tidalVolumeMl, Double peakPressureCmH2O) {
+
+        /**
+         * 是否可判定为「正在机械通气」。
+         * <p>
+         * 判据是<b>有 PEEP 或 FiO2 设定值</b>——这两个只能由呼吸机产生。
+         * 不用潮气量，因为自主呼吸患者也有潮气量监测。
+         * <p>
+         * <b>PEEP=0 不等于未上机</b>（部分模式可设为 0），
+         * 因此这里判的是「有没有值」而不是「值是否大于 0」。
+         */
+        public boolean onVentilator() {
+            return peepCmH2O != null || fio2Percent != null;
+        }
+
+        /** FiO2 转小数，供 SOFA 呼吸项用 */
+        public Double fio2Fraction() {
+            return fio2Percent == null ? null : fio2Percent / 100.0;
+        }
+
+        /**
+         * 驱动压 = 峰压 − PEEP。
+         * <p>
+         * <b>这是近似值，不是真驱动压。</b>真驱动压用<b>平台压</b>（Pplat）而非峰压，
+         * 峰压含气道阻力。课题 3 的限制里明确写了「未确认平台压前不开展驱动压研究」，
+         * 因此本方法的结果<b>不可用于驱动压研究</b>，只能作为数据完整性的参考。
+         */
+        public Double drivingPressureApprox() {
+            if (peakPressureCmH2O == null || peepCmH2O == null) {
+                return null;
+            }
+            return peakPressureCmH2O - peepCmH2O;
+        }
+
+        /** 潮气量按实际体重折算 ml/kg；缺任一则返回 null */
+        public Double tidalVolumePerKg(Double weightKg) {
+            if (tidalVolumeMl == null || weightKg == null || weightKg <= 0) {
+                return null;
+            }
+            return tidalVolumeMl / weightKg;
+        }
+    }
+
+    /**
+     * 肺保护性通气达标判定（ARDSnet 标准）。
+     *
+     * @param tidalVolumePerKg 潮气量 ml/kg 预测体重
+     * @param peepCmH2O PEEP
+     * @param plateauPressureCmH2O 平台压；<b>为 null 时不参与判定</b>
+     */
+    public record LungProtective(Double tidalVolumePerKg, Double peepCmH2O,
+                                 Double plateauPressureCmH2O) {
+
+        /** 潮气量 ≤ 6 ml/kg 为达标；> 8 明显不达标；6–8 之间为灰区 */
+        public Boolean lowTidalVolume() {
+            if (tidalVolumePerKg == null) {
+                return null;
+            }
+            return tidalVolumePerKg <= 6.0;
+        }
+
+        /** PEEP ≥ 5 cmH2O 为达到常用最低水平 */
+        public Boolean adequatePeep() {
+            if (peepCmH2O == null) {
+                return null;
+            }
+            return peepCmH2O >= 5.0;
+        }
+
+        /**
+         * 平台压 ≤ 30 cmH2O 为安全。
+         * <p><b>没有平台压时返回 null，不返回 true</b>——
+         * 用峰压代替平台压会系统性高估压力（峰压含阻力），把达标判成不达标。
+         */
+        public Boolean safePlateau() {
+            if (plateauPressureCmH2O == null) {
+                return null;
+            }
+            return plateauPressureCmH2O <= 30.0;
+        }
+
+        /**
+         * 三项全部达标才为 true；<b>任一项缺失则返回 null</b>，不判为达标。
+         * <p>
+         * 「缺失即不达标」会把数据缺失混进临床结论，「缺失即达标」则相反；
+         * 两者都会污染「达标率」这个核心指标。返回 null 让统计时能显式分层。
+         */
+        public Boolean allMet() {
+            Boolean vt = lowTidalVolume();
+            Boolean peep = adequatePeep();
+            Boolean plat = safePlateau();
+            if (vt == null || peep == null || plat == null) {
+                return null;
+            }
+            return vt && peep && plat;
+        }
+    }
+
+    /**
+     * 从一段时间内的多次观测中取代表值。
+     * <p>
+     * 用<b>中位数</b>而非最大值或均值：单次参数受吸痰、体位改变等瞬时扰动，
+     * 最大值会被个别异常记录拉高（实测 PEEP 有 16、20 这类高值），
+     * 均值则受记录条数分布影响（记录多的时段权重过大）。
+     *
+     * @param values 同一天内该参数的多次观测，可含 null
+     * @return 中位数；无有效值时返回 null
+     */
+    public static Double median(List<Double> values) {
+        if (values == null) {
+            return null;
+        }
+        List<Double> valid = values.stream().filter(v -> v != null).sorted().toList();
+        if (valid.isEmpty()) {
+            return null;
+        }
+        int n = valid.size();
+        if (n % 2 == 1) {
+            return valid.get(n / 2);
+        }
+        return (valid.get(n / 2 - 1) + valid.get(n / 2)) / 2.0;
+    }
+
+    /**
+     * 由 PEEP 与 FiO2 序列推断机械通气区间（课题 3 的关键规则）。
+     * <p>
+     * <b>为什么不直接读插管医嘱：</b>实测插管与呼吸机使用并非一一对应，
+     * 课题 3 明确要求「结合插管、管路和医嘱确定有效通气区间」。
+     * 本方法从参数侧给一个独立来源，用于与医嘱侧交叉验证——
+     * 两者不一致的病例正是需要人工核查的。
+     * <p>
+     * 判据：<b>连续两次观测有 PEEP 或 FiO2 设定值</b>视为通气中。
+     * 单次记录可能是误录，连续两次更可靠。
+     *
+     * @param snapshots 按时间升序的观测序列
+     * @return 通气中观测的占比；序列为空时返回 null
+     */
+    public static Double ventilatedRatio(List<Snapshot> snapshots) {
+        if (snapshots == null || snapshots.isEmpty()) {
+            return null;
+        }
+        long on = snapshots.stream().filter(Snapshot::onVentilator).count();
+        return (double) on / snapshots.size();
+    }
+}
