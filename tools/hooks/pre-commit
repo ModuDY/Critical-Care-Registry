@@ -1,0 +1,62 @@
+#!/bin/sh
+# 提交前门禁：拦住敏感信息进入仓库。
+#
+# 安装：sh tools/hooks/install.sh
+# 卸载：rm .git/hooks/pre-commit
+#
+# 【为什么只扫暂存区，不扫工作区】
+# 本项目有两个 AI 共用同一工作区。钩子若扫工作区，未暂存的半成品会连带阻断
+# 对方的每一次提交——甲正在写一份还没打码的文档，乙的任何提交都会失败，
+# 双方互为阻塞。只扫 index 才是精确语义：index 里的正是"即将进仓库的内容"。
+#
+# 【为什么这里只做阻断、不做自动修复】
+# 自动打码需要判断"这串是真实地址还是占位符"，判错会改坏文档内容。
+# 让提交失败并打印位置，由人确认后改，比机器猜更可靠。
+#
+# 【为什么失败方向必须是拦住】
+# 扫描器取不到暂存清单、或 node 不可用时，一律拒绝提交（退出码非 0）。
+# 放行一次可能就是把院内地址推到公开仓库，代价不可逆。
+
+REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || {
+    echo "pre-commit: 无法定位仓库根目录，拒绝提交" >&2
+    exit 1
+}
+cd "$REPO_ROOT" || exit 1
+
+# 允许临时跳过（例：离线环境无 node）。用 --no-verify 之外的方式跳过，
+# 会留下可审计的痕迹：PRE_COMMIT_SKIP_SECRETS=1 git commit ...
+if [ "$PRE_COMMIT_SKIP_SECRETS" = "1" ]; then
+    echo "pre-commit: 已按 PRE_COMMIT_SKIP_SECRETS=1 跳过涉密扫描" >&2
+    exit 0
+fi
+
+if ! command -v node >/dev/null 2>&1; then
+    echo "pre-commit: 未找到 node，无法执行涉密扫描，拒绝提交" >&2
+    echo "            确实需要提交时：PRE_COMMIT_SKIP_SECRETS=1 git commit ..." >&2
+    exit 1
+fi
+
+if [ -f tools/scan-secrets.js ]; then
+    node tools/scan-secrets.js --staged
+    status=$?
+    if [ $status -ne 0 ]; then
+        echo "" >&2
+        echo "pre-commit: 涉密扫描拒绝本次提交（见上方【阻断】位置）" >&2
+        echo "            处理后重新 git add 再提交。" >&2
+        echo "            院内地址不是必填项，可用 <MY_HOST>:<MY_PORT> 这类占位符。" >&2
+        exit 1
+    fi
+fi
+
+# 版本检查只挡"出包态"的错误，不挡开发期的 SNAPSHOT：
+# 开发期 pom 本就是 1.0.0-SNAPSHOT，用 --release 会把每次提交都拦死。
+# 真正的出包校验在 check-all.js --release 里做。
+if [ -f tools/check-version.js ]; then
+    node tools/check-version.js >/dev/null 2>&1
+    if [ $? -ne 0 ]; then
+        echo "pre-commit: 版本一致性检查未通过，拒绝提交。手动排查：node tools/check-version.js" >&2
+        exit 1
+    fi
+fi
+
+exit 0
