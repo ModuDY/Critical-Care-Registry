@@ -236,10 +236,100 @@ class EtlSchedulerTest {
         assertTrue(ex.getMessage().contains("stg_lab"), ex.getMessage());
     }
 
+    @Test
+    @DisplayName("前置通道未成功时下游不执行——否则会拿不完整数据算出「对账平衡」")
+    void downstreamNotExecutedWhenPredecessorFailed() {
+        boolean[] downstreamRan = {false};
+
+        EtlTaskHandler upstream = handler("stg_patient_info", () -> {
+            throw new IllegalStateException("源表打不开");
+        });
+        EtlTaskHandler downstream = handlerDependingOn("etl_core_dims",
+                () -> downstreamRan[0] = true, "stg_patient_info");
+
+        EtlScheduler s = scheduler(new EtlProperties(), new DeploymentProperties(),
+                upstream, downstream);
+        EtlScheduler.RunResult r = s.runOnce(IN_WINDOW);
+
+        assertFalse(downstreamRan[0],
+                "上游失败后下游仍执行，会用残缺数据建出「看起来正常」的维表，"
+                        + "而这份维表会被后续事实层引用，错得更隐蔽");
+        assertEquals(EtlTaskStatus.FAILED, store.statusOf("etl_core_dims"),
+                "闸门拦住的任务要落 failed 并写明原因，不能留 running 等租约");
+        assertTrue(store.lastErrorOf("etl_core_dims").contains("前置"),
+                store.lastErrorOf("etl_core_dims"));
+    }
+
+    @Test
+    @DisplayName("前置通道全部成功后下游才执行")
+    void downstreamRunsAfterPredecessorsSucceed() {
+        boolean[] downstreamRan = {false};
+
+        EtlTaskHandler a = handler("stg_a", () -> { });
+        EtlTaskHandler b = handler("stg_b", () -> { });
+        EtlTaskHandler downstream = handlerDependingOn("etl_core_dims",
+                () -> downstreamRan[0] = true, "stg_a", "stg_b");
+
+        EtlScheduler s = scheduler(new EtlProperties(), new DeploymentProperties(),
+                downstream, a, b);
+        // 传入顺序故意把 downstream 放最前：调度器应自行排序
+        EtlScheduler.RunResult r = s.runOnce(IN_WINDOW);
+
+        assertTrue(downstreamRan[0], "前置都成功后下游必须执行");
+        assertEquals(3, r.succeeded());
+        assertEquals(EtlTaskStatus.SUCCESS, store.statusOf("etl_core_dims"));
+    }
+
+    @Test
+    @DisplayName("前置通道尚未执行（仍在队列 ready）时下游也不执行——「没跑」不等于「跑成功」")
+    void downstreamWaitsWhenPredecessorStillPending() {
+        boolean[] downstreamRan = {false};
+
+        // 上游已注册、任务也已登记，但把它的执行体做成「什么都不做的空跑」不够——
+        // 这里要让上游在本轮里没机会跑完：直接在登记后把它抢走（模拟另一个 worker 正持有），
+        // 于是本轮结束时它仍是 running，下游必须判前置不满足。
+        EtlTaskHandler upstream = handler("stg_slow", () -> { });
+        EtlTaskHandler downstream = handlerDependingOn("etl_core_dims",
+                () -> downstreamRan[0] = true, "stg_slow");
+
+        EtlScheduler s = scheduler(new EtlProperties(), new DeploymentProperties(),
+                upstream, downstream);
+
+        // 先登记并抢走上游，制造「上游在跑、还没成功」的状态
+        store.enqueue("stg_slow", "20261030", IN_WINDOW, IN_WINDOW, IN_WINDOW);
+        store.claim("other-worker", Duration.ofSeconds(3600), IN_WINDOW);
+
+        s.runOnce(IN_WINDOW);
+
+        assertFalse(downstreamRan[0],
+                "上游还在 running（另一个 worker 持有）时，下游不能当成前置已满足。"
+                        + "只看「有没有 failed」会漏掉这种状态，而它和「还没开始」一样不可信");
+    }
+
     // ---------- 辅助 ----------
 
     private interface Body {
         void run() throws Exception;
+    }
+
+    /** 带前置依赖的通道 */
+    private EtlTaskHandler handlerDependingOn(String code, Body body, String... predecessors) {
+        return new EtlTaskHandler() {
+            @Override
+            public String taskCode() {
+                return code;
+            }
+
+            @Override
+            public void execute(EtlTask task) throws Exception {
+                body.run();
+            }
+
+            @Override
+            public java.util.Set<String> requiredPredecessors() {
+                return java.util.Set.of(predecessors);
+            }
+        };
     }
 
     private EtlTaskHandler handler(String code, Body body) {

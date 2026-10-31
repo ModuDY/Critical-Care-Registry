@@ -43,4 +43,21 @@ public interface EtlTaskHandler {
     default Reconciliation reconcile(EtlTask task) {
         return null;
     }
+
+    /**
+     * 本通道执行前必须已成功的同批次通道。
+     * <p>
+     * <b>为什么需要这个：</b>调度器按 id 顺序单条领取，只保证「先后」，
+     * 不保证「前置通道全部成功」。以 CORE 维表为例，它读的是十张 STG 表的产物；
+     * 若某张 STG 失败，CORE 照样会跑，并且拿它看得见的那部分数据算出
+     * 「对账平衡」——源少了、目标也少了，等式两边同时变小，差额仍为 0。
+     * 这类错误不留任何痕迹，只让样本量悄悄变小。
+     * <p>
+     * 返回空表示无前置依赖（多数通道如此）。
+     *
+     * @return 前置通道标识集合
+     */
+    default java.util.Set<String> requiredPredecessors() {
+        return java.util.Set.of();
+    }
 }

@@ -88,6 +88,40 @@ class InMemoryEtlTaskStore implements EtlTaskStore {
         return finish(id, worker, EtlTaskStatus.FAILED, error);
     }
 
+    /**
+     * 等价于 {@code SELECT COUNT(*) ... WHERE load_batch=? AND run_status=? AND task_code IN (...)}。
+     * <p>
+     * 与真实现的语义保持一致：只统计该批次内、状态相符、且限定通道内的行。
+     * 这里刻意不做「简化成只看有没有失败」——替身与真实现语义不同，
+     * 测试就会给出与生产相反的结果，那比没有测试更糟。
+     */
+    @Override
+    public synchronized int countByStatus(String loadBatch, EtlTaskStatus status,
+                                          java.util.Collection<String> taskCodes) {
+        int n = 0;
+        for (Row r : rows.values()) {
+            if (!r.loadBatch.equals(loadBatch) || r.status != status) {
+                continue;
+            }
+            if (taskCodes != null && !taskCodes.isEmpty() && !taskCodes.contains(r.taskCode)) {
+                continue;
+            }
+            n++;
+        }
+        return n;
+    }
+
+    /** 把某条任务直接置为成功，用于构造「前置已满足」的初始状态 */
+    synchronized void forceSuccess(String taskCode) {
+        for (Row r : rows.values()) {
+            if (r.taskCode.equals(taskCode)) {
+                r.status = EtlTaskStatus.SUCCESS;
+                return;
+            }
+        }
+        throw new IllegalArgumentException("没有该任务: " + taskCode);
+    }
+
     private boolean finish(long id, String worker, EtlTaskStatus to, String error) {
         Row r = rows.get(id);
         // 等价于 ... WHERE id=? AND run_status='running' AND lease_owner=?

@@ -88,6 +88,17 @@ public class JdbcEtlTaskStore implements EtlTaskStore {
                     + " attempt_count, del_flag, create_time, update_time) "
                     + "VALUES (?, ?, ?, ?, 'ready', 0, '0', ?, ?)";
 
+    /**
+     * 按批次统计通道状态数。
+     * <p>
+     * 用 {@code IN (?)} 逐次拼占位符而不是把值拼进 SQL：
+     * taskCode 来自配置与代码常量，理论上安全，但拼接是坏习惯——
+     * 一旦哪天接了外部输入，这个习惯就成了注入点。
+     */
+    static final String SQL_COUNT_BY_STATUS =
+            "SELECT COUNT(*) FROM " + SCHEMA_PLACEHOLDER + ".job_etl_task "
+                    + "WHERE load_batch = ? AND run_status = ? AND del_flag = '0'";
+
     private final DataSourceRegistry registry;
 
     /** 按配置填好 schema 名的最终 SQL，构造时替换一次 */
@@ -98,6 +109,7 @@ public class JdbcEtlTaskStore implements EtlTaskStore {
     private final String sqlMarkSuccess;
     private final String sqlMarkFailed;
     private final String sqlEnqueue;
+    private final String sqlCountByStatus;
 
     public JdbcEtlTaskStore(DataSourceRegistry registry, DataSourceProperties props) {
         this.registry = registry;
@@ -115,6 +127,7 @@ public class JdbcEtlTaskStore implements EtlTaskStore {
         this.sqlMarkSuccess = bind(schema, SQL_MARK_SUCCESS);
         this.sqlMarkFailed = bind(schema, SQL_MARK_FAILED);
         this.sqlEnqueue = bind(schema, SQL_ENQUEUE);
+        this.sqlCountByStatus = bind(schema, SQL_COUNT_BY_STATUS);
     }
 
     /** 把模板里的 schema 占位符换成实际值 */
@@ -261,6 +274,37 @@ public class JdbcEtlTaskStore implements EtlTaskStore {
             }
         } catch (SQLException e) {
             throw new IllegalStateException("读取 ETL 任务失败: " + e.getMessage(), e);
+        }
+    }
+
+    @Override
+    public int countByStatus(String loadBatch, EtlTaskStatus status,
+                             java.util.Collection<String> taskCodes) {
+        boolean filterCodes = taskCodes != null && !taskCodes.isEmpty();
+        StringBuilder sql = new StringBuilder(sqlCountByStatus);
+        if (filterCodes) {
+            sql.append(" AND task_code IN (")
+                    .append(String.join(",", java.util.Collections.nCopies(taskCodes.size(), "?")))
+                    .append(')');
+        }
+
+        DataSource ds = registry.getResearch();
+        try (Connection c = ds.getConnection();
+             PreparedStatement ps = c.prepareStatement(sql.toString())) {
+            int i = 1;
+            ps.setString(i++, loadBatch);
+            ps.setString(i++, status.code());
+            if (filterCodes) {
+                for (String code : taskCodes) {
+                    ps.setString(i++, code);
+                }
+            }
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getInt(1) : 0;
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("统计批次 " + loadBatch + " 的任务状态失败: "
+                    + e.getMessage(), e);
         }
     }
 

@@ -48,4 +48,20 @@ public interface EtlTaskStore {
 
     /** 标记失败，语义同 {@link #markSuccess} */
     boolean markFailed(long id, String worker, String error, Instant now);
+
+    /**
+     * 统计同批次内指定状态的通道数。
+     * <p>
+     * <b>为什么需要这个：</b>调度器按 id 顺序单条领取，只能保证「先后」，
+     * 不能保证「前置通道全部成功」。下游通道（如 CORE 维表依赖全部 STG）若不加闸门，
+     * 某个 STG 通道失败时下游照样执行，并且用它看到的那部分数据算出「对账平衡」——
+     * 因为源少了，目标也少了，等式两边同时变小，差额仍为 0。
+     * 这类错误不会留下任何痕迹，只会让样本量悄悄变小。
+     *
+     * @param loadBatch 批次
+     * @param status    目标状态
+     * @param taskCodes 只统计这些通道；为空表示不限
+     * @return 满足条件的通道数
+     */
+    int countByStatus(String loadBatch, EtlTaskStatus status, java.util.Collection<String> taskCodes);
 }

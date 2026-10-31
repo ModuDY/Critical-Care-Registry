@@ -16,6 +16,7 @@ import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -62,15 +63,79 @@ public class EtlScheduler {
         this.etl = etl;
         this.deploy = deploy;
         this.store = store;
+
+        // 【为什么要在这里排序，而不是靠 @Order】
+        // 实测：@Order 标在 @Bean 方法上对「注入 List 的顺序」不生效，
+        // 容器返回的就是 Bean 定义的注册顺序，而注册顺序又随 @Configuration
+        // 的扫描顺序（类名）而变。把 @Order 从 200 改成 -200，顺序一点没变；
+        // 把两个配置类的注册顺序对调，CORE 立刻从第 11 位跳到第 1 位。
+        //
+        // 后果很具体：登记顺序决定 job_etl_task 的 id 顺序，也就是领取顺序。
+        // CORE 若排在 STG 前面，同一轮里它先被领取，本批 STG 还没跑，
+        // 于是每轮都因前置依赖不满足而失败，而任务表只显示「前置未成功」。
+        //
+        // 因此按依赖关系做一次拓扑序：被依赖的先登记。
+        // 环或未知依赖直接抛错——这类配置错误在启动期暴露，比运行时每轮失败好查得多。
         this.handlers = new LinkedHashMap<>();
+        Map<String, EtlTaskHandler> byCode = new LinkedHashMap<>();
         for (EtlTaskHandler h : handlers) {
-            EtlTaskHandler prev = this.handlers.put(h.taskCode(), h);
+            EtlTaskHandler prev = byCode.put(h.taskCode(), h);
             if (prev != null) {
                 // 同名通道会互相覆盖，导致其中一个永远不执行且无任何报错
                 throw new IllegalStateException(
                         "ETL 通道标识重复: " + h.taskCode() + "，必须唯一");
             }
         }
+        for (String code : topologicalOrder(byCode)) {
+            this.handlers.put(code, byCode.get(code));
+        }
+    }
+
+    /**
+     * 按 {@code requiredPredecessors} 做拓扑排序，被依赖者在前。
+     * <p>
+     * 用稳定的深度优先遍历而不是一般拓扑排序：同一层级内保持原有的 Bean 顺序，
+     * 这样日志与任务表里的通道次序在多次启动之间一致，便于人工比对。
+     *
+     * @throws IllegalStateException 存在环或依赖了未注册的通道
+     */
+    public static List<String> topologicalOrder(Map<String, ? extends EtlTaskHandler> byCode) {
+        List<String> ordered = new ArrayList<>();
+        java.util.Set<String> visiting = new java.util.LinkedHashSet<>();
+        java.util.Set<String> done = new java.util.LinkedHashSet<>();
+
+        for (String code : byCode.keySet()) {
+            visit(code, byCode, visiting, done, ordered);
+        }
+        return ordered;
+    }
+
+    private static void visit(String code, Map<String, ? extends EtlTaskHandler> byCode,
+                              java.util.Set<String> visiting, java.util.Set<String> done,
+                              List<String> ordered) {
+        if (done.contains(code)) {
+            return;
+        }
+        if (!visiting.add(code)) {
+            throw new IllegalStateException(
+                    "ETL 通道存在循环依赖，无法确定执行顺序: " + visiting + " -> " + code);
+        }
+        EtlTaskHandler h = byCode.get(code);
+        if (h == null) {
+            throw new IllegalStateException("依赖了未注册的 ETL 通道: " + code
+                    + "。依赖写错时下游将永远不会执行，且任务表只显示「前置未成功」");
+        }
+        for (String dep : h.requiredPredecessors()) {
+            if (!byCode.containsKey(dep)) {
+                throw new IllegalStateException(
+                        "通道 " + code + " 依赖了未注册的通道: " + dep
+                                + "。这会让它每轮都判前置不满足，而真实原因从任务表看不出来");
+            }
+            visit(dep, byCode, visiting, done, ordered);
+        }
+        visiting.remove(code);
+        done.add(code);
+        ordered.add(code);
     }
 
     void setZone(ZoneId zone) {
@@ -173,6 +238,18 @@ public class EtlScheduler {
             }
 
             try {
+                // 前置闸门：依赖的通道没全部成功就不执行。
+                // 这里必须在 execute 之前判断——如果等跑完再检查，
+                // 下游已经用不完整的数据写进去了，回滚也回不到「没写过」的状态。
+                java.util.Set<String> missing = unmetPredecessors(handler, task);
+                if (!missing.isEmpty()) {
+                    String reason = "前置通道未成功，跳过执行: " + missing;
+                    store.markFailed(task.id(), workerId, reason, now);
+                    failed++;
+                    log.error("任务 {}（{}）{}", task.id(), task.taskCode(), reason);
+                    continue;
+                }
+
                 handler.execute(task);
 
                 // 对账是入仓之后的第二道关：数据已经写进去了，但差额无法解释时
@@ -200,6 +277,28 @@ public class EtlScheduler {
         }
 
         return new RunResult(reclaimed, enqueued, claimed, succeeded, failed, null);
+    }
+
+    /**
+     * 找出本通道声称依赖、但本批次尚未成功的通道。
+     *
+     * <p><b>判据是「已成功的数量」而不是「有没有失败的」：</b>
+     * 未执行的通道在库里可能还是 ready，既不是成功也不是失败。
+     * 只看 failed 会把它当成没问题，而「还没跑」和「跑成功了」
+     * 对下游是完全不同的两件事。
+     *
+     * @return 未满足的前置通道标识；空集表示可以执行
+     */
+    private java.util.Set<String> unmetPredecessors(EtlTaskHandler handler, EtlTask task) {
+        java.util.Set<String> required = handler.requiredPredecessors();
+        if (required.isEmpty()) {
+            return java.util.Set.of();
+        }
+        int ok = store.countByStatus(task.loadBatch(), EtlTaskStatus.SUCCESS, required);
+        if (ok >= required.size()) {
+            return java.util.Set.of();
+        }
+        return required;
     }
 
     /** 为每个已注册通道登记本批次任务；已存在的不重复登记 */
