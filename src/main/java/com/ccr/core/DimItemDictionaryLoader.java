@@ -47,7 +47,32 @@ public class DimItemDictionaryLoader {
     /** 模块 -> 源字典表。新增模块必须在此登记。 */
     private static final Map<String, String> ALLOWED_SOURCES = Map.of(
             "lab", "config_lis_item",
-            "abs", "config_abs_item");
+            "abs", "config_abs_item",
+            "observe", "config_observe_item");
+
+    /**
+     * 需要把源 {@code is_number} 带进 {@code dim_item} 的模块。
+     *
+     * <p><b>只有 observe 需要，这不是图省事：</b>实测 {@code config_observe_item}
+     * 的 175 个有效项里 {@code is_number=1} 只有 7 项，其余是文字型观测
+     * （如 GCS 编码串、大便性状、皮色）。{@code obs_out_of_range} 这条 DQ
+     * 明确写 {@code i.is_number='1'} 才比较数值区间——若统一留空，
+     * 该 DQ 会一行都不命中，报表显示「没有越界」，实际是全被跳过。
+     *
+     * <p>检验与血气字典没有该列（或该列与数值判定无关），保持留空：
+     * 用「实验室结果是否数值」来推断会重复 {@code fact_lab} 已有的解析结果，
+     * 反而制造两套口径。
+     */
+    private static final Set<String> MODULES_WITH_IS_NUMBER = Set.of("observe");
+
+    /**
+     * 需要把源 {@code is_number} 列读出来的模块。
+     *
+     * <p>{@code config_lis_item} 与 {@code config_abs_item} 没有该列，
+     * 无条件查会在真实库上直接 {@code Unknown column}。
+     */
+    private static final Map<String, String> IS_NUMBER_COLUMN = Map.of(
+            "observe", "is_number");
 
     private static final Logger log = LoggerFactory.getLogger(DimItemDictionaryLoader.class);
 
@@ -121,10 +146,14 @@ public class DimItemDictionaryLoader {
     }
 
     private Map<String, DictionaryItem> readSource(Connection c) throws SQLException {
-        // 只取本层用到的列：两字典的公有列，多出来的 is_print_show/depart_code 与 dim_item 无关
+        // 只取本层用到的列：两字典的公有列，多出来的 is_print_show/depart_code 与 dim_item 无关。
+        // is_number 仅对登记的模块查询——另外两个字典没有这一列，无条件查会直接报列不存在。
+        boolean withIsNumber = MODULES_WITH_IS_NUMBER.contains(sourceModule);
         String sql = "SELECT item_code, item_name, item_unit, min_value, max_value, sort_no,"
                 + " status, del_flag, tenant_id, del_by, del_time, create_by, create_time,"
-                + " update_by, update_time FROM " + sourceDb + "." + sourceTable
+                + " update_by, update_time"
+                + (withIsNumber ? ", " + IS_NUMBER_COLUMN.get(sourceModule) : "")
+                + " FROM " + sourceDb + "." + sourceTable
                 + " ORDER BY item_code";
         Map<String, DictionaryItem> items = new LinkedHashMap<>();
         try (PreparedStatement ps = c.prepareStatement(sql);
@@ -137,7 +166,8 @@ public class DimItemDictionaryLoader {
                         rs.getString("del_flag"), rs.getString("tenant_id"), rs.getString("del_by"),
                         rs.getTimestamp("del_time"), rs.getString("create_by"),
                         rs.getTimestamp("create_time"), rs.getString("update_by"),
-                        rs.getTimestamp("update_time"));
+                        rs.getTimestamp("update_time"),
+                        withIsNumber ? yesNo(rs.getString(IS_NUMBER_COLUMN.get(sourceModule))) : null);
                 validate(item);
                 DictionaryItem previous = items.putIfAbsent(item.itemCode(), item);
                 if (previous != null) {
@@ -207,7 +237,13 @@ public class DimItemDictionaryLoader {
         setDecimal(ps, offset + 4, item.valMax());
         setDecimal(ps, offset + 5, null);
         setDecimal(ps, offset + 6, null);
-        ps.setNull(offset + 7, Types.CHAR);
+        // is_number：观测字典如实写入（obs_out_of_range 只比较数值型项目）；
+        // 检验/血气字典无该列，保持 null，不臆造。
+        if (item.isNumber() == null) {
+            ps.setNull(offset + 7, Types.CHAR);
+        } else {
+            ps.setString(offset + 7, item.isNumber());
+        }
         ps.setString(offset + 8, item.tenantId());
         ps.setString(offset + 9, item.delFlag());
         ps.setString(offset + 10, item.delBy());
@@ -289,7 +325,25 @@ public class DimItemDictionaryLoader {
                                   BigDecimal valMin, BigDecimal valMax, Integer sortNo,
                                   String status, String delFlag, String tenantId,
                                   String delBy, Timestamp delTime, String createBy,
-                                  Timestamp createTime, String updateBy, Timestamp updateTime) {
+                                  Timestamp createTime, String updateBy, Timestamp updateTime,
+                                  String isNumber) {
+    }
+
+    /**
+     * 源 {@code is_number}（tinyint 0/1）转 {@code dim_item.is_number CHAR(1)}。
+     *
+     * <p>只认 0/1：出现别的值说明源系统口径变了，静默当成 null 会让
+     * {@code obs_out_of_range} 悄悄少检查一批项目。
+     */
+    private static String yesNo(String raw) throws SQLException {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        String v = raw.trim();
+        if (!"0".equals(v) && !"1".equals(v)) {
+            throw new SQLException("is_number 仅支持 0/1，实际=" + v);
+        }
+        return v;
     }
 
     /** 已登记模块，供配置类与测试断言用。 */

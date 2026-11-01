@@ -1,0 +1,375 @@
+package com.ccr.core;
+
+import com.ccr.etl.Reconciliation;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import javax.sql.DataSource;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Timestamp;
+import java.sql.Types;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.function.Supplier;
+
+/**
+ * {@code fact_observation} 装载（T3.1）。
+ *
+ * <p><b>取数口径：只读 {@code patient_observe_module_item_record}，不读 history。</b>
+ * 院方确认 history 是改值历史、不承载实时记录行；实测其只有 10 列，
+ * 缺 {@code is_auto}/{@code del_flag}/{@code item_json_value}/{@code doc_record_id}，
+ * 正是本层必需项。详见 {@link FactObservationMapper} 的类注释。
+ *
+ * <p><b>与血气装载的实质差异：观测没有"面板"。</b>
+ * 血气只收三项，所以存在「面板外项计入过滤」这一层；观测按
+ * {@code dim_item(source_module='observe')} 的白名单收，
+ * 非白名单项在映射阶段判为 FILTERED，因此源总数天然等于
+ * 入仓 + 过滤 + 隔离，不需要额外的差额补偿。
+ *
+ * <p><b>为什么要分块且每块独立连接：</b>观测是 1,810 万行量级，
+ * 单连接长事务会被服务端切断（同 {@code FactScoreLoader} 的实测结论）；
+ * 每块提交也让失败后重跑只重做未提交的部分。
+ */
+public class FactObservationLoader {
+
+    public static final String TASK_CODE = "etl_fact_observation";
+
+    /** 游标分页大小 */
+    static final int CHUNK_SIZE = 5_000;
+
+    /** 单条 DELETE 行数上限，理由同 {@code FactScoreLoader} */
+    static final int DELETE_CHUNK = 20_000;
+
+    static final String ITEM_SOURCE_MODULE = DimObserveItemLoader.SOURCE_MODULE;
+
+    private static final int MAX_REASON_KINDS = 20;
+    private static final Logger log = LoggerFactory.getLogger(FactObservationLoader.class);
+
+    private final Supplier<DataSource> researchProvider;
+    private final String db;
+    private final boolean mysqlDialect;
+
+    public FactObservationLoader(Supplier<DataSource> researchProvider, String db,
+                                 boolean mysqlDialect) {
+        if (researchProvider == null) {
+            throw new IllegalArgumentException("researchProvider 不能为空");
+        }
+        if (db == null || db.isBlank()) {
+            throw new IllegalArgumentException("科研库名不能为空");
+        }
+        this.researchProvider = researchProvider;
+        this.db = db;
+        this.mysqlDialect = mysqlDialect;
+    }
+
+    public Reconciliation load(String loadBatch) throws SQLException {
+        if (loadBatch == null || loadBatch.isBlank()) {
+            throw new IllegalArgumentException("loadBatch 不能为空");
+        }
+
+        // 外层只做统计与清理，保持自动提交；每批读写在独立连接内完成，
+        // 避免「单连接总生命周期过长被服务端切断」（同 FactScoreLoader 的实测结论）
+        try (Connection c = researchProvider.get().getConnection()) {
+            c.setAutoCommit(true);
+            try {
+                long source = countSource(c, loadBatch);
+                if (source == 0) {
+                    return new Reconciliation(TASK_CODE, loadBatch, 0, 0, 0, 0,
+                            List.of("源批次为空"));
+                }
+
+                // 前置校验必须早于删除旧事实：顺序反了会先毁掉上一批再报错
+                Map<Long, List<FactScoreMapper.StayWindow>> stays = readStays(c);
+                if (stays.isEmpty()) {
+                    throw new SQLException("fact_observation 源批次非空，但 dim_stay 为空；"
+                            + "请先完成 CORE 维表");
+                }
+                Map<String, Long> items = readItems(c);
+                if (items.isEmpty()) {
+                    throw new SQLException("dim_item 没有 source_module=" + ITEM_SOURCE_MODULE
+                            + " 的项目；请先跑 " + DimItemEtlConfig.OBSERVE_TASK_CODE
+                            + " 同步观测字典");
+                }
+
+                FactObservationMapper mapper = new FactObservationMapper(stays, items, loadBatch);
+
+                long deleted = deleteBatch(c, loadBatch);
+                if (deleted > 0) {
+                    log.info("fact_observation 清理批次 {} 的旧数据 {} 行", loadBatch, deleted);
+                }
+
+                Tally tally = new Tally();
+                long cursor = 0;
+                while (true) {
+                    List<SourceRow> rows = readChunkFresh(cursor, loadBatch);
+                    if (rows.isEmpty()) {
+                        break;
+                    }
+                    cursor = rows.get(rows.size() - 1).id();
+                    insertChunkFresh(mapper, rows, tally);
+                }
+
+                Reconciliation rec = new Reconciliation(TASK_CODE, loadBatch, source,
+                        tally.loaded, tally.filtered, tally.quarantined, tally.reasons());
+                if (rec.balanced()) {
+                    log.info("fact_observation 加载完成：{}", rec.describeImbalance());
+                } else {
+                    log.error(rec.describeImbalance());
+                }
+                return rec;
+            } catch (SQLException | RuntimeException e) {
+                // 外层是自动提交连接，不能 rollback；各批已在自己的事务里提交或回滚。
+                // 失败后以同批号重跑即可（开头会清理本批全部行）。
+                log.error("fact_observation 装载失败，已落库批次需以同批号重跑（batch={}）: {}",
+                        loadBatch, e.toString());
+                throw e;
+            }
+        }
+    }
+
+    /** 统计本批行数；观测没有面板，因此整批即取数范围。 */
+    private long countSource(Connection c, String loadBatch) throws SQLException {
+        String sql = "SELECT COUNT(*) FROM " + db + ".stg_observe_module_item_record"
+                + " WHERE load_batch = ?";
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, loadBatch);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getLong(1) : 0;
+            }
+        }
+    }
+
+    /**
+     * 读停留窗口。与 {@link FactScoreLoader}/{@link FactBloodgasLoader} 完全同一套口径——
+     * 评分、血气、观测三张事实表都要处理「一个患者多段停留」，
+     * 若口径不一致，同一时点在不同事实表里会被归到不同停留，交叉分析就错了。
+     */
+    private Map<Long, List<FactScoreMapper.StayWindow>> readStays(Connection c)
+            throws SQLException {
+        Map<Long, List<FactScoreMapper.StayWindow>> stays = new LinkedHashMap<>();
+        String sql = "SELECT s.id AS stay_id, s.patient_id, s.encounter_id,"
+                + " s.in_depart_time, s.out_depart_time, s.src_stay_id"
+                + " FROM " + db + ".dim_stay s"
+                + " WHERE s.del_flag = '0' AND s.in_depart_time IS NOT NULL";
+
+        try (PreparedStatement ps = c.prepareStatement(sql);
+             ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) {
+                Long key = FactScoreMapper.parseStayKey(rs.getString("src_stay_id"));
+                if (key == null) {
+                    continue;
+                }
+                stays.computeIfAbsent(key, k -> new ArrayList<>()).add(
+                        new FactScoreMapper.StayWindow(
+                                rs.getLong("stay_id"), rs.getLong("patient_id"),
+                                rs.getLong("encounter_id"),
+                                instant(rs, "in_depart_time"), instant(rs, "out_depart_time")));
+            }
+        }
+        return stays;
+    }
+
+    private Map<String, Long> readItems(Connection c) throws SQLException {
+        Map<String, Long> items = new LinkedHashMap<>();
+        String sql = "SELECT item_code, id FROM " + db + ".dim_item"
+                + " WHERE source_module = '" + ITEM_SOURCE_MODULE + "' AND del_flag = '0'";
+        try (PreparedStatement ps = c.prepareStatement(sql);
+             ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) {
+                String code = rs.getString("item_code");
+                if (code == null || code.isBlank()) {
+                    continue;
+                }
+                items.put(code.trim(), rs.getLong("id"));
+            }
+        }
+        return items;
+    }
+
+    private long deleteBatch(Connection c, String loadBatch) throws SQLException {
+        long total = 0;
+        String sql = "DELETE FROM " + db + ".fact_observation WHERE load_batch = ? LIMIT "
+                + DELETE_CHUNK;
+        while (true) {
+            int n;
+            try (PreparedStatement ps = c.prepareStatement(sql)) {
+                ps.setString(1, loadBatch);
+                n = ps.executeUpdate();
+            }
+            total += n;
+            if (n < DELETE_CHUNK) {
+                break;
+            }
+        }
+        return total;
+    }
+
+    /** 用新连接读一批，避免单连接跨批存活 */
+    private List<SourceRow> readChunkFresh(long cursor, String loadBatch) throws SQLException {
+        try (Connection c = researchProvider.get().getConnection()) {
+            return readChunk(c, loadBatch, cursor);
+        }
+    }
+
+    /**
+     * 分页读 STG 观测。
+     *
+     * <p><b>为什么不在 SQL 里按字典白名单过滤：</b>观测字典 175 项、
+     * 源 1,810 万行，白名单是「几乎全部项目」——放 SQL 里只会拼一个超长 IN
+     * 却几乎筛不掉任何行。非白名单项在 Java 里判 FILTERED 并计入对账，
+     * 反而能如实报出「哪些编码没进白名单」，这正是排查字典没同步的证据。
+     */
+    private List<SourceRow> readChunk(Connection c, String loadBatch, long cursor)
+            throws SQLException {
+        String select = "SELECT id, src_record_id, src_patient_id, item_code, item_value,"
+                + " item_json_value, item_unit, item_time, is_auto"
+                + " FROM " + db + ".stg_observe_module_item_record"
+                + " WHERE load_batch = ? AND id > ? ORDER BY id";
+        String sql = mysqlDialect
+                ? select + " LIMIT " + CHUNK_SIZE
+                : "SELECT * FROM (" + select + ") WHERE ROWNUM <= " + CHUNK_SIZE;
+
+        List<SourceRow> rows = new ArrayList<>();
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, loadBatch);
+            ps.setLong(2, cursor);
+            ps.setFetchSize(CHUNK_SIZE);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    rows.add(new SourceRow(rs.getLong("id"), rs.getString("src_record_id"),
+                            rs.getString("src_patient_id"), rs.getString("item_code"),
+                            rs.getString("item_value"), rs.getString("item_json_value"),
+                            rs.getString("item_unit"), instant(rs, "item_time"),
+                            rs.getString("is_auto")));
+                }
+            }
+        }
+        return rows;
+    }
+
+    /** 用新连接写一批；独立事务，写完即提交 */
+    private void insertChunkFresh(FactObservationMapper mapper, List<SourceRow> rows, Tally tally)
+            throws SQLException {
+        try (Connection c = researchProvider.get().getConnection()) {
+            c.setAutoCommit(false);
+            try {
+                insertChunk(c, mapper, rows, tally);
+                c.commit();
+            } catch (SQLException | RuntimeException e) {
+                c.rollback();
+                throw e;
+            }
+        }
+    }
+
+    private void insertChunk(Connection c, FactObservationMapper mapper, List<SourceRow> rows,
+                             Tally tally) throws SQLException {
+        String sql = "INSERT INTO " + db + ".fact_observation (stay_id, patient_id,"
+                + " encounter_id, item_id, item_time, store_time, item_value, item_json_value,"
+                + " item_unit, source_type, del_flag, src_record_id, load_batch)"
+                + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+        Instant loadedAt = Instant.now();
+
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
+            int pending = 0;
+            for (SourceRow source : rows) {
+                FactObservationMapper.Outcome outcome = mapper.map(source.toStgRow(), loadedAt);
+                switch (outcome.status()) {
+                    case ACCEPTED -> {
+                        bind(ps, outcome.fact());
+                        ps.addBatch();
+                        pending++;
+                        tally.loaded++;
+                        if (outcome.reason() != null) {
+                            tally.note("DQ标记", outcome.reason());
+                        }
+                    }
+                    case FILTERED -> {
+                        tally.filtered++;
+                        tally.note("过滤", outcome.reason());
+                    }
+                    case QUARANTINED -> {
+                        tally.quarantined++;
+                        tally.note("隔离", outcome.reason());
+                    }
+                }
+            }
+            if (pending > 0) {
+                ps.executeBatch();
+            }
+        }
+    }
+
+    private static void bind(PreparedStatement ps, FactObservationMapper.FactRow row)
+            throws SQLException {
+        ps.setLong(1, row.stayId());
+        ps.setLong(2, row.patientId());
+        ps.setLong(3, row.encounterId());
+        ps.setLong(4, row.itemId());
+        ps.setTimestamp(5, Timestamp.from(row.itemTime()));
+        if (row.storeTime() == null) {
+            ps.setNull(6, Types.TIMESTAMP);
+        } else {
+            ps.setTimestamp(6, Timestamp.from(row.storeTime()));
+        }
+        if (row.itemValue() == null) {
+            ps.setNull(7, Types.DECIMAL);
+        } else {
+            ps.setBigDecimal(7, row.itemValue());
+        }
+        ps.setString(8, row.itemJsonValue());
+        ps.setString(9, row.itemUnit());
+        ps.setString(10, row.sourceType());
+        ps.setString(11, row.delFlag());
+        ps.setString(12, row.srcRecordId());
+        ps.setString(13, row.loadBatch());
+    }
+
+    private static Instant instant(ResultSet rs, String column) throws SQLException {
+        Timestamp value = rs.getTimestamp(column);
+        return value == null ? null : value.toInstant();
+    }
+
+    /** 一行 STG 观测；{@code patientId} 由 STG 原样搬运的源 {@code patient_id}。 */
+    private record SourceRow(long id, String srcRecordId, String patientId, String itemCode,
+                             String itemValue, String itemJsonValue, String itemUnit,
+                             Instant itemTime, String isAuto) {
+        FactObservationMapper.SourceRow toStgRow() {
+            return new FactObservationMapper.SourceRow(srcRecordId, patientId, itemCode,
+                    itemValue, itemJsonValue, itemUnit, itemTime, isAuto);
+        }
+    }
+
+    private static final class Tally {
+        private long loaded;
+        private long filtered;
+        private long quarantined;
+        private final Map<String, Long> reasonCounts = new LinkedHashMap<>();
+        private long omittedReasonRows;
+
+        private void note(String category, String reason) {
+            String key = category + "：" + reason;
+            if (!reasonCounts.containsKey(key) && reasonCounts.size() >= MAX_REASON_KINDS) {
+                omittedReasonRows++;
+                return;
+            }
+            reasonCounts.merge(key, 1L, Long::sum);
+        }
+
+        private List<String> reasons() {
+            List<String> out = new ArrayList<>();
+            reasonCounts.forEach((reason, count) -> out.add(count + " 行：" + reason));
+            if (omittedReasonRows > 0) {
+                out.add("另有 " + omittedReasonRows + " 行未展开原因（原因种类超过 "
+                        + MAX_REASON_KINDS + "，行数已计入对账）");
+            }
+            return out;
+        }
+    }
+}
