@@ -26,11 +26,35 @@ public class PoolConfig {
     /** 取连接超时（毫秒）。失败要快，否则启动期问题会被误读为卡死 */
     private long connectionTimeoutMs = 10_000L;
 
+    /**
+     * 连接最长存活时间（毫秒）。{@code 0} 表示交给 Hikari 默认值（30 分钟）。
+     *
+     * <p><b>为什么必须可配：装载任务会跑得比 30 分钟长得多。</b>
+     * 实测 A 院观测装载在 <b>30 分 40 秒</b> 报 {@code Connection is closed}，
+     * 栈里落在 {@code rollback} 那一行——看起来像「写库时断了」，
+     * 实际是 Hikari 到点主动关闭了池中连接（默认 {@code maxLifetime=30min}）。
+     * 判断依据是失败时刻与 30 分钟的吻合程度，不是猜测：
+     * 装载前 30 分钟一切正常、写入速率稳定，第 1840 秒整批失败。
+     *
+     * <p>后果是<b>整批作废</b>：装载器开头会按批号删除旧数据，
+     * 所以失败后不能「续跑」，只能从头再来。1,812 万行的表若每 30 分钟断一次，
+     * 就永远装不完——这不是调参问题，是正确性问题。
+     *
+     * <p>取值上限受源库 {@code wait_timeout}（A 院实测 28800 秒 = 8 小时）约束，
+     * 必须小于它，否则会出现「池里以为是活的、服务端已断」的僵尸连接。
+     */
+    private long maxLifetimeMs = 0L;
+
     public PoolConfig() {
     }
 
     public PoolConfig(int maxSize) {
         this.maxSize = maxSize;
+    }
+
+    public PoolConfig(int maxSize, long maxLifetimeMs) {
+        this.maxSize = maxSize;
+        this.maxLifetimeMs = maxLifetimeMs;
     }
 
     public int getMaxSize() { return maxSize; }
@@ -41,4 +65,7 @@ public class PoolConfig {
 
     public long getConnectionTimeoutMs() { return connectionTimeoutMs; }
     public void setConnectionTimeoutMs(long connectionTimeoutMs) { this.connectionTimeoutMs = connectionTimeoutMs; }
+
+    public long getMaxLifetimeMs() { return maxLifetimeMs; }
+    public void setMaxLifetimeMs(long maxLifetimeMs) { this.maxLifetimeMs = maxLifetimeMs; }
 }

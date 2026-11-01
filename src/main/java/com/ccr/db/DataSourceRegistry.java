@@ -67,6 +67,40 @@ public class DataSourceRegistry {
      */
     private static final long ETL_SOCKET_TIMEOUT_MS = 600_000L;
 
+    /**
+     * ETL 连接的 {@code maxLifetime}（毫秒）= 7 小时。
+     *
+     * <p><b>这是 A 院观测装载「永远装不完」的真正根因，不是调参。</b>
+     * 实测该装载在 <b>30 分 40 秒（1840 s）</b> 报 {@code Connection is closed}，
+     * 栈落在 {@code rollback} 那一行。查过服务端三个候选参数后可以排除它们：
+     * <pre>
+     *   wait_timeout      = 28800 s（8 小时）  → 非 1840
+     *   net_write_timeout = 60 s               → 非 1840
+     *   net_read_timeout  = 30 s               → 非 1840
+     * </pre>
+     * 真正的原因是 Hikari 的默认 {@code maxLifetime = 30 min}，且它会给每条连接
+     * 加 0–2.5% 的随机抖动以错开过期时刻，即实际落在 <b>1800–1845 s</b>——
+     * 1840 s 正在这个区间内。装载前 30 分钟速率稳定、第 1840 秒整批失败，
+     * 与该区间唯一吻合。
+     *
+     * <p><b>为什么这会致命：</b>各装载器的形态是「外层连接全程持有 + 每批借一条
+     * 短连接反复读写」，池里只有 4 条<b>物理</b>连接被反复借还。{@code maxLifetime}
+     * 记的是物理连接的年龄，与借还次数无关：满 30 分钟后 housekeeping 线程会把它
+     * 关掉——即使此刻正好借给了某一批在用。于是某批写库中途拿到一条「已经死了」
+     * 的连接，报 {@code Connection is closed}。
+     *
+     * <p><b>后果是整批作废，不能续跑。</b>装载器开头按批号整批删除旧数据，
+     * 失败后重跑等于从零开始。A 院观测 1,812 万行按实测约 845 行/秒
+     * 需要约 6 小时——若每 30 分钟断一次，这张表永远不会装完。
+     *
+     * <p><b>取值约束：必须小于服务端 {@code wait_timeout}。</b>Hikari 要求
+     * maxLifetime 明显小于数据库侧的空闲断连时间，否则会出现「池里以为还活着、
+     * 服务端已经断开」的僵尸连接——那类故障比现在这个更难查（表现为随机的中途失败）。
+     * A 院 {@code wait_timeout} 实测 28800 s（8 小时），取 7 小时留 1 小时余量，
+     * 同时也覆盖单次全量装载的最坏耗时（约 6 小时）。
+     */
+    static final long ETL_MAX_LIFETIME_MS = 7 * 3600_000L;
+
     private final DataSourceProperties props;
     private final Map<String, HikariDataSource> pools = new ConcurrentHashMap<>();
 
@@ -162,7 +196,8 @@ public class DataSourceRegistry {
                 readOnly = false;
             }
             case ETL -> {
-                // 与 research 同库同凭据，只放宽 socketTimeout（原因见 ETL_SOCKET_TIMEOUT_MS）
+                // 与 research 同库同凭据，只放宽 socketTimeout 与 maxLifetime
+                // （两者的原因分别见 ETL_SOCKET_TIMEOUT_MS、ETL_MAX_LIFETIME_MS）
                 url = withSocketTimeout(props.getResearch().getUrl(), ETL_SOCKET_TIMEOUT_MS);
                 user = props.getResearch().getUsername();
                 pwd = props.getResearch().getPassword();
@@ -173,7 +208,7 @@ public class DataSourceRegistry {
                 // 一次装载而夜间调度同时在跑），2 条会立刻互等 ——
                 // 表现是连接获取超时 10 秒后整批失败，与「数据库慢」的症状极像。
                 // 4 条：单任务峰值 2 条 + 一条人工装载 + 一条余量。
-                pool = new PoolConfig(4);
+                pool = new PoolConfig(4, ETL_MAX_LIFETIME_MS);
                 readOnly = false;
             }
             default -> throw new IllegalArgumentException("未知数据源: " + name);
@@ -193,6 +228,11 @@ public class DataSourceRegistry {
         hc.setMaximumPoolSize(pool.getMaxSize());
         hc.setMinimumIdle(Math.min(pool.getMinIdle(), pool.getMaxSize()));
         hc.setConnectionTimeout(pool.getConnectionTimeoutMs());
+        // 0 表示配置未指定，保留 Hikari 默认（30 分钟）；
+        // ETL 池显式给 7 小时，理由见 ETL_MAX_LIFETIME_MS
+        if (pool.getMaxLifetimeMs() > 0) {
+            hc.setMaxLifetime(pool.getMaxLifetimeMs());
+        }
 
         // 源库：HikariConfig.setReadOnly 对 MariaDB 驱动**不下发到服务器**，
         // 实测 setReadOnly(true) 后 UPDATE 仍能执行成功。因此必须按方言在建连时

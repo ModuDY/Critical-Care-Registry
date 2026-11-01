@@ -87,4 +87,27 @@ class DataSourceRegistryTest {
         assertNull(DataSourceRegistry.withSocketTimeout(null, 1L));
         assertEquals("", DataSourceRegistry.withSocketTimeout("", 1L));
     }
+
+    @Test
+    @DisplayName("ETL 连接寿命必须长于 30 分钟——不然全量装载每半小时断一次，永远装不完")
+    void etlConnectionsOutliveHikariDefault() {
+        // Hikari 默认 maxLifetime = 30 分钟，且带 0–2.5% 抖动，实际 1800–1845 秒。
+        // 实测 A 院观测装载正是在第 1840 秒报 Connection is closed：
+        // 池把正在用的物理连接关掉了，整批回滚、按批号重来，于是永远到不了终点。
+        assertTrue(DataSourceRegistry.ETL_MAX_LIFETIME_MS > 30 * 60_000L,
+                "ETL 连接寿命必须超过 Hikari 默认的 30 分钟，否则长装载必被腰斩；实际: "
+                        + DataSourceRegistry.ETL_MAX_LIFETIME_MS + " ms");
+    }
+
+    @Test
+    @DisplayName("ETL 连接寿命必须小于服务端 wait_timeout——否则池里留下服务端已断的僵尸连接")
+    void etlMaxLifetimeBelowServerWaitTimeout() {
+        // A 院实测 wait_timeout = 28800 s（8 小时）。Hikari 要求 maxLifetime
+        // 明显小于它，否则会取到「池认为活着、服务端已断开」的连接，
+        // 那类故障表现为随机的中途失败，比固定断点更难定位。
+        long serverWaitTimeoutMs = 28_800L * 1000L;
+        assertTrue(DataSourceRegistry.ETL_MAX_LIFETIME_MS < serverWaitTimeoutMs,
+                "ETL 连接寿命必须小于服务端 wait_timeout（A 院 28800 s）；实际: "
+                        + DataSourceRegistry.ETL_MAX_LIFETIME_MS + " ms");
+    }
 }
