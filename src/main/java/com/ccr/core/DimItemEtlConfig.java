@@ -25,6 +25,16 @@ public class DimItemEtlConfig {
     public static final String ABS_TASK_CODE = "etl_dim_abs_items";
     public static final String OBSERVE_TASK_CODE = "etl_dim_observe_items";
     public static final String IO_TASK_CODE = "etl_dim_io_items";
+    /**
+     * 药品字典通道。
+     *
+     * <p>源 {@code config_drug} 有 14,983 行（实测 A 院存在）。
+     * {@code fact_medication} 用它把 {@code drug_code} 补成可读名称与 {@code item_id}；
+     * 但<b>不是前置阻塞项</b>：{@code drug_code} 行级命中 97%，
+     * 剩下 3% 是「{@code NS48ml+多巴胺2mg}」这类配方串，永远对不上字典。
+     * 因此事实层允许 {@code item_id} 为空，字典缺失只影响名称显示，不影响装载。
+     */
+    public static final String DRUG_TASK_CODE = "etl_dim_drug_items";
 
     @Bean
     public DimItemDictionaryLoader dimLabItemLoader(DataSourceProperties props,
@@ -80,5 +90,18 @@ public class DimItemEtlConfig {
     @Bean
     public EtlTaskHandler etlDimIoItems(DimItemDictionaryLoader dimIoItemLoader) {
         return new DimItemDictionaryHandler(dimIoItemLoader, IO_TASK_CODE);
+    }
+
+    @Bean
+    public DimItemDictionaryLoader dimDrugItemLoader(DataSourceProperties props,
+                                                    DataSourceRegistry registry) {
+        return new DimItemDictionaryLoader(registry::getIcu, registry::getEtl,
+                props.getIcu().getSchema(), props.getResearch().getSchemas().getCore(),
+                DimDrugItemLoader.SOURCE_MODULE);
+    }
+
+    @Bean
+    public EtlTaskHandler etlDimDrugItems(DimItemDictionaryLoader dimDrugItemLoader) {
+        return new DimItemDictionaryHandler(dimDrugItemLoader, DRUG_TASK_CODE);
     }
 }
