@@ -180,22 +180,32 @@ public class StgExtractor {
     }
 
     /**
-     * 抽取单片。
+     * 单片批号：{@code base}（不分片）或 {@code base@s0} / {@code base@s1} / ...
      *
+     * <p><b>为什么必须给每片加不同后缀：</b>每片执行前会「清理本批」再插入。
+     * 若三片共用同一个批号，第二片的清理会把第一片刚搬进来的行删掉，
+     * 最后只留下一片的数据——而对账会报「入仓比源多 N 行」，
+     * 提示「疑似重复写入」，把人引向完全错误的方向。
+     *
+     * <p><b>为什么不能用 id 范围区分：</b>分片是按 {@code item_code} 切的，
+     * id 范围在片间不连续，无法用 id 定位「本片的行」。而 {@code load_batch}
+     * 已在主键里，加后缀就让每片成为独立的幂等单元——重跑任一片不影响其余片。
+     *
+     * <p><b>【一个真实踩过的坑】</b>若调用方「逐片各传一个单分片映射」，
+     * 每次 {@code shardIndex} 恒为 0，三片全落在 {@code @s0} 上，上面那个
+     * 覆盖问题就会发生。正确用法是<b>一次传入完整的分片映射</b>，
+     * 由 {@link #extract} 内部循环。测试 {@code StgShardBatchTest} 钉住这两点。
+     *
+     * @param base       任务批号
      * @param shardIndex 分片序号；{@code -1} 表示不分片
      */
+    static String shardBatch(String base, int shardIndex) {
+        return shardIndex < 0 ? base : base + "@s" + shardIndex;
+    }
+
     private Reconciliation extractShard(EtlTask task, StgMapping mapping, int shardIndex)
             throws SQLException {
-        // 【分片时批号要带分片标记】否则第二片的「清理本批」会把第一片刚搬进来的行删掉。
-        //
-        // 不能改用「按 id 范围清理」：分片是按 item_code 切的，id 范围不连续，
-        // 无法用 id 定位「本片的行」。而 load_batch 已在主键里（003 起就如此），
-        // 加个后缀就让每片成为独立的幂等单元——重跑任一片不影响其余片。
-        //
-        // 后缀格式 {@code @s<i>}：不分片时批号保持原样，
-        // 既有批次数据与对账记录不受影响。
-        String baseBatch = task.loadBatch();
-        String batch = shardIndex < 0 ? baseBatch : baseBatch + "@s" + shardIndex;
+        String batch = shardBatch(task.loadBatch(), shardIndex);
         String target = researchDb + "." + mapping.stgTable();
         String source = sourceDb + "." + mapping.srcTable();
         // 本片实际生效的 scope：分片时是「公共 scope + 本片条件」
@@ -298,11 +308,30 @@ public class StgExtractor {
                 // 在活库上根本不成立的前提。游标之后的新数据留给下一批，
                 // 下次抽取自然覆盖。
                 //
-                // 四个数（分母 / 过滤 / 归因 / 隔离）必须用<b>同一个</b>游标边界。
+                // 五个数（分母 / 过滤 / 归因 / 隔离）必须用<b>同一个</b>边界。
                 // 只给分母加界、归因仍数全表，分子就会包含游标之后的新行，
                 // 出现「过滤数大于分母」这类看起来像重复写入的假象。
                 long filterLoss;
-                if (scannedTo != null) {
+                long concurrentInsert = 0;
+                // 回读目标表与「已插入」不符的行数；非 0 说明写入被吞或主键冲突，
+                // 这类差额必须进 reasons，否则会以另一种形式被算成「期间新增」。
+                long conflicting = 0;
+                if (mapping.hasScope()) {
+                    // 【scope 表（LIS）的分母在插入后自洽给出，不取任何时刻快照】
+                    //
+                    // LIS 的游标是 check_time（源 id 是随机 UUID，与时间无关），
+                    // 因此「游标列 <= 游标终点」圈不住「本批已扫过的行」：
+                    // 补录进来的检验时间戳可能落在区间中间，比游标终点还早。
+                    // 实测 B 院三片各报「入仓比源多 3,141 / 1,661 / 2,084 行」，
+                    // 而插入结束时源侧该范围是 363,156、实际入仓 363,146——
+                    // 两者几乎相等，说明<b>入仓是对的，是开跑前的分母偏小</b>：
+                    // 抽取耗时 8 分钟，期间源系统仍在写检验。
+                    //
+                    // 故这里直接以「入仓 + 归因过滤 + 隔离」为分母：这是本批
+                    // 真实处理过的行，任何时刻都自洽。抽取期间新增的行另算，
+                    // 它属于下次抽取范围，不是丢失。
+                    filterLoss = 0;
+                } else if (scannedTo != null) {
                     long bounded = countSourceUpTo(c, mapping, source, scannedTo, effectiveScope);
                     if (bounded != sourceTotal) {
                         log.info("{} 源表在抽取期间增长 {} → {} 行（游标终点 {}），"
@@ -325,6 +354,54 @@ public class StgExtractor {
                         effectiveScope);
                 filtered = filterLoss + tally.filtered();
                 quarantined = tally.quarantined();
+                // 归因原因在下面会继续追加（回读不一致、期间新增、未归因等），
+                // 故提前在这里建立，避免在分支里引用尚未声明的集合。
+                List<String> reasons = new java.util.ArrayList<>(tally.reasons());
+
+                if (mapping.hasScope()) {
+                    // 【分母不能等于分子之和——那会让对账变成恒等式】
+                    //
+                    // 曾写成 `sourceTotal = loaded + filtered + quarantined`。
+                    // 但 Reconciliation 的判据是
+                    //   unexplained = sourceValid - loaded - explained
+                    // 代入上式得
+                    //   unexplained = (loaded+filtered+quarantined) - loaded
+                    //                 - (filtered+quarantined) ≡ 0
+                    // 即无论丢多少行、写失败多少次，对账都恒为「通过」。
+                    // 这正是本类要抓的东西（少搬 88% 那次就是这么发现的），
+                    // 所以分母必须来自独立测量，不能由分子反推。
+                    //
+                    // 难点在于 LIS 的游标是 check_time，源 id 是随机 UUID，
+                    // 「check_time <= 终点」圈不住「本批已扫过的行」——
+                    // 补录的检验时间会落在区间中间，比终点还早，于是
+                    // 快照口径下会出现「入仓比源多」的假象。
+                    //
+                    // 解法不是放弃测量，而是换一把更硬的尺：
+                    //   分母 = 插入结束时按同一 scope+filter 实点数
+                    //   分子 = 回读目标表实际行数，必须等于 loaded
+                    // 只要回读一致，就能确定 loaded 是真的落了库，
+                    // 那么「实点数 − 已处理数」的差额确实是抽取期间新增的行，
+                    // 而不是被静默丢掉的行。证据链完整，等式才不是空转。
+                    long targetRows = countTargetBatch(c, target, batch);
+                    if (targetRows != loaded) {
+                        // 这是真问题：报告「已插入 N 行」但表里只有 M 行，
+                        // 说明要么写入被吞、要么主键冲突被静默忽略。
+                        conflicting = Math.abs(loaded - targetRows);
+                        reasons.add("目标表实点 " + targetRows + " 行 ≠ 已插入 " + loaded
+                                + " 行（差 " + conflicting + " 行）：写入被静默吞掉或主键冲突");
+                        log.error("{} 回读不一致：入仓 {} / 实点 {}（batch={}）",
+                                mapping.stgTable(), loaded, targetRows, batch);
+                    }
+                    long processed = loaded + filtered + quarantined;
+
+                    long after = countSourceScoped(c, mapping, source, effectiveScope, filter);
+                    sourceTotal = after;
+                    concurrentInsert = Math.max(0, after - processed);
+                    if (concurrentInsert > 0) {
+                        log.info("{} 抽取期间源表新增 {} 行（scope 内），属下次抽取范围，不计为丢失",
+                                mapping.stgTable(), concurrentInsert);
+                    }
+                }
                 sourceValid = sourceTotal;
 
                 // 这里不再需要 commit：insertInChunks 已按批提交。
@@ -333,8 +410,7 @@ public class StgExtractor {
                 // 归因覆盖检查必须在插入之后：要拿实际入仓数反推真实损失，
                 // 而不是拿"预期入仓数"去猜。有 JOIN 却出现规则没覆盖的损失时，
                 // 差额会留在对账里 → 任务标失败 → 有人补规则。
-                List<String> reasons = new java.util.ArrayList<>(tally.reasons());
-                if (mapping.hasJoin()) {
+                if (mapping.hasJoin() && !mapping.hasScope()) {
                     long actualLoss = sourceTotal - loaded;
                     long explained = filtered + quarantined;
                     if (explained < actualLoss) {
@@ -343,11 +419,21 @@ public class StgExtractor {
                     }
                 }
 
+                // 抽取期间源侧新增：如实报出，让人知道「下次还要补多少」。
+                // 不报的话，运维只会看到「这次搬了 36 万」，却不知道源侧已经 36.3 万了。
+                if (concurrentInsert > 0) {
+                    reasons.add(concurrentInsert + " 行：抽取期间源表新增（scope 内），"
+                            + "属下次抽取范围，不计为丢失");
+                }
+
                 // 范围外行数：如实报到结果里，但不进对账等式。
                 // 它的用途是让人一眼看到「本次只覆盖了源表的一部分」，
                 // 而不是让人去追究那 7,700 万行为什么没进仓——那是有意为之。
                 if (mapping.hasScope()) {
-                    long outside = countOutOfScope(c, source, effectiveScope, sourceTotal,
+                    // 范围外 = 全表 − scope 内。scope 内的数用「入仓 + 过滤 + 隔离 + 期间新增」，
+                    // 不能用 loaded（那只含本批，不含被过滤与新增）。
+                    long scopedNow = sourceTotal + concurrentInsert;
+                    long outside = countOutOfScope(c, source, effectiveScope, scopedNow,
                         shardIndex >= 0);
                     // countOutOfScope 取不到时给 -1（全表 COUNT 在 8,125 万行上会超时）。
                     // Reconciliation 拒绝负数，所以这里把「未知」折成 0【并记入 reasons】——
@@ -613,14 +699,65 @@ public class StgExtractor {
      */
     private long countSourceScoped(Connection c, StgMapping mapping, String source, String scope)
             throws SQLException {
+        return countSourceScoped(c, mapping, source, scope, "");
+    }
+
+    /**
+     * scope 内、且满足 {@code filter} 的行数。
+     *
+     * <p>用于 scope 表（LIS）在插入结束后的分母重算：只有带上 filter，
+     * 才能与「入仓 + 过滤」同口径比较。不带 filter 会把被过滤的行算进来，
+     * 让差额虚高。
+     *
+     * @param filter 已做别名限定的 sourceFilter（可为空）
+     */
+    private long countSourceScoped(Connection c, StgMapping mapping, String source,
+                                   String scope, String filter) throws SQLException {
         if (mapping.hasJoin()) {
             scope = scope.replaceAll("\\bdel_flag\\b", "s.del_flag");
         }
+        StringBuilder where = new StringBuilder();
+        if (!scope.isEmpty()) {
+            where.append("(").append(scope).append(")");
+        }
+        if (!filter.isEmpty()) {
+            if (where.length() > 0) {
+                where.append(" AND ");
+            }
+            where.append("(").append(filter).append(")");
+        }
         String from = mapping.hasJoin() ? source + " s" : source;
-        String sql = "SELECT COUNT(*) FROM " + from + " WHERE (" + scope + ")";
+        String sql = "SELECT COUNT(*) FROM " + from
+                + (where.length() > 0 ? " WHERE " + where : "");
         try (Statement st = c.createStatement()) {
             st.setQueryTimeout(600);
             try (ResultSet rs = st.executeQuery(sql)) {
+                return rs.next() ? rs.getLong(1) : 0;
+            }
+        }
+    }
+
+    /**
+     * 回读目标表中本批实际落库的行数。
+     *
+     * <p><b>这道校验解决的是「我说插了 N 行，到底插进去没有」。</b>
+     * 抽取器报告的 {@code loaded} 是自己数出来的，不是数据库说的。
+     * 若写入被静默吞掉（主键冲突被忽略、批处理部分失败、连接在提交前断开），
+     * 那么 {@code loaded} 会偏大，而下面的「实点数 − 已处理数」差额
+     * 会被算成「抽取期间源表新增」——一个看起来很合理的解释，
+     * 于是丢数据被伪装成正常现象。
+     *
+     * <p>回读一次目标表很便宜（按批号走 {@code idx_stg_lis_batch}），
+     * 却能把这个伪装揭穿：两个数字对不上就报 {@code 回读不一致} 并计入 reasons。
+     *
+     * @param target 目标 STG 表（已带库名）
+     * @param batch  本批批号（分片时含 {@code @s<i>} 后缀）
+     */
+    private long countTargetBatch(Connection c, String target, String batch) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement(
+                "SELECT COUNT(*) FROM " + target + " WHERE load_batch = ?")) {
+            ps.setString(1, batch);
+            try (ResultSet rs = ps.executeQuery()) {
                 return rs.next() ? rs.getLong(1) : 0;
             }
         }

@@ -48,7 +48,8 @@ public class DimItemDictionaryLoader {
     private static final Map<String, String> ALLOWED_SOURCES = Map.of(
             "lab", "config_lis_item",
             "abs", "config_abs_item",
-            "observe", "config_observe_item");
+            "observe", "config_observe_item",
+            "io", "config_io_item");
 
     /**
      * 需要把源 {@code is_number} 带进 {@code dim_item} 的模块。
@@ -73,6 +74,28 @@ public class DimItemDictionaryLoader {
      */
     private static final Map<String, String> IS_NUMBER_COLUMN = Map.of(
             "observe", "is_number");
+
+    /**
+     * 出入方向列：仅 io 字典有 {@code io_type}（i=入量/o=出量/d=描述项）。
+     *
+     * <p><b>为什么必须带进 dim_item：</b>{@code fact_input}/{@code fact_output}
+     * 用「同一份 item_code 白名单 + io_type」区分方向——实测源数据 item_code 前缀
+     * 不可靠（出量项 {@code ii_nl} 尿量、{@code ii_cll} 超滤仍以 ii_ 开头），
+     * 唯一权威是 {@code config_io_item.io_type}。不沉淀到维度，两个事实装载器
+     * 就得各自回查源字典，方向口径会出现两份。
+     *
+     * <p><b>d（描述项）不带进：</b>753 项里 11 项是描述/标题，无出入量含义，
+     * 入维度会让它成为一个永远查不到事实的「幽灵项目」。这里直接不读进来。
+     */
+    private static final Set<String> MODULES_WITH_IO_TYPE = Set.of("io");
+
+    /**
+     * 没有 min_value/max_value 列的字典。
+     *
+     * <p>实测 {@code config_io_item} 没有这两列（它是按「量」而非「区间」管理），
+     * 无条件查会 {@code Unknown column}。lab/abs/observe 字典有该列，照常读取。
+     */
+    private static final Set<String> MODULES_WITHOUT_VALUE_RANGE = Set.of("io");
 
     private static final Logger log = LoggerFactory.getLogger(DimItemDictionaryLoader.class);
 
@@ -146,13 +169,19 @@ public class DimItemDictionaryLoader {
     }
 
     private Map<String, DictionaryItem> readSource(Connection c) throws SQLException {
-        // 只取本层用到的列：两字典的公有列，多出来的 is_print_show/depart_code 与 dim_item 无关。
-        // is_number 仅对登记的模块查询——另外两个字典没有这一列，无条件查会直接报列不存在。
+        // 只取本层用到的列。各字典列有差异，按模块裁剪：
+        //   io 无 min_value/max_value（按量管理，无区间）；
+        //   is_number 仅 observe 有；io_type 仅 io 有。
         boolean withIsNumber = MODULES_WITH_IS_NUMBER.contains(sourceModule);
-        String sql = "SELECT item_code, item_name, item_unit, min_value, max_value, sort_no,"
+        boolean withRange = !MODULES_WITHOUT_VALUE_RANGE.contains(sourceModule);
+        boolean withIoType = MODULES_WITH_IO_TYPE.contains(sourceModule);
+        String sql = "SELECT item_code, item_name, item_unit,"
+                + (withRange ? " min_value, max_value," : "")
+                + " sort_no,"
                 + " status, del_flag, tenant_id, del_by, del_time, create_by, create_time,"
                 + " update_by, update_time"
                 + (withIsNumber ? ", " + IS_NUMBER_COLUMN.get(sourceModule) : "")
+                + (withIoType ? ", io_type" : "")
                 + " FROM " + sourceDb + "." + sourceTable
                 + " ORDER BY item_code";
         Map<String, DictionaryItem> items = new LinkedHashMap<>();
@@ -161,13 +190,19 @@ public class DimItemDictionaryLoader {
             while (rs.next()) {
                 DictionaryItem item = new DictionaryItem(trim(rs.getString("item_code")),
                         rs.getString("item_name"), rs.getString("item_unit"),
-                        rs.getBigDecimal("min_value"), rs.getBigDecimal("max_value"),
+                        withRange ? rs.getBigDecimal("min_value") : null,
+                        withRange ? rs.getBigDecimal("max_value") : null,
                         nullableInt(rs, "sort_no"), rs.getString("status"),
                         rs.getString("del_flag"), rs.getString("tenant_id"), rs.getString("del_by"),
                         rs.getTimestamp("del_time"), rs.getString("create_by"),
                         rs.getTimestamp("create_time"), rs.getString("update_by"),
                         rs.getTimestamp("update_time"),
-                        withIsNumber ? yesNo(rs.getString(IS_NUMBER_COLUMN.get(sourceModule))) : null);
+                        withIsNumber ? yesNo(rs.getString(IS_NUMBER_COLUMN.get(sourceModule))) : null,
+                        withIoType ? ioType(rs.getString("io_type")) : null);
+                if (withIoType && item.ioType() == null) {
+                    // io_type='d'（描述项）或无方向：不进维度，见 MODULES_WITH_IO_TYPE 注释
+                    continue;
+                }
                 validate(item);
                 DictionaryItem previous = items.putIfAbsent(item.itemCode(), item);
                 if (previous != null) {
@@ -203,9 +238,9 @@ public class DimItemDictionaryLoader {
     private void insert(Connection c, DictionaryItem item) throws SQLException {
         String sql = "INSERT INTO " + targetDb + ".dim_item (source_module, item_code,"
                 + " item_name, item_unit, sign_code, val_min, val_max, risk_min, risk_max,"
-                + " is_number, tenant_id, del_flag, del_by, del_time, create_by, create_time,"
+                + " is_number, io_type, tenant_id, del_flag, del_by, del_time, create_by, create_time,"
                 + " update_by, update_time, sort_no, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
-                + " ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+                + " ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
         try (PreparedStatement ps = c.prepareStatement(sql)) {
             ps.setString(1, sourceModule);
             ps.setString(2, item.itemCode());
@@ -217,13 +252,13 @@ public class DimItemDictionaryLoader {
     private void update(Connection c, DictionaryItem item) throws SQLException {
         String sql = "UPDATE " + targetDb + ".dim_item SET item_name = ?, item_unit = ?,"
                 + " sign_code = ?, val_min = ?, val_max = ?, risk_min = ?, risk_max = ?,"
-                + " is_number = ?, tenant_id = ?, del_flag = ?, del_by = ?, del_time = ?,"
+                + " is_number = ?, io_type = ?, tenant_id = ?, del_flag = ?, del_by = ?, del_time = ?,"
                 + " create_by = ?, create_time = ?, update_by = ?, update_time = ?,"
                 + " sort_no = ?, status = ? WHERE source_module = '" + sourceModule
                 + "' AND item_code = ?";
         try (PreparedStatement ps = c.prepareStatement(sql)) {
             bindValues(ps, item, 1);
-            ps.setString(19, item.itemCode());
+            ps.setString(20, item.itemCode());
             ps.executeUpdate();
         }
     }
@@ -238,26 +273,32 @@ public class DimItemDictionaryLoader {
         setDecimal(ps, offset + 5, null);
         setDecimal(ps, offset + 6, null);
         // is_number：观测字典如实写入（obs_out_of_range 只比较数值型项目）；
-        // 检验/血气字典无该列，保持 null，不臆造。
+        // 检验/血气/io 字典无该列，保持 null，不臆造。
         if (item.isNumber() == null) {
             ps.setNull(offset + 7, Types.CHAR);
         } else {
             ps.setString(offset + 7, item.isNumber());
         }
-        ps.setString(offset + 8, item.tenantId());
-        ps.setString(offset + 9, item.delFlag());
-        ps.setString(offset + 10, item.delBy());
-        ps.setTimestamp(offset + 11, item.delTime());
-        ps.setString(offset + 12, item.createBy());
-        ps.setTimestamp(offset + 13, item.createTime());
-        ps.setString(offset + 14, item.updateBy());
-        ps.setTimestamp(offset + 15, item.updateTime());
-        if (item.sortNo() == null) {
-            ps.setNull(offset + 16, Types.INTEGER);
+        // io_type：仅 io 字典有值（i/o）；其余模块保持 null，不占语义。
+        if (item.ioType() == null) {
+            ps.setNull(offset + 8, Types.CHAR);
         } else {
-            ps.setInt(offset + 16, item.sortNo());
+            ps.setString(offset + 8, item.ioType());
         }
-        ps.setString(offset + 17, item.status());
+        ps.setString(offset + 9, item.tenantId());
+        ps.setString(offset + 10, item.delFlag());
+        ps.setString(offset + 11, item.delBy());
+        ps.setTimestamp(offset + 12, item.delTime());
+        ps.setString(offset + 13, item.createBy());
+        ps.setTimestamp(offset + 14, item.createTime());
+        ps.setString(offset + 15, item.updateBy());
+        ps.setTimestamp(offset + 16, item.updateTime());
+        if (item.sortNo() == null) {
+            ps.setNull(offset + 17, Types.INTEGER);
+        } else {
+            ps.setInt(offset + 17, item.sortNo());
+        }
+        ps.setString(offset + 18, item.status());
     }
 
     private void validate(DictionaryItem item) throws SQLException {
@@ -326,7 +367,7 @@ public class DimItemDictionaryLoader {
                                   String status, String delFlag, String tenantId,
                                   String delBy, Timestamp delTime, String createBy,
                                   Timestamp createTime, String updateBy, Timestamp updateTime,
-                                  String isNumber) {
+                                  String isNumber, String ioType) {
     }
 
     /**
@@ -344,6 +385,25 @@ public class DimItemDictionaryLoader {
             throw new SQLException("is_number 仅支持 0/1，实际=" + v);
         }
         return v;
+    }
+
+    /**
+     * 源 {@code io_type}（i/o/d）归一化。
+     *
+     * <p>只放行 i（入量）与 o（出量）——这两类才进 {@code dim_item}；
+     * d（描述/标题项）与其余任何值一律返回 {@code null}，由调用方跳过该条，
+     * 不进维度。出现 i/o/d 之外的值说明源口径变了，按「无方向」处理并跳过，
+     * 比猜一个方向更安全：猜错会把入量项写进出量白名单，液体平衡直接失真。
+     */
+    private static String ioType(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        String v = raw.trim();
+        if ("i".equals(v) || "o".equals(v)) {
+            return v;
+        }
+        return null;
     }
 
     /** 已登记模块，供配置类与测试断言用。 */

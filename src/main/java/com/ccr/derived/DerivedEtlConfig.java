@@ -14,7 +14,9 @@ public class DerivedEtlConfig {
     public DerivedSofaLoader derivedSofaLoader(DataSourceProperties props,
                                                DataSourceRegistry registry) {
         String db = props.getResearch().getSchemas().getCore();
-        return new DerivedSofaLoader(registry::getResearch, db);
+        // 派生层要扫 fact_score / fact_bloodgas 全量，单条语句可能远超 15 秒，
+        // 必须走 socketTimeout 放宽到 10 分钟的 ETL 池（同 FactObservationLoader）
+        return new DerivedSofaLoader(registry::getEtl, db);
     }
 
     @Bean

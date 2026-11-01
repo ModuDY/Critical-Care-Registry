@@ -14,7 +14,8 @@ public class FactLabEtlConfig {
     public FactLabLoader factLabLoader(DataSourceProperties props, DataSourceRegistry registry) {
         String db = props.getResearch().getSchemas().getCore();
         boolean mysql = isMysql(props.getResearch().getUrl());
-        return new FactLabLoader(registry::getResearch, db, mysql);
+        // 走 ETL 池：装载长语句会超过站点给的 15 秒 socketTimeout（详见 FactObservationEtlConfig）
+        return new FactLabLoader(registry::getEtl, db, mysql);
     }
 
     @Bean

@@ -130,4 +130,46 @@ class ReconciliationTest {
         assertThrows(UnsupportedOperationException.class,
                 () -> r.reasons().add("b"));
     }
+
+    /**
+     * 分母绝不能由分子之和反推。
+     *
+     * <p>本轮曾写成 {@code sourceTotal = loaded + filtered + quarantined}。
+     * 代入判据：
+     * <pre>
+     *   unexplained = sourceValid - loaded - explained
+     *               = (loaded+filtered+quarantined) - loaded - (filtered+quarantined)
+     *               ≡ 0
+     * </pre>
+     * 于是对账<b>永远通过</b>：无论丢多少行、写入被吞多少次。
+     * 这个类存在的唯一目的就是抓这类差额（历史上「少搬 88%」正是它抓出来的），
+     * 一旦分母来自分子之和，它就退化为一句必然成立的废话。
+     *
+     * <p>本测试用「分母恰等于分子之和」这个具体输入钉住语义：
+     * 这种输入在正常抽取里不该出现（分母必须来自独立测量），
+     * 但若有人再把分母写成分子求和，这里会立刻暴露它检测不出任何丢失。
+     */
+    @Test
+    @DisplayName("分母等于分子之和时差额恒为 0——这正是必须禁止的写法")
+    void denominatorFromNumeratorIsTautological() {
+        long filtered = 10;
+        long quarantined = 5;
+
+        // 分母跟着入仓数一起缩小时，差额永远为 0：丢数据也照样「通过」。
+        for (long loaded : new long[]{100, 50, 0}) {
+            long denominator = loaded + filtered + quarantined;
+            Reconciliation r = new Reconciliation("stg_lis", "b", denominator,
+                    loaded, filtered, quarantined, List.of());
+            assertEquals(0, r.unexplainedCount(),
+                    "分母由分子求和时差额必然为 0，无法检测丢失");
+            assertTrue(r.balanced());
+        }
+
+        // 对照：分母来自独立测量（固定 100），入仓只有 50 时应当明显不通过。
+        Reconciliation measured = new Reconciliation("stg_lis", "b", 100, 50,
+                filtered, quarantined, List.of());
+        assertEquals(35, measured.unexplainedCount(),
+                "独立测量的分母才能暴露丢失：100 − 50 − 15 = 35");
+        assertFalse(measured.balanced());
+    }
 }

@@ -24,6 +24,7 @@ public class DimItemEtlConfig {
     public static final String LAB_TASK_CODE = "etl_dim_lab_items";
     public static final String ABS_TASK_CODE = "etl_dim_abs_items";
     public static final String OBSERVE_TASK_CODE = "etl_dim_observe_items";
+    public static final String IO_TASK_CODE = "etl_dim_io_items";
 
     @Bean
     public DimItemDictionaryLoader dimLabItemLoader(DataSourceProperties props,
@@ -50,6 +51,14 @@ public class DimItemEtlConfig {
     }
 
     @Bean
+    public DimItemDictionaryLoader dimIoItemLoader(DataSourceProperties props,
+                                                   DataSourceRegistry registry) {
+        return new DimItemDictionaryLoader(registry::getIcu, registry::getResearch,
+                props.getIcu().getSchema(), props.getResearch().getSchemas().getCore(),
+                DimIoItemLoader.SOURCE_MODULE);
+    }
+
+    @Bean
     public EtlTaskHandler etlDimLabItems(DimItemDictionaryLoader dimLabItemLoader) {
         return new DimItemDictionaryHandler(dimLabItemLoader, LAB_TASK_CODE);
     }
@@ -62,5 +71,10 @@ public class DimItemEtlConfig {
     @Bean
     public EtlTaskHandler etlDimObserveItems(DimItemDictionaryLoader dimObserveItemLoader) {
         return new DimItemDictionaryHandler(dimObserveItemLoader, OBSERVE_TASK_CODE);
+    }
+
+    @Bean
+    public EtlTaskHandler etlDimIoItems(DimItemDictionaryLoader dimIoItemLoader) {
+        return new DimItemDictionaryHandler(dimIoItemLoader, IO_TASK_CODE);
     }
 }

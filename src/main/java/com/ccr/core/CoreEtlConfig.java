@@ -29,9 +29,11 @@ public class CoreEtlConfig {
     public CoreDimLoader coreDimLoader(DataSourceProperties props, DataSourceRegistry registry,
                                        HmacHasher hasher) {
         String db = props.getResearch().getSchemas().getCore();
-        // 传 Supplier 而不是 registry.getResearch()：后者构造即建池连库，
-        // 会让 skip-db-checks 的开发模式直接启动失败
-        return new CoreDimLoader(registry::getResearch, db, hasher);
+        // 传 Supplier 而不是 registry.getEtl()：后者构造即建池连库，
+        // 会让 skip-db-checks 的开发模式直接启动失败。
+        // 用 ETL 池（socketTimeout 10 分钟）而不是 research 池（站点给的 15 秒）：
+        // CORE 要从 STG 扫住批患者与停留，长语句会超过 15 秒。
+        return new CoreDimLoader(registry::getEtl, db, hasher);
     }
 
     @Bean

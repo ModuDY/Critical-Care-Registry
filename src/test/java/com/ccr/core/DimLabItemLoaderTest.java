@@ -39,7 +39,7 @@ class DimLabItemLoaderTest {
 
         f.loader.load();
 
-        verify(f.update).setString(19, "102");
+        verify(f.update).setString(20, "102");
         verify(f.update).executeUpdate();
         verify(f.insert, never()).executeUpdate();
     }

@@ -166,8 +166,14 @@ public class DataSourceRegistry {
                 url = withSocketTimeout(props.getResearch().getUrl(), ETL_SOCKET_TIMEOUT_MS);
                 user = props.getResearch().getUsername();
                 pwd = props.getResearch().getPassword();
-                // 串行执行，2 条够用；不沿用 research 的 8 条，免得白占目标库会话
-                pool = new PoolConfig(2);
+                // 【必须留余量，不能只给 2 条】
+                // 各装载器的连接形态是「外层统计连接全程持有 + 每批再借一条读写」，
+                // 即单任务峰值就要 2 条。而 CORE 维表、事实、派生都是这个形态，
+                // 一旦它们走同一个池且并发（将来 etl.concurrency>1，或运维手工触发
+                // 一次装载而夜间调度同时在跑），2 条会立刻互等 ——
+                // 表现是连接获取超时 10 秒后整批失败，与「数据库慢」的症状极像。
+                // 4 条：单任务峰值 2 条 + 一条人工装载 + 一条余量。
+                pool = new PoolConfig(4);
                 readOnly = false;
             }
             default -> throw new IllegalArgumentException("未知数据源: " + name);

@@ -149,6 +149,8 @@ CREATE TABLE zing_ccr_db_prod.dim_item (
     risk_min      DECIMAL(12,2),
     risk_max      DECIMAL(12,2),
     is_number     CHAR(1)      DEFAULT '1',
+    -- 出入方向，仅 source_module='io' 使用：i=入量 / o=出量；d（描述项）不带进本列。
+    io_type       CHAR(1)      DEFAULT NULL,
     tenant_id     VARCHAR(96),
     del_flag      CHAR(1)      DEFAULT '0',
     del_by        VARCHAR(96),
@@ -162,6 +164,8 @@ CREATE TABLE zing_ccr_db_prod.dim_item (
     CONSTRAINT pk_dim_item PRIMARY KEY (id),
     CONSTRAINT uq_dim_item_code UNIQUE (source_module, item_code)
 );
+-- 已部署环境的迁移（004 初始脚本已含本列时跳过）：
+-- ALTER TABLE zing_ccr_db_prod.dim_item ADD COLUMN io_type CHAR(1) DEFAULT NULL;
 COMMENT ON TABLE zing_ccr_db_prod.dim_item IS '项目维度（各模块 config_* 字典合并）';
 COMMENT ON COLUMN zing_ccr_db_prod.dim_item.source_module IS '来源模块，与 item_code 共同构成唯一键';
 COMMENT ON COLUMN zing_ccr_db_prod.dim_item.item_name IS '项目名称；A 院 record.item_name 实测全 NULL，名称须从字典取';

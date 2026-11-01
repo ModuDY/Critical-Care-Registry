@@ -184,6 +184,17 @@ public class EtlScheduler {
         }
     }
 
+    /**
+     * 调度线程是否在运行（供健康检查使用）。
+     * <p>
+     * <b>为什么需要这个访问器：</b>容器 HEALTHCHECK 若只看「Web 端口通」，
+     * 调度线程死了容器仍显示健康——数据停止更新而无人知晓。
+     * 夜间 ETL 是这套系统唯一的数据更新途径，它不跑等于系统在空转。
+     */
+    public boolean isRunning() {
+        return started && executor != null && !executor.isShutdown();
+    }
+
     private void tick() {
         try {
             RunResult r = runOnce(Instant.now());

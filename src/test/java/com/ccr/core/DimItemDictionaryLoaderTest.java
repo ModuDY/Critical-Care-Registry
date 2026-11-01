@@ -12,6 +12,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.*;
 
@@ -50,6 +51,41 @@ class DimItemDictionaryLoaderTest {
         assertTrue(f.sourceSql.get(0).contains("config_lis_item"),
                 "检验模块必须读 config_lis_item，实际: " + f.sourceSql.get(0));
         verify(f.insert).setString(1, "lab");
+    }
+
+    @Test
+    @DisplayName("出入量字典读 config_io_item，不带 min/max，带 io_type，写入 source_module='io'")
+    void ioModuleUsesIoDictionary() throws Exception {
+        Fixture f = new Fixture("io", false, false);
+        when(f.sourceRows.getString("io_type")).thenReturn("i");
+
+        f.loader.load();
+
+        String sql = f.sourceSql.get(0);
+        assertTrue(sql.contains("config_io_item"),
+                "出入量模块必须读 config_io_item，实际: " + sql);
+        assertTrue(sql.contains("io_type"), "io 字典必须读 io_type 列，实际: " + sql);
+        assertFalse(sql.contains("min_value"), "config_io_item 无 min_value 列，实际: " + sql);
+        assertFalse(sql.contains("is_number"), "config_io_item 无 is_number 列，实际: " + sql);
+        verify(f.insert).setString(1, "io");
+    }
+
+    @Test
+    @DisplayName("io_type='d' 描述项不进维度；i/o 写入 dim_item.io_type")
+    void ioDescriptionItemsSkipped() throws Exception {
+        Fixture f = new Fixture("io", false, false);
+        // 三行：i（入量）、o（出量）、d（描述项）——d 应被跳过，只入两条
+        when(f.sourceRows.next()).thenReturn(true, true, true, false);
+        when(f.sourceRows.getString("item_code")).thenReturn("ii_rlrl", "ii_nl", "io_desc");
+        when(f.sourceRows.getString("io_type")).thenReturn("i", "o", "d");
+
+        DimItemDictionaryLoader.Result result = f.loader.load();
+
+        assertEquals(2, result.sourceCount(), "d 描述项必须被跳过");
+        verify(f.insert, times(2)).executeUpdate();
+        // 入量项 io_type=i 写入第 11 个绑定位（offset3 + ioType 在第 8 位 -> setString(11)）
+        verify(f.insert).setString(11, "i");
+        verify(f.insert).setString(11, "o");
     }
 
     @Test

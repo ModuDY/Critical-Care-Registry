@@ -218,3 +218,79 @@ COMMENT ON COLUMN zing_ccr_db_prod.fact_score.parse_status IS '解析状态，�
 CREATE INDEX idx_fact_score_load_batch ON zing_ccr_db_prod.fact_score (load_batch);
 CREATE INDEX idx_fact_score_stay_time ON zing_ccr_db_prod.fact_score (stay_id, score_code, score_time);
 CREATE INDEX idx_fact_score_code_time ON zing_ccr_db_prod.fact_score (score_code, score_time);
+
+-- ============ fact_input / fact_output ============
+-- 出入量双子表。与 MySQL 侧 005 的第 229/257 行逐列对应。
+--
+-- 【为什么拆两张表而不是一张加方向列】
+-- 临床口径上「入」与「出」是两套指标、两套聚合（液体平衡 = 入 − 出），
+-- 合成一张后每个下游查询都要先判方向，漏判就会把尿量算成补液。
+-- 拆表让「方向」由表本身承载，写错表就当场看得出来。
+--
+-- 【主键含 load_batch】与 fact_score / fact_bloodgas 同一处订正：
+-- 批号不进主键时，「幂等」只对同批号成立，换批号重跑会撞主键。
+--
+-- 分区：与 fact_observation 同规格（RANGE by item_time）。
+-- 出入量按停留时间分布，历史数据只增不改，分区让「按时间段清理/归档」不必全表扫。
+CREATE TABLE zing_ccr_db_prod.fact_input (
+    stay_id         BIGINT        NOT NULL,
+    patient_id      BIGINT        NOT NULL,
+    encounter_id    BIGINT        NOT NULL,
+    item_id         BIGINT        NOT NULL,
+    item_time       TIMESTAMP     NOT NULL,
+    store_time      TIMESTAMP,
+    item_value      DECIMAL(14,4),
+    item_json_value VARCHAR(255),
+    item_unit       VARCHAR(32),
+    record_type     VARCHAR(16),
+    del_flag        CHAR(1)       DEFAULT '0',
+    src_record_id   VARCHAR(96)   NOT NULL,
+    load_batch      VARCHAR(96)   NOT NULL,
+    CONSTRAINT pk_fact_input
+        PRIMARY KEY (stay_id, item_id, item_time, src_record_id, load_batch)
+)
+PARTITION BY RANGE (item_time) (
+    PARTITION p_2024h2 VALUES LESS THAN (TIMESTAMP '2025-01-01 00:00:00'),
+    PARTITION p_2025   VALUES LESS THAN (TIMESTAMP '2026-01-01 00:00:00'),
+    PARTITION p_2026   VALUES LESS THAN (TIMESTAMP '2027-01-01 00:00:00'),
+    PARTITION p_max    VALUES LESS THAN (MAXVALUE)
+);
+
+COMMENT ON TABLE zing_ccr_db_prod.fact_input IS '入量事实（液体入量，方向由表承载）';
+
+-- load_batch 在主键末列，按批号清理用不上前缀 → 必须单独索引（同 fact_observation）
+CREATE INDEX idx_fact_input_load_batch ON zing_ccr_db_prod.fact_input (load_batch);
+CREATE INDEX idx_fact_input_item_time ON zing_ccr_db_prod.fact_input (item_id, item_time);
+CREATE INDEX idx_fact_input_stay_time ON zing_ccr_db_prod.fact_input (stay_id, item_time);
+CREATE INDEX idx_fact_input_encounter ON zing_ccr_db_prod.fact_input (encounter_id);
+
+CREATE TABLE zing_ccr_db_prod.fact_output (
+    stay_id         BIGINT        NOT NULL,
+    patient_id      BIGINT        NOT NULL,
+    encounter_id    BIGINT        NOT NULL,
+    item_id         BIGINT        NOT NULL,
+    item_time       TIMESTAMP     NOT NULL,
+    store_time      TIMESTAMP,
+    item_value      DECIMAL(14,4),
+    item_json_value VARCHAR(255),
+    item_unit       VARCHAR(32),
+    record_type     VARCHAR(16),
+    del_flag        CHAR(1)       DEFAULT '0',
+    src_record_id   VARCHAR(96)   NOT NULL,
+    load_batch      VARCHAR(96)   NOT NULL,
+    CONSTRAINT pk_fact_output
+        PRIMARY KEY (stay_id, item_id, item_time, src_record_id, load_batch)
+)
+PARTITION BY RANGE (item_time) (
+    PARTITION p_2024h2 VALUES LESS THAN (TIMESTAMP '2025-01-01 00:00:00'),
+    PARTITION p_2025   VALUES LESS THAN (TIMESTAMP '2026-01-01 00:00:00'),
+    PARTITION p_2026   VALUES LESS THAN (TIMESTAMP '2027-01-01 00:00:00'),
+    PARTITION p_max    VALUES LESS THAN (MAXVALUE)
+);
+
+COMMENT ON TABLE zing_ccr_db_prod.fact_output IS '出量事实（尿量/引流/超滤，方向由表承载）';
+
+CREATE INDEX idx_fact_output_load_batch ON zing_ccr_db_prod.fact_output (load_batch);
+CREATE INDEX idx_fact_output_item_time ON zing_ccr_db_prod.fact_output (item_id, item_time);
+CREATE INDEX idx_fact_output_stay_time ON zing_ccr_db_prod.fact_output (stay_id, item_time);
+CREATE INDEX idx_fact_output_encounter ON zing_ccr_db_prod.fact_output (encounter_id);

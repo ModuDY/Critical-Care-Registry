@@ -120,6 +120,10 @@ CREATE TABLE zing_ccr_db_prod.dim_item (
     risk_min      DECIMAL(12,2),
     risk_max      DECIMAL(12,2),
     is_number     CHAR(1)      DEFAULT '1',
+    -- 出入方向，仅 source_module='io' 使用：i=入量(fact_input) / o=出量(fact_output)。
+    -- 实测源 config_io_item.io_type 还有 d（描述项，753 项中 11 项），不入事实、不带进本列。
+    -- 其它模块（lab/abs/observe/score）无方向概念，保持 NULL。
+    io_type       CHAR(1)      DEFAULT NULL,
     tenant_id     VARCHAR(32),
     del_flag      CHAR(1)      DEFAULT '0',
     del_by        VARCHAR(32),
@@ -134,3 +138,6 @@ CREATE TABLE zing_ccr_db_prod.dim_item (
     CONSTRAINT uq_dim_item_code UNIQUE (source_module, item_code),
     KEY idx_dim_item_sign (sign_code)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='项目维度（各模块 config_* 字典合并）';
+
+-- 已部署环境的迁移（004 初始脚本已含本列时跳过）：
+-- ALTER TABLE zing_ccr_db_prod.dim_item ADD COLUMN io_type CHAR(1) DEFAULT NULL AFTER is_number;

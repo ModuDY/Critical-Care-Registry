@@ -94,17 +94,54 @@ public class ResearchQueryService {
                     "六项齐全的 " + String.format("%,d", sofaComplete) + " 个", "例"));
             items.add(item("血气记录", String.format("%,d", scalar(c, "SELECT COUNT(*) FROM "
                     + db + ".fact_bloodgas")), "PaO2 / FiO2 / 乳酸 三项", "条"));
+
+            // 下面三项是 2026-11 补齐的事实层通道。分别列出而不是合并成「事实记录总数」：
+            // 它们的粒度、覆盖人群、可用性都不同（检验是住院级、观测是停留级），
+            // 合成一个数会掩盖「某一张还是 0」这种真问题。
+            items.add(item("检验记录", String.format("%,d", scalar(c, "SELECT COUNT(*) FROM "
+                    + db + ".fact_lab")), "血小板 / 总胆红素 / 肌酐", "条"));
+            items.add(item("观测记录", String.format("%,d", scalar(c, "SELECT COUNT(*) FROM "
+                    + db + ".fact_observation")), "生命体征 / 护理观察", "条"));
+            items.add(item("出入量", String.format("%,d",
+                    scalar(c, "SELECT COUNT(*) FROM " + db + ".fact_input")
+                            + scalar(c, "SELECT COUNT(*) FROM " + db + ".fact_output")),
+                    "入量 + 出量（按 dim_item.io_type 分流）", "条"));
             m.put("items", items);
 
-            // 数据完整性是评审最先问的问题，放在 KPI 里最合适
-            m.put("dataNote", "实验室与观测事实层未装载：凝血/肝/肾三项与 MAP、尿量暂无来源，"
-                    + "因此 SOFA 的 4 项与 KDIGO 无法算出");
+            m.put("dataNote", dataNote(c));
         } catch (SQLException e) {
             log.error("KPI 查询失败", e);
             m.put("error", "数据库查询失败：" + e.getMessage());
             m.put("items", List.of());
         }
         return m;
+    }
+
+    /**
+     * 数据完整性说明：按<b>实际缺哪张表</b>生成，而不是写死一句话。
+     *
+     * <p>硬编码「实验室与观测未装载」在装载完成后会变成假话，而评审看到的
+     * 是一句看起来专业、实际已经过期的话。这里逐项探测事实层是否有数，
+     * 只把真正缺的列出来。
+     */
+    private String dataNote(Connection c) throws SQLException {
+        List<String> missing = new ArrayList<>();
+        if (scalar(c, "SELECT COUNT(*) FROM " + db + ".fact_lab") == 0) {
+            missing.add("实验室检验");
+        }
+        if (scalar(c, "SELECT COUNT(*) FROM " + db + ".fact_observation") == 0) {
+            missing.add("观测");
+        }
+        if (scalar(c, "SELECT COUNT(*) FROM " + db + ".fact_input") == 0
+                && scalar(c, "SELECT COUNT(*) FROM " + db + ".fact_output") == 0) {
+            missing.add("出入量");
+        }
+        if (missing.isEmpty()) {
+            return "五类事实层均已装载；SOFA 的呼吸/神经两项可用，"
+                    + "其余四项（凝血/肝/循环/肾）仍缺呼吸支持与升压药事实";
+        }
+        return "尚未装载：" + String.join("、", missing)
+                + "；依赖它们的 SOFA 项与 KDIGO 分期暂时算不出";
     }
 
     /** 首页趋势：近 12 个月每月入 ICU 停留数（真实按月聚合，不是硬编码 7 个点） */
@@ -384,6 +421,29 @@ public class ResearchQueryService {
             rules.add(rule("停留归属唯一性",
                     patients, Math.max(0, stays - patients),
                     "同一患者多次入 ICU 属正常；此处「不通过」数是多停留人次，供交叉核对"));
+
+            // 5. 检验数值解析：raw_value 能解析成数字的比例。
+            //    fact_lab 保留 raw_value 原值（可能是 "阴性"、"<0.5" 这类文本），
+            //    value_num 为空就是「解析不出」，这直接决定 KDIGO 分期能否取到肌酐。
+            long labTotal = scalar(c, "SELECT COUNT(*) FROM " + db + ".fact_lab");
+            if (labTotal > 0) {
+                long labParsed = scalar(c, "SELECT COUNT(*) FROM " + db
+                        + ".fact_lab WHERE value_num IS NOT NULL");
+                rules.add(rule("检验数值解析率", labParsed, labTotal - labParsed,
+                        "value_num 非空表示能做数值计算；空的仍然保留 raw_value 原文"));
+            }
+
+            // 6. 出入量方向分流：dim_item.io_type 只应有 i / o 两种取值。
+            //    出现其它值意味着字典同步把描述项也写进来了，那些项会进不了任何一张事实表。
+            long ioTotal = scalar(c, "SELECT COUNT(*) FROM " + db + ".dim_item"
+                    + " WHERE del_flag = '0' AND source_module = 'io'");
+            if (ioTotal > 0) {
+                long ioDirectional = scalar(c, "SELECT COUNT(*) FROM " + db + ".dim_item"
+                        + " WHERE del_flag = '0' AND source_module = 'io'"
+                        + " AND io_type IN ('i','o')");
+                rules.add(rule("出入量方向完整", ioDirectional, ioTotal - ioDirectional,
+                        "io_type=i 进入量、o 进出量；其它取值（描述项）不产事实"));
+            }
 
             m.put("rules", rules);
             m.put("note", "每条规则均可对照 SQL 复核；未装载的数据源对应的规则不在此列出，"
