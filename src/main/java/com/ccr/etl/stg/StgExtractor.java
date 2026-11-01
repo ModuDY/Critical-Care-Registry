@@ -203,6 +203,33 @@ public class StgExtractor {
         return shardIndex < 0 ? base : base + "@s" + shardIndex;
     }
 
+    /**
+     * 对账分母：源表在抽取期间被改动时，取「跑前快照」与「游标界内现值」的较大者。
+     *
+     * <p><b>为什么取较大者：</b>本批真正处理过的行 = 游标推进过程中实际读到的行。
+     * 源侧若在抽取期间<b>删除</b>了若干行，那些行在删除前已经被我们读进内存并插入
+     * 目标表——它们既没丢也没被过滤，是等式里合法的入仓部分。事后重数会看不到
+     * 它们，若用重数值当分母，等式必然差一截，且差额方向恰好表达为
+     * 「入仓比源多 N 行，疑似重复写入」，指向一个根本不存在的问题。
+     *
+     * <p><b>实测案例：</b>B 院 {@code patient_advice_execute_drug} 抽取 41 秒，
+     * 期间源侧从 955,334 减到 950,000（用药明细会随医嘱作废被清理），
+     * 实际入仓 955,334。按旧口径报「重复写入 5,334 行」，
+     * 按本口径闭合为 955,334 = 955,334。
+     *
+     * <p><b>为什么增长时也取较大者：</b>增长意味着游标之后有新行，
+     * 那些行本批读不到，属于下一批。分母取大值会让对账显示「有 N 行未处理」，
+     * 这是<b>如实</b>的——它们确实没进本批，而不是被静默丢弃。
+     * 若取小值，等式反而会因为「分母小于实际可达行数」而虚高通过。
+     *
+     * @param beforeRun 开跑前数到的源行数
+     * @param afterRun  游标界内、抽取结束后重数的源行数
+     * @return 对账分母
+     */
+    static long reconcileDenominator(long beforeRun, long afterRun) {
+        return Math.max(beforeRun, afterRun);
+    }
+
     private Reconciliation extractShard(EtlTask task, StgMapping mapping, int shardIndex)
             throws SQLException {
         String batch = shardBatch(task.loadBatch(), shardIndex);
@@ -316,6 +343,9 @@ public class StgExtractor {
                 // 回读目标表与「已插入」不符的行数；非 0 说明写入被吞或主键冲突，
                 // 这类差额必须进 reasons，否则会以另一种形式被算成「期间新增」。
                 long conflicting = 0;
+                // 提前声明：下面「源侧并发删除」分支要先往里追加原因，
+                // 归因统计的 reasons 在更后面才产生，故从这里起用一个列表贯穿。
+                List<String> reasons = new java.util.ArrayList<>();
                 if (mapping.hasScope()) {
                     // 【scope 表（LIS）的分母在插入后自洽给出，不取任何时刻快照】
                     //
@@ -333,15 +363,50 @@ public class StgExtractor {
                     filterLoss = 0;
                 } else if (scannedTo != null) {
                     long bounded = countSourceUpTo(c, mapping, source, scannedTo, effectiveScope);
-                    if (bounded != sourceTotal) {
+                    // 抽取期间被源侧删掉的行数。这些行在删除前已被本批读出并入库，
+                    // 所以它们既不属于「过滤」也不属于「隔离」，而是合法入仓的一部分。
+                    long deletedDuringRun = 0;
+                    if (bounded > sourceTotal) {
                         log.info("{} 源表在抽取期间增长 {} → {} 行（游标终点 {}），"
                                         + "已按游标界定对账范围，之后的新数据归下一批",
                                 mapping.stgTable(), sourceTotal, bounded, scannedTo);
+                    } else if (bounded < sourceTotal) {
+                        // 【源侧并发删除，不是我们多写了】
+                        //
+                        // 实测 B 院用药明细报「入仓比源多 5,334 行」，措辞会把人
+                        // 引向「重复写入」这个不存在的问题。真相是：抽取期间源系统
+                        // 删掉了 5,334 行（用药明细会随医嘱作废被清理），
+                        // 而我们在这之前已经把那些行读进了内存并插入目标表。
+                        // 事后按 id <= 游标终点 重数只剩 950,000，而实际已插入 955,334。
+                        deletedDuringRun = sourceTotal - bounded;
+                        log.warn("{} 源表在抽取期间减少 {} → {} 行（游标终点 {}）："
+                                        + "源侧删除了 {} 行，这些行在删除前已被本批读出并入库。"
+                                        + "对账分母取两者较大者，不计为重复写入",
+                                mapping.stgTable(), sourceTotal, bounded, scannedTo,
+                                deletedDuringRun);
+                        reasons.add(deletedDuringRun + " 行：抽取期间源侧删除"
+                                + "（删除前已读出并入库，不是重复写入）");
                     }
-                    sourceTotal = bounded;
+                    sourceTotal = reconcileDenominator(sourceTotal, bounded);
+                    // 【filterLoss 与源行数必须量自同一时刻】
+                    //
+                    // filterLoss 的定义是「源行数 − 满足 filter 的行数」，两个数
+                    // 若取自不同时刻，差额里就会混进并发改动，凭空多出或少了行。
+                    //
+                    // 实测就是这么错的：源侧删了 5,334 行后，事后
+                    // countWithFilterUpTo 比删除前少了 5,334（被删的行原本满足 filter，
+                    // 否则根本不会入库），而 sourceTotal 取的是删除前的较大值，
+                    // 于是 filterLoss = 5,334，报成「5,334 行被过滤」——
+                    // 那 5,334 行明明已经计在 loaded 里，再算一次就是重复计数，
+                    // 对账从「入仓比源多」变成「过滤多算」。
+                    //
+                    // 正确做法：满足 filter 的行数也用删除前口径 —— 即
+                    //   filterLoss = 源行数 − (现满足数 + 期间被删数)
+                    // 被删的行同时加回两侧，差额才是真正的「被规则过滤」的行。
                     filterLoss = filter.isEmpty() ? 0
-                            : sourceTotal - countWithFilterUpTo(c, mapping, source, filter,
-                                    scannedTo, effectiveScope);
+                            : Math.max(0, sourceTotal
+                                    - (countWithFilterUpTo(c, mapping, source, filter,
+                                            scannedTo, effectiveScope) + deletedDuringRun));
                 } else {
                     // 空表：没有游标可言，按原口径
                     filterLoss = filter.isEmpty() ? 0
@@ -354,9 +419,9 @@ public class StgExtractor {
                         effectiveScope);
                 filtered = filterLoss + tally.filtered();
                 quarantined = tally.quarantined();
-                // 归因原因在下面会继续追加（回读不一致、期间新增、未归因等），
-                // 故提前在这里建立，避免在分支里引用尚未声明的集合。
-                List<String> reasons = new java.util.ArrayList<>(tally.reasons());
+                // reasons 已在上面声明（「源侧并发删除」分支要先写进去），
+                // 这里把归因统计的原因追加进来，保持原有顺序：删除原因在前。
+                reasons.addAll(tally.reasons());
 
                 if (mapping.hasScope()) {
                     // 【分母不能等于分子之和——那会让对账变成恒等式】
