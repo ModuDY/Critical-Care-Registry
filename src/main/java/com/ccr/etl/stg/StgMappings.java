@@ -45,12 +45,12 @@ public final class StgMappings {
     private StgMappings() {
     }
 
-    /** 十一张表全部映射，顺序与脚本编号一致 */
+    /** 十二张表全部映射，顺序与脚本编号一致 */
     public static List<StgMapping> all() {
         return List.of(
                 observe(), io(), measure(),
                 crrt(), ecmo(), abs(), lis(),
-                patientInfo(), advice(), tube(),
+                patientInfo(), advice(), adviceDrug(), tube(),
                 docScore());
     }
 
@@ -537,6 +537,16 @@ public final class StgMappings {
                         col("end_time", "end_time"),
                         col("drug_start_speed", cast("drug_start_speed", 1500)),
                         col("drug_now_speed", cast("drug_now_speed", 1500)),
+                        // 泵速单位：实测全为 'ml/h'，原样搬运不归一。
+                        // 若统一换算成 μg/kg/min，需要体重且需 ml→mg 量纲对齐，
+                        // 两者都不可靠（溶媒量 13.3% 为空或 0），会在事实层制造假精度。
+                        col("drug_speed_unit", cast("drug_speed_unit", 96)),
+                        // group_id：同一次泵注的溶媒与附加药靠它串起来。
+                        // 实测 execute.group_id → advice.group_id 命中 97%
+                        //（→ advice.id 命中 0，方案那句「不通过 advice.id 错连」由此印证）。
+                        // fact_medication 要靠它把「溶媒行 + 主药行」归为一组做浓度折算，
+                        // 否则下游只能按时间相邻去猜，猜错就把两种药混成一次泵注。
+                        col("group_id", cast("group_id", 96)),
                         col("src_del_flag", cast("del_flag", 1)),
                         col("src_del_time", "del_time"),
                         col("load_batch", batchPlaceholder())),
@@ -557,6 +567,58 @@ public final class StgMappings {
                         "(COALESCE(start_time, '1970-01-02') > " + maxTs
                                 + " OR COALESCE(end_time, '1970-01-02') > " + maxTs + ")",
                         true)));
+    }
+
+    /**
+     * 医嘱执行药品明细（{@code fact_medication} 的唯一结构化来源）。
+     *
+     * <p><b>为什么单独立一张 STG 表，不塞进 {@code stg_advice_execute}：</b>
+     * 两者是 1:N 关系（实测一个 {@code execute_id} 最多挂 13 条明细）。
+     * 塞进同一张表会让主键从「一次给药」变成「一次给药×一个组分」，
+     * 所有按执行记录的统计（液体平衡、泵注时长）都会被静默放大数倍。
+     *
+     * <p><b>为什么事实层直接读这张表、不再关联 {@code patient_advice}：</b>
+     * 方案 §4.3 原写 drug_code / drug_dose 来自 {@code patient_advice}。
+     * 实测那条路代价高且会丢行：
+     * <pre>
+     *   patient_advice 名称全表扫（LIKE '%去甲%'）   141 秒
+     *   GROUP BY group_id 聚合                      800 秒仍被 max_statement_time 打断
+     *   按 group_id JOIN is_master=0                 丢 739 行血管活性药执行记录
+     *                                                 （其中 738 行 group_id 为 NULL）
+     * </pre>
+     * 而本表自带 {@code drug_code / drug_dose / drug_dose_unit / liquid_amount}，
+     * 与 {@code patient_advice_execute} 按 {@code execute_id} 关联即可。
+     * 方案那句「不通过 patient_advice.id 错连」也得到实测印证：
+     * {@code execute.group_id → advice.id} 命中 0，{@code → advice.group_id} 才是对的。
+     *
+     * <p><b>不做任何 scope 过滤：</b>药品明细 184 万行，全量搬运约 7 秒（实测）。
+     * 按血管活性药名称过滤只能省 98%，却会让「这个患者用过什么药」这类问题
+     * 在事实层永远查不到——而这张表的价值恰恰在覆盖全量用药。
+     */
+    public static StgMapping adviceDrug() {
+        return new StgMapping(
+                "stg_advice_execute_drug",
+                "patient_advice_execute_drug",
+                List.of(
+                        col("src_record_id", cast("id", 96)),
+                        col("src_execute_id", cast("execute_id", 96)),
+                        // patient_id 与 execute 表同源同形态，实测仅 26 行两者不一致
+                        col("src_patient_id", cast("patient_id", 96)),
+                        col("drug_code", cast("drug_code", 96)),
+                        col("drug_name", cast("drug_name", 1500)),
+                        col("drug_dose", cast("drug_dose", 300)),
+                        // 单位不归一：实测量纲混杂（ml 87 万 / mg 48 万 / g 36 万 / iu 3.7 万），
+                        // 统一成任一量纲都会让另一批的数值含义改变
+                        col("drug_dose_unit", cast("drug_dose_unit", 96)),
+                        // DOUBLE 原样搬运，不 CAST 成 VARCHAR：它是浓度折算的分母，
+                        // 转字符串后再转回数值会引入精度与格式两种风险
+                        col("liquid_amount", "liquid_amount"),
+                        col("liquid_unit", cast("liquid_unit", 96)),
+                        col("is_master", "is_master"),
+                        col("src_del_flag", cast("del_flag", 1)),
+                        col("src_del_time", "del_time"),
+                        col("load_batch", batchPlaceholder())),
+                NOT_DELETED);
     }
 
     /**

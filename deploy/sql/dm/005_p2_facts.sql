@@ -294,3 +294,57 @@ CREATE INDEX idx_fact_output_load_batch ON zing_ccr_db_prod.fact_output (load_ba
 CREATE INDEX idx_fact_output_item_time ON zing_ccr_db_prod.fact_output (item_id, item_time);
 CREATE INDEX idx_fact_output_stay_time ON zing_ccr_db_prod.fact_output (stay_id, item_time);
 CREATE INDEX idx_fact_output_encounter ON zing_ccr_db_prod.fact_output (encounter_id);
+
+-- ============ fact_medication（用药事实）============
+-- 逐列与 mysql/005 同名表一致；粒度、speed 语义、item_id 可空的理由
+-- 见 mysql/005 的文件头，此处不重复。DM 侧差异只有两处：
+--   1. 字符长度按 LENGTH_IN_CHAR=0（按字节计）声明为 MySQL 侧的 3 倍；
+--   2. 分区边界用 TIMESTAMP 字面量（DM 的 UNIX_TIMESTAMP 不可用）。
+CREATE TABLE zing_ccr_db_prod.fact_medication (
+    stay_id         BIGINT        NOT NULL,
+    patient_id      BIGINT        NOT NULL,
+    encounter_id    BIGINT        NOT NULL,
+    item_id         BIGINT,
+    execute_time    TIMESTAMP     NOT NULL,
+    store_time      TIMESTAMP,
+    item_value      DECIMAL(14,4),
+    item_json_value VARCHAR(765),
+    item_unit       VARCHAR(96),
+    advice_id       VARCHAR(288),
+    group_id        VARCHAR(288),
+    execute_id      VARCHAR(288),
+    drug_code       VARCHAR(288),
+    drug_name       VARCHAR(2295),
+    drug_dose       DECIMAL(14,4),
+    drug_dose_unit  VARCHAR(96),
+    speed           DECIMAL(14,4),
+    speed_unit      VARCHAR(96),
+    speed_derivable CHAR(1),
+    del_flag        CHAR(1)       DEFAULT '0',
+    src_record_id   VARCHAR(96)   NOT NULL,
+    load_batch      VARCHAR(96)   NOT NULL,
+    CONSTRAINT pk_fact_medication
+        PRIMARY KEY (stay_id, execute_time, src_record_id, load_batch),
+    -- 取值域与 Java 侧常量逐字对齐；'n' 表示缺 drug_dose 或 liquid_amount，
+    -- 无法折算剂量速率（不是「速率为 0」）
+    CONSTRAINT ck_fact_medication_derivable
+        CHECK (speed_derivable IS NULL OR speed_derivable IN ('y', 'n'))
+)
+PARTITION BY RANGE (execute_time) (
+    PARTITION p_2024h2 VALUES LESS THAN (TIMESTAMP '2025-01-01 00:00:00'),
+    PARTITION p_2025   VALUES LESS THAN (TIMESTAMP '2026-01-01 00:00:00'),
+    PARTITION p_2026   VALUES LESS THAN (TIMESTAMP '2027-01-01 00:00:00'),
+    PARTITION p_max    VALUES LESS THAN (MAXVALUE)
+);
+
+COMMENT ON TABLE zing_ccr_db_prod.fact_medication IS '用药事实（泵注/医嘱执行明细）';
+COMMENT ON COLUMN zing_ccr_db_prod.fact_medication.speed
+    IS '源侧泵速原值（实测单位全为 ml/h，是体积速率）；剂量速率需派生层折算';
+COMMENT ON COLUMN zing_ccr_db_prod.fact_medication.speed_derivable
+    IS 'y=可用 drug_dose/liquid_amount 折算剂量速率；n=缺分母不可折算';
+
+CREATE INDEX idx_fact_medication_load_batch ON zing_ccr_db_prod.fact_medication (load_batch);
+CREATE INDEX idx_fact_medication_stay_time ON zing_ccr_db_prod.fact_medication (stay_id, execute_time);
+CREATE INDEX idx_fact_medication_drug ON zing_ccr_db_prod.fact_medication (drug_code, execute_time);
+CREATE INDEX idx_fact_medication_execute ON zing_ccr_db_prod.fact_medication (execute_id);
+CREATE INDEX idx_fact_medication_encounter ON zing_ccr_db_prod.fact_medication (encounter_id);

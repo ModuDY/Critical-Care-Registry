@@ -115,6 +115,11 @@ CREATE TABLE zing_ccr_db_prod.stg_advice_execute (
     -- 勘查报告 §3 已确认关联键是 execute_id 而非 advice_id。
     drug_start_speed  VARCHAR(1500),
     drug_now_speed    VARCHAR(1500),
+    -- 泵速单位：实测全为 'ml/h'（体积速率）。原样搬运，不归一。
+    drug_speed_unit   VARCHAR(288),
+    -- group_id：同一次泵注的溶媒行与主药行靠它分组。
+    -- 实测 execute.group_id → advice.group_id 命中 97%，而 → advice.id 命中 0。
+    group_id          VARCHAR(288),
     src_del_flag      CHAR(1)       DEFAULT '0',
     src_del_time      TIMESTAMP,
     load_batch        VARCHAR(96)   NOT NULL,
@@ -178,3 +183,38 @@ COMMENT ON COLUMN zing_ccr_db_prod.stg_tube_record.src_del_flag
 CREATE INDEX idx_stg_tube_time ON zing_ccr_db_prod.stg_tube_record (record_time);
 CREATE INDEX idx_stg_tube_patient ON zing_ccr_db_prod.stg_tube_record (src_patient_id, record_time);
 CREATE UNIQUE INDEX uq_stg_tube_src ON zing_ccr_db_prod.stg_tube_record (src_record_id, load_batch);
+
+-- ============ 医嘱执行药品明细（fact_medication 的唯一结构化来源）============
+-- 源表 patient_advice_execute_drug 有 28 列，此处保留 9 列。
+-- 列裁剪与「为什么必须独立成表」的理由见 mysql/009 同名表的文件头，
+-- 两侧逐列一致，不再重复。
+CREATE TABLE zing_ccr_db_prod.stg_advice_execute_drug (
+    id                BIGINT IDENTITY(1,1) NOT NULL,
+    src_record_id     VARCHAR(96)   NOT NULL,   -- 源 patient_advice_execute_drug.id
+    src_execute_id    VARCHAR(96),              -- 源 execute_id（关联医嘱执行）
+    src_patient_id    VARCHAR(96),              -- 源表自带 patient_id
+    drug_code         VARCHAR(96),              -- 药品编码（97% 能对上 config_drug）
+    drug_name         VARCHAR(1500),            -- 药品名称，源 varchar(500)
+    drug_dose         VARCHAR(300),             -- 剂量（数值形态字符串，实测全为数值）
+    drug_dose_unit    VARCHAR(96),              -- 剂量单位，量纲混杂，原样保留
+    liquid_amount     DOUBLE,                   -- 溶媒量（浓度折算的分母）
+    liquid_unit       VARCHAR(96),
+    is_master         TINYINT,                  -- 1=溶媒行 / 0=附加药行
+    src_del_flag      CHAR(1)       DEFAULT '0',
+    src_del_time      TIMESTAMP,
+    load_batch        VARCHAR(96)   NOT NULL,
+    del_flag          CHAR(1)       DEFAULT '0',
+    CONSTRAINT pk_stg_advice_execute_drug PRIMARY KEY (id)
+);
+
+COMMENT ON TABLE zing_ccr_db_prod.stg_advice_execute_drug
+    IS 'STG：医嘱执行药品明细（源 patient_advice_execute_drug，28 列中保留 9 列）';
+COMMENT ON COLUMN zing_ccr_db_prod.stg_advice_execute_drug.drug_dose_unit
+    IS '量纲混杂（mg/ml/g/iu 等），必须原样保留；归一化错误会把 ml 与 mg 混为一谈';
+COMMENT ON COLUMN zing_ccr_db_prod.stg_advice_execute_drug.liquid_amount
+    IS '浓度折算的分母；实测 13.3% 为空或 0，为 0 时不能算剂量速率';
+
+CREATE INDEX idx_stg_advice_drug_exec ON zing_ccr_db_prod.stg_advice_execute_drug (src_execute_id);
+CREATE INDEX idx_stg_advice_drug_code ON zing_ccr_db_prod.stg_advice_execute_drug (drug_code);
+CREATE INDEX idx_stg_advice_drug_patient ON zing_ccr_db_prod.stg_advice_execute_drug (src_patient_id);
+CREATE UNIQUE INDEX uq_stg_advice_drug_src ON zing_ccr_db_prod.stg_advice_execute_drug (src_record_id, load_batch);

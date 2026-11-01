@@ -45,10 +45,26 @@ class FactPartitionDdlTest {
     private static final Path MYSQL = Paths.get("deploy/sql/mysql/005_p2_facts.sql");
 
     /** 带分区的事实表：按临床时点切年 */
-    private static final List<String> PARTITIONED = List.of("fact_observation", "fact_bloodgas");
+    private static final List<String> PARTITIONED = List.of(
+            "fact_observation", "fact_bloodgas", "fact_input", "fact_output", "fact_medication");
 
     /** 明确不分区的表（行数量级未到，分区只增加维护成本） */
     private static final List<String> UNPARTITIONED = List.of("fact_lab", "fact_score");
+
+    /**
+     * 取某张表的分区时间列。
+     *
+     * <p><b>为什么不能写死 {@code item_time}：</b>方案 §2.1 明确规定
+     * 「{@code item_time} 不是通用时点列名」——检验用 {@code check_time}、
+     * 医嘱用 {@code execute_time}、评分用 {@code score_time}。
+     * 分区跟着各自的时点列走，把列名写死会让 {@code fact_medication}
+     * 这类表无法纳入本测试的守护范围，而它恰恰是新加的表。
+     */
+    private static String partitionColumn(String sec) {
+        Matcher m = Pattern.compile("(?i)PARTITION\\s+BY\\s+RANGE\\s*\\(\\s*"
+                + "(?:UNIX_TIMESTAMP\\s*\\(\\s*)?([\\w_]+)").matcher(sec);
+        return m.find() ? m.group(1).toLowerCase() : null;
+    }
 
     /** 读脚本并剥离注释，只保留可执行 SQL */
     private static String read(Path p) throws IOException {
@@ -96,8 +112,12 @@ class FactPartitionDdlTest {
                 bad.add(t + "：用了 RANGE COLUMNS，MariaDB 10.5 下 TIMESTAMP 列不支持该分区类型");
             }
             // 纯 RANGE(时间列) 但边界是日期字符串，会报 1697「必须为 INT」
-            if (Pattern.compile("(?i)RANGE\\s*\\(\\s*item_time\\s*\\)").matcher(sec).find()) {
-                bad.add(t + "：RANGE 直接分区时间列，边界必须是 INT，日期字面量会报 1697");
+            // 分区列按表解析（方案 §2.1：item_time 不是通用列名）
+            String clockCol = partitionColumn(sec);
+            if (clockCol != null && Pattern.compile("(?i)RANGE\\s*\\(\\s*"
+                    + Pattern.quote(clockCol) + "\\s*\\)").matcher(sec).find()) {
+                bad.add(t + "：RANGE 直接分区时间列 " + clockCol
+                        + "，边界必须是 INT，日期字面量会报 1697");
             }
             // 必须显式在注释或代码里写明为什么不用 DATETIME
             if (!Pattern.compile("(?i)UNIX_TIMESTAMP\\s*\\(").matcher(sec).find()) {
@@ -122,9 +142,15 @@ class FactPartitionDdlTest {
             String sql = read(p);
             for (String t : PARTITIONED) {
                 String sec = tableSection(sql, t);
-                Matcher m = Pattern.compile("(?i)item_time\\s+DATETIME").matcher(sec);
+                String clockCol = partitionColumn(sec);
+                if (clockCol == null) {
+                    bad.add(p.getFileName() + " " + t + "：解析不出分区时间列");
+                    continue;
+                }
+                Matcher m = Pattern.compile("(?i)" + Pattern.quote(clockCol) + "\\s+DATETIME")
+                        .matcher(sec);
                 if (m.find()) {
-                    bad.add(p.getFileName() + " " + t + ".item_time 被写成 DATETIME");
+                    bad.add(p.getFileName() + " " + t + "." + clockCol + " 被写成 DATETIME");
                 }
             }
         }
@@ -156,8 +182,11 @@ class FactPartitionDdlTest {
                 i++;
             }
             String cols = sec.substring(start, Math.min(i, sec.length()));
-            if (!cols.toLowerCase().contains("item_time")) {
-                bad.add(t + "：主键不含 item_time，MySQL 分区表建不出来");
+            String clockCol = partitionColumn(sec);
+            if (clockCol == null) {
+                bad.add(t + "：解析不出分区时间列");
+            } else if (!cols.toLowerCase().contains(clockCol)) {
+                bad.add(t + "：主键不含分区列 " + clockCol + "，MySQL 分区表建不出来");
             }
         }
         assertTrue(bad.isEmpty(), "主键与分区列不匹配：\n  " + String.join("\n  ", bad));
@@ -180,12 +209,13 @@ class FactPartitionDdlTest {
     }
 
     @Test
-    @DisplayName("四张事实表在两侧脚本里都必须存在，缺一张就说明脚本没跟上契约")
+    @DisplayName("已落地的事实表在两侧脚本里都必须存在，缺一张就说明脚本没跟上契约")
     void allFactTablesPresentInBothDialects() throws IOException {
         List<String> bad = new ArrayList<>();
         for (Path p : List.of(DM, MYSQL)) {
             String sql = read(p);
-            for (String t : List.of("fact_observation", "fact_lab", "fact_bloodgas", "fact_score")) {
+            for (String t : List.of("fact_observation", "fact_lab", "fact_bloodgas", "fact_score",
+                    "fact_input", "fact_output", "fact_medication")) {
                 if (!sql.contains("." + t + " (")) {
                     bad.add(p.getFileName() + "：缺少 " + t);
                 }

@@ -82,6 +82,12 @@ CREATE TABLE zing_ccr_db_prod.stg_advice_execute (
     end_time          TIMESTAMP NULL,
     drug_start_speed  VARCHAR(500),
     drug_now_speed    VARCHAR(500),
+    -- 泵速单位：实测全为 'ml/h'（体积速率）。原样搬运，不归一，
+    -- 万一将来出现 μg/kg/min 与 ml/h 混存，这里能看见而不是混算。
+    drug_speed_unit   VARCHAR(96),
+    -- group_id：同一次泵注的溶媒行与主药行靠它分组。
+    -- 实测 execute.group_id → advice.group_id 命中 97%，而 → advice.id 命中 0。
+    group_id          VARCHAR(96),
     src_del_flag      CHAR(1)       DEFAULT '0',
     src_del_time      TIMESTAMP NULL,
     load_batch        VARCHAR(96)   NOT NULL,
@@ -131,3 +137,49 @@ CREATE TABLE zing_ccr_db_prod.stg_tube_record (
     KEY idx_stg_tube_patient (src_patient_id, record_time)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
   COMMENT='STG：管路观察（源 patient_tube_record）';
+
+-- ============ 医嘱执行药品明细（fact_medication 的唯一结构化来源）============
+-- 源表 patient_advice_execute_drug 有 28 列，此处保留 9 列。
+--
+-- 【为什么要有这张表】方案 §4.3 原写「drug_code / drug_dose 从 patient_advice 取」，
+-- 但实测 patient_advice 是按名称全表扫（单条 LIKE '%去甲%' 需 141 秒），
+-- 且一个 group_id 固定对应 2 行（1 溶媒 is_master=1 + 1 附加药 is_master=0），
+-- 直接 JOIN 会丢 739 行血管活性药执行记录。
+-- 而 patient_advice_execute_drug 自带结构化的 drug_code / drug_dose /
+-- drug_dose_unit / liquid_amount，按 execute_id 关联即可，不必回查 patient_advice。
+--
+-- 【粒度实测】1,847,402 行分布于 1,239,895 个 execute_id，
+-- 明细数分布 1=736,191 / 2=463,322 / 3–13=50,048。
+-- 一个 execute 最多 13 条明细，故事实表必须以本表 src_record_id 为粒度，
+-- 不能按 execute_id 聚合——聚合会让多种药物组分互相覆盖。
+--
+-- 【speed 单位全是 ml/h】实测 1,569,157 行 drug_speed_unit 全部为 'ml/h'，
+-- 是泵注的<b>体积速率</b>而非 μg/kg/min 剂量速率。
+-- 要得到剂量速率必须结合 drug_dose 与 liquid_amount 折算：
+--   剂量速率 = 泵速(ml/h) × drug_dose / liquid_amount
+-- 折算规则在 Java 侧实现（见 FactMedicationMapper），STG 只保留原始值。
+-- drug_dose_unit 量纲混杂（mg 48 万 / ml 87 万 / g 36 万 / iu 3.7 万 ...），
+-- 必须原样保留，不能在 STG 层归一。
+CREATE TABLE zing_ccr_db_prod.stg_advice_execute_drug (
+    id                BIGINT AUTO_INCREMENT NOT NULL,
+    src_record_id     VARCHAR(96)   NOT NULL,   -- 源 patient_advice_execute_drug.id
+    src_execute_id    VARCHAR(96),              -- 源 execute_id（关联医嘱执行）
+    src_patient_id    VARCHAR(96),              -- 源表自带 patient_id
+    drug_code         VARCHAR(96),              -- 药品编码（97% 能对上 config_drug）
+    drug_name         VARCHAR(1500),            -- 药品名称，源 varchar(500)
+    drug_dose         VARCHAR(300),             -- 剂量（数值形态字符串，实测全为数值）
+    drug_dose_unit    VARCHAR(96),              -- 剂量单位，量纲混杂，原样保留
+    liquid_amount     DOUBLE,                   -- 溶媒量（浓度折算的分母）
+    liquid_unit       VARCHAR(96),
+    is_master         TINYINT,                  -- 1=溶媒行 / 0=附加药行
+    src_del_flag      CHAR(1)       DEFAULT '0',
+    src_del_time      TIMESTAMP NULL,
+    load_batch        VARCHAR(96)   NOT NULL,
+    del_flag          CHAR(1)       DEFAULT '0',
+    PRIMARY KEY (id),
+    UNIQUE KEY uq_stg_advice_drug_src (src_record_id, load_batch),
+    KEY idx_stg_advice_drug_exec (src_execute_id),
+    KEY idx_stg_advice_drug_code (drug_code),
+    KEY idx_stg_advice_drug_patient (src_patient_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+  COMMENT='STG：医嘱执行药品明细（源 patient_advice_execute_drug，28 列中保留 9 列）';

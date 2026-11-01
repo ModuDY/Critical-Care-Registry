@@ -332,14 +332,14 @@ class StgMappingTest {
     }
 
     @Test
-    @DisplayName("十一张 STG 表必须全部有映射——少一张就是某层数据缺失")
+    @DisplayName("十二张 STG 表必须全部有映射——少一张就是某层数据缺失")
     void allTenTablesMapped() {
         Set<String> expected = Set.of(
                 "stg_observe_module_item_record", "stg_io_module_item_record",
                 "stg_measure_module_item_record", "stg_abs_record_item",
                 "stg_crrt_module_item_record", "stg_ecmo_module_item_record",
                 "stg_patient_info_lis_item", "stg_advice_execute",
-                "stg_tube_record", "stg_patient_info",
+                "stg_advice_execute_drug", "stg_tube_record", "stg_patient_info",
                 "stg_doc_record_score");
         Set<String> actual = new LinkedHashSet<>();
         for (StgMapping m : StgMappings.all()) {

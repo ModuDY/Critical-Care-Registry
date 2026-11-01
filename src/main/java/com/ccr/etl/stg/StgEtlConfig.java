@@ -98,6 +98,11 @@ public class StgEtlConfig {
     }
 
     @Bean
+    public EtlTaskHandler etlStgAdviceDrug(StgExtractor ex) {
+        return StgTableHandler.forTable(StgMappings.adviceDrug(), ex);
+    }
+
+    @Bean
     public EtlTaskHandler etlStgTube(StgExtractor ex) {
         return StgTableHandler.forTable(StgMappings.tube(), ex);
     }

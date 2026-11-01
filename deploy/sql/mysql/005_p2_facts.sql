@@ -281,3 +281,73 @@ PARTITION BY RANGE (UNIX_TIMESTAMP(item_time)) (
     PARTITION p_2026   VALUES LESS THAN (1798761600),
     PARTITION p_max    VALUES LESS THAN (MAXVALUE)
 );
+
+-- ============ fact_medication（用药事实，方案 §4.3 + 实测订正）============
+-- 骨架复用 fact_observation，差异只在：
+--   1. 用 execute_time 替代 item_time（方案 §2.1 明确规定，下游必须按表选列）；
+--   2. 增 advice_id / group_id / drug_code / drug_dose + drug_dose_unit +
+--      speed + speed_unit（方案 §2.1）；
+--   3. 无 source_type：源表没有 is_auto 列（同 fact_input/fact_output 的理由）；
+--   4. 增 execute_id：一次泵注对应多条药品明细，它把同组明细串起来。
+--
+-- 【粒度：一条 drug 明细一行，不是一次给药一行】
+-- 实测 1,847,402 行分布于 1,239,895 个 execute_id，一个 execute 最多挂 13 条。
+-- 若按 execute 聚合，同一次泵注的多个组分（溶媒/主药/附加药）会互相覆盖，
+-- 只剩最后一个——不报错，只是数据没了。
+-- 因此主键含 src_record_id（源 drug 行 id），与骨架一致。
+--
+-- 【speed 是体积泵速，不是剂量速率】
+-- 实测 drug_speed_unit 全部为 'ml/h'（1,569,157 行）。要得到 μg/kg/min
+-- 的剂量速率必须用 drug_dose / liquid_amount 折算，而 liquid_amount
+-- 实测 13.3% 为空或 0。所以 speed 如实存<b>源侧泵速原值</b>，
+-- speed_unit 存源单位，折算可行性单列 speed_derivable——
+-- 在事实层就换算会把「算不出来」与「算出来是 0」混为一谈。
+--
+-- 【item_id 可空，这是与骨架的唯一实质偏离】
+-- 药品字典 config_drug（14,983 行）实测 drug_code 行级命中 97%，
+-- 未命中的 3% 是「NS48ml+多巴胺2mg」这类<b>配方串</b>，不是规范编码。
+-- 强制 NOT NULL 则这 3% 要么被丢弃（SOFA 循环项少一批），
+-- 要么填 0（与 dim_item 左连接查出「未知项目」且全是同一项）——
+-- 两种都在静默改数据。故允许 NULL，用 drug_code / drug_name 保留原始文本，
+-- 让「有没有对上字典」是可查事实而不是靠填充值掩盖。
+CREATE TABLE zing_ccr_db_prod.fact_medication (
+    stay_id         BIGINT        NOT NULL,
+    patient_id      BIGINT        NOT NULL,
+    encounter_id    BIGINT        NOT NULL,
+    item_id         BIGINT        NULL,
+    execute_time    TIMESTAMP     NOT NULL,
+    store_time      TIMESTAMP NULL,
+    item_value      DECIMAL(14,4),
+    item_json_value VARCHAR(255),
+    item_unit       VARCHAR(32),
+    advice_id       VARCHAR(96),
+    group_id        VARCHAR(96),
+    execute_id      VARCHAR(96),
+    drug_code       VARCHAR(96),
+    drug_name       VARCHAR(765),
+    drug_dose       DECIMAL(14,4),
+    drug_dose_unit  VARCHAR(32),
+    speed           DECIMAL(14,4),
+    speed_unit      VARCHAR(32),
+    speed_derivable CHAR(1),
+    del_flag        CHAR(1)       DEFAULT '0',
+    src_record_id   VARCHAR(32)   NOT NULL,
+    load_batch      VARCHAR(32)   NOT NULL,
+    PRIMARY KEY (stay_id, execute_time, src_record_id, load_batch),
+    -- load_batch 在主键末列，按批号清理用不上前缀 → 必须单独索引（同 fact_input）
+    KEY idx_fact_medication_load_batch (load_batch),
+    KEY idx_fact_medication_stay_time (stay_id, execute_time),
+    KEY idx_fact_medication_drug (drug_code, execute_time),
+    KEY idx_fact_medication_execute (execute_id),
+    KEY idx_fact_medication_encounter (encounter_id),
+    -- 取值域与 Java 侧常量逐字对齐；'n' 表示缺 drug_dose 或 liquid_amount，
+    -- 无法折算剂量速率（不是「速率为 0」）
+    CONSTRAINT ck_fact_medication_derivable
+        CHECK (speed_derivable IS NULL OR speed_derivable IN ('y', 'n'))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='用药事实（泵注/医嘱执行明细）'
+PARTITION BY RANGE (UNIX_TIMESTAMP(execute_time)) (
+    PARTITION p_2024h2 VALUES LESS THAN (1735689600),
+    PARTITION p_2025   VALUES LESS THAN (1767225600),
+    PARTITION p_2026   VALUES LESS THAN (1798761600),
+    PARTITION p_max    VALUES LESS THAN (MAXVALUE)
+);
