@@ -11,6 +11,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.sql.Types;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -50,7 +51,11 @@ public class DimItemDictionaryLoader {
             "lab", "config_lis_item",
             "abs", "config_abs_item",
             "observe", "config_observe_item",
-            "io", "config_io_item");
+            "io", "config_io_item",
+            // 药品：11,983→14,983 行（A 院实测）。列名与检验/血气/观测同构
+            //（item_code / item_name / item_unit / del_flag / status 都在），
+            // 故可复用本装载器；差异只在无区间列、无 io_type，见下方两处登记。
+            "drug", "config_drug");
 
     /**
      * 需要把源 {@code is_number} 带进 {@code dim_item} 的模块。
@@ -93,10 +98,23 @@ public class DimItemDictionaryLoader {
     /**
      * 没有 min_value/max_value 列的字典。
      *
-     * <p>实测 {@code config_io_item} 没有这两列（它是按「量」而非「区间」管理），
+     * <p>实测 {@code config_io_item} 与 {@code config_drug} 都没有这两列
+     * （前者按「量」、后者按「剂量与浓度」管理，都不是「区间」），
      * 无条件查会 {@code Unknown column}。lab/abs/observe 字典有该列，照常读取。
      */
-    private static final Set<String> MODULES_WITHOUT_VALUE_RANGE = Set.of("io");
+    private static final Set<String> MODULES_WITHOUT_VALUE_RANGE = Set.of("io", "drug");
+
+    /**
+     * 编码列名为 {@code drug_code} 而不是 {@code item_code} 的字典。
+     *
+     * <p>实测 {@code config_drug} 的列是 {@code drug_code / drug_name / unit_code ...}，
+     * 没有 {@code item_code}。不加这层映射会 {@code Unknown column 'item_code'}，
+     * 而错误信息只指向一条 SELECT，看不出是「列名差异」还是「表不存在」。
+     *
+     * <p>{@code item_name} 与 {@code item_unit} 在 {@code config_drug} 里同样不存在，
+     * 而是 {@code drug_name} 与 {@code unit_code}，一并映射。
+     */
+    private static final Set<String> MODULES_WITH_DRUG_CODE = Set.of("drug");
 
     private static final Logger log = LoggerFactory.getLogger(DimItemDictionaryLoader.class);
 
@@ -177,38 +195,69 @@ public class DimItemDictionaryLoader {
                 Map<String, DictionaryItem> items = readSource(source);
                 fillRequiredItems(target, items);
                 Map<String, Long> existing = readExisting(target);
-                int inserted = 0;
-                int updated = 0;
+                // 逐行 UPDATE/INSERT 在药品字典（8,745 项）上要跑几十分钟，
+                // 期间研究库连接会被服务端切断（实测 2 分 20 秒后 Socket error）。
+                // 改为批量写：批量 INSERT + 一条批量 UPDATE，往返次数从 O(行数) 降到 O(批数)。
+                List<DictionaryItem> toInsert = new ArrayList<>();
+                List<DictionaryItem> toUpdate = new ArrayList<>();
                 for (DictionaryItem item : items.values()) {
                     if (existing.containsKey(item.itemCode())) {
-                        update(target, item);
-                        updated++;
+                        toUpdate.add(item);
                     } else {
-                        insert(target, item);
-                        inserted++;
+                        toInsert.add(item);
                     }
                 }
+                int inserted = batchWrite(target, toInsert, true);
+                int updated = batchWrite(target, toUpdate, false);
                 target.commit();
                 Result result = new Result(items.size(), inserted, updated);
-                log.info("dim_item 字典同步完成：module={}，源={}，新增={}，更新={}",
+                log.info("dim_item 字典同步完成：module={}，源={}，新增={}，更新={}"
+                                + (drugDuplicateRows > 0
+                                ? "，同码多规格跳过=" + drugDuplicateRows : ""),
                         sourceModule, result.sourceCount(), result.insertedCount(),
                         result.updatedCount());
                 return result;
             } catch (SQLException | RuntimeException e) {
-                target.rollback();
+                // 连接已被 socketTimeout 切断时 rollback 也会抛，
+                // 直接写 target.rollback() 会让「Connection is closed」
+                // 顶掉真正的失败原因，看到的就是假象
+                SafeRollback.attempt(target, e);
                 throw e;
             }
         }
     }
 
+    /** 批量写单次提交的行数 */
+    private static final int BATCH_SIZE = 500;
+
+    /** 药品字典中因同一 drug_code 多规格而被跳过的行数（仅用于日志说明） */
+    private int drugDuplicateRows;
+
     private Map<String, DictionaryItem> readSource(Connection c) throws SQLException {
         // 只取本层用到的列。各字典列有差异，按模块裁剪：
         //   io 无 min_value/max_value（按量管理，无区间）；
-        //   is_number 仅 observe 有；io_type 仅 io 有。
+        //   is_number 仅 observe 有；io_type 仅 io 有；
+        //   drug 的编码列叫 drug_code 而不是 item_code（实测 config_drug 无 item_code）。
         boolean withIsNumber = MODULES_WITH_IS_NUMBER.contains(sourceModule);
         boolean withRange = !MODULES_WITHOUT_VALUE_RANGE.contains(sourceModule);
         boolean withIoType = MODULES_WITH_IO_TYPE.contains(sourceModule);
-        String sql = "SELECT item_code, item_name, item_unit,"
+        // 药品字典的列名与其它四本字典几乎全不同（实测 config_drug 共 28 列，
+        // 只有 drug_code/drug_name/unit_code/del_flag 能与公共列对上，
+        // 其余如 status/sort_no/tenant_id/del_by/create_by 根本不存在）。
+        // 用别名把差异收敛到一条 SELECT 里，下游读列名不必再分支。
+        boolean isDrug = MODULES_WITH_DRUG_CODE.contains(sourceModule);
+        String sql = isDrug
+                ? "SELECT drug_code AS item_code, drug_name AS item_name,"
+                + " unit_code AS item_unit, NULL AS sort_no,"
+                + " NULL AS status, del_flag, NULL AS tenant_id, NULL AS del_by,"
+                + " NULL AS del_time, NULL AS create_by, NULL AS create_time,"
+                + " NULL AS update_by, NULL AS update_time"
+                + " FROM " + sourceDb + "." + sourceTable
+                // 按 (drug_code, unit_code, dose) 排序：同一 code 多规格时，
+                // 保留的第一条是「最小的单位与剂量」，让「保留哪一条」是确定的，
+                // 而不是取决于物理存储顺序（后者会让两次重跑的字典内容不同）
+                + " ORDER BY drug_code, unit_code, dose"
+                : "SELECT item_code AS item_code, item_name, item_unit,"
                 + (withRange ? " min_value, max_value," : "")
                 + " sort_no,"
                 + " status, del_flag, tenant_id, del_by, del_time, create_by, create_time,"
@@ -239,6 +288,17 @@ public class DimItemDictionaryLoader {
                 validate(item);
                 DictionaryItem previous = items.putIfAbsent(item.itemCode(), item);
                 if (previous != null) {
+                    if (MODULES_WITH_DRUG_CODE.contains(sourceModule)) {
+                        // 药品字典里同一 drug_code 可以对应多种规格：实测 8,745 个编码里
+                        // 5,428 个有多行，其中 135 个连 unit_code 都不同
+                        //（如 1mg 与 5mg 两支同码）。dim_item 唯一键是
+                        // (source_module, item_code)，无法分行登记。
+                        // 保留首行（按 unit_code 排序后取最小规格）并跳过其余，
+                        // 不报错——报错会让整个字典任务失败，而药品事实本身
+                        // 允许 item_id 为空，不依赖这张字典完整性。
+                        drugDuplicateRows++;
+                        continue;
+                    }
                     throw new SQLException(sourceTable + ".item_code 去空格后重复: "
                             + item.itemCode());
                 }
@@ -284,7 +344,17 @@ public class DimItemDictionaryLoader {
                         + "两者都缺意味着抽取与字典不一致，fact_lab 会永久缺这一项");
             }
             DictionaryItem filler = new DictionaryItem(code, nameUnit[0], nameUnit[1],
-                    null, null, null, "1", "0", null, null, null, null, null, null, null,
+                    null, null, null, "1", "0", null, null, null,
+                    // 【必须填 create_time / update_time】
+                    // 初版这里传 null，实测 dim_item 里补入的 100010 审计时间为空，
+                    // 而同一张表的其它 11 条都有值。后果不是「少个字段」：
+                    // 排查「为什么某编码 0 行」时，只能靠 create_time 判断
+                    // 「字典是不是在事实装载之后才补入的」——这条线索一旦为空，
+                    // 就只剩两种同样合理的猜测（字典缺项 / 取数写错），
+                    // 而它们的修法完全相反。B 院总胆红素 36,822 行全被过滤，
+                    // 就是这么被误判过一次的。
+                    null, Timestamp.from(java.time.Instant.now()), null,
+                    Timestamp.from(java.time.Instant.now()),
                     null, null);
             validate(filler);
             items.put(code, filler);
@@ -361,6 +431,54 @@ public class DimItemDictionaryLoader {
             }
         }
         return existing;
+    }
+
+    /**
+     * 批量写入（插入或更新），返回实际处理行数。
+     *
+     * <p>用 {@code addBatch/executeBatch} 而不是逐行 {@code executeUpdate}：
+     * 药品字典 8,745 项的逐行写入实测 2 分钟后连接被服务端切断，
+     * 而成批提交把往返次数降到 1/500。
+     */
+    private int batchWrite(Connection c, List<DictionaryItem> items, boolean isInsert)
+            throws SQLException {
+        if (items.isEmpty()) {
+            return 0;
+        }
+        String sql = isInsert
+                ? "INSERT INTO " + targetDb + ".dim_item (source_module, item_code,"
+                + " item_name, item_unit, sign_code, val_min, val_max, risk_min, risk_max,"
+                + " is_number, io_type, tenant_id, del_flag, del_by, del_time, create_by,"
+                + " create_time, update_by, update_time, sort_no, status)"
+                + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                : "UPDATE " + targetDb + ".dim_item SET item_name = ?, item_unit = ?,"
+                + " sign_code = ?, val_min = ?, val_max = ?, risk_min = ?, risk_max = ?,"
+                + " is_number = ?, io_type = ?, tenant_id = ?, del_flag = ?, del_by = ?,"
+                + " del_time = ?, create_by = ?, create_time = ?, update_by = ?, update_time = ?,"
+                + " sort_no = ?, status = ? WHERE source_module = '" + sourceModule
+                + "' AND item_code = ?";
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
+            int pending = 0;
+            for (DictionaryItem item : items) {
+                if (isInsert) {
+                    ps.setString(1, sourceModule);
+                    ps.setString(2, item.itemCode());
+                    bindValues(ps, item, 3);
+                } else {
+                    bindValues(ps, item, 1);
+                    ps.setString(20, item.itemCode());
+                }
+                ps.addBatch();
+                pending++;
+                if (pending % BATCH_SIZE == 0) {
+                    ps.executeBatch();
+                }
+            }
+            if (pending % BATCH_SIZE != 0) {
+                ps.executeBatch();
+            }
+        }
+        return items.size();
     }
 
     private void insert(Connection c, DictionaryItem item) throws SQLException {
