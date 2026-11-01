@@ -1,5 +1,6 @@
 package com.ccr.core;
 
+import com.ccr.etl.EtlCheckpoint;
 import com.ccr.etl.Reconciliation;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -71,6 +72,7 @@ public class FactObservationLoader {
     private final Supplier<DataSource> researchProvider;
     private final String db;
     private final boolean mysqlDialect;
+    private final EtlCheckpoint checkpoint;
 
     public FactObservationLoader(Supplier<DataSource> researchProvider, String db,
                                  boolean mysqlDialect) {
@@ -83,6 +85,7 @@ public class FactObservationLoader {
         this.researchProvider = researchProvider;
         this.db = db;
         this.mysqlDialect = mysqlDialect;
+        this.checkpoint = new EtlCheckpoint(db);
     }
 
     public Reconciliation load(String loadBatch) throws SQLException {
@@ -116,13 +119,30 @@ public class FactObservationLoader {
 
                 FactObservationMapper mapper = new FactObservationMapper(stays, items, loadBatch);
 
-                long deleted = deleteBatch(c, loadBatch);
-                if (deleted > 0) {
-                    log.info("fact_observation 清理批次 {} 的旧数据 {} 行", loadBatch, deleted);
+                // 【断点续跑：先看本批已提交到哪，而不是无脑清空重来】
+                //
+                // 这张表 STG 1,812 万行、按实测约 845 行/秒要跑约 6 小时。
+                // 之前每次失败都整批删除重来，于是：
+                //   第一次 1840 s（30m40s）失败 —— 是 Hikari maxLifetime 腰斩
+                //   第二次 5687 s（1h35m）失败 —— 是 Socket error 断连
+                // 两次都装到了 190 万行左右然后归零。在 6 小时的任务上，
+                // 「失败即清零」等价于「永远装不完」，与实例快慢无关。
+                //
+                // 游标是 STG 的 id（严格递增），且每批独立事务提交，
+                // 所以检查点里记的「已落库的最大源 id」就是可靠断点。
+                long resumeFrom = checkpoint.readLong(c, TASK_CODE, loadBatch);
+                if (resumeFrom > 0) {
+                    log.info("fact_observation 断点续跑：批次 {} 从源 id > {} 继续"
+                                    + "（不重跑已提交部分）", loadBatch, resumeFrom);
+                } else {
+                    long deleted = deleteBatch(c, loadBatch);
+                    if (deleted > 0) {
+                        log.info("fact_observation 清理批次 {} 的旧数据 {} 行", loadBatch, deleted);
+                    }
                 }
 
                 Tally tally = new Tally();
-                long cursor = 0;
+                long cursor = resumeFrom;
                 while (true) {
                     List<SourceRow> rows = readChunkFresh(cursor, loadBatch);
                     if (rows.isEmpty()) {
@@ -130,6 +150,11 @@ public class FactObservationLoader {
                     }
                     cursor = rows.get(rows.size() - 1).id();
                     insertChunkFresh(mapper, rows, tally);
+                    // 数据已提交，再记检查点。顺序不能反：
+                    // 先记检查点后崩溃会永久跳过那一段；先提交后崩溃只会重做一批，
+                    // 而重做可被幂等键吸收。宁可重做，不可跳过。
+                    checkpoint.write(c, TASK_CODE, loadBatch, String.valueOf(cursor),
+                            tally.loaded);
                 }
 
                 Reconciliation rec = new Reconciliation(TASK_CODE, loadBatch, source,
@@ -139,12 +164,16 @@ public class FactObservationLoader {
                 } else {
                     log.error(rec.describeImbalance());
                 }
+                // 跑完了就清掉检查点：留着会让「已完成的批次」看起来像
+                // 「跑到一半的中间态」，下次同批重跑会误以为可以续跑而跳过全部数据。
+                checkpoint.clear(c, TASK_CODE, loadBatch);
                 return rec;
             } catch (SQLException | RuntimeException e) {
                 // 外层是自动提交连接，不能 rollback；各批已在自己的事务里提交或回滚。
-                // 失败后以同批号重跑即可（开头会清理本批全部行）。
-                log.error("fact_observation 装载失败，已落库批次需以同批号重跑（batch={}）: {}",
-                        loadBatch, e.toString());
+                // 已提交的部分不会丢：检查点记录了游标，同批号重跑会从中断处继续，
+                // 而不是从头再扫 1,812 万行（那需要 6 小时，期间任何抖动都会再归零）。
+                log.error("fact_observation 装载失败，检查点保留在已提交位置，"
+                        + "以同批号重跑即从断点继续（batch={}）: {}", loadBatch, e.toString());
                 throw e;
             }
         }
