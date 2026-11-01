@@ -61,8 +61,13 @@ USER 10001
 # 仅暴露一个端口，静态资源与 API 由内嵌 Web 容器统一托管
 EXPOSE 2003
 
-# 健康检查必须反映「数据库可达 + 调度存活」，不能只回 UP
-# 应用侧需实现自定义 HealthIndicator（见方案 §16.1.3）
+# 健康检查必须反映「数据库可达 + 调度存活」，不能只回 UP。
+# 已由 com.ccr.startup.CcrHealthIndicator 实现：
+#   researchDb     —— 目标库执行 SELECT 1（3 秒超时）
+#   etlScheduler   —— 调度线程是否存活（started && executor 未 shutdown）
+# 任一不满足则整体 DOWN，此时本 HEALTHCHECK 会让容器被编排层重启。
+# 这才是「数据停更」能被发现的前提：只看端口通的话，
+# 调度线程死掉后容器仍显示健康，数据停更几天都没人知道。
 # 注意：不能匹配字面量 '"status":"UP"'——JSON 常见 '"status": "UP"'（带空格），
 # 严格匹配会永远判定不健康，导致容器被反复重启。这里按正则容忍空白。
 HEALTHCHECK --interval=30s --timeout=5s --start-period=120s --retries=3 \

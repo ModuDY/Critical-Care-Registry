@@ -77,6 +77,7 @@ IMAGE=zing-ccr-platform:v1.0.0 sh run.sh
 | 6 | 只读标志校验 | 应用启动 |
 | 7 | `mode` 与 server 指纹交叉校验 | 应用启动 |
 | 8 | 源/目标 schema 存在性（缺失即退出，不自动建库） | 应用启动 |
+| 9 | LIS 取数编码已配置（必须 3 个，按站点） | 应用启动 |
 
 查看自检结果：
 
@@ -93,6 +94,41 @@ INFO  icu  : DAMENG @ xxx, create=...
 INFO  research: 指纹一致 → 同实例 ✅
 INFO  research schema 校验通过: zing_ccr_db_prod（四层共库）
 ```
+
+## 运行期健康检查
+
+`/actuator/health` 由 `com.ccr.startup.CcrHealthIndicator` 提供，
+**不只看进程活着**，还要两项同时成立才算 `UP`：
+
+| 检查项 | 判据 | 不满足的后果 |
+|---|---|---|
+| `researchDb` | 目标库执行 `SELECT 1`（3 秒超时） | 容器被编排层重启，而不是带着死掉的连接继续服务 |
+| `etlScheduler` | 调度线程存活（`started && executor 未 shutdown`） | 同上 |
+
+为什么必须查调度：这套系统的全部数据更新都靠夜间 ETL。若只检查端口通，
+调度线程死掉后容器仍报健康，**数据停更几天都不会有人发现**。
+开发模式（`deployment.skip-db-checks=true`）下返回 `UP` 并附 `note`
+说明「此状态不代表生产可用性」，避免开发环境永远显示不健康。
+
+## ETL 通道
+
+调度器按 `requiredPredecessors()` 做拓扑排序，被依赖者先跑。当前通道：
+
+```
+etl_core_dims
+  ├── etl_dim_lab_items / etl_dim_abs_items / etl_dim_observe_items / etl_dim_io_items
+  ├── etl_stg_*（11 张 STG 抽取）
+  ├── etl_fact_observation / fact_lab / fact_bloodgas / fact_score
+  ├── etl_fact_input / etl_fact_output
+  ├── etl_derived_sofa   （前置：fact_score + fact_bloodgas）
+  └── etl_derived_kdigo  （前置：fact_lab + fact_output）
+```
+
+**所有装载通道都走 `DataSourceRegistry.getEtl()`，不走 `getResearch()`。**
+站点配置的 `socketTimeout` 通常按页面查询定为 15 秒，而单批装载在负载下
+会超过 15 秒——用 research 池会导致「装到一半 Socket error」。
+这一条踩过两次，第二次表现为 `Connection is closed`（回滚时连接已断），
+所以回滚也统一走 `SafeRollback`，不让回滚失败掩盖真正的主因。
 
 ## 常见启动失败
 
