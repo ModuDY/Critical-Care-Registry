@@ -1,5 +1,6 @@
 package com.ccr.core;
 
+import com.ccr.etl.EtlCheckpoint;
 import com.ccr.etl.Reconciliation;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -29,6 +30,7 @@ public class FactLabLoader {
     private final Supplier<DataSource> researchProvider;
     private final String db;
     private final boolean mysqlDialect;
+    private final EtlCheckpoint checkpoint;
 
     public FactLabLoader(Supplier<DataSource> researchProvider, String db, boolean mysqlDialect) {
         if (researchProvider == null) {
@@ -40,10 +42,11 @@ public class FactLabLoader {
         this.researchProvider = researchProvider;
         this.db = db;
         this.mysqlDialect = mysqlDialect;
+        this.checkpoint = new EtlCheckpoint(db);
     }
 
     /**
-     * 同批重跑先删除本批事实，再按 STG 主键游标重做。
+     * 装载本批检验事实。中断后以同批号重跑会从检查点继续（详见 {@link EtlCheckpoint}）。
      * 每 5000 行提交一次，避免百万级检验形成单个超长事务；失败任务不会被下游领取。
      */
     public Reconciliation load(String loadBatch) throws SQLException {
@@ -70,13 +73,20 @@ public class FactLabLoader {
                 FactLabMapper mapper = new FactLabMapper(
                         context.encounters(), context.items(), loadBatch);
 
-                long deleted = deleteBatch(c, loadBatch);
-                if (deleted > 0) {
-                    log.info("fact_lab 清理批次 {} 的旧数据 {} 行", loadBatch, deleted);
+                // 【断点续跑】与 FactObservationLoader 同一套机制（详见 EtlCheckpoint 注释）。
+                // fact_lab 的 STG 源 206 万行，同样属于「跑很久、中途一断就归零」的量级。
+                long resumeFrom = checkpoint.readLong(c, TASK_CODE, loadBatch);
+                if (resumeFrom > 0) {
+                    log.info("fact_lab 断点续跑：批次 {} 从源 id > {} 继续", loadBatch, resumeFrom);
+                } else {
+                    long deleted = deleteBatch(c, loadBatch);
+                    if (deleted > 0) {
+                        log.info("fact_lab 清理批次 {} 的旧数据 {} 行", loadBatch, deleted);
+                    }
                 }
 
                 Tally tally = new Tally();
-                long cursor = 0;
+                long cursor = resumeFrom;
                 while (true) {
                     List<SourceRow> rows = readChunk(c, loadBatch, cursor);
                     if (rows.isEmpty()) {
@@ -85,6 +95,9 @@ public class FactLabLoader {
                     cursor = rows.get(rows.size() - 1).id();
                     insertChunk(c, mapper, rows, tally);
                     c.commit();
+                    // 数据已提交后再记检查点：反了会永久跳过一段（详见 EtlCheckpoint）
+                    checkpoint.write(c, TASK_CODE, loadBatch, String.valueOf(cursor),
+                            tally.loaded);
                 }
 
                 // 源侧逻辑删除的行必须计入「明确过滤」，否则对账永远差这一截。
@@ -102,6 +115,7 @@ public class FactLabLoader {
                 } else {
                     log.error(rec.describeImbalance());
                 }
+                checkpoint.clear(c, TASK_CODE, loadBatch);
                 return rec;
             } catch (SQLException | RuntimeException e) {
                 // 回滚不能覆盖主因（连接断掉时回滚也会失败），详见 SafeRollback
