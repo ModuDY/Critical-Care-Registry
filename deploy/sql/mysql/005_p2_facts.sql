@@ -20,10 +20,29 @@ CREATE TABLE zing_ccr_db_prod.fact_observation (
     del_flag        CHAR(1)       DEFAULT '0',
     src_record_id   VARCHAR(32)   NOT NULL,
     load_batch      VARCHAR(32)   NOT NULL,
-    PRIMARY KEY (stay_id, item_id, item_time, source_type, src_record_id),
+    -- 【主键必须含 load_batch】与 fact_bloodgas 同一理由，这里曾被漏掉：
+    -- 原主键 (stay_id,item_id,item_time,source_type,src_record_id) 不含批号，
+    -- 而装载器清理只 `DELETE ... WHERE load_batch = ?`。换批号重跑时同一源行
+    -- 业务键完全相同 → 第一条 INSERT 就 Duplicate entry，整批装载失败。
+    -- 对 fact_observation 尤其致命：它是 STG 1,812 万行的落点，
+    -- 一次失败意味着几小时的搬运白做，且残留行让重跑继续失败。
+    --
+    -- 【试过改自增主键，结论是不值得】实测（真实 item_time，跨 4 个分区）：
+    --   分区+复合主键              5,000 行 2,024 ms  ← 保持这个
+    --   不分区+自增主键+唯一索引    5,000 行 1,770 ms  ← 只快 12%
+    -- 一开始用假数据（全部时间落在同一分区）测出快 3.3 倍，
+    -- 那是分区开销被消除后的假象；真实数据跨分区时优势基本消失。
+    -- 为 12% 放弃时间分区不值得：分区让「按年份清理/查询」不必扫全表。
+    PRIMARY KEY (stay_id, item_id, item_time, source_type, src_record_id, load_batch),
+    -- 【必须有单独的 load_batch 索引】它是主键的最后一列，
+    -- 所以 `WHERE load_batch = ?` 完全用不上主键前缀 → 全表扫描。
+    -- 实测 6.5 万行扫 1,976 ms；而 fact_observation 是 1,812 万行的落点，
+    -- 装载器每次重跑都要先按批号清一遍，会白等几十分钟。
+    -- 这一列区分度极低（通常只有一两个批号），索引本身很小。
+    KEY idx_fact_obs_load_batch (load_batch),
     KEY idx_fact_obs_item_time (item_id, item_time),
     KEY idx_fact_obs_stay_time (stay_id, item_time),
-    KEY idx_fact_obs_encounter (encounter_id)
+    KEY idx_fact_obs_encounter (encounter_id)</
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='观测事实（observe/measure/crrt/ecmo 当前值）'
 -- RANGE 分区必须用整数边界。这里保留 TIMESTAMP 类型（规范 §3.3 禁 DATETIME），
 -- 靠 UNIX_TIMESTAMP() 转成秒数做分区键 —— MariaDB 10.5 实测可用。
@@ -80,7 +99,11 @@ CREATE TABLE zing_ccr_db_prod.fact_lab (
     del_flag        CHAR(1)       DEFAULT '0',
     src_record_id   VARCHAR(32)   NOT NULL,
     load_batch      VARCHAR(32)   NOT NULL,
-    PRIMARY KEY (encounter_id, item_id, check_time, source_type, src_record_id),
+    -- 【主键必须含 load_batch】同 fact_bloodgas 的理由（见那里的注释）：
+    -- 不含批号时，清理按批号删不干净，换批号重跑会在第一条 INSERT 撞主键。
+    PRIMARY KEY (encounter_id, item_id, check_time, source_type, src_record_id, load_batch),
+    -- load_batch 在主键末列，按批号清理用不上前缀 → 必须单独索引（同 fact_observation）
+    KEY idx_fact_lab_load_batch (load_batch),
     KEY idx_fact_lab_enc_time (encounter_id, check_time),
     KEY idx_fact_lab_item_time (item_id, check_time),
     KEY idx_fact_lab_lis (lis_item_code, check_time),
@@ -128,6 +151,8 @@ CREATE TABLE zing_ccr_db_prod.fact_bloodgas (
     -- 加上 load_batch 后，批号天然隔离，清理按批号就是完整的，
     -- 且不同批次各自保留（这正是 load_batch 存在的意义）。
     PRIMARY KEY (stay_id, item_id, item_time, source_type, src_record_id, load_batch),
+    -- load_batch 在主键末列，按批号清理用不上前缀 → 必须单独索引（同 fact_observation）
+    KEY idx_fact_bg_load_batch (load_batch),
     KEY idx_fact_bg_stay_time (stay_id, item_time),
     KEY idx_fact_bg_item_time (item_id, item_time)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='血气事实（PaO2/FiO2/Lac，时点为采样时间）'
@@ -176,6 +201,8 @@ CREATE TABLE zing_ccr_db_prod.fact_score (
     -- 同 fact_bloodgas：主键必须含 load_batch，否则换批号重跑撞键。
     -- 装载器清理按批号，批号不进主键时「幂等」只对同批号成立
     PRIMARY KEY (stay_id, score_code, score_time, src_record_id, load_batch),
+    -- load_batch 在主键末列，按批号清理用不上前缀 → 必须单独索引（同 fact_observation）
+    KEY idx_fact_score_load_batch (load_batch),
     KEY idx_fact_score_stay_time (stay_id, score_code, score_time),
     KEY idx_fact_score_code_time (score_code, score_time),
     -- 取值域与 Java 枚举 ScoreParseStatus 逐字对齐，理由同 fact_lab.parse_status
@@ -184,3 +211,73 @@ CREATE TABLE zing_ccr_db_prod.fact_score (
             ('numeric', 'coded', 'coded_partial', 'malformed',
              'out_of_range', 'text', 'empty', 'unknown'))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='评分事实（GCS/RASS/CPOT/CAM 等文书评分）';
+
+-- ============ fact_input / fact_output（出入量，方案 §4.x）============
+-- 列契约：复用 fact_observation 骨架，但
+--   1. 拆成两张物理表，方向由「表」承载而非列——出量（尿量/引流/超滤）查询
+--      远多于入量，分开后液体平衡与 CRRT 超滤分析不必每次按方向过滤。
+--   2. 无 source_type：源表 patient_io_module_item_record 没有 is_auto 列
+--      （出入量只有手工/刷新两种记录模式，没有设备/护士之分）。
+--      方向不靠前缀猜（实测出量项 ii_nl 尿量、ii_cll 超滤仍以 ii_ 开头），
+--      唯一权威是 config_io_item.io_type，已沉淀到 dim_item.io_type。
+--   3. 增 record_type：源侧记录模式（input=手工录入 / refresh=刷新同步）。
+--      它只是数据来源标注，不进主键——同一时点同项目重录应覆盖而非并存。
+--   4. item_value 量级更大：液体按 ml 计，超滤/引流量可上数千，DECIMAL(14,4)。
+--   5. 主键含 load_batch：同 fact_score 的换批号重跑结论——批号不进主键时
+--      「幂等」只对同批号成立，换批号重跑会撞键。
+-- 分区写法同 fact_observation（RANGE + UNIX_TIMESTAMP 整数边界），理由见那里注释。
+CREATE TABLE zing_ccr_db_prod.fact_input (
+    stay_id         BIGINT        NOT NULL,
+    patient_id      BIGINT        NOT NULL,
+    encounter_id    BIGINT        NOT NULL,
+    item_id         BIGINT        NOT NULL,
+    item_time       TIMESTAMP     NOT NULL,
+    store_time      TIMESTAMP NULL,
+    item_value      DECIMAL(14,4),
+    item_json_value VARCHAR(255),
+    item_unit       VARCHAR(32),
+    record_type     VARCHAR(16),
+    del_flag        CHAR(1)       DEFAULT '0',
+    src_record_id   VARCHAR(32)   NOT NULL,
+    load_batch      VARCHAR(32)   NOT NULL,
+    PRIMARY KEY (stay_id, item_id, item_time, src_record_id, load_batch),
+    -- load_batch 在主键末列，按批号清理用不上前缀 → 必须单独索引（同 fact_observation）
+    KEY idx_fact_input_load_batch (load_batch),
+    KEY idx_fact_input_item_time (item_id, item_time),
+    KEY idx_fact_input_stay_time (stay_id, item_time),
+    KEY idx_fact_input_encounter (encounter_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='入量事实（液体入量，方向由表承载）'
+PARTITION BY RANGE (UNIX_TIMESTAMP(item_time)) (
+    PARTITION p_2024h2 VALUES LESS THAN (1735689600),
+    PARTITION p_2025   VALUES LESS THAN (1767225600),
+    PARTITION p_2026   VALUES LESS THAN (1798761600),
+    PARTITION p_max    VALUES LESS THAN (MAXVALUE)
+);
+
+CREATE TABLE zing_ccr_db_prod.fact_output (
+    stay_id         BIGINT        NOT NULL,
+    patient_id      BIGINT        NOT NULL,
+    encounter_id    BIGINT        NOT NULL,
+    item_id         BIGINT        NOT NULL,
+    item_time       TIMESTAMP     NOT NULL,
+    store_time      TIMESTAMP NULL,
+    item_value      DECIMAL(14,4),
+    item_json_value VARCHAR(255),
+    item_unit       VARCHAR(32),
+    record_type     VARCHAR(16),
+    del_flag        CHAR(1)       DEFAULT '0',
+    src_record_id   VARCHAR(32)   NOT NULL,
+    load_batch      VARCHAR(32)   NOT NULL,
+    PRIMARY KEY (stay_id, item_id, item_time, src_record_id, load_batch),
+    -- load_batch 在主键末列，按批号清理用不上前缀 → 必须单独索引（同 fact_observation）
+    KEY idx_fact_output_load_batch (load_batch),
+    KEY idx_fact_output_item_time (item_id, item_time),
+    KEY idx_fact_output_stay_time (stay_id, item_time),
+    KEY idx_fact_output_encounter (encounter_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='出量事实（尿量/引流/超滤，方向由表承载）'
+PARTITION BY RANGE (UNIX_TIMESTAMP(item_time)) (
+    PARTITION p_2024h2 VALUES LESS THAN (1735689600),
+    PARTITION p_2025   VALUES LESS THAN (1767225600),
+    PARTITION p_2026   VALUES LESS THAN (1798761600),
+    PARTITION p_max    VALUES LESS THAN (MAXVALUE)
+);

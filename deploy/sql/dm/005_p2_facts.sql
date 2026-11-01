@@ -26,8 +26,10 @@ CREATE TABLE zing_ccr_db_prod.fact_observation (
     del_flag        CHAR(1)       DEFAULT '0',
     src_record_id   VARCHAR(96)   NOT NULL,
     load_batch      VARCHAR(96)   NOT NULL,
+    -- 【主键必须含 load_batch】MySQL 侧已修，这里同步：
+    -- 不含批号时清理按批号删不干净，换批号重跑会在第一条 INSERT 撞主键。
     CONSTRAINT pk_fact_observation
-        PRIMARY KEY (stay_id, item_id, item_time, source_type, src_record_id)
+        PRIMARY KEY (stay_id, item_id, item_time, source_type, src_record_id, load_batch)
 )
 PARTITION BY RANGE (item_time) (
     PARTITION p_2024h2 VALUES LESS THAN (TIMESTAMP '2025-01-01 00:00:00'),
@@ -43,6 +45,8 @@ COMMENT ON COLUMN zing_ccr_db_prod.fact_observation.store_time IS '入库时间�
 COMMENT ON COLUMN zing_ccr_db_prod.fact_observation.item_value IS '数值；源 item_value 为 varchar(500)，入库时 CAST';
 COMMENT ON COLUMN zing_ccr_db_prod.fact_observation.item_json_value IS '选项类项目（Checkbox/Radio），非 value_text';
 
+-- load_batch 在主键末列，按批号清理用不上前缀 → 必须单独索引（同 MySQL 侧）
+CREATE INDEX idx_fact_obs_load_batch ON zing_ccr_db_prod.fact_observation (load_batch);
 CREATE INDEX idx_fact_obs_item_time ON zing_ccr_db_prod.fact_observation (item_id, item_time);
 CREATE INDEX idx_fact_obs_stay_time ON zing_ccr_db_prod.fact_observation (stay_id, item_time);
 -- DQ 3/4 按 stay_id 查孤儿与时间窗，DQ 5 按 (stay_id,item_id,小时) 分组
@@ -81,8 +85,9 @@ CREATE TABLE zing_ccr_db_prod.fact_lab (
     del_flag        CHAR(1)       DEFAULT '0',
     src_record_id   VARCHAR(96)   NOT NULL,
     load_batch      VARCHAR(96)   NOT NULL,
+    -- 【主键必须含 load_batch】同 fact_bloodgas，理由见 MySQL 侧注释。
     CONSTRAINT pk_fact_lab
-        PRIMARY KEY (encounter_id, item_id, check_time, source_type, src_record_id),
+        PRIMARY KEY (encounter_id, item_id, check_time, source_type, src_record_id, load_batch),
     CONSTRAINT ck_fact_lab_comparator
         CHECK (comparator IS NULL OR comparator IN ('<', '<=', '>', '>=')),
     CONSTRAINT ck_fact_lab_parse_status
@@ -99,6 +104,7 @@ COMMENT ON COLUMN zing_ccr_db_prod.fact_lab.lis_item_code IS 'LIS 源编码，�
 COMMENT ON COLUMN zing_ccr_db_prod.fact_lab.item_json_value IS '文本检验结果原文（阳性/阴性/描述）';
 COMMENT ON COLUMN zing_ccr_db_prod.fact_lab.check_time IS '检验时点，替代 item_time；停留归属由视图分配';
 
+CREATE INDEX idx_fact_lab_load_batch ON zing_ccr_db_prod.fact_lab (load_batch);
 CREATE INDEX idx_fact_lab_enc_time ON zing_ccr_db_prod.fact_lab (encounter_id, check_time);
 CREATE INDEX idx_fact_lab_item_time ON zing_ccr_db_prod.fact_lab (item_id, check_time);
 CREATE INDEX idx_fact_lab_lis ON zing_ccr_db_prod.fact_lab (lis_item_code, check_time);
@@ -147,6 +153,7 @@ COMMENT ON TABLE zing_ccr_db_prod.fact_bloodgas IS '血气事实（PaO2/FiO2/Lac
 COMMENT ON COLUMN zing_ccr_db_prod.fact_bloodgas.item_time IS '血气采样时间，回填自 patient_abs_record.simple_time；不是报告时间';
 COMMENT ON COLUMN zing_ccr_db_prod.fact_bloodgas.src_record_id IS '血气明细源 id，一次分析的多项测量共享同一上级单号';
 
+CREATE INDEX idx_fact_bg_load_batch ON zing_ccr_db_prod.fact_bloodgas (load_batch);
 CREATE INDEX idx_fact_bg_stay_time ON zing_ccr_db_prod.fact_bloodgas (stay_id, item_time);
 CREATE INDEX idx_fact_bg_item_time ON zing_ccr_db_prod.fact_bloodgas (item_id, item_time);
 
@@ -208,5 +215,6 @@ COMMENT ON COLUMN zing_ccr_db_prod.fact_score.score_value IS '解析出的数值
 COMMENT ON COLUMN zing_ccr_db_prod.fact_score.score_json IS '源 score_json_value 原文，实测最长 756 字符';
 COMMENT ON COLUMN zing_ccr_db_prod.fact_score.parse_status IS '解析状态，取值域见 ScoreParseStatus 枚举（8 种），NULL 的 score_value 必须靠它区分原因';
 
+CREATE INDEX idx_fact_score_load_batch ON zing_ccr_db_prod.fact_score (load_batch);
 CREATE INDEX idx_fact_score_stay_time ON zing_ccr_db_prod.fact_score (stay_id, score_code, score_time);
 CREATE INDEX idx_fact_score_code_time ON zing_ccr_db_prod.fact_score (score_code, score_time);

@@ -34,7 +34,7 @@ public class LoadProgress {
             try (Connection c = DriverManager.getConnection(longUrl, user, pwd);
                  Statement st = c.createStatement();
                  ResultSet rs = st.executeQuery("SELECT COUNT(*) FROM zing_ccr_db_prod."
-                         + t + " WHERE load_batch = '" + batch + "'")) {
+                         + t + " WHERE load_batch LIKE '" + batch + "%'")) {
                 long n = rs.next() ? rs.getLong(1) : -1;
                 if (n > 0) {
                     System.out.println("  [" + side + "] " + t + " = " + n);

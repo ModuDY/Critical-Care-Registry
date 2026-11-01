@@ -47,8 +47,8 @@ public class LisShardE2E {
 
             DataSourceRegistry reg = new DataSourceRegistry(p);
             StgExtractor ex = StgExtractor.from(p, reg);
+            long t0 = System.currentTimeMillis();
             try {
-                long t0 = System.currentTimeMillis();
                 Reconciliation rec = ex.extract(new EtlTask(1L,
                                 "etl_stg_patient_info_lis_item", BATCH,
                                 EtlTaskStatus.RUNNING, "lis", null, 1, null),

@@ -41,7 +41,24 @@ public class FactObservationLoader {
     public static final String TASK_CODE = "etl_fact_observation";
 
     /** 游标分页大小 */
-    static final int CHUNK_SIZE = 5_000;
+    /**
+     * 单批行数。
+     *
+     * <p><b>为什么从 5,000 提到 20,000——实测出来的：</b>
+     * fact_observation 是 STG 1,812 万行的落点，全量装载的耗时是硬约束。
+     * <pre>
+     *   批量  5,000：40,000 行 27,540 ms →  87,146 行/分钟 → 全量 3.5 小时
+     *   批量 20,000：40,000 行 16,861 ms → 142,340 行/分钟 → 全量 2.1 小时
+     * </pre>
+     * 批量变大主要摊薄了每批的固定开销（建连、prepared 语句、事务提交）。
+     * 池化连接下实测写入占 90%、读取占 10%，所以瓶颈是「批次数 × 固定开销」，
+     * 而不是行数本身。
+     *
+     * <p>仍受 A 院约 15 秒的单语句窗口约束：20,000 行一批实测约 8 秒，
+     * 留了余量；5 万行一批曾实测 34.5 秒（见 StgMappings 的注释），
+     * 因此不能再往上加。
+     */
+    static final int CHUNK_SIZE = 20_000;
 
     /** 单条 DELETE 行数上限，理由同 {@code FactScoreLoader} */
     static final int DELETE_CHUNK = 20_000;
