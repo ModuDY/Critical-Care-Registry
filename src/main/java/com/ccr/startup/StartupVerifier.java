@@ -112,6 +112,22 @@ public class StartupVerifier implements ApplicationRunner {
         detectPlaceholders(errors, "datasources.doctor.url", ds.getDoctor().getUrl());
         detectPlaceholders(errors, "datasources.research.url", ds.getResearch().getUrl());
 
+        // LIS 项目编码：不配就等于静默不取检验数据。
+        //
+        // 为什么必须在启动期拦：两院编码体系完全不同（A 院 502227/502330/502338，
+        // B 院 200050/100010/100210），漏配时 LIS 会抽到 0 行，
+        // 而 scope 机制让对账报「通过 0 = 0」——等式确实闭合、范围外行数如实报告，
+        // 一路绿灯。直到有人发现 fact_lab 是空的、SOFA 凝血/肝/肾三项全缺。
+        // 这种「静默地什么都没取」比丢数据更难发现，必须在启动时大声报错。
+        if (ds.getIcu().getLisSofaCodes().size() != 3) {
+            errors.add("datasources.icu.lis-sofa-codes 必须配置 3 个 LIS 项目编码"
+                    + "（血小板计数 / 总胆红素 / 肌酐），当前 "
+                    + ds.getIcu().getLisSofaCodes()
+                    + "。实测两院编码不同：A 院 502227/502330/502338，"
+                    + "B 院 200050/100010/100210；未配置时 LIS 会抽到 0 行"
+                    + "且对账仍显示通过，fact_lab 将永久为空");
+        }
+
         // 目标 schema 命名约束：必须 ICU_* 且不得与源库同名（见 TargetSchemaGuard 类注释）
         errors.addAll(TargetSchemaGuard.violations(ds));
 

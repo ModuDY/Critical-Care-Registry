@@ -21,16 +21,30 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 class StgEtlConfigTest {
 
+    /**
+     * 注册一个已配置 LIS 编码的上下文。
+     *
+     * <p>LIS 通道的 Bean 现在需要 {@code datasources.icu.lis-sofa-codes}，
+     * 因为两院编码体系不同（A 院 502227/502330/502338，B 院 200050/100010/100210），
+     * 写死一方会让另一方抽到 0 行且对账仍显示通过。
+     */
+    private static AnnotationConfigApplicationContext context() {
+        AnnotationConfigApplicationContext ctx = new AnnotationConfigApplicationContext();
+        ctx.register(StgEtlConfig.class);
+        ctx.registerBean(com.ccr.config.DataSourceProperties.class, () -> {
+            com.ccr.config.DataSourceProperties p = new com.ccr.config.DataSourceProperties();
+            p.getIcu().setLisSofaCodes(StgMappings.LIS_SOFA_CODES);
+            return p;
+        });
+        ctx.registerBean(com.ccr.db.DataSourceRegistry.class);
+        ctx.refresh();
+        return ctx;
+    }
+
     @Test
     @DisplayName("Spring 上下文应注入与映射数量一致的 STG 通道，且 taskCode 互不相同")
     void registersTenHandlers() {
-        try (AnnotationConfigApplicationContext ctx = new AnnotationConfigApplicationContext()) {
-            // 只注册配置类，不启动整个应用——避免触发启动自检与数据库连接
-            ctx.register(StgEtlConfig.class);
-            ctx.registerBean(com.ccr.config.DataSourceProperties.class);
-            ctx.registerBean(com.ccr.db.DataSourceRegistry.class);
-            ctx.refresh();
-
+        try (AnnotationConfigApplicationContext ctx = context()) {
             List<EtlTaskHandler> handlers = ctx.getBeansOfType(EtlTaskHandler.class)
                     .values().stream().toList();
 
@@ -50,15 +64,34 @@ class StgEtlConfigTest {
         }
     }
 
+    /**
+     * <b>未配置 LIS 编码时，LIS 通道必须建不出来。</b>
+     * <p>
+     * 这是「静默地什么都没取」的唯一防线：LIS 表 8,125 万行，没有 scope 抽不出来；
+     * 配了错站点的 code 则抽到 0 行，而 scope 机制让对账报「通过 0 = 0」——
+     * 等式闭合、范围外行数如实报告，一路绿灯，fact_lab 永久为空。
+     * 所以宁可启动失败，也不能让它带着空范围跑起来。
+     */
     @Test
-    @DisplayName("抽取器是无状态单例——不能被各通道各自持有的可变状态污染")
-    void extractorIsSingleton() {
+    @DisplayName("未配置 LIS 项目编码时启动失败——不能静默抽 0 行")
+    void failsFastWhenLisCodesMissing() {
         try (AnnotationConfigApplicationContext ctx = new AnnotationConfigApplicationContext()) {
             ctx.register(StgEtlConfig.class);
             ctx.registerBean(com.ccr.config.DataSourceProperties.class);
             ctx.registerBean(com.ccr.db.DataSourceRegistry.class);
-            ctx.refresh();
 
+            Exception ex = assertThrows(Exception.class, ctx::refresh);
+            String msg = String.valueOf(ex.getMessage())
+                    + String.valueOf(ex.getCause() == null ? "" : ex.getCause().getMessage());
+            assertTrue(msg.contains("LIS") || msg.contains("lis"),
+                    "报错必须点明是 LIS 编码缺失，否则排查会从别处开始: " + msg);
+        }
+    }
+
+    @Test
+    @DisplayName("抽取器是无状态单例——不能被各通道各自持有的可变状态污染")
+    void extractorIsSingleton() {
+        try (AnnotationConfigApplicationContext ctx = context()) {
             StgExtractor a = ctx.getBean(StgExtractor.class);
             StgExtractor b = ctx.getBean(StgExtractor.class);
             assertSame(a, b, "抽取器应只有一个实例；多个实例会让批处理状态分散");

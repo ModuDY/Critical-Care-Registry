@@ -117,6 +117,56 @@ class StgUnmatchedTest {
             }
         }
 
+        /**
+         * <b>过滤类规则不会让 INSERT 少插一行——这是 insertExclusion 的既定语义。</b>
+         * <p>
+         * 因此凡是「计为过滤」的丢失，必须由 JOIN / WHERE 本身真正丢掉那些行，
+         * 否则同一行会<b>既被入仓、又被计入过滤</b>，对账出现负差额。
+         * <p>
+         * 实测 B 院 {@code stg_doc_record_score}：源 621,379、入仓 621,379、
+         * 过滤 10,754，等式 {@code 621379 = 621379 + 10754} 不成立。
+         * 原因是 JOIN 只按主键关联，作废文书（{@code d.del_flag<>0}）的明细
+         * 照样被插入，而「作废」规则是 {@code quarantined=false}，不进排除条件。
+         * <p>
+         * 修法是让 JOIN 自带有效性条件（与 {@code abs()} 的聚合子查询同构），
+         * 这样「计为过滤」与「实际未插入」天然对齐。本用例钉住这一点：
+         * 凡声明了过滤类不匹配规则且带 JOIN 的表，JOIN 条件里必须出现 del_flag。
+         */
+        @Test
+        @DisplayName("带 JOIN 的表不得生成 INSERT 排除条件——冗余且会让单批慢 6 倍以上")
+        void joinedTablesNeverGenerateExclusion() {
+            for (StgMapping m : StgMappings.all()) {
+                if (!m.hasJoin()) {
+                    continue;
+                }
+                assertTrue(m.insertExclusion().isEmpty(),
+                        m.stgTable() + " 带 JOIN 却生成了 INSERT 排除条件：" + m.insertExclusion()
+                                + "\n带 JOIN 时 quarantined 规则描述的是「关联不上上级单」的行，"
+                                + "这类行本来就进不了 INNER JOIN 结果集，再判一次对每行都恒为真——"
+                                + "逻辑上无作用。但拼进 WHERE 会让优化器对每行执行一次相关子查询："
+                                + "实测 A 院血气单批从 13.8 秒涨到 88 秒仍未完成，"
+                                + "叠加 socketTimeout=15s 就必然被切断。");
+            }
+        }
+
+        @Test
+        @DisplayName("过滤类规则必须由 JOIN 条件真正丢掉行——否则既入仓又计过滤，对账负差额")
+        void filterOnlyRulesMustBeExcludedByJoin() {
+            for (StgMapping m : StgMappings.all()) {
+                boolean hasFilterRule = m.unmatchedRules().stream()
+                        .anyMatch(r -> !r.quarantined());
+                if (!hasFilterRule || !m.hasJoin()) {
+                    continue;
+                }
+                assertTrue(m.joinClause().contains("del_flag"),
+                        m.stgTable() + " 声明了「过滤」类不匹配规则，但 JOIN 条件里没有 del_flag："
+                                + m.joinClause()
+                                + "\ninsertExclusion() 只排除 quarantined=true 的规则，"
+                                + "过滤类规则不会让 INSERT 少插一行。若 JOIN 也不丢行，"
+                                + "那些行会既被入仓、又被计入过滤数，对账报「入仓比源多 N 行」。");
+            }
+        }
+
         @Test
         @DisplayName("构造期拒绝空理由或空判据，避免规则写了等于没写")
         void rejectsIncompleteRules() {
@@ -154,6 +204,39 @@ class StgUnmatchedTest {
             // 正确写法
             String right = "tbl s " + jc;
             assertTrue(right.startsWith("tbl s JOIN "), right.substring(0, 20));
+        }
+
+        /**
+         * <b>对账分母必须用游标终点界定，不能取「对账那一刻的全表行数」。</b>
+         * <p>
+         * 源是活库。实测血气这一轮：抽取耗时 313 秒，期间源表从 1,537,153
+         * 涨到 1,537,183。新增的 30 行 id 全部大于游标终点，本批永远读不到——
+         * 它们没丢、没被过滤，只是属于下一批。若分母取「插入后重算的全表数」，
+         * 就会报「30 行去向不明」，把人引去查一个根本不存在的丢失。
+         * <p>
+         * 本用例用实测数字复演两种口径的差别，并断言正确口径下等式自洽。
+         */
+        @Test
+        @DisplayName("活库增长：分母用游标终点界定，否则会误报「N 行去向不明」")
+        void denominatorMustBeBoundedByCursor() {
+            // 游标终点之前的真实构成（探针 AbsGapBreakdown 实测）
+            long upToCursor = 1_535_438L   // JOIN 命中
+                    + 1_744L               // 上级已作废（过滤）
+                    + 1L;                  // 上级不存在（隔离）
+
+            Reconciliation bounded = new Reconciliation("t", "20261101",
+                    upToCursor, 1_535_438L, 1_744L, 1L, List.of());
+            assertTrue(bounded.balanced(),
+                    "用游标终点作分母时等式必须闭合："
+                            + upToCursor + " = 1535438 + 1744 + 1");
+
+            // 错误口径：把抽取期间新增的 30 行也算进分母
+            Reconciliation unbounded = new Reconciliation("t", "20261101",
+                    upToCursor + 30, 1_535_438L, 1_744L, 1L, List.of());
+            assertFalse(unbounded.balanced(),
+                    "这正是真机上发生的误报：多算 30 行新增，就得出「30 行去向不明」");
+            assertEquals(30L, unbounded.unexplainedCount(),
+                    "差额恰好等于抽取期间的增量——这个巧合会让人以为是逻辑缺陷");
         }
     }
 

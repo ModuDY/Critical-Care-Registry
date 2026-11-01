@@ -70,9 +70,21 @@ public class StgEtlConfig {
         return StgTableHandler.forTable(StgMappings.abs(), ex);
     }
 
+    /**
+     * LIS 通道，项目编码按站点配置。
+     * <p>
+     * <b>为什么这里必须注入配置而不是直接调 {@code StgMappings.lis()}：</b>
+     * 两院的 LIS 项目编码体系完全不同，实测 A 院是 502227/502330/502338，
+     * B 院是 200050/100010/100210，两者毫无交集也无法互推。
+     * 写死 A 院编码的后果不是报错，而是 B 院<b>一行都取不到</b>——
+     * scope 机制会让对账报「通过 0 = 0」（范围外 2,282 万行如实报告，等式确实闭合），
+     * fact_lab 从此永久为空，SOFA 的凝血/肝/肾三项全部缺失且不报警。
+     * 这类「静默地什么都没取」比丢数据更难发现，所以编码必须由部署方显式给出。
+     */
     @Bean
-    public EtlTaskHandler etlStgLis(StgExtractor ex) {
-        return StgTableHandler.forTable(StgMappings.lis(), ex);
+    public EtlTaskHandler etlStgLis(StgExtractor ex, DataSourceProperties props) {
+        return StgTableHandler.forTable(
+                StgMappings.lis(props.getIcu().getLisSofaCodes()), ex);
     }
 
     @Bean

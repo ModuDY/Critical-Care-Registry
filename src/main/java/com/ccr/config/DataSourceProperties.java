@@ -44,6 +44,25 @@ public class DataSourceProperties {
         public void setReadonly(boolean readonly) { this.readonly = readonly; }
         public PoolConfig getPool() { return pool; }
         public void setPool(PoolConfig pool) { this.pool = pool; }
+
+        /**
+         * LIS 中「血小板计数 / 总胆红素 / 肌酐」三项的 {@code lis_item_code}。
+         * <p>
+         * <b>必须按站点配置，不能有默认值兜底。</b>实测两院编码体系完全不同：
+         * A 院 502227 / 502330 / 502338，B 院 200050 / 100010 / 100210，
+         * 既无交集也无任何可从一方推导另一方的规律。
+         * <p>
+         * <b>为什么不用「A 院默认值 + 未配就沿用」：</b>那样在 B 院部署时
+         * 漏配不会报错，LIS 会抽到 0 行，而 scope 机制让对账报「通过 0 = 0」，
+         * fact_lab 永久为空、SOFA 三项全缺，却一路绿灯。
+         * 因此这里默认空列表，由启动期校验拦住未配置的站点。
+         */
+        private java.util.List<String> lisSofaCodes = java.util.List.of();
+
+        public java.util.List<String> getLisSofaCodes() { return lisSofaCodes; }
+        public void setLisSofaCodes(java.util.List<String> lisSofaCodes) {
+            this.lisSofaCodes = lisSofaCodes == null ? java.util.List.of() : lisSofaCodes;
+        }
     }
 
     /** 科研库（唯一可写），含四个 schema 的逻辑名映射 */

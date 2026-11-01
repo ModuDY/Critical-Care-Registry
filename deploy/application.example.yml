@@ -17,6 +17,17 @@ datasources:
     password: "${ICU_PWD}"            # 口令走环境变量，不落配置文件
     schema: "<ICU_SCHEMA>"            # 各院不同，如 zing_icu_db_prod
     readonly: true                    # 源库必须为 true，为 false 则拒绝启动
+    # LIS 中「血小板计数 / 总胆红素 / 肌酐」三项的 lis_item_code，必须按院方实测填写。
+    # 【不能留空】：LIS 表上亿行，没有这个范围整表抽不出来；而填错院的编码会抽到 0 行，
+    # 对账却仍显示「通过 0 = 0」，fact_lab 永久为空且不报警。
+    # 实测两院系统完全不同：A 院 502227/502330/502338，B 院 200050/100010/100210。
+    # 查法：SELECT lis_item_code, lis_item_name, COUNT(*) FROM patient_info_lis_item
+    #       WHERE lis_item_name LIKE '%肌酐%' GROUP BY 1,2 ORDER BY 3 DESC LIMIT 5;
+    # 注意避开邻近项：血小板计数 vs 血小板比容、总胆红素 vs 直接/间接胆红素。
+    lis-sofa-codes:
+      - "<PLATELET_CODE>"
+      - "<TOTAL_BILIRUBIN_CODE>"
+      - "<CREATININE_CODE>"
 
   # ② 医生系统库（源，只读）
   doctor:
