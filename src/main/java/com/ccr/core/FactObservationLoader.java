@@ -279,7 +279,10 @@ public class FactObservationLoader {
                 insertChunk(c, mapper, rows, tally);
                 c.commit();
             } catch (SQLException | RuntimeException e) {
-                c.rollback();
+                // 用 SafeRollback 而不是直接 c.rollback()：连接断掉时回滚本身也会失败，
+                // 那会把「写数据时连接断了」这个真正原因覆盖成「回滚时连接已关」。
+                // 实测 A 院跑 30 分钟后就是这么失败的，栈里只剩 rollback 那行。
+                SafeRollback.attempt(c, e);
                 throw e;
             }
         }

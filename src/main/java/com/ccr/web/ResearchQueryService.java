@@ -80,10 +80,14 @@ public class ResearchQueryService {
             long patients = scalar(c, "SELECT COUNT(DISTINCT patient_id) FROM " + db
                     + ".dim_stay WHERE del_flag = '0'");
             long scores = scalar(c, "SELECT COUNT(*) FROM " + db + ".fact_score");
-            long sofa = scalar(c, "SELECT COUNT(*) FROM " + db + ".derived_sofa");
+            // 【必须按 stay_id 去重】派生表每批各写一行/停留，换批号重跑会留下旧批
+            // （幂等只保证同批不重复）。实测 {prod-20261101, full-20261101} 两批
+            // 各 6,623 行，COUNT(*) 会显示 13,246「例」，而实际只有 6,623 个停留。
+            // 派生层是「当前计算结果」而非历史流水，重复批次只造成统计歧义。
+            long sofa = scalar(c, "SELECT COUNT(DISTINCT stay_id) FROM " + db + ".derived_sofa");
             // 「可用于研究」= 六项齐全。阈值必须写清：若含糊地说「可用」，
             // 用户会以为 6,623 个停留都能拿去建模，实际只有 0 个。
-            long sofaComplete = scalar(c, "SELECT COUNT(*) FROM " + db
+            long sofaComplete = scalar(c, "SELECT COUNT(DISTINCT stay_id) FROM " + db
                     + ".derived_sofa WHERE missing_item_count = " + SOFA_COMPLETE_MISSING);
 
             items.add(item("ICU 停留", String.format("%,d", stays),
@@ -106,6 +110,15 @@ public class ResearchQueryService {
                     scalar(c, "SELECT COUNT(*) FROM " + db + ".fact_input")
                             + scalar(c, "SELECT COUNT(*) FROM " + db + ".fact_output")),
                     "入量 + 出量（按 dim_item.io_type 分流）", "条"));
+            // KDIGO：同样按 stay_id 去重。分期只统计非空（stage IS NOT NULL），
+            // 因为「有停留但输入全缺」的行走的是 stage=NULL 分支——
+            // 把它算进分母会让「已分期比例」看起来高得离谱。
+            long kdigoStaged = scalar(c, "SELECT COUNT(DISTINCT stay_id) FROM " + db
+                    + ".derived_kdigo WHERE stage IS NOT NULL");
+            long kdigoAki = scalar(c, "SELECT COUNT(DISTINCT stay_id) FROM " + db
+                    + ".derived_kdigo WHERE stage >= 1");
+            items.add(item("KDIGO 已分期", String.format("%,d", kdigoStaged),
+                    "其中 AKI（≥1 期）" + String.format("%,d", kdigoAki) + " 例", "例"));
             m.put("items", items);
 
             m.put("dataNote", dataNote(c));
@@ -137,8 +150,8 @@ public class ResearchQueryService {
             missing.add("出入量");
         }
         if (missing.isEmpty()) {
-            return "五类事实层均已装载；SOFA 的呼吸/神经两项可用，"
-                    + "其余四项（凝血/肝/循环/肾）仍缺呼吸支持与升压药事实";
+            return "五类事实层均已装载；SOFA 的呼吸/神经/凝血/肝/肾项可用，"
+                    + "循环项仍缺升压药事实；KDIGO 肌酐标准可算，尿量标准缺体重（源库仅约 1% 有值）";
         }
         return "尚未装载：" + String.join("、", missing)
                 + "；依赖它们的 SOFA 项与 KDIGO 分期暂时算不出";
@@ -399,12 +412,13 @@ public class ResearchQueryService {
             // 依赖尚未装载的实验室与观测事实层。所以「≤1 项」永远是 0，
             // 那个阈值在当前数据下没有意义。改为按「六项齐全」判定，
             // 让 0 这个结果如实指向真实原因（事实层未装载），而不是阈值错觉。
-            long sofaTotal = scalar(c, "SELECT COUNT(*) FROM " + db + ".derived_sofa");
-            long sofaUsable = scalar(c, "SELECT COUNT(*) FROM " + db
+            long sofaTotal = scalar(c, "SELECT COUNT(DISTINCT stay_id) FROM " + db
+                    + ".derived_sofa");
+            long sofaUsable = scalar(c, "SELECT COUNT(DISTINCT stay_id) FROM " + db
                     + ".derived_sofa WHERE missing_item_count = " + SOFA_COMPLETE_MISSING);
             rules.add(rule("SOFA 完整性",
                     sofaUsable, sofaTotal - sofaUsable,
-                    "六项齐全为通过；当前全部缺 4–6 项，因实验室与观测事实层未装载"));
+                    "六项齐全为通过；缺项数按 stay_id 去重统计（派生表可能存多个批次）"));
 
             // 3. 血气三项配对：同一 (停留, 时点) 上 PaO2 与 FiO2 同时存在
             long bgTotal = scalar(c, "SELECT COUNT(DISTINCT CONCAT(stay_id, '|', item_time))"

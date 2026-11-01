@@ -12,6 +12,7 @@ import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.sql.Types;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Supplier;
@@ -106,10 +107,40 @@ public class DimItemDictionaryLoader {
     private final String sourceModule;
     private final String sourceTable;
 
+    /**
+     * 必须出现在 {@code dim_item(lab)} 的编码（由调用方注入站点 LIS 取数编码）。
+     *
+     * <p><b>为什么需要这个补丁：</b>实测两院 {@code config_lis_item} 都不完整——
+     * A 院 10 条里没有 502330（总胆红素）与 502338（肌酐），
+     * B 院 11 条里没有 100010（总胆红素）。但源 LIS 明细表里这些编码有大量数据，
+     * 抽取阶段的 {@code lis_item_code} 白名单也是按这三项配的。
+     *
+     * <p>于是形成一个**双向不一致的死角**：
+     * <pre>
+     *   抽取白名单（StgMappings.LIS_SOFA_CODES）：血小板 / 总胆红素 / 肌酐  ← 三项都要
+     *   字典（config_lis_item → dim_item）    ：只有血小板及其它无关项   ← 缺两项
+     * </pre>
+     * 结果：总胆红素与肌酐被抽进 STG，却在 {@code fact_lab} 装载时判
+     * 「非 lab 字典白名单」整片过滤。对账仍平衡（过滤数如实计入），
+     * 报表只显示「SOFA 缺项较多」，看不出根因是字典缺项。
+     *
+     * <p>故：抽取白名单里的编码，字典里没有就按 STG 里的真实名称补进去。
+     * 这不是「绕过字典」，而是让字典覆盖住「我们已经决定要取的那三项」——
+     * 取数范围与白名单必须一致，任何一边单独变更都会静默丢数据。
+     */
+    private final Set<String> requiredItemCodes;
+
     public DimItemDictionaryLoader(Supplier<DataSource> icuProvider,
                                    Supplier<DataSource> researchProvider,
                                    String sourceDb, String targetDb,
                                    String sourceModule) {
+        this(icuProvider, researchProvider, sourceDb, targetDb, sourceModule, Set.of());
+    }
+
+    public DimItemDictionaryLoader(Supplier<DataSource> icuProvider,
+                                   Supplier<DataSource> researchProvider,
+                                   String sourceDb, String targetDb,
+                                   String sourceModule, Set<String> requiredItemCodes) {
         if (icuProvider == null || researchProvider == null) {
             throw new IllegalArgumentException("源库与目标库连接提供者不能为空");
         }
@@ -130,6 +161,7 @@ public class DimItemDictionaryLoader {
         this.targetDb = targetDb;
         this.sourceModule = sourceModule;
         this.sourceTable = table;
+        this.requiredItemCodes = requiredItemCodes == null ? Set.of() : Set.copyOf(requiredItemCodes);
     }
 
     public String sourceModule() {
@@ -143,6 +175,7 @@ public class DimItemDictionaryLoader {
             target.setAutoCommit(false);
             try {
                 Map<String, DictionaryItem> items = readSource(source);
+                fillRequiredItems(target, items);
                 Map<String, Long> existing = readExisting(target);
                 int inserted = 0;
                 int updated = 0;
@@ -216,6 +249,101 @@ public class DimItemDictionaryLoader {
                     + sourceModule + " 科研白名单");
         }
         return items;
+    }
+
+    /**
+     * 把「取数白名单里、但源字典里没有」的编码补进字典。
+     *
+     * <p>补进来的项名称与单位取自 <b>STG 里已搬运的真实值</b>
+     * （{@code stg_patient_info_lis_item.lis_item_name/lis_item_unit}），
+     * 不是编造的占位文本——编造会让报表显示「未命名项目」，
+     * 反而看不出它其实是被正常抽取的真实指标。
+     *
+     * <p><b>STG 里也查不到就报错而不是静默跳过：</b>那说明抽取与字典两边都没覆盖，
+     * 此时 fact_lab 会永久缺这一项，而症状只是「缺项数多」。
+     * 宁可让字典同步任务失败并说清是哪几个编码，也不要留下一个静默的洞。
+     */
+    private void fillRequiredItems(Connection target, Map<String, DictionaryItem> items)
+            throws SQLException {
+        if (requiredItemCodes.isEmpty()) {
+            return;
+        }
+        List<String> missing = requiredItemCodes.stream()
+                .filter(code -> !items.containsKey(code))
+                .sorted()
+                .toList();
+        if (missing.isEmpty()) {
+            return;
+        }
+        Map<String, String[]> fromStg = readNamesFromStg(target, missing);
+        for (String code : missing) {
+            String[] nameUnit = fromStg.get(code);
+            if (nameUnit == null) {
+                throw new SQLException("取数白名单里的 " + sourceModule + " 编码 " + code
+                        + " 既不在源字典 " + sourceTable + "，也不在 STG 里找到名称。"
+                        + "两者都缺意味着抽取与字典不一致，fact_lab 会永久缺这一项");
+            }
+            DictionaryItem filler = new DictionaryItem(code, nameUnit[0], nameUnit[1],
+                    null, null, null, "1", "0", null, null, null, null, null, null, null,
+                    null, null);
+            validate(filler);
+            items.put(code, filler);
+            log.warn("字典 {} 不含编码 {}（{}），已按 STG 中的真实名称补入 dim_item。"
+                            + "建议院方补全 config_lis_item，否则每次同步都要走这条补丁路径",
+                    sourceModule, code, nameUnit[0]);
+        }
+    }
+
+    /**
+     * 从 STG 里取编码的真实名称与单位（取出现最多的一行）。
+     *
+     * <p>只查 STG 不查源明细表：源 LIS 表 8,125 万行且无名称索引，
+     * 一次聚合要几十秒到超时；STG 只装本次取数范围（百万级）且有批次索引。
+     */
+    private Map<String, String[]> readNamesFromStg(Connection target, List<String> codes) {
+        Map<String, String[]> out = new LinkedHashMap<>();
+        if (!"lab".equals(sourceModule)) {
+            return out;
+        }
+        // 【必须按编码取「众数名称」而不是 MAX(名称)】
+        // MAX() 取的是字典序最大者，实测会把同一编码下的异常写法（乱码、带星号前缀）
+        // 选中，写进 dim_item 后下游按名称匹配就全部落空：
+        // 502338 的真实项目名是「肌酐」，而 MAX() 取到的是一个乱码串，
+        // 于是 KDIGO 按 item_name LIKE '%肌酐%' 一条都匹配不到，
+        // 6,623 个停留全部报缺项——而 dim_item 里明明有这一行、fact_lab 里也有数据。
+        //
+        // 改成「按名称分组计数、取出现最多的那个」，这才是同一编码的真实名称。
+        StringBuilder in = new StringBuilder();
+        for (String c : codes) {
+            if (in.length() > 0) {
+                in.append(',');
+            }
+            in.append('\'').append(c.replace("'", "''")).append('\'');
+        }
+        String sql = "SELECT lis_item_code, lis_item_name, lis_item_unit, COUNT(*) AS n"
+                + " FROM " + targetDb + ".stg_patient_info_lis_item"
+                + " WHERE lis_item_code IN (" + in + ")"
+                + " GROUP BY lis_item_code, lis_item_name, lis_item_unit"
+                + " ORDER BY lis_item_code, COUNT(*) DESC";
+        try (PreparedStatement ps = target.prepareStatement(sql);
+             ResultSet rs = ps.executeQuery()) {
+            // 按编码排列且行数降序，第一条即该编码出现最多的名称
+            while (rs.next()) {
+                String code = trim(rs.getString("lis_item_code"));
+                if (out.containsKey(code)) {
+                    continue;
+                }
+                String name = trim(rs.getString("lis_item_name"));
+                String unit = trim(rs.getString("lis_item_unit"));
+                if (name == null || name.isBlank()) {
+                    name = "LIS-" + code;
+                }
+                out.put(code, new String[]{name, unit});
+            }
+        } catch (SQLException e) {
+            log.warn("从 STG 补名称失败（将回退为报错）: {}", e.toString());
+        }
+        return out;
     }
 
     private Map<String, Long> readExisting(Connection c) throws SQLException {

@@ -136,7 +136,13 @@ public class DerivedSofaLoader {
                 }
                 return rec;
             } catch (SQLException | RuntimeException e) {
-                c.rollback();
+                // 回滚不能覆盖主因：连接断掉时回滚本身也会失败，
+                // 直接调用会把「装载失败」覆盖成「回滚时连接已关闭」。
+                try {
+                    c.rollback();
+                } catch (SQLException | RuntimeException rollbackFailure) {
+                    e.addSuppressed(rollbackFailure);
+                }
                 throw e;
             }
         }

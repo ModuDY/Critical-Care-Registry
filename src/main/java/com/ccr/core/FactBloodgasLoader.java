@@ -261,7 +261,8 @@ public class FactBloodgasLoader {
                 insertChunk(c, mapper, rows, tally);
                 c.commit();
             } catch (SQLException | RuntimeException e) {
-                c.rollback();
+                // 回滚不能覆盖主因（连接断掉时回滚也会失败），详见 SafeRollback
+                SafeRollback.attempt(c, e);
                 throw e;
             }
         }

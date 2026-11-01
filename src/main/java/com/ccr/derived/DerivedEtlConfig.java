@@ -23,4 +23,28 @@ public class DerivedEtlConfig {
     public EtlTaskHandler etlDerivedSofa(DerivedSofaLoader loader) {
         return new DerivedSofaHandler(loader);
     }
+
+    /**
+     * KDIGO 分期：肌酐来自 fact_lab、尿量来自 fact_output、体重来自 fact_observation。
+     *
+     * <p>算法（{@link KdigoStage}）早已实现且有 20+ 用例，但一直没有装载器，
+     * 因此 {@code derived_kdigo} 一直是 0 行——清单上打着 ✅ 却产不出任何结果。
+     * 本轮把取数与装载补上，让这条链路真正可用。
+     */
+    @Bean
+    public DerivedKdigoLoader derivedKdigoLoader(DataSourceProperties props,
+                                                 DataSourceRegistry registry) {
+        String db = props.getResearch().getSchemas().getCore();
+        // 肌酐编码按站点取：两院 LIS 编码体系完全不同（A 院 502338、B 院 100210），
+        // 取数范围配置 lisSofaCodes 的第二项之外，肌酐固定是三片里的最后一项。
+        // 写死会让另一个院一条都取不到，而结果只显示「缺项」。
+        java.util.List<String> codes = props.getIcu().getLisSofaCodes();
+        String creatinineCode = codes.size() >= 3 ? codes.get(2) : null;
+        return new DerivedKdigoLoader(registry::getEtl, db, creatinineCode);
+    }
+
+    @Bean
+    public EtlTaskHandler etlDerivedKdigo(DerivedKdigoLoader loader) {
+        return new DerivedKdigoHandler(loader);
+    }
 }

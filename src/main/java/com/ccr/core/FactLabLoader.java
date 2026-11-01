@@ -104,7 +104,8 @@ public class FactLabLoader {
                 }
                 return rec;
             } catch (SQLException | RuntimeException e) {
-                c.rollback();
+                // 回滚不能覆盖主因（连接断掉时回滚也会失败），详见 SafeRollback
+                SafeRollback.attempt(c, e);
                 throw e;
             }
         }
@@ -133,8 +134,13 @@ public class FactLabLoader {
      * ——分片抽取下这样的行一行都没有，结果是「抽取成功、事实层 0 行」且不报错。
      *
      * <p><b>不用 {@code LIKE 'base%'}：</b>那会误匹配 {@code base} 后面跟任意字符的批号，
-     * 例如 {@code base-old}、{@code base2}。分片后缀只可能是 {@code @s0..@s9}，
-     * 因此用「等值 或 等值+分片后缀」两个条件，边界明确。
+     * 例如 {@code base-old}、{@code base2}。分片后缀一定以 {@code @s} 开头，
+     * 因此用「等值 或 等值 + {@code @s} 开头的任意后缀」两个条件，边界明确。
+     *
+     * <p><b>后缀必须允许出现多次（{@code @s%} 而不是 {@code @s_}）：</b>
+     * 实测出现过 {@code lis-verify-20261101@s2@s0}——补抽单片时调用方手工拼了一层，
+     * {@code StgExtractor} 又按分片下标加了一层。只匹配单层后缀会让这一整片
+     * 检验（41 万行肌酐）永远装不进 {@code fact_lab}，而对账显示「源 0 = 入仓 0，通过」。
      *
      * @return 含两个 {@code ?} 占位符的条件
      */
@@ -146,14 +152,42 @@ public class FactLabLoader {
     private static void bindBatch(PreparedStatement ps, String loadBatch) throws SQLException {
         String base = baseBatch(loadBatch);
         ps.setString(1, base);
-        // 只认 @s<单数字>：分片数是个位数，写死范围避免误匹配
-        ps.setString(2, base + "@s_");
+        // 以 @s 开头即可（可多层），不会误匹配 base_other 这类批号
+        ps.setString(2, base + "@s%");
     }
 
-    /** 基础批号：去掉 {@code @s<i>} 分片后缀 */
-    private static String baseBatch(String loadBatch) {
-        int at = loadBatch.indexOf('@');
-        return at < 0 ? loadBatch : loadBatch.substring(0, at);
+    /**
+     * 基础批号：去掉全部 {@code @s<i>} 分片后缀。
+     *
+     * <p><b>必须去掉「全部」而不是只截第一个 {@code @}。</b>这一点踩过：
+     * 补抽单片时若调用方手工拼了批号（{@code base@s2}），
+     * {@code StgExtractor} 会再按分片下标加一层（{@code @s0}），
+     * 落库成 {@code base@s2@s0}。只截第一个 {@code @} 得 {@code base}，
+     * 而匹配条件 {@code base} / {@code base@s_} 都匹配不到 {@code base@s2@s0}，
+     * 于是那一整片检验虽然抽进来了、却永远装不进 {@code fact_lab}——
+     * 对账仍平衡、没有报错，只有「某个编码一行都没有」这一个症状。
+     *
+     * <p>去掉全部后缀后，无论批号被拼了几层都能匹配上。
+     */
+    static String baseBatch(String loadBatch) {
+        if (loadBatch == null) {
+            return null;
+        }
+        // 逐个剥掉结尾的 @s<数字>，直到没有为止
+        String s = loadBatch;
+        while (true) {
+            int at = s.lastIndexOf('@');
+            if (at < 0) {
+                return s;
+            }
+            String suffix = s.substring(at + 1);
+            if (suffix.matches("s\\d+")) {
+                s = s.substring(0, at);
+            } else {
+                // 结尾不是分片后缀，说明 @ 是批号本身的一部分
+                return s;
+            }
+        }
     }
 
     /**

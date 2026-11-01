@@ -219,6 +219,24 @@ abstract class FactIoLoader {
         return items;
     }
 
+    /**
+     * 清掉本批旧行。
+     *
+     * <p><b>【必须每批提交，不能在一个长事务里删完】</b>
+     * 实测死锁：{@code fact_input} 首次装载时报
+     * {@code Deadlock found when trying to get lock}，InnoDB 记录显示
+     * 事务 2 是「{@code DELETE ... WHERE load_batch=? LIMIT 20000} 持有 47,249 个行锁」，
+     * 事务 1 是「{@code INSERT} 等待 {@code idx_fact_input_load_batch} 的 insert intention 锁」，
+     * 而两者都在同一个索引上。
+     *
+     * <p>原因是外层连接是自动提交，{@code DELETE ... LIMIT} 每执行一次就提交一次，
+     * 但外层还持有统计时留下的读视图；同时清理尚未跑完，写批已经在另一个连接上插新行。
+     * 清理与插入<b>并发</b>在同一索引区间上，一个占着 gap、一个要插入 → 死锁。
+     *
+     * <p>所以：本方法在<b>外层连接上串行执行完</b>全部清理（每批自动提交、不留事务），
+     * 之后才开始插入。这样清理与插入绝不重叠，从结构上消除这类死锁。
+     * 若清理中途失败，重跑即可——删的是本批自己的行，删一半不影响正确性。
+     */
     private long deleteBatch(Connection c, String loadBatch) throws SQLException {
         long total = 0;
         String sql = "DELETE FROM " + db + "." + factTable() + " WHERE load_batch = ? LIMIT "
@@ -289,7 +307,8 @@ abstract class FactIoLoader {
                 insertChunk(c, mapper, rows, tally);
                 c.commit();
             } catch (SQLException | RuntimeException e) {
-                c.rollback();
+                // 回滚不能覆盖主因（连接断掉时回滚也会失败），详见 SafeRollback
+                SafeRollback.attempt(c, e);
                 throw e;
             }
         }

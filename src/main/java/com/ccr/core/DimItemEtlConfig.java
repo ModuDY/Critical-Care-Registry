@@ -29,15 +29,19 @@ public class DimItemEtlConfig {
     @Bean
     public DimItemDictionaryLoader dimLabItemLoader(DataSourceProperties props,
                                                     DataSourceRegistry registry) {
-        return new DimItemDictionaryLoader(registry::getIcu, registry::getResearch,
+        // 传入站点 LIS 取数编码：源 config_lis_item 不完整（A 院缺总胆红素与肌酐、
+        // B 院缺总胆红素），不补进字典会让 fact_lab 把这两项整片判成「非白名单」过滤。
+        // 详见 DimItemDictionaryLoader#requiredItemCodes 的注释。
+        return new DimItemDictionaryLoader(registry::getIcu, registry::getEtl,
                 props.getIcu().getSchema(), props.getResearch().getSchemas().getCore(),
-                DimLabItemLoader.SOURCE_MODULE);
+                DimLabItemLoader.SOURCE_MODULE,
+                new java.util.LinkedHashSet<>(props.getIcu().getLisSofaCodes()));
     }
 
     @Bean
     public DimItemDictionaryLoader dimAbsItemLoader(DataSourceProperties props,
                                                     DataSourceRegistry registry) {
-        return new DimItemDictionaryLoader(registry::getIcu, registry::getResearch,
+        return new DimItemDictionaryLoader(registry::getIcu, registry::getEtl,
                 props.getIcu().getSchema(), props.getResearch().getSchemas().getCore(),
                 DimAbsItemLoader.SOURCE_MODULE);
     }
@@ -45,7 +49,7 @@ public class DimItemEtlConfig {
     @Bean
     public DimItemDictionaryLoader dimObserveItemLoader(DataSourceProperties props,
                                                         DataSourceRegistry registry) {
-        return new DimItemDictionaryLoader(registry::getIcu, registry::getResearch,
+        return new DimItemDictionaryLoader(registry::getIcu, registry::getEtl,
                 props.getIcu().getSchema(), props.getResearch().getSchemas().getCore(),
                 DimObserveItemLoader.SOURCE_MODULE);
     }
@@ -53,7 +57,7 @@ public class DimItemEtlConfig {
     @Bean
     public DimItemDictionaryLoader dimIoItemLoader(DataSourceProperties props,
                                                    DataSourceRegistry registry) {
-        return new DimItemDictionaryLoader(registry::getIcu, registry::getResearch,
+        return new DimItemDictionaryLoader(registry::getIcu, registry::getEtl,
                 props.getIcu().getSchema(), props.getResearch().getSchemas().getCore(),
                 DimIoItemLoader.SOURCE_MODULE);
     }
