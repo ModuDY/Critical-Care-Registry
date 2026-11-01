@@ -119,6 +119,18 @@ public class ResearchQueryService {
                     + ".derived_kdigo WHERE stage >= 1");
             items.add(item("KDIGO 已分期", String.format("%,d", kdigoStaged),
                     "其中 AKI（≥1 期）" + String.format("%,d", kdigoAki) + " 例", "例"));
+            // APACHE II：同样按 stay_id 去重。这里<b>不</b>统计「满分项齐全」的比例作为
+            // 主数值，因为 12 项里有 4–5 项事实层根本没有来源（pH / 钠 / 钾 / 压积 / 白细胞），
+            // 齐全项永远到不了 12，显示「齐全 0 例」会被误读成「装载失败」。
+            // 改为报「已算例数 + 平均缺项数」，缺项数是这套评分当前可信度的直接度量。
+            long apacheStays = scalar(c, "SELECT COUNT(DISTINCT stay_id) FROM " + db
+                    + ".derived_apache2");
+            items.add(item("APACHE II 已算", String.format("%,d", apacheStays),
+                    apacheStays == 0 ? "12 项中 4–5 项无数据源，见缺项说明"
+                            : "平均缺 " + String.format("%.1f",
+                                    scalarDouble(c, "SELECT AVG(missing_item_count) FROM "
+                                            + db + ".derived_apache2")) + " 项（12 项中）",
+                    "例"));
             m.put("items", items);
 
             m.put("dataNote", dataNote(c));
@@ -151,7 +163,9 @@ public class ResearchQueryService {
         }
         if (missing.isEmpty()) {
             return "五类事实层均已装载；SOFA 的呼吸/神经/凝血/肝/肾项可用，"
-                    + "循环项仍缺升压药事实；KDIGO 肌酐标准可算，尿量标准缺体重（源库仅约 1% 有值）";
+                    + "循环项仍缺升压药事实；KDIGO 肌酐标准可算，尿量标准缺体重（源库仅约 1% 有值）；"
+                    + "APACHE II 12 项中 pH / 血钠 / 血钾 / 红细胞压积 / 白细胞在事实层无来源，"
+                    + "这几项按缺项处理而非代 0，故总分是下界";
         }
         return "尚未装载：" + String.join("、", missing)
                 + "；依赖它们的 SOFA 项与 KDIGO 分期暂时算不出";
@@ -459,6 +473,25 @@ public class ResearchQueryService {
                         "io_type=i 进入量、o 进出量；其它取值（描述项）不产事实"));
             }
 
+            // 7. APACHE II 体征完整度。
+            //    判据用「四项体征全部取到」，而<b>不用</b> 12 项齐全：
+            //    pH / 钠 / 钾 / 压积 / 白细胞在事实层没有数据源，
+            //    用 12 项当分母会让通过数恒为 0，看起来像装载失败。
+            //    四项体征是这套评分里数据可得性最好的一组，用它才能反映
+            //    「观测事实层装了多少」这个真正在变的量。
+            long apacheTotal = scalar(c, "SELECT COUNT(DISTINCT stay_id) FROM " + db
+                    + ".derived_apache2");
+            if (apacheTotal > 0) {
+                long apacheVitals = scalar(c, "SELECT COUNT(DISTINCT stay_id) FROM " + db
+                        + ".derived_apache2 WHERE temp_value IS NOT NULL"
+                        + " AND map_value IS NOT NULL AND hr_value IS NOT NULL"
+                        + " AND rr_value IS NOT NULL");
+                rules.add(rule("APACHE II 体征完整度",
+                        apacheVitals, apacheTotal - apacheVitals,
+                        "四项体征（体温/平均动脉压/心率/呼吸）全部取到为通过；"
+                                + "不用 12 项齐全作判据，因 pH/钠/钾/压积/白细胞无数据源"));
+            }
+
             m.put("rules", rules);
             m.put("note", "每条规则均可对照 SQL 复核；未装载的数据源对应的规则不在此列出，"
                     + "而不是以 0/0 显示为通过");
@@ -513,6 +546,23 @@ public class ResearchQueryService {
         try (Statement st = c.createStatement();
              ResultSet rs = st.executeQuery(sql)) {
             return rs.next() ? rs.getLong(1) : 0;
+        }
+    }
+
+    /**
+     * 取单个浮点值；行集为空或该列为 NULL 时返回 0。
+     *
+     * <p>用在 {@code AVG(...)} 这类聚合上：表为空时 AVG 返回一行 NULL，
+     * 而不是零行，所以不能靠「有没有行」判断，必须显式读 {@code wasNull()}。
+     */
+    private double scalarDouble(Connection c, String sql) throws SQLException {
+        try (Statement st = c.createStatement();
+             ResultSet rs = st.executeQuery(sql)) {
+            if (!rs.next()) {
+                return 0;
+            }
+            double v = rs.getDouble(1);
+            return rs.wasNull() ? 0 : v;
         }
     }
 }
