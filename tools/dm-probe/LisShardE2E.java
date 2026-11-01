@@ -28,6 +28,8 @@ public class LisShardE2E {
     private static final String BATCH = System.getProperty("batch", "full-20261101");
 
     public static void main(String[] args) throws Exception {
+        // 生产库护栏：LIS 分片抽取，业务时段拒绝启动（详见 ProdGuard）
+        ProdGuard.check("LisShardE2E", args, true);
         Class.forName("org.mariadb.jdbc.Driver");
 
         try (PrintWriter out = new PrintWriter(

@@ -27,6 +27,9 @@ import com.ccr.etl.stg.StgMappings;
 public class LisOneShard {
 
     public static void main(String[] args) throws Exception {
+        // 生产库护栏：LIS 单片抽取也是重度操作（单片可达百万行），
+        // 业务时段拒绝启动（详见 ProdGuard）
+        ProdGuard.check("LisOneShard", args, true);
         Class.forName("org.mariadb.jdbc.Driver");
         Class.forName("dm.jdbc.driver.DmDriver");
 

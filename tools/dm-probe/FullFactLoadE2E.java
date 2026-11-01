@@ -23,6 +23,8 @@ public class FullFactLoadE2E {
     private static final String BATCH = "prod-20261101";
 
     public static void main(String[] args) throws Exception {
+        // 生产库护栏：全表装载，业务时段拒绝启动（详见 ProdGuard）
+        ProdGuard.check("FullFactLoadE2E", args, true);
         Class.forName("org.mariadb.jdbc.Driver");
         try (PrintWriter out = new PrintWriter(
                 new File("full-fact-load.txt"), StandardCharsets.UTF_8)) {

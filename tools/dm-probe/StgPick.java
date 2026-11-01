@@ -18,6 +18,8 @@ import com.ccr.etl.stg.StgMappings;
 public class StgPick {
 
     public static void main(String[] args) throws Exception {
+        // 生产库护栏：STG 抽取是重度操作，业务时段拒绝启动（详见 ProdGuard）
+        ProdGuard.check("StgPick", args, true);
         Class.forName("org.mariadb.jdbc.Driver");
         Class.forName("dm.jdbc.driver.DmDriver");
 

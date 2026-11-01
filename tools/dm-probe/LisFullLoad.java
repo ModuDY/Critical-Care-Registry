@@ -34,6 +34,9 @@ import java.nio.charset.StandardCharsets;
 public class LisFullLoad {
 
     public static void main(String[] args) throws Exception {
+        // 生产库护栏：LIS 三片全量抽取约需 9 小时，属最重的操作之一，
+        // 业务时段一律拒绝（详见 ProdGuard）
+        ProdGuard.check("LisFullLoad", args, true);
         Class.forName("org.mariadb.jdbc.Driver");
         Class.forName("dm.jdbc.driver.DmDriver");
 

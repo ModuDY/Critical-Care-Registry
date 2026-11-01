@@ -49,6 +49,8 @@ public class FullLoadPipeline {
     private static final String DB = "zing_ccr_db_prod";
 
     public static void main(String[] args) throws Exception {
+        // 生产库护栏：全链路装载是最重的操作，业务时段一律拒绝（详见 ProdGuard）
+        ProdGuard.check("FullLoadPipeline", args, true);
         Class.forName("org.mariadb.jdbc.Driver");
         Class.forName("dm.jdbc.driver.DmDriver");
 

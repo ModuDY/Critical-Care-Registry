@@ -32,6 +32,8 @@ public class StgFullLoad {
             "full-" + java.time.LocalDate.now().toString().replace("-", ""));
 
     public static void main(String[] args) throws Exception {
+        // 生产库护栏：全量 STG 抽取，业务时段拒绝启动（详见 ProdGuard）
+        ProdGuard.check("StgFullLoad", args, true);
         Class.forName("org.mariadb.jdbc.Driver");
         Class.forName("dm.jdbc.driver.DmDriver");
 

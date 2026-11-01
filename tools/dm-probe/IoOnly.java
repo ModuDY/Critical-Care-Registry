@@ -23,6 +23,8 @@ public class IoOnly {
     private static final String DB = "zing_ccr_db_prod";
 
     public static void main(String[] args) throws Exception {
+        // 生产库护栏：重度装载，业务时段拒绝启动（详见 ProdGuard）
+        ProdGuard.check("IoOnly", args, true);
         Class.forName("org.mariadb.jdbc.Driver");
         Class.forName("dm.jdbc.driver.DmDriver");
 
