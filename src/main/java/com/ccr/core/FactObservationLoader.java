@@ -89,8 +89,33 @@ public class FactObservationLoader {
     }
 
     public Reconciliation load(String loadBatch) throws SQLException {
+        return load(loadBatch, 0);
+    }
+
+    /**
+     * 装载本批观测事实。
+     *
+     * @param loadBatch  批次
+     * @param maxChunks  最多处理多少块；{@code 0} 表示不限（全量）。
+     *                   <p><b>样本模式存在的原因：</b>院方实例 buffer pool 仅 128MB，
+     *                   全量装载（1,812 万行、约 6 小时）会占满 IO 并影响科室业务系统。
+     *                   白天排查/验证只能用样本：跑 1–2 块（2–4 万行，几十秒）即可验证
+     *                   映射、对账、检查点是否正确，不必跑全量。
+     *                   <p>样本模式下<b>不写检查点、不清理本批旧数据</b>——
+     *                   否则会把「只跑了一小块」记录成「已跑到这个位置」，
+     *                   或先删掉全量数据只补回一小块。这两种都会让数据静默变少。
+     */
+    public Reconciliation load(String loadBatch, int maxChunks) throws SQLException {
         if (loadBatch == null || loadBatch.isBlank()) {
             throw new IllegalArgumentException("loadBatch 不能为空");
+        }
+        if (maxChunks < 0) {
+            throw new IllegalArgumentException("maxChunks 不能为负");
+        }
+        boolean sampleMode = maxChunks > 0;
+        if (sampleMode) {
+            log.info("fact_observation 样本模式：最多处理 {} 块（{} 行），不写检查点、不清理旧数据",
+                    maxChunks, (long) maxChunks * CHUNK_SIZE);
         }
 
         // 外层只做统计与清理，保持自动提交；每批读写在独立连接内完成，
@@ -98,8 +123,10 @@ public class FactObservationLoader {
         try (Connection c = researchProvider.get().getConnection()) {
             c.setAutoCommit(true);
             try {
-                long source = countSource(c, loadBatch);
-                if (source == 0) {
+                // 样本模式不做全表 COUNT(*)：那一次就是千万行扫描，
+                // 白天跑它对院方实例的伤害不比装载小
+                long source = sampleMode ? -1 : countSource(c, loadBatch);
+                if (!sampleMode && source == 0) {
                     return new Reconciliation(TASK_CODE, loadBatch, 0, 0, 0, 0,
                             List.of("源批次为空"));
                 }
@@ -130,31 +157,68 @@ public class FactObservationLoader {
                 //
                 // 游标是 STG 的 id（严格递增），且每批独立事务提交，
                 // 所以检查点里记的「已落库的最大源 id」就是可靠断点。
-                long resumeFrom = checkpoint.readLong(c, TASK_CODE, loadBatch);
-                if (resumeFrom > 0) {
-                    log.info("fact_observation 断点续跑：批次 {} 从源 id > {} 继续"
-                                    + "（不重跑已提交部分）", loadBatch, resumeFrom);
+                long resumeFrom = 0;
+                if (sampleMode) {
+                    // 样本模式既不写检查点，也不清理旧数据：
+                    // 清理会先删掉全量数据再只补回一小块，数据会静默变少。
+                    //
+                    // 【但必须从检查点位置往后取样，不能从 id=0 开始】
+                    // 实测踩到：中止前已有 315,305 行落库，样本模式从 0 重跑，
+                    // 立刻撞主键（Duplicate entry ... for key 'PRIMARY'）——
+                    // 因为事实表主键含 load_batch，同一批里同样的源行不能插两次。
+                    // 所以样本模式<b>读</b>检查点（只读，不写），从断点之后取样。
+                    resumeFrom = checkpoint.readLong(c, TASK_CODE, loadBatch);
+                    if (resumeFrom > 0) {
+                        log.info("fact_observation 样本模式：从检查点位置 {} 之后取样"
+                                        + "（前面已有数据不重跑，避免主键冲突）", resumeFrom);
+                    }
                 } else {
-                    long deleted = deleteBatch(c, loadBatch);
-                    if (deleted > 0) {
-                        log.info("fact_observation 清理批次 {} 的旧数据 {} 行", loadBatch, deleted);
+                    resumeFrom = checkpoint.readLong(c, TASK_CODE, loadBatch);
+                    if (resumeFrom > 0) {
+                        log.info("fact_observation 断点续跑：批次 {} 从源 id > {} 继续"
+                                        + "（不重跑已提交部分）", loadBatch, resumeFrom);
+                    } else {
+                        long deleted = deleteBatch(c, loadBatch);
+                        if (deleted > 0) {
+                            log.info("fact_observation 清理批次 {} 的旧数据 {} 行",
+                                    loadBatch, deleted);
+                        }
                     }
                 }
 
                 Tally tally = new Tally();
                 long cursor = resumeFrom;
+                int chunkNo = 0;
                 while (true) {
+                    if (sampleMode && chunkNo >= maxChunks) {
+                        log.info("样本模式：已处理 {} 块，停止（未跑全量）", chunkNo);
+                        break;
+                    }
                     List<SourceRow> rows = readChunkFresh(cursor, loadBatch);
                     if (rows.isEmpty()) {
                         break;
                     }
                     cursor = rows.get(rows.size() - 1).id();
                     insertChunkFresh(mapper, rows, tally);
+                    chunkNo++;
                     // 数据已提交，再记检查点。顺序不能反：
                     // 先记检查点后崩溃会永久跳过那一段；先提交后崩溃只会重做一批，
                     // 而重做可被幂等键吸收。宁可重做，不可跳过。
-                    checkpoint.write(c, TASK_CODE, loadBatch, String.valueOf(cursor),
-                            tally.loaded);
+                    if (!sampleMode) {
+                        checkpoint.write(c, TASK_CODE, loadBatch, String.valueOf(cursor),
+                                tally.loaded);
+                    }
+                }
+
+                if (sampleMode) {
+                    // 样本模式对账用一个「本批实际扫过的行数」作分母，
+                    // 而不是全表源数——两者本就不同，混用会得出「丢了大量数据」的错误结论。
+                    List<String> reasons = new ArrayList<>(tally.reasons());
+                    reasons.add("样本模式：仅处理 " + chunkNo + " 块（上限 " + maxChunks
+                            + "），未做全表对账；此结果不能当作该批次装载完成的依据");
+                    return new Reconciliation(TASK_CODE, loadBatch,
+                            tally.loaded + tally.filtered + tally.quarantined,
+                            tally.loaded, tally.filtered, tally.quarantined, reasons);
                 }
 
                 Reconciliation rec = new Reconciliation(TASK_CODE, loadBatch, source,

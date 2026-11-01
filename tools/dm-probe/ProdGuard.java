@@ -84,8 +84,10 @@ public final class ProdGuard {
         System.out.println(" 正确做法：安排在 20:00–08:00 之间，并加 --yes 确认：");
         System.out.println("   java " + tool + " ... --yes");
         System.out.println();
-        System.out.println(" 若确需在白天验证代码，请改用小批样本：");
-        System.out.println("   只跑单批（CHUNK_SIZE 行）、或用 --limit 限制行数。");
+        System.out.println(" 若确需在白天验证代码，用样本模式（不走全量、不写检查点）：");
+        System.out.println("   java " + tool + " <side> <batch> --limit 1 --yes");
+        System.out.println("   --limit N 表示只处理 N 块（每块 2 万行，约几十秒），");
+        System.out.println("   结果只用于验证映射与对账，不能当作该批次装载完成的依据。");
         System.out.println("========================================================");
         System.exit(2);
     }

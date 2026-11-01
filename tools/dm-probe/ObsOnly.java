@@ -38,16 +38,35 @@ public class ObsOnly {
         String batch = args.length > 1 ? args[1] : "full-20261101";
         boolean mysql = "A".equals(side);
 
+        // --limit N：只处理 N 块（每块 2 万行），用于验证而不跑全量。
+        // 不写检查点、不清理旧数据——样本结果不能当作该批次完成的依据。
+        int maxChunks = 0;
+        for (int i = 0; i < args.length - 1; i++) {
+            if ("--limit".equals(args[i])) {
+                try {
+                    maxChunks = Integer.parseInt(args[i + 1]);
+                } catch (NumberFormatException e) {
+                    System.out.println("--limit 需要一个整数块数，实际: " + args[i + 1]);
+                    System.exit(2);
+                }
+            }
+        }
+
         DataSourceProperties p = props(side);
         DataSourceRegistry reg = new DataSourceRegistry(p);
 
-        try (PrintStream out = new PrintStream(new FileOutputStream(
-                "obs-only-" + side + ".txt"), true, StandardCharsets.UTF_8)) {
+        String outFile = maxChunks > 0
+                ? "obs-only-" + side + "-sample.txt"
+                : "obs-only-" + side + ".txt";
+        try (PrintStream out = new PrintStream(new FileOutputStream(outFile),
+                true, StandardCharsets.UTF_8)) {
             out.println("side=" + side + "  table=fact_observation  batch=" + batch
+                    + (maxChunks > 0 ? "  样本模式 limit=" + maxChunks + " 块" : "  全量模式")
                     + "  started=" + Instant.now());
             long t0 = System.currentTimeMillis();
             try {
-                Reconciliation rec = new FactObservationLoader(reg::getEtl, DB, mysql).load(batch);
+                Reconciliation rec = new FactObservationLoader(reg::getEtl, DB, mysql)
+                        .load(batch, maxChunks);
                 long sec = (System.currentTimeMillis() - t0) / 1000;
                 out.println((rec.balanced() ? "✅" : "❌")
                         + " 源=" + rec.sourceValidCount()
