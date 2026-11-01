@@ -38,7 +38,10 @@ class FactLabLoaderTest {
         verify(f.insert).setLong(2, 22L);
         verify(f.insert).setLong(3, 33L);
         verify(f.insert).setString(12, "creatinine");
-        verify(f.connection).commit();
+        // commit 至少两次：每批数据提交一次 + 清除检查点后再提交一次。
+        // 后者不是冗余：外层连接 autoCommit=false，clear 的 DELETE 不提交
+        // 会在连接关闭时被回滚，残留的检查点会让下次重跑静默跳过全部数据。
+        verify(f.connection, atLeast(2)).commit();
         verify(f.connection, never()).rollback();
         assertTrue(f.sql.stream().anyMatch(s -> s.contains("id > ?") && s.endsWith("LIMIT 5000")));
         assertTrue(f.sql.stream().noneMatch(s -> s.contains("ROWNUM")));
@@ -139,6 +142,19 @@ class FactLabLoaderTest {
                 }
                 if (statement.startsWith("SELECT COUNT(*)")) {
                     return count;
+                }
+                // 检查点：本用例模拟「全新装载」，查不到检查点即从头开始。
+                // 单独给替身而不是走通用分支，因为它的返回值语义不同（游标字符串）。
+                if (statement.contains("job_etl_checkpoint")) {
+                    PreparedStatement p = mock(PreparedStatement.class);
+                    if (statement.startsWith("SELECT")) {
+                        ResultSet noCheckpoint = mock(ResultSet.class);
+                        when(noCheckpoint.next()).thenReturn(false);
+                        when(p.executeQuery()).thenReturn(noCheckpoint);
+                    } else {
+                        when(p.executeUpdate()).thenReturn(0);
+                    }
+                    return p;
                 }
                 if (statement.contains("map_encounter")) {
                     return encounters;
