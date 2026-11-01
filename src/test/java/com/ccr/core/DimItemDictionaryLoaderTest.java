@@ -82,7 +82,9 @@ class DimItemDictionaryLoaderTest {
         DimItemDictionaryLoader.Result result = f.loader.load();
 
         assertEquals(2, result.sourceCount(), "d 描述项必须被跳过");
-        verify(f.insert, times(2)).executeUpdate();
+        // 两条插入走同一次 executeBatch（写入已改批量化，不再逐行 executeUpdate）
+        verify(f.insert, times(2)).addBatch();
+        verify(f.insert, times(1)).executeBatch();
         // 入量项 io_type=i 写入第 11 个绑定位（offset3 + ioType 在第 8 位 -> setString(11)）
         verify(f.insert).setString(11, "i");
         verify(f.insert).setString(11, "o");
@@ -111,8 +113,12 @@ class DimItemDictionaryLoaderTest {
                 .findFirst().orElseThrow();
         assertTrue(updateSql.contains("source_module = 'abs'"),
                 "更新必须限定在本模块，否则会改掉检验白名单，实际: " + updateSql);
-        verify(f.update).executeUpdate();
-        verify(f.insert, never()).executeUpdate();
+        // 写入走 addBatch/executeBatch 而不是逐行 executeUpdate：
+        // 药品字典 8,745 项逐行写实测 2 分钟后连接被服务端切断，
+        // 成批提交把往返次数降到 1/500（见 batchWrite 的注释）
+        verify(f.update).addBatch();
+        verify(f.update).executeBatch();
+        verify(f.insert, never()).executeBatch();
     }
 
     @Test

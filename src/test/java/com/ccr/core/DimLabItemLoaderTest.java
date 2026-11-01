@@ -40,8 +40,12 @@ class DimLabItemLoaderTest {
         f.loader.load();
 
         verify(f.update).setString(20, "102");
-        verify(f.update).executeUpdate();
-        verify(f.insert, never()).executeUpdate();
+        // 写入走 addBatch/executeBatch 而不是逐行 executeUpdate：
+        // 药品字典 8,745 项逐行写实测 2 分钟后连接被服务端切断，
+        // 成批提交把往返次数降到 1/500（见 batchWrite 的注释）
+        verify(f.update).addBatch();
+        verify(f.update).executeBatch();
+        verify(f.insert, never()).executeBatch();
     }
 
     @Test
