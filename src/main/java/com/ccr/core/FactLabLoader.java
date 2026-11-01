@@ -115,7 +115,15 @@ public class FactLabLoader {
                 } else {
                     log.error(rec.describeImbalance());
                 }
+                // 【clear 之后必须 commit】
+                // 外层连接是 autoCommit=false，clear 的 DELETE 若不提交，
+                // 连接关闭时会回滚，检查点就留在最后一批的位置上。
+                // 后果极隐蔽：下次同批重跑会认为「已经跑到 cursor=X」，
+                // 于是从 X 之后开始，前面全部数据被静默跳过，
+                // 而对账依然通过（分母也按同一游标算）。实测踩到过一次：
+                // A 院 fact_lab 跑完后残留 cursor=5735213 / loaded=76,262。
                 checkpoint.clear(c, TASK_CODE, loadBatch);
+                c.commit();
                 return rec;
             } catch (SQLException | RuntimeException e) {
                 // 回滚不能覆盖主因（连接断掉时回滚也会失败），详见 SafeRollback

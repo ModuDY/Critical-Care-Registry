@@ -162,4 +162,26 @@ class EtlCheckpointTest {
         verify(ps).setString(1, "etl_fact_observation");
         verify(ps).setString(2, "full-20261101");
     }
+
+    @Test
+    @DisplayName("FactLabLoader 的 clear 之后必须 commit——autoCommit=false 时否则残留检查点")
+    void factLabCommitsAfterClearingCheckpoint() throws Exception {
+        // 【这是实测踩到的缺陷，不是假想】
+        // FactLabLoader 外层连接是 autoCommit=false。初版 clear 后没 commit，
+        // 连接关闭时 DELETE 被回滚，检查点留在最后一批的位置上。
+        // 后果极隐蔽：下次同批重跑认为「已跑到 cursor=X」而从 X 之后开始，
+        // 前面全部数据被静默跳过，而对账依然通过（分母按同一游标算）。
+        // A 院实跑残留 cursor=5735213 / loaded=76,262 就是这么来的。
+        //
+        // 这里扫源码钉住「clear 之后紧跟 commit」，因为行为无法用单测复现：
+        // 正确性依赖于连接状态（autoCommit），而那是装载器在别处设的。
+        String src = java.nio.file.Files.readString(
+                java.nio.file.Path.of("src/main/java/com/ccr/core/FactLabLoader.java"));
+        int clearAt = src.indexOf("checkpoint.clear(");
+        assertTrue(clearAt > 0, "FactLabLoader 应当调用 checkpoint.clear 清掉已完成的检查点");
+        String after = src.substring(clearAt, Math.min(src.length(), clearAt + 200));
+        assertTrue(after.contains("c.commit()"),
+                "clear 之后必须 commit，否则 autoCommit=false 的连接关闭时会把 DELETE 回滚，"
+                        + "残留的检查点会让下次重跑静默跳过全部数据。实际后续代码: " + after);
+    }
 }
