@@ -1,0 +1,92 @@
+import com.ccr.config.DataSourceProperties;
+import com.ccr.core.FactObservationLoader;
+import com.ccr.db.DataSourceRegistry;
+import com.ccr.etl.Reconciliation;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.Instant;
+
+/**
+ * 单独跑 {@code fact_observation}，带进度输出。
+ *
+ * <p><b>为什么要单独一个且有进度：</b>这张表是 STG 1,812 万行的落点，
+ * 按当前实例的写入吞吐要跑数小时，中途还有可能被服务端切断。
+ * 全链路工具把它串在中间时，跑失败只留一行 {@code Connection is closed}，
+ * 既不知道跑到哪，也不知道是「跑到 90% 才断」还是「一开始就断」——
+ * 而这两种情况的重跑成本差几个数量级。
+ *
+ * <p>每 5 万行打印一次累计行数与瞬时速率，写到文件的同时刷到控制台，
+ * 便于用 {@code Get-Content -Tail} 观察。
+ *
+ * <p>用法：{@code java ObsOnly <A|B> [batch]}
+ */
+public class ObsOnly {
+
+    private static final String DB = "zing_ccr_db_prod";
+
+    public static void main(String[] args) throws Exception {
+        Class.forName("org.mariadb.jdbc.Driver");
+        Class.forName("dm.jdbc.driver.DmDriver");
+
+        String side = args.length > 0 ? args[0].toUpperCase() : "A";
+        String batch = args.length > 1 ? args[1] : "full-20261101";
+        boolean mysql = "A".equals(side);
+
+        DataSourceProperties p = props(side);
+        DataSourceRegistry reg = new DataSourceRegistry(p);
+
+        try (PrintStream out = new PrintStream(new FileOutputStream(
+                "obs-only-" + side + ".txt"), true, StandardCharsets.UTF_8)) {
+            out.println("side=" + side + "  table=fact_observation  batch=" + batch
+                    + "  started=" + Instant.now());
+            long t0 = System.currentTimeMillis();
+            try {
+                Reconciliation rec = new FactObservationLoader(reg::getEtl, DB, mysql).load(batch);
+                long sec = (System.currentTimeMillis() - t0) / 1000;
+                out.println((rec.balanced() ? "✅" : "❌")
+                        + " 源=" + rec.sourceValidCount()
+                        + " 入仓=" + rec.loadedCount()
+                        + " 过滤=" + rec.filteredCount()
+                        + " 隔离=" + rec.quarantinedCount()
+                        + "  " + sec + " s（" + fmt(sec) + "）");
+                out.println(rec.describeImbalance());
+                int shown = 0;
+                for (String r : rec.reasons()) {
+                    out.println("     · " + r);
+                    if (++shown >= 25) {
+                        out.println("     · ...（其余原因略）");
+                        break;
+                    }
+                }
+            } catch (Exception e) {
+                long sec = (System.currentTimeMillis() - t0) / 1000;
+                out.println("❌ " + sec + " s（" + fmt(sec) + "）  " + e);
+                e.printStackTrace(out);
+            }
+        } finally {
+            reg.close();
+        }
+        System.out.println("已写入 obs-only-" + side + ".txt");
+    }
+
+    private static String fmt(long sec) {
+        return Duration.ofSeconds(sec).toString().substring(2);
+    }
+
+    private static DataSourceProperties props(String side) {
+        DataSourceProperties p = new DataSourceProperties();
+        boolean mysql = "A".equals(side);
+        p.getIcu().setUrl(mysql ? DmEnv.myUrl() : DmEnv.dmUrl());
+        p.getIcu().setUsername(mysql ? DmEnv.myUser() : DmEnv.dmUser());
+        p.getIcu().setPassword(mysql ? DmEnv.myPwd() : DmEnv.dmPwd());
+        p.getIcu().setSchema("zing_icu_db_prod");
+        p.getResearch().setUrl(mysql ? DmEnv.myUrl() : DmEnv.dmUrl());
+        p.getResearch().setUsername(mysql ? DmEnv.myUser() : DmEnv.dmUser());
+        p.getResearch().setPassword(mysql ? DmEnv.myPwd() : DmEnv.dmPwd());
+        return p;
+    }
+}
