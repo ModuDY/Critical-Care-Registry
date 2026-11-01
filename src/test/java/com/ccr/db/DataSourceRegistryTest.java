@@ -73,10 +73,11 @@ class DataSourceRegistryTest {
     @Test
     @DisplayName("URL 没有 socketTimeout 时追加，且不产生两个 ?")
     void appendsWhenAbsent() {
-        assertEquals("jdbc:dm://h:5236?socketTimeout=600000",
-                DataSourceRegistry.withSocketTimeout("jdbc:dm://h:5236", 600_000L));
-        assertEquals("jdbc:dm://h:5236?a=1&socketTimeout=600000",
-                DataSourceRegistry.withSocketTimeout("jdbc:dm://h:5236?a=1", 600_000L),
+        // 用不带端口的占位主机：本用例只验拼接规则，与具体厂商端口无关
+        assertEquals("jdbc:dm://example/socket-test?socketTimeout=600000",
+                DataSourceRegistry.withSocketTimeout("jdbc:dm://example/socket-test", 600_000L));
+        assertEquals("jdbc:dm://example/socket-test?a=1&socketTimeout=600000",
+                DataSourceRegistry.withSocketTimeout("jdbc:dm://example/socket-test?a=1", 600_000L),
                 "已有查询串时必须用 & 追加，不能出现第二个 ?");
     }
 
