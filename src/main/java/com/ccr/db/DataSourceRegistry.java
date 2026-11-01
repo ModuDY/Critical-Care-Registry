@@ -33,6 +33,39 @@ public class DataSourceRegistry {
     public static final String ICU = "icu";
     public static final String DOCTOR = "doctor";
     public static final String RESEARCH = "research";
+    /**
+     * ETL 专用连接（不是独立数据源，复用 research 的凭据）。
+     * <p>
+     * <b>为什么要单独一个池：</b>它与 research 走同一个库，但连接特征正好相反：
+     * <ul>
+     *   <li>页面查询：短语句、高频、并发多 → 希望 {@code socketTimeout} 短，
+     *       网络断了要快点报错，而不是让用户看着转圈十分钟；</li>
+     *   <li>ETL 批处理：单条 {@code INSERT ... SELECT} 长达数十秒（实测血气冷缓存
+     *       单批 20 秒、热缓存 5–8 秒），且低频、串行 → 必须放宽。</li>
+     * </ul>
+     * 用同一个池就只能二选一：放宽会让页面在断网时挂很久，收紧会让 ETL 必断。
+     */
+    public static final String ETL = "etl";
+
+    /**
+     * ETL 连接的 {@code socketTimeout}（毫秒）。
+     * <p>
+     * <b>这是真机定位到的根因，不是调参。</b>A 院站点的 JDBC URL 自带
+     * {@code socketTimeout=15000}，而该参数的含义是「服务端多久没发出任何字节就断开」——
+     * {@code INSERT ... SELECT} 在整批写完之前<b>一个字节都不返回</b>。
+     * 实测对照（血气 153 万行，每批 5 万）：
+     * <pre>
+     *   socketTimeout=15000   第一批在 15.7 s 被切断，整表从未成功
+     *   socketTimeout=600000  31 批全部通过，共 318 s
+     * </pre>
+     * 与之无关的量都已排除：{@code wait_timeout=28800}、
+     * {@code net_write_timeout=60}、{@code max_statement_time=0}（不限）、
+     * 事务模式（autocommit 0/1 对照无差异）、连接复用（同一连接连跑 4 批均成功）。
+     * <p>
+     * 取 10 分钟：单批最慢的冷缓存是 20 秒，留足两个数量级余量；
+     * 同时不至无限挂起——真正卡死时仍会在 10 分钟内失败，而不是永远不返回。
+     */
+    private static final long ETL_SOCKET_TIMEOUT_MS = 600_000L;
 
     private final DataSourceProperties props;
     private final Map<String, HikariDataSource> pools = new ConcurrentHashMap<>();
@@ -55,6 +88,43 @@ public class DataSourceRegistry {
     public DataSource getDoctor() { return get(DOCTOR); }
 
     public DataSource getResearch() { return get(RESEARCH); }
+
+    /**
+     * ETL 专用数据源：与 research 同库，但 {@code socketTimeout} 放宽到 10 分钟。
+     * <p>
+     * 只给批处理用（{@code StgExtractor} 等长语句通道）。页面查询仍走
+     * {@link #getResearch()}，保留短超时以快速暴露网络故障。
+     */
+    public DataSource getEtl() { return get(ETL); }
+
+    /**
+     * 把 URL 里的 {@code socketTimeout} 换成指定值；没有该参数则追加。
+     * <p>
+     * <b>为什么在 Java 侧改而不是要求运维改配置：</b>站点给的 URL 是院方 DBA
+     * 按「页面查询」场景定的（15 秒，快速失败），对 ETL 批处理本来就不合适。
+     * 这是本平台自身的运行特征差异，不该转嫁成对院方的配置要求——
+     * 否则每上一个新站点都要重新沟通一次，且漏配就表现为「大表永远搬不完」。
+     * <p>
+     * 只动这一个参数：连接串的其余部分（地址、库名、字符集、SSL）
+     * 原样保留，避免把运维配好的其他参数覆盖掉。
+     *
+     * @param url 原始 JDBC URL，可能已带查询串
+     * @param millis 目标 socketTimeout 毫秒数
+     * @return 替换后的 URL；{@code url} 为空时原样返回（交由调用方报错）
+     */
+    static String withSocketTimeout(String url, long millis) {
+        if (url == null || url.isBlank()) {
+            return url;
+        }
+        String kv = "socketTimeout=" + millis;
+        // 只替换已存在的同名键，不用 contains 判断——
+        // "socketTimeout" 是 "socketTimeoutXxx" 的前缀，用正则锚定键名避免误伤
+        if (url.matches("(?s).*[?&]socketTimeout=\\d+.*")) {
+            return url.replaceAll("([?&])socketTimeout=\\d+", "$1" + kv);
+        }
+        char sep = url.contains("?") ? '&' : '?';
+        return url + sep + kv;
+    }
 
     /** 已创建的池数量，供测试断言「惰性」确实生效 */
     public int poolCount() {
@@ -89,6 +159,15 @@ public class DataSourceRegistry {
                 user = props.getResearch().getUsername();
                 pwd = props.getResearch().getPassword();
                 pool = props.getResearch().getPool();
+                readOnly = false;
+            }
+            case ETL -> {
+                // 与 research 同库同凭据，只放宽 socketTimeout（原因见 ETL_SOCKET_TIMEOUT_MS）
+                url = withSocketTimeout(props.getResearch().getUrl(), ETL_SOCKET_TIMEOUT_MS);
+                user = props.getResearch().getUsername();
+                pwd = props.getResearch().getPassword();
+                // 串行执行，2 条够用；不沿用 research 的 8 条，免得白占目标库会话
+                pool = new PoolConfig(2);
                 readOnly = false;
             }
             default -> throw new IllegalArgumentException("未知数据源: " + name);

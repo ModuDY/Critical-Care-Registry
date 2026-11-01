@@ -54,4 +54,36 @@ class DataSourceRegistryTest {
         assertTrue(ds.getResearch().getPool().getMaxSize() > ds.getIcu().getPool().getMaxSize(),
                 "目标库同时承载 ETL 写入与页面查询，池应大于只读源库");
     }
+
+    @Test
+    @DisplayName("ETL 连接必须替换站点 URL 里的 socketTimeout——否则大表单批必被切断")
+    void etlReplacesSocketTimeout() {
+        String site = "jdbc:mariadb://h:3306/?connectTimeout=8000&socketTimeout=15000&useSsl=false";
+
+        String etl = DataSourceRegistry.withSocketTimeout(site, 600_000L);
+
+        assertTrue(etl.contains("socketTimeout=600000"),
+                "必须把站点的 15 秒换成 ETL 的 10 分钟，实际: " + etl);
+        assertFalse(etl.contains("socketTimeout=15000"),
+                "旧值必须被替换而不是并存（并存时驱动取哪个是不确定的）: " + etl);
+        assertTrue(etl.contains("connectTimeout=8000") && etl.contains("useSsl=false"),
+                "其余参数必须原样保留，不能覆盖运维配好的连接参数: " + etl);
+    }
+
+    @Test
+    @DisplayName("URL 没有 socketTimeout 时追加，且不产生两个 ?")
+    void appendsWhenAbsent() {
+        assertEquals("jdbc:dm://h:5236?socketTimeout=600000",
+                DataSourceRegistry.withSocketTimeout("jdbc:dm://h:5236", 600_000L));
+        assertEquals("jdbc:dm://h:5236?a=1&socketTimeout=600000",
+                DataSourceRegistry.withSocketTimeout("jdbc:dm://h:5236?a=1", 600_000L),
+                "已有查询串时必须用 & 追加，不能出现第二个 ?");
+    }
+
+    @Test
+    @DisplayName("空 URL 原样返回，交由调用方报出明确的未配置错误")
+    void blankUrlPassesThrough() {
+        assertNull(DataSourceRegistry.withSocketTimeout(null, 1L));
+        assertEquals("", DataSourceRegistry.withSocketTimeout("", 1L));
+    }
 }
