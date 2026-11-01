@@ -47,4 +47,25 @@ public class DerivedEtlConfig {
     public EtlTaskHandler etlDerivedKdigo(DerivedKdigoLoader loader) {
         return new DerivedKdigoHandler(loader);
     }
+
+    /**
+     * APACHE II：12 项生理分来自观测/血气/检验/评分四处。
+     *
+     * <p>与 KDIGO 同理，算法（{@link Apache2Score}）早已实现且有完整用例，
+     * 但一直没有装载器，{@code derived_apache2} 两侧都是 0 行。
+     * 本轮把取数补上，并如实标出无数据来源的 4–5 项。
+     */
+    @Bean
+    public DerivedApache2Loader derivedApache2Loader(DataSourceProperties props,
+                                                     DataSourceRegistry registry) {
+        String db = props.getResearch().getSchemas().getCore();
+        java.util.List<String> codes = props.getIcu().getLisSofaCodes();
+        String creatinineCode = codes.size() >= 3 ? codes.get(2) : null;
+        return new DerivedApache2Loader(registry::getEtl, db, creatinineCode);
+    }
+
+    @Bean
+    public EtlTaskHandler etlDerivedApache2(DerivedApache2Loader loader) {
+        return new DerivedApache2Handler(loader);
+    }
 }

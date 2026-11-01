@@ -52,6 +52,22 @@ public final class ScoreValueParser {
     private static final Pattern GCS_CODED = Pattern.compile(
             "^(?:E(?<e>[1-4]|C))?(?:V(?<v>[1-5]|T|D|C))?(?:M(?<m>[1-6]))?$");
 
+    /**
+     * GCS 的<b>加号分隔</b>形态，如 {@code 4+5+6}、{@code 2+VT+3}、{@code 1+VT+1}。
+     *
+     * <p><b>为什么必须支持这种写法：</b>实测两院的 GCS 记法完全不同——
+     * A 院用编码串 {@code E4V5M6}（45.5 万条，本类原本只认这种），
+     * B 院用加号分隔 {@code 4+5+6} / {@code 2+VT+3}（5 万条）。
+     * 只认编码串会让 B 院的 GCS <b>整项解析失败</b>：
+     * 在 APACHE II 里 GCS 占 0–12 分，丢了它会让总分系统性偏低一大截，
+     * 而从「缺项分布」上看只是「多缺了一项」，根本看不出是解析器不认这种写法。
+     *
+     * <p>三段顺序固定为 眼+语言+运动；语言项允许 {@code VT}/{@code T}/{@code D}/{@code C}
+     * 四种标记，与编码串同一套语义（文本标记统一按 1 分计，见 {@link GcsCode}）。
+     */
+    private static final Pattern GCS_PLUS = Pattern.compile(
+            "^([1-4]|C)?\\+([1-5]|VT|T|D|C)(?:\\+([1-6]))?$");
+
     /** 纯整数（可带负号）。RASS 有 −5..−1，不能只匹配无符号。 */
     private static final Pattern PLAIN_INT = Pattern.compile("^-?[0-9]+$");
 
@@ -74,7 +90,8 @@ public final class ScoreValueParser {
         }
         Matcher m = GCS_CODED.matcher(s);
         if (!m.matches()) {
-            return null;
+            // 编码串形态不匹配时，再试「加号分隔」形态（B 院用这种记法）
+            return parseGcsPlus(s);
         }
 
         String eRaw = m.group("e");
@@ -105,6 +122,55 @@ public final class ScoreValueParser {
             } else {
                 // T / D / C 三种文本标记，json 里对应 item2 恒为 "1"
                 verbalMark = vRaw;
+                verbal = GcsCode.TEXT_MARK_SCORE;
+            }
+        }
+
+        Integer motor = mRaw == null ? null : Integer.valueOf(mRaw);
+        return new GcsCode(eye, verbal, motor, verbalMark, eyeMark);
+    }
+
+    /**
+     * 解析「加号分隔」形态的 GCS（B 院记法）。
+     *
+     * <p>支持 {@code 4+5+6}（完整）、{@code 2+VT+3}（插管）、{@code 1+VT+1}、
+     * {@code 4+5}（运动项缺失）四种。
+     *
+     * <p><b>文本标记按 1 分计入</b>，与编码串形态一致：{@code VT}（插管）
+     * 在源侧 item2 记为 1 分，这是 GCS 的标准约定——插管患者无法言语评估，
+     * 记最低分而不是补一个「可能正常」的分数。
+     *
+     * @param s 已 trim 的非空字符串
+     * @return 解析结果；形态不符返回 {@code null}
+     */
+    private static GcsCode parseGcsPlus(String s) {
+        Matcher m = GCS_PLUS.matcher(s);
+        if (!m.matches()) {
+            return null;
+        }
+        String eRaw = m.group(1);
+        String vRaw = m.group(2);
+        String mRaw = m.group(3);
+
+        String eyeMark = null;
+        Integer eye = null;
+        if (eRaw != null) {
+            if (Character.isDigit(eRaw.charAt(0))) {
+                eye = Integer.valueOf(eRaw);
+            } else {
+                eyeMark = eRaw;
+                eye = GcsCode.TEXT_MARK_SCORE;
+            }
+        }
+
+        String verbalMark = null;
+        Integer verbal = null;
+        if (vRaw != null) {
+            if (Character.isDigit(vRaw.charAt(0))) {
+                verbal = Integer.valueOf(vRaw);
+            } else {
+                // VT 是两字符标记，归一成 T；其余 D/C 单字符保持原样
+                verbalMark = "VT".equals(vRaw) ? "T" : vRaw;
                 verbal = GcsCode.TEXT_MARK_SCORE;
             }
         }
