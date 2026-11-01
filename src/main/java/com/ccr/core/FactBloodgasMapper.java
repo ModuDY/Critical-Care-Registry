@@ -40,33 +40,42 @@ public final class FactBloodgasMapper {
     private static final int MAX_ITEM_UNIT_LENGTH = 32;
 
     /**
-     * 入仓的三项血气指标。
+     * 入仓的三项血气指标的<b>角色</b>，具体编码由 {@link BloodgasItemResolver} 按院区字典解析。
      *
      * <p><b>只取这三项的理由不是图省事，而是 SOFA 与 Lac 只用它们：</b>
      * 呼吸项要 PaO2 与 FiO2（必须同源配对），循环/灌注要 Lac。
      * 面板其余 11 项（PCO2/PH/K/Na/Ca/TEMP/HCO3/TCO2/BE/Sao2/Cl）
      * 当前没有派生层消费方，纳入只会增加装载时间与存储。
-     * <p>
-     * 若将来要扩项，改这里并同步 DQ 规则即可，不必动装载骨架。
+     *
+     * <p><b>为什么不再硬编码编码：</b>实测两院血气字典编码体系完全不同——
+     * A 院 PaO2=502842 / FiO2=11010272 / Lac=505845，
+     * B 院 p02=103 / 无 FiO2 项 / Lac=108。硬编码在 B 院一个都命中不了，
+     * 且不报错，只是血气整段为空。
+     *
+     * <p>若将来要扩项，改这里并同步 DQ 规则即可，不必动装载骨架。
      */
-    public static final List<String> PANEL = List.of(
-            SofaItemCodes.PAO2,           // 502842  氧分压
-            SofaItemCodes.FIO2_BLOODGAS,  // 11010272 吸氧浓度
-            "505845");                    // 全血乳酸 Lac
+    public static final List<BloodgasItemResolver.Role> PANEL = List.of(
+            BloodgasItemResolver.Role.PAO2,
+            BloodgasItemResolver.Role.FIO2,
+            BloodgasItemResolver.Role.LACTATE);
 
     private final Map<Long, List<FactScoreMapper.StayWindow>> staysByPatientId;
     private final Map<String, Long> itemIdsByCode;
+    private final Map<String, BloodgasItemResolver.Role> roleByCode;
     private final String loadBatch;
 
     /**
      * @param staysByPatientId 源 {@code patient_info.id} → 该患者的全部停留窗口
      * @param itemIdsByCode    {@code dim_item(source_module='abs')} 的编码到代理键
+     * @param resolution       本批血气面板的角色解析结果（编码随院区不同）
      * @param loadBatch        本批标识
      */
     public FactBloodgasMapper(Map<Long, List<FactScoreMapper.StayWindow>> staysByPatientId,
-                              Map<String, Long> itemIdsByCode, String loadBatch) {
+                              Map<String, Long> itemIdsByCode,
+                              BloodgasItemResolver.Resolution resolution, String loadBatch) {
         Objects.requireNonNull(staysByPatientId, "staysByPatientId");
         Objects.requireNonNull(itemIdsByCode, "itemIdsByCode");
+        Objects.requireNonNull(resolution, "resolution");
         if (loadBatch == null || loadBatch.isBlank()) {
             throw new IllegalArgumentException("loadBatch 不能为空");
         }
@@ -74,6 +83,7 @@ public final class FactBloodgasMapper {
         staysByPatientId.forEach((k, v) -> copy.put(k, List.copyOf(v)));
         this.staysByPatientId = Map.copyOf(copy);
         this.itemIdsByCode = Map.copyOf(itemIdsByCode);
+        this.roleByCode = resolution.roleByCode();
         this.loadBatch = loadBatch;
     }
 
@@ -98,13 +108,15 @@ public final class FactBloodgasMapper {
         if (code == null || code.isEmpty()) {
             return quarantined("item_code 为空，无法判定血气指标");
         }
-        if (!PANEL.contains(code)) {
-            // 不是脏数据，是我们主动不收：面板其余 11 项无派生层消费方
+        BloodgasItemResolver.Role role = roleByCode.get(code);
+        if (role == null) {
+            // 不是脏数据，是我们主动不收：面板其余项无派生层消费方
             return filtered("非 SOFA/Lac 所需的血气指标: " + code);
         }
         Long itemId = itemIdsByCode.get(code);
         if (itemId == null) {
-            return quarantined("item_code " + code + " 是本次取数项，但 dim_item(abs) 里没有它；"
+            return quarantined("item_code " + code + "（角色 " + role
+                    + "）是本次取数项，但 dim_item(abs) 里没有它；"
                     + "请先跑 etl_dim_abs_items，否则分值会挂到空维度上");
         }
 
@@ -173,7 +185,7 @@ public final class FactBloodgasMapper {
                 itemId, row.sampleTime(), loadedAt, value, raw, unit,
                 SOURCE_TYPE, "0", row.srcRecordId(), loadBatch);
 
-        String implausible = implausibleReason(code, value);
+        String implausible = implausibleReason(role, value);
         if (implausible != null) {
             // 结构合法但临床不合理：入仓并标注，交给 DQ，不丢数据
             return accepted(factRow, implausible);
@@ -189,22 +201,23 @@ public final class FactBloodgasMapper {
      * 打标交 DQ。PaO2 报 500 mmHg 可能是吸纯氧下的真实值，也可能是录入错误，
      * ETL 没有能力区分，丢掉反而是丢真数据。
      */
-    private static String implausibleReason(String code, BigDecimal value) {
-        if (value == null) {
+    private static String implausibleReason(BloodgasItemResolver.Role role, BigDecimal value) {
+        if (value == null || role == null) {
             return null;
         }
         double v = value.doubleValue();
-        if (SofaItemCodes.PAO2.equals(code) && (v < 20 || v > 700)) {
-            return "PaO2=" + value + " mmHg 超出可记录范围 [20, 700]，疑似单位或录入错误";
-        }
-        if (SofaItemCodes.FIO2_BLOODGAS.equals(code) && (v < 21 || v > 100)) {
+        return switch (role) {
+            case PAO2 -> (v < 20 || v > 700)
+                    ? "PaO2=" + value + " mmHg 超出可记录范围 [20, 700]，疑似单位或录入错误"
+                    : null;
             // 上限 100 是纯氧；下限 21 是室内空气。低于 21 基本是填了小数形态（0.4）
-            return "FiO2=" + value + " 超出 [21, 100]，疑似填成了小数形态（如 0.4 而非 40）";
-        }
-        if ("505845".equals(code) && (v < 0 || v > 30)) {
-            return "乳酸=" + value + " mmol/L 超出 [0, 30]，疑似单位错误或录入错误";
-        }
-        return null;
+            case FIO2 -> (v < 21 || v > 100)
+                    ? "FiO2=" + value + " 超出 [21, 100]，疑似填成了小数形态（如 0.4 而非 40）"
+                    : null;
+            case LACTATE -> (v < 0 || v > 30)
+                    ? "乳酸=" + value + " mmol/L 超出 [0, 30]，疑似单位错误或录入错误"
+                    : null;
+        };
     }
 
     private static BigDecimal parseNumber(String raw) {

@@ -84,20 +84,36 @@ public class FactBloodgasLoader {
                 if (stays.isEmpty()) {
                     throw new SQLException("fact_bloodgas 源批次非空，但 dim_stay 为空；请先完成 CORE 维表");
                 }
-                Map<String, Long> items = readItems(c);
+                DictionarySnapshot dictionary = readDictionary(c);
+                Map<String, Long> items = dictionary.itemIdsByCode();
                 if (items.isEmpty()) {
                     throw new SQLException("dim_item 没有 source_module=abs 的项目；"
                             + "请先跑 etl_dim_abs_items 同步血气字典");
                 }
-                for (String code : FactBloodgasMapper.PANEL) {
+                // 【按角色解析，不按硬编码编码】两院血气字典编码体系完全不同：
+                // A 院 PaO2=502842 / FiO2=11010272 / Lac=505845；
+                // B 院 p02=103 / 无 FiO2 项 / Lac=108。
+                // 硬编码在 B 院一项都命中不了，且不报错，只是血气整段为空。
+                BloodgasItemResolver.Resolution resolution = dictionary.resolution();
+                if (!resolution.complete()) {
+                    throw new SQLException("dim_item(abs) 缺少血气必需项 "
+                            + resolution.missingRequired()
+                            + "（已解析到的编码: " + resolution.codeByRole() + "）；"
+                            + "缺项会让该指标整段丢失且不报错，故直接失败。"
+                            + "请检查 config_abs_item 后重跑 etl_dim_abs_items");
+                }
+                for (String code : resolution.panelCodes()) {
                     if (!items.containsKey(code)) {
-                        throw new SQLException("dim_item(abs) 缺少本次取数项 " + code
-                                + "；缺项会让该指标整段丢失且不报错，故直接失败。"
-                                + "请检查 config_abs_item 是否有该编码后重跑 etl_dim_abs_items");
+                        throw new SQLException("血气面板解析出编码 " + code
+                                + "，但 dim_item(abs) 里没有它；请重跑 etl_dim_abs_items");
                     }
                 }
+                for (String note : resolution.notes()) {
+                    log.info("fact_bloodgas 面板解析：{}", note);
+                }
 
-                FactBloodgasMapper mapper = new FactBloodgasMapper(stays, items, loadBatch);
+                FactBloodgasMapper mapper = new FactBloodgasMapper(stays, items, resolution,
+                        loadBatch);
 
                 long deleted = deleteBatch(c, loadBatch);
                 if (deleted > 0) {
@@ -105,16 +121,20 @@ public class FactBloodgasLoader {
                 }
 
                 Tally tally = new Tally();
-                // 非取数面板项：明确过滤，计入对账，不让差额悬空
-                long outOfPanel = source - countSource(c, loadBatch, FactBloodgasMapper.PANEL);
+                // 非取数面板项：明确过滤，计入对账，不让差额悬空。
+                // 用解析出的真实编码集合统计，而不是 A 院硬编码——
+                // 否则在 B 院会把「面板外项」永远算成整批，等式虽平衡但过滤口径是错的。
+                List<String> panelCodes = new ArrayList<>(resolution.panelCodes());
+                long outOfPanel = source - countSource(c, loadBatch, panelCodes);
                 if (outOfPanel > 0) {
                     tally.filtered += outOfPanel;
-                    tally.note("过滤", "血气面板其余项不在本层取数范围（只收 PaO2/FiO2/Lac）");
+                    tally.note("过滤", "血气面板其余项不在本层取数范围（只收 "
+                            + resolution.codeByRole() + " 对应项）");
                 }
 
                 long cursor = 0;
                 while (true) {
-                    List<SourceRow> rows = readChunkFresh(cursor, loadBatch);
+                    List<SourceRow> rows = readChunkFresh(cursor, loadBatch, panelCodes);
                     if (rows.isEmpty()) {
                         break;
                     }
@@ -188,26 +208,47 @@ public class FactBloodgasLoader {
         return stays;
     }
 
-    private Map<String, Long> readItems(Connection c) throws SQLException {
+    /**
+     * 一次查询读出字典项目：编码 → 代理键，同时组成解析器所需的 {@link BloodgasItemResolver.ItemRef}。
+     *
+     * <p><b>为什么只查一次：</b>编码解析与代理键查找读的是同一张表、同一批行。
+     * 分两次查会在两次之间可能出现字典变更（任务并发），
+     * 解析用旧集合、写库用新集合，结果就是「解析出的编码在代理键表里没有」。
+     *
+     * <p><b>必须带 item_name：</b>未登记编码的新院区靠名称兜底，
+     * 只查编码会让「编码体系不同」变成永久性失配。
+     */
+    private DictionarySnapshot readDictionary(Connection c) throws SQLException {
         Map<String, Long> items = new LinkedHashMap<>();
-        String sql = "SELECT item_code, id FROM " + db + ".dim_item"
+        List<BloodgasItemResolver.ItemRef> refs = new ArrayList<>();
+        String sql = "SELECT item_code, item_name, id FROM " + db + ".dim_item"
                 + " WHERE source_module = '" + ITEM_SOURCE_MODULE + "' AND del_flag = '0'";
         try (PreparedStatement ps = c.prepareStatement(sql);
              ResultSet rs = ps.executeQuery()) {
             while (rs.next()) {
                 String code = rs.getString("item_code");
-                if (code != null) {
-                    items.put(code.trim(), rs.getLong("id"));
+                if (code == null || code.isBlank()) {
+                    continue;
                 }
+                String trimmed = code.trim();
+                long id = rs.getLong("id");
+                items.put(trimmed, id);
+                refs.add(new BloodgasItemResolver.ItemRef(trimmed, rs.getString("item_name"), id));
             }
         }
-        return items;
+        return new DictionarySnapshot(items, BloodgasItemResolver.resolve(refs));
+    }
+
+    /** 字典一次性快照：代理键表 + 面板解析结果。 */
+    private record DictionarySnapshot(Map<String, Long> itemIdsByCode,
+                                      BloodgasItemResolver.Resolution resolution) {
     }
 
     /** 用新连接读一批，避免单连接跨批存活 */
-    private List<SourceRow> readChunkFresh(long cursor, String loadBatch) throws SQLException {
+    private List<SourceRow> readChunkFresh(long cursor, String loadBatch,
+                                           List<String> panelCodes) throws SQLException {
         try (Connection c = researchProvider.get().getConnection()) {
-            return readChunk(c, loadBatch, cursor);
+            return readChunk(c, loadBatch, cursor, panelCodes);
         }
     }
 
@@ -260,13 +301,13 @@ public class FactBloodgasLoader {
      * 若 STG 没有铺平这一列，本层就只能再关联一次源库，而那条关联键
      * 在源侧没有索引——实测 200 行要 8 秒。
      */
-    private List<SourceRow> readChunk(Connection c, String loadBatch, long cursor)
-            throws SQLException {
+    private List<SourceRow> readChunk(Connection c, String loadBatch, long cursor,
+                                      List<String> panelCodes) throws SQLException {
         String select = "SELECT id, src_record_id, src_patient_id, abs_patient_count,"
                 + " src_abs_record_id, sample_time, item_code, item_value, item_unit"
                 + " FROM " + db + ".stg_abs_record_item"
                 + " WHERE load_batch = ? AND id > ? AND item_code IN ('"
-                + String.join("','", FactBloodgasMapper.PANEL) + "') ORDER BY id";
+                + String.join("','", panelCodes) + "') ORDER BY id";
         String sql = mysqlDialect
                 ? select + " LIMIT " + CHUNK_SIZE
                 : "SELECT * FROM (" + select + ") WHERE ROWNUM <= " + CHUNK_SIZE;

@@ -30,7 +30,19 @@ class FactBloodgasMapperTest {
     private static final long SRC_PATIENT = 1845642951340900353L;
 
     private static FactBloodgasMapper mapper(Stays shape) {
-        return new FactBloodgasMapper(stays(shape), ITEMS, "batch-1");
+        // 面板解析改为 BloodgasItemResolver.Resolution（跨院字典差异）后可显式构造。
+        // 这里用真实的 resolve() 而不是手搓 Map，保证测试与生产走的同一条路径——
+        // 手搓一个「三个角色都齐」的假 Resolution 会让解析链本身的缺陷测不出来。
+        return new FactBloodgasMapper(stays(shape), ITEMS,
+                BloodgasItemResolver.resolve(panelItems()), "batch-1");
+    }
+
+    /** 三个已确认编码的字典项，供 resolve 产出完整 Resolution */
+    private static List<BloodgasItemResolver.ItemRef> panelItems() {
+        return List.of(
+                new BloodgasItemResolver.ItemRef(SofaItemCodes.PAO2, "pO2", 1),
+                new BloodgasItemResolver.ItemRef(SofaItemCodes.FIO2_BLOODGAS, "FiO2", 2),
+                new BloodgasItemResolver.ItemRef("505845", "Lac", 3));
     }
 
     private static Map<Long, List<FactScoreMapper.StayWindow>> stays(Stays shape) {
@@ -68,6 +80,54 @@ class FactBloodgasMapperTest {
     }
 
     @Test
+    @DisplayName("B 院编码体系：p02=103 / Lac=108 也能入仓，不因不是 A 院编码被误过滤")
+    void acceptsSiteBCodes() {
+        // 实测 B 院 config_abs_item：101 PH / 102 pC02 / 103 p02 / ... / 108 Lac（无 FiO2）
+        List<BloodgasItemResolver.ItemRef> siteB = List.of(
+                new BloodgasItemResolver.ItemRef("101", "PH", 1),
+                new BloodgasItemResolver.ItemRef("102", "pC02", 2),
+                new BloodgasItemResolver.ItemRef("103", "p02", 3),
+                new BloodgasItemResolver.ItemRef("108", "Lac", 8));
+        BloodgasItemResolver.Resolution r = BloodgasItemResolver.resolve(siteB);
+        Map<String, Long> siteBItems = Map.of("103", 71L, "108", 78L, "101", 70L, "102", 72L);
+        FactBloodgasMapper m = new FactBloodgasMapper(stays(Stays.SINGLE), siteBItems, r,
+                "batch-1");
+        Instant at = Instant.parse("2025-01-10T00:00:00Z");
+
+        FactBloodgasMapper.Outcome pao2 = m.map(row("103", "95", at), LOADED_AT);
+        assertEquals(FactBloodgasMapper.Status.ACCEPTED, pao2.status(),
+                "B 院 p02 必须入仓；修复前它会被当成面板外项过滤掉，导致血气整段为空");
+        assertEquals(71L, pao2.row().itemId());
+
+        FactBloodgasMapper.Outcome lac = m.map(row("108", "2.1", at), LOADED_AT);
+        assertEquals(FactBloodgasMapper.Status.ACCEPTED, lac.status());
+        assertEquals(78L, lac.row().itemId());
+
+        // PH 不在本层取数范围：明确过滤，不是隔离
+        FactBloodgasMapper.Outcome ph = m.map(row("101", "7.4", at), LOADED_AT);
+        assertEquals(FactBloodgasMapper.Status.FILTERED, ph.status());
+    }
+
+    @Test
+    @DisplayName("B 院编码同样受临床合理性打标，不因编码不同而漏检")
+    void siteBStillGetsDqMark() {
+        List<BloodgasItemResolver.ItemRef> siteB = List.of(
+                new BloodgasItemResolver.ItemRef("103", "p02", 3));
+        BloodgasItemResolver.Resolution r = BloodgasItemResolver.resolve(siteB);
+        FactBloodgasMapper m = new FactBloodgasMapper(stays(Stays.SINGLE),
+                Map.of("103", 71L), r, "batch-1");
+
+        // 修复前按硬编码 502842 判定，B 院 p02 的越界值不会被标记
+        FactBloodgasMapper.Outcome o = m.map(
+                row("103", "900", Instant.parse("2025-01-10T00:00:00Z")), LOADED_AT);
+
+        assertEquals(FactBloodgasMapper.Status.ACCEPTED, o.status(),
+                "越界值打标不拦截，仍要入仓");
+        assertNotNull(o.reason(), "B 院 p02=900 必须被打上疑似错误标记");
+        assertTrue(o.reason().contains("PaO2"), "标记文案须点名 PaO2，实得: " + o.reason());
+    }
+
+    @Test
     @DisplayName("三项都接受；面板外的项明确过滤")
     void panelBoundary() {
         FactBloodgasMapper m = mapper(Stays.SINGLE);
@@ -87,8 +147,10 @@ class FactBloodgasMapperTest {
     @Test
     @DisplayName("dim_item 缺该编码时隔离，不写进空维度")
     void missingDimItemQuarantined() {
+        // 只给 PaO2 一个编码：映射时 FiO2 应当被隔离而不是写成一条空维度
         FactBloodgasMapper m = new FactBloodgasMapper(stays(Stays.SINGLE),
-                Map.of(SofaItemCodes.PAO2, PAO2_ID), "batch-1");
+                Map.of(SofaItemCodes.PAO2, PAO2_ID),
+                BloodgasItemResolver.resolve(panelItems()), "batch-1");
 
         FactBloodgasMapper.Outcome o = m.map(
                 row(SofaItemCodes.FIO2_BLOODGAS, "40",
