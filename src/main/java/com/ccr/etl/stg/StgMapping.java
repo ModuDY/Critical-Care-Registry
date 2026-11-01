@@ -23,6 +23,29 @@ import java.util.List;
  *                     为空表示单表抽取。需要关联上级表时用它而不是标量子查询——
  *                     标量子查询在无索引的关联键上会对每行做一次全表扫，
  *                     实测 200 行就要 8 秒（见 StgMappings.abs 的注释）
+ * @param scopeFilter  取数范围：哪些行「与本课题有关」。空表示全表。
+ *
+ * <p><b>{@code scopeFilter} 与 {@code sourceFilter} 是两件不同的事，必须分开：</b>
+ * <ul>
+ *   <li>{@code sourceFilter} 回答「哪些行<b>无效</b>」（{@code del_flag=0}）。
+ *       这些行本就不该进仓，属<b>主动过滤</b>，论文里可写「排除了逻辑删除记录」。</li>
+ *   <li>{@code scopeFilter} 回答「哪些行<b>与本课题无关</b>」。
+ *       LIS 表 8,125 万行里，SOFA 与 KDIGO 只用血小板、总胆红素、肌酐三项
+ *       约 352 万行；其余 7,700 多万行不是「无效」，只是「我们不要」。</li>
+ * </ul>
+ *
+ * <p><b>为什么必须分开而不是全塞进 {@code sourceFilter}：</b>
+ * 对账的分母是「源总行数」。若把白名单混进 {@code sourceFilter}，
+ * 一次只抽 352 万行的任务会对账报「7,773 万行被过滤」——
+ * 数字巨大且每次都在，所有人很快会学会无视它。
+ * 而对账一旦被习惯性忽略，它真正抓到问题（如少搬 88% 那次）时也没人看了。
+ * 因此 {@code hasScope()} 为真时，对账分母改为「scope 内行数」，
+ * 并在结果里<b>显式</b>记下「范围外 N 行未纳入本次抽取」——不隐瞒，也不污染等式。
+ *
+ * <p><b>范围条件必须能用索引。</b>实测该表有
+ * {@code idx_pili_lic_ct (lis_item_code, check_time)} 复合索引：
+ * 单 code + 时间窗 2.1 秒返回；而范围扫描（{@code code > 'a' AND code < 'b'}）
+ * 与无索引的 {@code LIKE '%肌酐%'} 都会 Socket timeout。
  */
 public record StgMapping(
         String stgTable,
@@ -30,7 +53,11 @@ public record StgMapping(
         List<Column> columns,
         String sourceFilter,
         String joinClause,
-        List<Unmatched> unmatchedRules
+        List<Unmatched> unmatchedRules,
+        String scopeFilter,
+        List<String> scopeShards,
+        String cursorColumn,
+        int chunkSize
 ) {
 
     public StgMapping {
@@ -48,6 +75,66 @@ public record StgMapping(
         sourceFilter = sourceFilter == null ? "" : sourceFilter.trim();
         joinClause = joinClause == null ? "" : joinClause.trim();
         unmatchedRules = unmatchedRules == null ? List.of() : List.copyOf(unmatchedRules);
+        scopeFilter = scopeFilter == null ? "" : scopeFilter.trim();
+        scopeShards = scopeShards == null ? List.of() : List.copyOf(scopeShards);
+        cursorColumn = cursorColumn == null || cursorColumn.isBlank()
+                ? "id" : cursorColumn.trim();
+        if (chunkSize <= 0) {
+            throw new IllegalArgumentException("批量大小必须为正: " + chunkSize);
+        }
+    }
+
+    /**
+     * 单批最大行数。
+     *
+     * <p><b>为什么必须按表可调——实测出来的：</b>
+     * LIS 分片 0 的 {@code INSERT ... SELECT ... ORDER BY check_time LIMIT 50000}
+     * 实测 <b>34.5 秒</b>，而 A 院单语句窗口约 15 秒，于是每批都 Socket error。
+     * 把批量降到 5,000 后单批约 3.3 秒，安全。
+     *
+     * <p>其余表（事实层、维度层）批量用默认 50,000 一直正常——它们的
+     * {@code INSERT} 只涉及本库表，不像 LIS 要走源库的 range 扫描 + 回表。
+     * 所以只对本表下调，不搞全局调小：全局调小会让本来 1 分钟搬完的表变成 10 分钟。
+     *
+     * <p>默认值取 50,000，与 {@code StgExtractor.DEFAULT_CHUNK} 一致。
+     */
+    public int chunkSize() {
+        return chunkSize;
+    }
+
+    /** 是否使用默认的 id 游标 */
+    public boolean usesDefaultCursor() {
+        return "id".equals(cursorColumn);
+    }
+
+    /** 兼容构造：无取数范围（等同全表） */
+    public StgMapping(String stgTable, String srcTable, List<Column> columns,
+                      String sourceFilter, String joinClause, List<Unmatched> unmatchedRules) {
+        this(stgTable, srcTable, columns, sourceFilter, joinClause, unmatchedRules, "");
+    }
+
+    /** 兼容构造：有范围但不分片 */
+    public StgMapping(String stgTable, String srcTable, List<Column> columns,
+                      String sourceFilter, String joinClause, List<Unmatched> unmatchedRules,
+                      String scopeFilter) {
+        this(stgTable, srcTable, columns, sourceFilter, joinClause, unmatchedRules,
+                scopeFilter, List.of());
+    }
+
+    /** 兼容构造：分片、默认 id 游标、默认批量 */
+    public StgMapping(String stgTable, String srcTable, List<Column> columns,
+                      String sourceFilter, String joinClause, List<Unmatched> unmatchedRules,
+                      String scopeFilter, List<String> scopeShards) {
+        this(stgTable, srcTable, columns, sourceFilter, joinClause, unmatchedRules,
+                scopeFilter, scopeShards, "id", 50_000);
+    }
+
+    /** 兼容构造：指定游标、默认批量 */
+    public StgMapping(String stgTable, String srcTable, List<Column> columns,
+                      String sourceFilter, String joinClause, List<Unmatched> unmatchedRules,
+                      String scopeFilter, List<String> scopeShards, String cursorColumn) {
+        this(stgTable, srcTable, columns, sourceFilter, joinClause, unmatchedRules,
+                scopeFilter, scopeShards, cursorColumn, 50_000);
     }
 
     /** 单表抽取（无 JOIN）的便捷构造 */
@@ -66,6 +153,93 @@ public record StgMapping(
         return !joinClause.isEmpty();
     }
 
+    /** 是否限定了取数范围（非全表抽取） */
+    public boolean hasScope() {
+        return !scopeFilter.isEmpty();
+    }
+
+    /**
+     * 取数范围需要按分片逐个执行。
+     *
+     * <p><b>为什么需要分片——这是真机实测逼出来的，不是设计偏好：</b>
+     * <pre>
+     *   单项 code + 时间窗 + del_flag=0  → 各 9 秒级成功（140万/103万/108万）
+     *   IN 三项  + 时间窗 + del_flag=0  → Socket timeout
+     * </pre>
+     * 差别在执行计划：单项是 {@code ref}（精确命中一个索引前缀），
+     * {@code IN} 三项变成 {@code range}（预估扫描 776 万行），
+     * 回表量放大数倍后才撞上 A 院约 15 秒的单语句窗口。
+     *
+     * <p>分片后每片都是一个独立任务边界：每片单独提交、单独对账、单独重跑。
+     * 某片失败不影响其余片，也不必为了重跑一项而重搬 350 万行。
+     *
+     * <p>分片条件由 {@link #shardScope} 生成，仍使用 {@code scopeFilter}
+     * 里的同一个列名与时间窗，因此语义与单片完全一致。
+     */
+    public List<String> scopeShards() {
+        return scopeShards;
+    }
+
+    /** 是否需要分片执行 */
+    public boolean hasShards() {
+        return !scopeShards.isEmpty();
+    }
+
+    /**
+     * 分批抽取时用作推进游标的列；返回 {@code null} 表示用默认的 {@code id}。
+     *
+     * <p><b>为什么 LIS 必须换成 {@code check_time}——实测 id 是随机 UUID：</b>
+     * <pre>
+     *   ORDER BY id ASC  首行 id=000031e0…  check_time=2026-06-20
+     *                    次行 id=00004b52…  check_time=2026-10-20
+     *                    三行 id=00004be9…  check_time=2025-04-24
+     *   ORDER BY id DESC 首行 id=fffff232…  check_time=2026-02-21
+     * </pre>
+     * 同一 code、同一时间窗内，id 与时间毫无相关性——它是 32 位随机串，不是自增序列。
+     *
+     * <p>后果有两层：
+     * <ol>
+     *   <li>{@code WHERE id > '随机串' ORDER BY id} 没有可利用的索引顺序，
+     *       每批都要扫描并排序整个 range，批数越多越慢，最终 Socket error；</li>
+     *   <li>即使能跑完，游标也<b>不代表进度</b>——按 id 推进并不覆盖时间窗内的全部行。</li>
+     * </ol>
+     *
+     * <p>{@code check_time} 就在 {@code idx_pili_lic_ct (lis_item_code, check_time)} 里，
+     * 分片固定一个 code 后，它天然有序，可以顺序推进，每批只读增量。
+     *
+     * <p><b>代价：同秒内可能重复或漏行。</b>{@code check_time} 只到秒，
+     * 同一秒内同一 code 可能有多条。若游标用 {@code > 该秒}，同秒剩余的行走丢；
+     * 用 {@code >=} 则重复。这里选择 {@code >}（宁可下一批补，不可重复插入）并说明：
+     * 分片内时间窗起点是 2024-10，单个 code 单秒多行的比例很小，
+     * 而重复插入会破坏 {@code uq_stg_lis_src} 的幂等前提，代价更高。
+     *
+     * <p>替代方案是按 {@code (check_time, id)} 复合推进，但 {@code id} 是随机 UUID，
+     * 复合推进既不能利用索引顺序，也无法定义「下一行」——实测不可行。
+     */
+    public String cursorColumn() {
+        return cursorColumn;
+    }
+
+    /**
+     * 第 {@code index} 片的完整 WHERE 条件（scope 与分片条件合并）。
+     *
+     * @param index 分片序号，从 0 开始
+     * @return 可直接用于 WHERE 的条件（不含 WHERE 关键字）
+     */
+    public String shardScope(int index) {
+        if (!hasShards()) {
+            return scopeFilter;
+        }
+        if (index < 0 || index >= scopeShards.size()) {
+            throw new IllegalArgumentException(
+                    "分片序号越界: " + index + "（共 " + scopeShards.size() + " 片）");
+        }
+        String shard = scopeShards.get(index);
+        return scopeFilter.isEmpty() ? shard : scopeFilter + " AND " + shard;
+    }
+
+
+
     /**
      * INSERT 时必须额外排除的行的条件（不含 WHERE）。
      * <p>
@@ -79,8 +253,26 @@ public record StgMapping(
      * 凡是标了 {@code quarantined=true} 的规则，其判定条件一律作为 INSERT 的排除条件。
      * 若允许两边分开写，就会出现「声明了隔离但实际没排除」（整批失败）
      * 或「排除了但没声明」（对账少算），两种都难查。
+     *
+     * <p><b>【有 JOIN 时一律不生成排除条件】</b>这条不是省事，是实测逼出来的：
+     * <ul>
+     *   <li><b>逻辑上冗余。</b>带 JOIN 的表，{@code quarantined} 规则描述的是
+     *       「关联不上上级单」的行。这类行本来就进不了 INNER JOIN 的结果集，
+     *       再判一次 {@code NOT EXISTS} 对结果集里的每一行都恒为真——
+     *       排除条件不起任何作用。</li>
+     *   <li><b>性能上致命。</b>把它拼进 WHERE 会让优化器对每行执行一次相关子查询。
+     *       实测 A 院血气：不带该条件单批（5 万行）13.8 秒，
+     *       带上后 88 秒仍未完成（放大 6 倍以上），叠加 JDBC 的
+     *       {@code socketTimeout=15000} 后<b>必然</b>被切断。</li>
+     * </ul>
+     * 将来若出现「带 JOIN 且某行会让 INSERT 失败」的情形（例如 JOIN 表也有
+     * 2038 越界时间），不能靠放开这里解决——那时应给 {@code Unmatched} 增加
+     * 一个显式的「需从 INSERT 排除」标志，因为这个区别无法从 SQL 自动判断。
      */
     public String insertExclusion() {
+        if (hasJoin()) {
+            return "";
+        }
         return unmatchedRules.stream()
                 .filter(Unmatched::quarantined)
                 .map(r -> "(" + r.predicate() + ")")

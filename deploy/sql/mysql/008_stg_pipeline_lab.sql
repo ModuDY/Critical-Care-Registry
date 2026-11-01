@@ -138,6 +138,12 @@ CREATE TABLE zing_ccr_db_prod.stg_patient_info_lis_item (
     PRIMARY KEY (id),
     UNIQUE KEY uq_stg_lis_src (src_record_id, load_batch),
     KEY idx_stg_lis_time (check_time),
-    KEY idx_stg_lis_hosp (in_hospital_no, check_time)
+    KEY idx_stg_lis_hosp (in_hospital_no, check_time),
+    -- 【按批号必须能走索引】uq_stg_lis_src 把 load_batch 放在第二列，
+    -- 因此 WHERE load_batch = ? 用不上它。而本表是 STG 里唯一按 code 分三片
+    -- 抽取的表，每片都要「按批号清理 + 按批号游标读取」，共 6 次；
+    -- 表满后是 350 万行，没有这个索引每次都是全表扫。
+    -- 实测：缺此索引时分片抽取第一批就 Socket error。
+    KEY idx_stg_lis_batch (load_batch, id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
   COMMENT='STG：检验报告明细（源 patient_info_lis_item；全院级，ICU 过滤在 CORE 层做）';

@@ -272,8 +272,56 @@ public final class StgMappings {
      * LIS 检验（行数极大，实测整表 COUNT 都会超时）。
      * <p>
      * 该表以 {@code in_hospital_no} 关联住院，无 patient_id。
+     * <p>
+     * <b>限定取数范围</b>：全表 8,125 万行、整表 COUNT 必超时；
+     * 而 SOFA 与 KDIGO 只需要血小板、总胆红素、肌酐三项，目标队列窗口内约 352 万行。
+     * 因此用 scope 白名单裁剪，而不是全量搬运。
+     * <p>
+     * <b>三个 code 是实测确认的，不能按名称模糊匹配：</b>
+     * <pre>
+     *   502227  血小板计数        ← 注意 502228 是「血小板比容」，选错就是另一个指标
+     *   502330  Δ*总胆红素        ← SOFA 肝项用总胆红素；502331 是直接、502332 是间接
+     *   502338  Δ*肌酐            ← KDIGO 唯一的肌酐来源
+     * </pre>
+     * 名称里的 {@code Δ*} 前缀是院方软件版本的标记，同一 code 在库里可能有多种
+     * 名称形态（与血气一致），所以<b>只能按 code 取</b>，不能按 {@code LIKE '%胆红素%'}：
+     * 那个模式会同时命中直接与间接胆红素，把三项混成一项。
+     * <p>
+     * <b>为何用精确 IN 而非范围扫描：</b>实测该表
+     * {@code idx_pili_lic_ct (lis_item_code, check_time)} 复合索引下，
+     * 单 code + 时间窗 2.1 秒返回；而 {@code code > '502200' AND code < '502260'}
+     * 这类范围条件与 {@code LIKE '%肌酐%'} 均 Socket timeout（回表量过大）。
+     *
+     * <p><b>【code 必须按站点配置，不能写死】</b>实测两院的 LIS 编码体系完全不同：
+     * <pre>
+     *              A 院          B 院
+     *   血小板     502227        200050
+     *   总胆红素   502330        100010
+     *   肌酐       502338        100210
+     * </pre>
+     * 写死 A 院 code 的后果是 B 院一行都取不到，而 scope 机制会让对账
+     * <b>报「通过 0 = 0」</b>——范围外 2,282 万行被如实报告，等式确实闭合，
+     * 但 fact_lab 从此永久为空，SOFA 的凝血/肝/肾三项全部缺失且不报错。
+     * 这是本项目最需要防的一类错误：不是丢数据，而是「静默地什么都没取」。
      */
     public static StgMapping lis() {
+        return lis(LIS_SOFA_CODES);
+    }
+
+    /**
+     * 按站点给定的项目编码构造 LIS 映射。
+     *
+     * @param codes 该站点的三项 code（顺序不限）；为空时直接抛错而不是退化成全表，
+     *              因为 LIS 全表 8,125 万行在单批语句里根本抽不出来
+     */
+    public static StgMapping lis(List<String> codes) {
+        if (codes == null || codes.isEmpty()) {
+            throw new IllegalArgumentException(
+                    "LIS 项目编码不能为空：该表 8,125 万行，无 scope 时整表抽不出来；"
+                            + "请按站点配置血小板/总胆红素/肌酐的 lis_item_code"
+                            + "（两院编码体系不同，A 院 502227/502330/502338，"
+                            + "B 院 200050/100010/100210）");
+        }
         return new StgMapping(
                 "stg_patient_info_lis_item",
                 "patient_info_lis_item",
@@ -294,7 +342,106 @@ public final class StgMappings {
                         col("src_del_flag", cast("del_flag", 1)),
                         col("src_del_time", "del_time"),
                         col("load_batch", batchPlaceholder())),
-                NOT_DELETED);
+                // 【本表不在 STG 阶段过滤 del_flag】——由干净连接下的逐项实测确定。
+                //
+                // 同一份数据、同一 code、同样行数，唯一差别是 WHERE 里有没有 del_flag：
+                //   502227  无 del_flag 1.3 秒 / 带 del_flag 334 秒（260 倍）
+                //   502330  无 del_flag 3.1 秒 / 带 del_flag 241 秒（ 77 倍）
+                //   502338  无 del_flag 2.6 秒 / 带 del_flag 232 秒（ 90 倍）
+                // 三者的行数完全相同（如 1,403,661），说明这张表里几乎没有已删除行，
+                // del_flag 过滤实际上什么都没排除，却要付 200 秒以上的代价。
+                //
+                // 之前我用「单项 + del_flag 成功」（那是长查询污染连接后仍返回旧结果）
+                // 推出「del_flag 可行」，是错的。现在用全新连接 + 单条查询重测，
+                // 三种 code 一致地慢 77–260 倍，结论稳定。
+                //
+                // 因此 del_flag 原样搬到 stg.src_del_flag（见列映射），
+                // 由 CORE 层 FactLabLoader.readChunk 在已落库的 STG 上过滤。
+                // 语义不变，且 STG 是本库表、(load_batch, id) 有主键，代价可忽略。
+                "",
+                "",
+                List.of(),
+                // 取数范围的公共部分：队列时间窗。
+                // 它命中 idx_pili_lic_ct 的第二个键，是唯一可用的高效形状。
+                "check_time >= '" + LIS_SCOPE_FROM + "'",
+                // 分片：每个 code 一片。
+                //
+                // 【为什么必须分片】实测同一份数据、同一索引，形状差一点就决定成败：
+                //   lis_item_code = '502227' AND 时间窗 AND del_flag=0 → 140 万行，成功
+                //   lis_item_code IN (三项)  AND 时间窗 AND del_flag=0 → Socket timeout
+                // 执行计划显示 IN 把 ref 变 range（预估 776 万行），回表量放大数倍后
+                // 撞上 A 院约 15 秒的单语句窗口。分片让每片保持 ref 形状。
+                codes.stream().map(c -> "lis_item_code = '" + c + "'").toList(),
+                // 【游标列必须是 check_time】源表 id 是 32 位随机 UUID，实测同一 code、
+                // 同一时间窗内 id 与时间毫无相关：
+                //   ORDER BY id ASC 前三行 check_time = 2026-06 / 2026-10 / 2025-04
+                //   ORDER BY id DESC 首行   check_time = 2026-02
+                // 按 id 推进无法利用索引顺序（每批都要扫并排序整个 range，
+                // 最终 Socket error），也不代表真实进度。
+                // check_time 在 idx_pili_lic_ct 内，分片固定 code 后天然有序。
+                "check_time",
+                // 【批量 5,000】LIS 是本项目唯一「单批要几十秒」的表。
+                //
+                // 实测（完整 INSERT，不是 COUNT）：
+                //   5,000 行/批 → 50–62 秒
+                // 而其余表同一批量只要 5 秒左右。差异来自这张表的取数形状：
+                // 从源库按 check_time 范围扫、回表取 20 多列，再写本库。
+                //
+                // 【一个被推翻的数字】这里曾写「降到 5,000 后单批约 3.3 秒」——
+                // 那个值是拿 COUNT 测出来的，与真实 INSERT 差了 15 倍。
+                // 教训：估算批耗时必须用与生产同形的语句，取数骨架的代价
+                // （0.5 秒）和回表+写入的代价（50 秒）根本不是一个量级。
+                //
+                // 批量没有再降：5,000 已经是 50 秒/批，再降只会让批数翻倍、
+                // 固定开销占比更高。LIS 因此必须靠 getEtl() 放宽 socketTimeout
+                // 才能跑完（不加的话每批都在 15 秒被切断）。
+                // 一片约 140 万行 ≈ 3 小时，三片约 9 小时，属夜间调度范畴。
+                5_000);
+    }
+
+    /**
+     * A 院的 SOFA / KDIGO 所需 LIS 项目编码（默认值）。
+     * <p>
+     * <b>每一项都有易混的邻近 code，选错不会报错、只会得到另一个指标的值：</b>
+     * <pre>
+     *   502227 血小板计数     vs 502228 血小板比容
+     *   502330 总胆红素       vs 502331 直接胆红素 / 502332 间接胆红素
+     *   502338 肌酐
+     * </pre>
+     * 放在常量里而不是散在 SQL 字符串中，是为了让测试能直接校验这三项，
+     * 也便于以后 KDIGO 需要尿量时在这里扩展。
+     * <p>
+     * <b>这不是「通用编码」，只是 A 院的。</b>B 院是另一套（见 {@link #LIS_SOFA_CODES_B}），
+     * 站点配置优先于本默认值——原因见 {@link #lis(List)} 的注释。
+     */
+    public static final List<String> LIS_SOFA_CODES =
+            List.of("502227", "502330", "502338");
+
+    /**
+     * B 院（达梦）的同一批项目编码，实测确认：
+     * <pre>
+     *   200050  *血小板计数    ← 对应 A 院 502227
+     *   100010  *总胆红素      ← 对应 A 院 502330
+     *   100210  *肌酐          ← 对应 A 院 502338
+     * </pre>
+     * 与 A 院没有任何交集，也无法用任何规则从一方推导出另一方
+     * （一个是 50 万段 6 位，一个是 10/20 万段 6 位，另一院还有 8 位 code）。
+     * 只能逐院实测后配置。
+     */
+    public static final List<String> LIS_SOFA_CODES_B =
+            List.of("200050", "100010", "100210");
+
+    /**
+     * LIS 取数范围的时间下界。
+     *
+     * <p>与方案里 A 院完整队列起点一致（2024-10）。
+     * 更早的检验缺少可归属的 ICU 停留，搬进来只会变成孤儿行；
+     * 而该表 8,125 万行的规模决定了「多取一年」的代价是数百万行与数十秒的扫描。
+     */
+    public static final String LIS_SCOPE_FROM = "2024-10-01";
+
+    private static List<String> quoteAll(List<String> codes) {
+        return codes.stream().map(c -> "'" + c + "'").toList();
     }
 
     /**
@@ -485,17 +632,31 @@ public final class StgMappings {
                         col("src_del_time", "s.del_time"),
                         col("load_batch", batchPlaceholder())),
                 NOT_DELETED,
-                // 只取上级有效的文书：单子作废了，明细跟着不采。
-                // 放在 JOIN 条件里而不是 WHERE，这样「作废」的明细仍能被
-                // unmatchedRules 按「明确过滤」计数，而不是变成关联不上、
-                // 被误算成孤儿。
-                " JOIN {srcDb}.patient_doc_record d ON d.id = s.doc_record_id",
+                // 【上级有效性必须写进 JOIN，不能只靠 unmatchedRules】
+                // 「上级已作废」是 quarantined=false（明确过滤）的规则，而
+                // insertExclusion() 只从 quarantined=true 的规则推导排除条件——
+                // 所以过滤类规则【不会】让 INSERT 少插一行。若 JOIN 只按主键关联，
+                // 作废单的明细照旧被插入，同时又被计为「过滤」，
+                // 对账报「入仓比源多 10,754 行」（B 院实测 621,379 = 621,379 + 10,754）。
+                //
+                // 这与 abs() 的形态一致：那里把上级有效性放在聚合子查询的
+                // WHERE del_flag = 0 里，作废明细根本进不了 JOIN 结果，
+                // 「计为过滤」与「实际未插入」因此天然对齐。
+                // 计数侧不受影响：countWithFilter 与 tallyUnmatched 都基于
+                // JOIN 之前的源集，过滤数仍按源行数统计。
+                " JOIN {srcDb}.patient_doc_record d"
+                        + " ON d.id = s.doc_record_id AND d.del_flag = 0",
                 List.of(
+                        // 「存在但已作废」必须排除「另有有效单」的情形，与 abs() 同构：
+                        // 否则该规则与孤儿规则重叠，同一行会被计两次
                         new StgMapping.Unmatched(
                                 "上级文书已作废（del_flag<>0），明细随之不采",
                                 "EXISTS (SELECT 1 FROM {srcDb}.patient_doc_record x"
                                         + "         WHERE x.id = s.doc_record_id"
-                                        + "           AND x.del_flag <> 0)",
+                                        + "           AND x.del_flag <> 0)"
+                                        + " AND NOT EXISTS (SELECT 1 FROM {srcDb}.patient_doc_record z"
+                                        + "         WHERE z.id = s.doc_record_id"
+                                        + "           AND z.del_flag = 0)",
                                 false),
                         new StgMapping.Unmatched(
                                 "上级文书不存在（源数据缺陷），明细无法归属时点与评分类型",

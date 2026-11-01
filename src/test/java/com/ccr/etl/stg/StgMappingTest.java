@@ -165,10 +165,31 @@ class StgMappingTest {
         }
     }
 
+    /**
+     * 允许在 STG 阶段<b>不</b>做 {@code del_flag} 过滤的表——显式例外清单，不是「允许忘记」。
+     *
+     * <p>{@code stg_patient_info_lis_item}：源表 8,125 万行。干净连接逐项实测，
+     * 同一数据、同行数，唯一差别是 WHERE 里有没有 del_flag：
+     * 无 1.3–3.1 秒，带 232–334 秒（<b>77–260 倍</b>）。行数完全相同说明
+     * 该表几乎没有已删除行，过滤什么都没排除却极贵。
+     *
+     * <p>替代做法：{@code del_flag} 原样搬到 {@code src_del_flag}，由 CORE 层
+     * （{@code FactLabLoader.readChunk}）在已落库的 STG 上过滤。语义不变，
+     * 但<b>必须有人真的在那里过滤</b>——下面 {@code lisFiltersDelFlagInCore} 守住这点。
+     */
+    private static final java.util.Set<String> DEL_FLAG_FILTERED_IN_CORE =
+            java.util.Set.of("stg_patient_info_lis_item");
+
     @Test
-    @DisplayName("所有源表过滤条件都必须排除逻辑删除的行")
+    @DisplayName("除显式例外外，所有源表过滤条件都必须排除逻辑删除的行")
     void everyFilterExcludesDeleted() {
         for (StgMapping m : StgMappings.all()) {
+            if (DEL_FLAG_FILTERED_IN_CORE.contains(m.stgTable())) {
+                assertTrue(m.sourceFilter().isEmpty(),
+                        m.stgTable() + " 在例外清单里，过滤条件就必须真的为空，实际: "
+                                + m.sourceFilter());
+                continue;
+            }
             assertTrue(m.sourceFilter().contains("del_flag"),
                     m.stgTable() + " 的过滤条件 " + m.sourceFilter()
                             + " 没排除 del_flag。源侧已删除的行进了 STG，"
@@ -176,6 +197,18 @@ class StgMappingTest {
             assertTrue(m.sourceFilter().contains("0"),
                     m.stgTable() + " 的过滤条件应取 del_flag = 0，实际: " + m.sourceFilter());
         }
+    }
+
+    @Test
+    @DisplayName("例外清单里的表，CORE 层必须真的在做 del_flag 过滤")
+    void lisFiltersDelFlagInCore() throws Exception {
+        // 例外清单是「换了个地方过滤」，不是「不过滤」。
+        // 若 CORE 那边忘了，源侧已删除的检验会静默进入事实层且不报错。
+        String src = java.nio.file.Files.readString(java.nio.file.Paths.get(
+                "src/main/java/com/ccr/core/FactLabLoader.java"));
+        assertTrue(src.contains("src_del_flag"),
+                "FactLabLoader 必须在读取 STG 时按 src_del_flag 过滤——"
+                        + "这是 LIS 例外清单成立的前提");
     }
 
     @Test

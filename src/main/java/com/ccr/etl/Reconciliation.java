@@ -26,7 +26,9 @@ public record Reconciliation(
         long loadedCount,
         long filteredCount,
         long quarantinedCount,
-        List<String> reasons
+        List<String> reasons,
+        long outOfScopeCount,
+        String scopeFilter
 ) {
 
     public Reconciliation {
@@ -45,6 +47,18 @@ public record Reconciliation(
                             + ", filtered=" + filteredCount + ", quarantined=" + quarantinedCount);
         }
         reasons = reasons == null ? List.of() : List.copyOf(reasons);
+        if (outOfScopeCount < 0) {
+            throw new IllegalArgumentException("范围外行数不能为负: " + outOfScopeCount);
+        }
+        scopeFilter = scopeFilter == null ? "" : scopeFilter;
+    }
+
+    /** 无取数范围（全表抽取）的构造：范围外恒为 0 */
+    public Reconciliation(String taskCode, String loadBatch, long sourceValidCount,
+                          long loadedCount, long filteredCount, long quarantinedCount,
+                          List<String> reasons) {
+        this(taskCode, loadBatch, sourceValidCount, loadedCount, filteredCount,
+                quarantinedCount, reasons, 0, "");
     }
 
     /** 已解释的量：明确过滤 + 明确隔离 */
@@ -76,15 +90,19 @@ public record Reconciliation(
      */
     public String describeImbalance() {
         long diff = unexplainedCount();
+        // 范围外行数只在有取数范围时出现。写清「有意不取」，
+        // 否则读的人会以为这是另一笔去向不明的数据。
+        String scopeNote = scopeFilter.isEmpty() ? ""
+                : "；范围外 " + outOfScopeCount + " 行未纳入本次抽取（scope: " + scopeFilter + "）";
         if (diff == 0) {
             return "对账通过：" + sourceValidCount + " = " + loadedCount
                     + "（入仓）+ " + explainedCount() + "（过滤 " + filteredCount
-                    + " / 隔离 " + quarantinedCount + "）";
+                    + " / 隔离 " + quarantinedCount + "）" + scopeNote;
         }
         String hint = diff > 0
                 ? "有 " + diff + " 行去向不明：既未入仓，也没有可指认的过滤/隔离原因"
                 : "入仓数比源有效数多 " + (-diff) + " 行：疑似同一行被重复写入，或源侧统计漏算";
-        return "对账未通过（" + taskCode + "/" + loadBatch + "）：" + hint;
+        return "对账未通过（" + taskCode + "/" + loadBatch + "）：" + hint + scopeNote;
     }
 
     /**
@@ -100,6 +118,6 @@ public record Reconciliation(
         List<String> merged = new ArrayList<>(reasons);
         merged.add(reason);
         return new Reconciliation(taskCode, loadBatch, sourceValidCount, loadedCount,
-                filteredCount, quarantinedCount, merged);
+                filteredCount, quarantinedCount, merged, outOfScopeCount, scopeFilter);
     }
 }

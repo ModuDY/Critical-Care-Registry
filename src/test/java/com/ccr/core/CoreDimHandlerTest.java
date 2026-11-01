@@ -142,7 +142,15 @@ class CoreDimHandlerTest {
     private static List<EtlTaskHandler> stgHandlers() {
         try (AnnotationConfigApplicationContext ctx = new AnnotationConfigApplicationContext()) {
             ctx.register(StgEtlConfig.class, CoreEtlConfig.class);
-            ctx.registerBean(DataSourceProperties.class);
+            // LIS 的项目编码由部署方给出（两院编码体系不同、无交集）。
+            // 这里用 A 院实测编码，模拟一份真实配置；不给编码时 StgMappings.lis
+            // 会直接抛错——这是有意的，避免「静默取到 0 行」。
+            ctx.registerBean(DataSourceProperties.class, () -> {
+                DataSourceProperties p = new DataSourceProperties();
+                p.getIcu().setLisSofaCodes(
+                        java.util.List.of("502227", "502330", "502338"));
+                return p;
+            });
             ctx.registerBean(DataSourceRegistry.class);
             ctx.registerBean(HmacHasher.class,
                     () -> new HmacHasher(new DeidentificationProperties()));

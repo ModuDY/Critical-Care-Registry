@@ -125,6 +125,18 @@ class FactLabLoaderTest {
             when(connection.prepareStatement(anyString())).thenAnswer(invocation -> {
                 String statement = invocation.getArgument(0);
                 sql.add(statement);
+                // 「源侧已删除」的计数必须单独给出 0：本用例的数据里没有已删除行。
+                // 若与总行数共用同一个替身（恒返回 1），对账会凭空多出 1 行过滤，
+                // 于是报「入仓比源有效数多 1 行」——一个看起来像重复写入、
+                // 实际只是测试替身串线的假故障。
+                if (statement.contains("src_del_flag <")) {
+                    ResultSet noneDeleted = mock(ResultSet.class);
+                    when(noneDeleted.next()).thenReturn(true);
+                    when(noneDeleted.getLong(1)).thenReturn(0L);
+                    PreparedStatement p = mock(PreparedStatement.class);
+                    when(p.executeQuery()).thenReturn(noneDeleted);
+                    return p;
+                }
                 if (statement.startsWith("SELECT COUNT(*)")) {
                     return count;
                 }

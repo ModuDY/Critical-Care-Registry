@@ -87,8 +87,16 @@ public class FactLabLoader {
                     c.commit();
                 }
 
+                // 源侧逻辑删除的行必须计入「明确过滤」，否则对账永远差这一截。
+                // 它们是 STG 里有、但读取时被 src_del_flag='0' 排除掉的行。
+                long srcDeleted = countSrcDeleted(c, loadBatch);
+                List<String> reasons = new java.util.ArrayList<>(tally.reasons());
+                if (srcDeleted > 0) {
+                    reasons.add(srcDeleted + " 行：源侧已逻辑删除（src_del_flag<>0），"
+                            + "STG 阶段按该列过滤源表要慢 77–260 倍，故在此排除");
+                }
                 Reconciliation rec = new Reconciliation(TASK_CODE, loadBatch, source,
-                        tally.loaded, tally.filtered, tally.quarantined, tally.reasons());
+                        tally.loaded, tally.filtered + srcDeleted, tally.quarantined, reasons);
                 if (rec.balanced()) {
                     log.info("fact_lab 加载完成：{}", rec.describeImbalance());
                 } else {
@@ -102,10 +110,65 @@ public class FactLabLoader {
         }
     }
 
+    /** STG 本批全部行数（对账分母，含源侧已逻辑删除的行） */
     private long countSource(Connection c, String loadBatch) throws SQLException {
-        String sql = "SELECT COUNT(*) FROM " + db + ".stg_patient_info_lis_item WHERE load_batch = ?";
+        String sql = "SELECT COUNT(*) FROM " + db + ".stg_patient_info_lis_item"
+                + " WHERE " + batchPredicate();
         try (PreparedStatement ps = c.prepareStatement(sql)) {
-            ps.setString(1, loadBatch);
+            bindBatch(ps, loadBatch);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getLong(1) : 0;
+            }
+        }
+    }
+
+    /**
+     * STG 的批号匹配条件：兼容分片批号。
+     *
+     * <p>LIS 的 STG 抽取按 {@code lis_item_code} 分成三片，每片的 {@code load_batch}
+     * 是 {@code <批次>@s0 / @s1 / @s2}（见 {@code StgExtractor} 注释：分片必须用独立批号，
+     * 否则第二片清理会把第一片的行删掉）。
+     *
+     * <p><b>若仍写死等值匹配 {@code = base}，事实层只能看到基础批号的行</b>
+     * ——分片抽取下这样的行一行都没有，结果是「抽取成功、事实层 0 行」且不报错。
+     *
+     * <p><b>不用 {@code LIKE 'base%'}：</b>那会误匹配 {@code base} 后面跟任意字符的批号，
+     * 例如 {@code base-old}、{@code base2}。分片后缀只可能是 {@code @s0..@s9}，
+     * 因此用「等值 或 等值+分片后缀」两个条件，边界明确。
+     *
+     * @return 含两个 {@code ?} 占位符的条件
+     */
+    private static String batchPredicate() {
+        return "(load_batch = ? OR load_batch LIKE ?)";
+    }
+
+    /** 绑定 {@link #batchPredicate()} 的两个参数 */
+    private static void bindBatch(PreparedStatement ps, String loadBatch) throws SQLException {
+        String base = baseBatch(loadBatch);
+        ps.setString(1, base);
+        // 只认 @s<单数字>：分片数是个位数，写死范围避免误匹配
+        ps.setString(2, base + "@s_");
+    }
+
+    /** 基础批号：去掉 {@code @s<i>} 分片后缀 */
+    private static String baseBatch(String loadBatch) {
+        int at = loadBatch.indexOf('@');
+        return at < 0 ? loadBatch : loadBatch.substring(0, at);
+    }
+
+    /**
+     * 源侧逻辑删除、因而在读取时被排除的行数。
+     *
+     * <p>必须单独数而不是让差额悬空：STG 阶段无法按 {@code del_flag} 过滤源表
+     * （实测慢 77–260 倍，详见 {@link #readChunk}），所以这些行会躺在 STG 里。
+     * 它们不会进 fact_lab，但对账必须能指认它们去哪了——
+     * 否则每次都会报「N 行去向不明」，而对账一旦有常态差额，就再也发现不了真问题。
+     */
+    private long countSrcDeleted(Connection c, String loadBatch) throws SQLException {
+        String sql = "SELECT COUNT(*) FROM " + db + ".stg_patient_info_lis_item"
+                + " WHERE " + batchPredicate() + " AND src_del_flag <> '0'";
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
+            bindBatch(ps, loadBatch);
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next() ? rs.getLong(1) : 0;
             }
@@ -150,21 +213,40 @@ public class FactLabLoader {
         }
     }
 
-    /** 两种方言都使用主键游标，避免大表 OFFSET 越翻越慢。 */
+    /**
+     * 两种方言都使用主键游标，避免大表 OFFSET 越翻越慢。
+     *
+     * <p><b>{@code src_del_flag} 过滤必须在这里做，而不是在 STG 抽取时。</b>
+     * 干净连接逐项实测（同一数据、同行数，只差 WHERE 里有没有 del_flag）：
+     * 无 del_flag 1.3–3.1 秒；带 del_flag 232–334 秒（77–260 倍）。
+     * 行数完全相同说明该表几乎没有已删除行，过滤什么都没排除却极贵。
+     * 故 STG 阶段不过滤、原样搬到 {@code src_del_flag}，由这里在 STG 上过滤。
+     *
+     * <p>漏掉这个过滤的后果是：源侧逻辑删除的检验会静默进入 fact_lab，
+     * 而 CORE 以上再无任何地方检查它。
+     *
+     * <p><b>批号用 {@link #batchPredicate()} 而不是等值匹配</b>：LIS 的 STG 按
+     * {@code lis_item_code} 分成三片，每片的 {@code load_batch} 带 {@code @s<i>} 后缀
+     * （分片必须用独立批号，否则第二片清理会删掉第一片的行）。
+     * 若这里写死 {@code load_batch = ?}，事实层在分片抽取下一行都读不到——
+     * 表现为「抽取成功、事实层 0 行」且不报错。
+     */
     private List<SourceRow> readChunk(Connection c, String loadBatch, long cursor)
             throws SQLException {
         String select = "SELECT id, src_record_id, in_hospital_serial_no, lis_item_code,"
                 + " lis_item_result, lis_item_unit, check_time"
                 + " FROM " + db + ".stg_patient_info_lis_item"
-                + " WHERE load_batch = ? AND id > ? ORDER BY id";
+                + " WHERE " + batchPredicate() + " AND id > ? AND src_del_flag = '0'"
+                + " ORDER BY id";
         String sql = mysqlDialect
                 ? select + " LIMIT " + CHUNK_SIZE
                 : "SELECT * FROM (" + select + ") WHERE ROWNUM <= " + CHUNK_SIZE;
 
         List<SourceRow> rows = new ArrayList<>();
         try (PreparedStatement ps = c.prepareStatement(sql)) {
-            ps.setString(1, loadBatch);
-            ps.setLong(2, cursor);
+            bindBatch(ps, loadBatch);
+            // 批号条件占两个占位符（等值 + 分片后缀），游标是第 3 个
+            ps.setLong(3, cursor);
             ps.setFetchSize(CHUNK_SIZE);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {

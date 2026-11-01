@@ -194,3 +194,8 @@ COMMENT ON COLUMN zing_ccr_db_prod.stg_patient_info_lis_item.src_del_flag
 CREATE INDEX idx_stg_lis_time ON zing_ccr_db_prod.stg_patient_info_lis_item (check_time);
 CREATE INDEX idx_stg_lis_hosp ON zing_ccr_db_prod.stg_patient_info_lis_item (in_hospital_no, check_time);
 CREATE UNIQUE INDEX uq_stg_lis_src ON zing_ccr_db_prod.stg_patient_info_lis_item (src_record_id, load_batch);
+-- 【按批号必须能走索引】uq_stg_lis_src 把 load_batch 放在第二列，WHERE load_batch = ?
+-- 用不上它。而本表是 STG 里唯一按 code 分三片抽取的表，每片都要「按批号清理 +
+-- 按批号游标读取」，共 6 次；表满后 350 万行，缺此索引每次都是全表扫。
+-- 实测：缺此索引时分片抽取第一批就 Socket error。
+CREATE INDEX idx_stg_lis_batch ON zing_ccr_db_prod.stg_patient_info_lis_item (load_batch, id);
