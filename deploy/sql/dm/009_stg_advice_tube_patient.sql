@@ -204,6 +204,15 @@ CREATE TABLE zing_ccr_db_prod.stg_advice_execute_drug (
     src_del_time      TIMESTAMP,
     load_batch        VARCHAR(96)   NOT NULL,
     del_flag          CHAR(1)       DEFAULT '0',
+    tenant_id         VARCHAR(32),
+    del_by            VARCHAR(32),
+    del_time          TIMESTAMP,
+    create_by         VARCHAR(32),
+    create_time       TIMESTAMP,
+    update_by         VARCHAR(32),
+    update_time       TIMESTAMP,
+    sort_no           INT,
+    status            VARCHAR(16),
     CONSTRAINT pk_stg_advice_execute_drug PRIMARY KEY (id)
 );
 
