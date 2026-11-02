@@ -8,6 +8,7 @@ import org.springframework.context.annotation.Configuration;
 
 /** 血气事实通道注册；数据库连接保持惰性，支持无库演示启动。 */
 @Configuration
+@com.ccr.config.DbBoundEtlConfig
 public class FactBloodgasEtlConfig {
 
     @Bean

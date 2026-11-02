@@ -23,6 +23,7 @@ import org.springframework.context.annotation.Configuration;
  * 这里的 {@code @Bean} 只负责「注册」，不承担「排序」。
  */
 @Configuration
+@com.ccr.config.DbBoundEtlConfig
 public class CoreEtlConfig {
 
     @Bean

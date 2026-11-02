@@ -19,6 +19,7 @@ import org.springframework.context.annotation.Configuration;
  * 改名会让已有批次的前置判定全部失效。
  */
 @Configuration
+@com.ccr.config.DbBoundEtlConfig
 public class DimItemEtlConfig {
 
     public static final String LAB_TASK_CODE = "etl_dim_lab_items";

@@ -8,6 +8,7 @@ import org.springframework.context.annotation.Configuration;
 
 /** 派生层通道注册；连接保持惰性，支持无库演示启动。 */
 @Configuration
+@com.ccr.config.DbBoundEtlConfig
 public class DerivedEtlConfig {
 
     @Bean

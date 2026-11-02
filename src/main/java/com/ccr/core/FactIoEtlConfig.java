@@ -15,6 +15,7 @@ import org.springframework.context.annotation.Configuration;
  * 数据库连接保持惰性，支持无库演示启动。
  */
 @Configuration
+@com.ccr.config.DbBoundEtlConfig
 public class FactIoEtlConfig {
 
     @Bean

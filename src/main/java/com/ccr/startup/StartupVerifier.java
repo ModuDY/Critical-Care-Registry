@@ -195,9 +195,23 @@ public class StartupVerifier implements ApplicationRunner {
     }
 
     /**
-     * 跳过连库的自检路径：仍然校验配置合法性（只读标志、必填项、占位符、目标 schema 命名）。
+     * 跳过连库的自检路径：仍然校验配置合法性（只读标志、ETL 参数、目标 schema 命名）。
      * <p>
      * 这些校验不依赖数据库，跳过它们等于放弃配置校验，所以必须保留。
+     *
+     * <p><b>但「连接串与 schema 必填」这条不能保留</b>，否则本方法与它自己的前提矛盾：
+     * 无库模式的整个用途就是「目标库还没建好时也能起服务看页面」，
+     * 而那时 `url` / `schema` 恰恰是空的。实测踩到——
+     * 加上必填校验后，即使 {@code deployment.skip-db-checks=true}，
+     * 启动也会因「datasources.icu.url 未配置」等 5 项失败而被拒绝，
+     * 于是这个开关<b>从来没有真正可用过</b>，README 里写的「跳过时仍可启动」是假的。
+     * <p>
+     * 无库模式真正的价值在于：能在<b>没有任何数据库</b>的机器上验证
+     * 「镜像能起、页面能开、登录能走」这三件事。要求填连接串就把它变成了
+     * 「必须有库才能验证无库模式」，逻辑上不成立。
+     * <p>
+     * 与库有关的校验（连通性、方言、指纹、schema 存在性）本来就在
+     * {@link #connect} 里，本路径不会走到。
      */
     private void runWithoutDb() {
         List<String> errors = new ArrayList<>();
@@ -217,22 +231,21 @@ public class StartupVerifier implements ApplicationRunner {
             errors.add("doctor.readonly=false，源库绝不可写");
         }
 
-        requireText(errors, ds.getIcu().getUrl(), "datasources.icu.url");
-        requireText(errors, ds.getDoctor().getUrl(), "datasources.doctor.url");
-        requireText(errors, ds.getResearch().getUrl(), "datasources.research.url");
-        requireText(errors, ds.getIcu().getSchema(), "datasources.icu.schema");
-        requireText(errors, ds.getDoctor().getSchema(), "datasources.doctor.schema");
-
+        // 【刻意不校验 url / schema 非空】见方法注释。已配置的值仍要查占位符——
+        // 空值放行，但「填了一半的 <ICU_HOST>」必须拦住，那才是真配错。
         detectPlaceholders(errors, "datasources.icu.url", ds.getIcu().getUrl());
         detectPlaceholders(errors, "datasources.doctor.url", ds.getDoctor().getUrl());
         detectPlaceholders(errors, "datasources.research.url", ds.getResearch().getUrl());
 
+        // 目标库命名约束与连接串无关：即使不连库，也能提前发现
+        // 「目标库指向了存量库」或「四层 schema 填成四个不同值」。
+        // 这两类错误在正式切到连库模式时才暴露就太晚了。
         errors.addAll(TargetSchemaGuard.violations(ds));
 
         if (!errors.isEmpty()) {
             fail(errors);
         }
-        log.warn("已跳过数据库自检，配置合法性校验通过");
+        log.warn("已跳过数据库自检，配置合法性校验通过（未校验连通性 / 方言 / schema 存在性）");
     }
 
     /**

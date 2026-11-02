@@ -1,0 +1,81 @@
+# B 院（达梦 DM8）装机配置样例
+#
+# 与 application.example.yml 的差别只有三处：三项必填已按 B 院实测值预填。
+# 口令仍留环境变量占位，不落文件。
+#
+# 用法：
+#   cp application.b-dm.example.yml /opt/ccr/config/application.yml
+#   把 <DM_HOST> / <DM_PORT> / <ICU_SCHEMA> 等替换为真实值
+#   其余不要改——改了会导致数据静默变化，见每项上的注释
+#
+# 【校验】启动时 StartupVerifier 会逐项检查，留空或格式错都会拒绝启动。
+#         若报「仍含未替换的占位符」，说明还有 <...> 没改。
+
+deployment:
+  # B 院为同机部署（重症库、医生库、科研库同一 DM 实例）
+  # 启动时会用 server 指纹交叉校验；若实际是分机，改 separated
+  mode: colocated
+
+datasources:
+  icu:
+    url: "jdbc:dm://<DM_HOST>:<DM_PORT>"
+    username: "<ICU_READONLY_USER>"
+    password: "${ICU_PWD}"
+    schema: "<ICU_SCHEMA>"            # B 院实测为 zing_icu_db_prod
+    readonly: true                    # 必须 true，为 false 拒绝启动
+
+    # 【B 院实测值，不要改成 A 院的那组】
+    # A 院是 502227/502330/502338，两院编码体系完全不同，填错会抽到 0 行
+    # 且对账仍显示「通过 0 = 0」，fact_lab 永久为空而不报警。
+    lis-sofa-codes:
+      - "200050"      # 血小板计数
+      - "100010"      # 总胆红素
+      - "100210"      # 肌酐
+
+    # 【B 院必须是 record，不要填 A 院用的 history-dedup】
+    # B 院 _record 有 item_unit 与 del_flag，取 history 会丢这两列：
+    #   丢 item_unit → 血压 mmHg / kPa 混算
+    #   丢 del_flag  → 作废记录被当成有效数据
+    # A 院的情况相反（_record 没有这两列，且取 record 会丢改值前的原始记录）。
+    observe-source: "record"
+
+  doctor:
+    url: "jdbc:dm://<DOC_HOST>:<DOC_PORT>"   # 同机时与 icu 相同
+    username: "<DOC_READONLY_USER>"
+    password: "${DOC_PWD}"
+    schema: "<DOC_SCHEMA>"                   # B 院实测为 zing_doctor_db_prod
+    readonly: true
+
+  research:
+    url: "jdbc:dm://<RESEARCH_HOST>:<RESEARCH_PORT>"   # 同机时与 icu 相同
+    username: "<RESEARCH_RW_USER>"
+    password: "${RESEARCH_PWD}"
+    schemas:
+      # 单库方案：四层必须取同一个值，否则启动期被拒绝。
+      # 这个名字必须以 ZING_CCR_ 开头（TargetSchemaGuard 校验），
+      # 且不得与 icu / doctor 的 schema 同名——同名意味着读写同一处，会污染源数据。
+      stg: zing_ccr_db_prod
+      core: zing_ccr_db_prod
+      derived: zing_ccr_db_prod
+      research: zing_ccr_db_prod
+    readonly: false                   # 目标库必须 false，为 true 拒绝启动
+
+deid:
+  # 由 ccr.env 注入，至少 32 字节
+  # 【建库后不可更换】：换了等于全部患者标识重新脱敏，历史关联全断
+  hmac-key: "${CCR_DEID_KEY:}"
+
+etl:
+  concurrency: 1              # 固定 1；同机部署时并发会直接拖慢临床业务
+  # 单批行数上限。B 院 DM 实例 IO 明显好于 A 院（观测 888 万行装 26 分钟），
+  # 保持 50000；若装机时发现响应变慢，调小这个值即可当场生效。
+  batch-size: 50000
+  window:                     # 抽取时间窗，避开临床高峰
+    start: "01:00"
+    end: "06:00"
+
+logging:
+  file:
+    name: /app/logs/app.log
+  level:
+    root: INFO

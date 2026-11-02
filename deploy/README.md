@@ -44,8 +44,11 @@ chmod 600 /opt/ccr/ccr.env
 
 # 3. DBA 按目标库方言执行初始化（仅首次；脚本不会由应用自动执行）
 #    DM8 先替换 001_schemas.sql 中的 <RESEARCH_RW_USER>（仅此一处，全量替换即可）
-#    在 sql/<dm|mysql>/ 下按编号执行 001 及当前交付包内全部后续脚本。
+#    在 sql/<dm|mysql>/ 下按编号执行 001 及当前交付包内全部后续脚本（当前到 012）。
 #    只执行 001/002 会让 ETL 因任务队列表或 STG 表缺失而失败。
+#    漏执行 011 / 012 不会让启动失败，但会静默失去两项能力：
+#      011_etl_checkpoint  断点续跑（长装载中断后必须从头再来）
+#      012_table_stat      首页统计快照（页面回退到对全表 COUNT，会很慢）
 #
 #    单库方案：stg/core/derived/research 四个配置值均为 zing_ccr_db_prod，
 #    四层靠 stg_ / dim_ / fact_ / derived_ / research_ / job_ 等表名前缀区分。
@@ -56,6 +59,39 @@ chmod 600 /opt/ccr/ccr.env
 # 4. 启动（tag 必须与 docker load 后的实际镜像一致）
 IMAGE=zing-ccr-platform:v1.0.0 sh run.sh
 ```
+
+## 三项没有默认值的必填配置
+
+以下三项**留空或填错都会让启动自检直接失败**，且失败原因各不相同。
+它们不是「有默认值可以忽略」的选项——两院实测值完全相反或完全不同，
+任何一处猜错都不会报错，只会让数据静默变化。
+
+| 配置项 | 取值 | 填错的后果 |
+|---|---|---|
+| `datasources.icu.lis-sofa-codes` | 3 个 LIS 项目编码：血小板计数 / 总胆红素 / 肌酐 | 留空则 LIS 整表抽不出来（上亿行）；填成另一院的编码则**抽到 0 行，而对账仍显示「通过 0 = 0」**，`fact_lab` 永久为空且不报警 |
+| `datasources.icu.observe-source` | `record` 或 `history-dedup` | 两院的 `_record` / `_history` 语义**相反**：A 院必须 `history-dedup`（否则丢改值前原始记录：crrt 21,461 组 / ecmo 2,449 组）；B 院必须 `record`（否则丢 `item_unit` 与 `del_flag`，血压 mmHg/kPa 混算、作废记录当有效） |
+| `deid.hmac-key` | 至少 32 字节随机串，由 `ccr.env` 注入 | 启动即拒。**建库后不可更换**，换了等于全部患者标识重新脱敏，历史关联全断 |
+
+**已实测的两院值**（按当前院选一组，不要混用）：
+
+| 侧 | `lis-sofa-codes` | `observe-source` |
+|---|---|---|
+| A 院（MariaDB） | `502227` / `502330` / `502338` | `history-dedup` |
+| B 院（达梦） | `200050` / `100010` / `100210` | `record` |
+
+**如何确认 `observe-source` 该填哪个**（换新院时用）：
+
+```sql
+-- 看 _record 是否有 item_unit 与 del_flag 两列
+SELECT COLUMN_NAME FROM ALL_TAB_COLUMNS
+ WHERE OWNER = '<ICU_SCHEMA>'
+   AND TABLE_NAME = 'PATIENT_OBSERVE_MODULE_ITEM_RECORD'
+   AND COLUMN_NAME IN ('ITEM_UNIT', 'DEL_FLAG');
+-- 两列都有 → record；都没有 → history-dedup
+```
+
+> 判据为什么是这两列：`item_unit` 决定「不同单位的数值能不能放在一起比」，
+> `del_flag` 决定「作废记录会不会被当成有效数据」。缺任一项，取 `record` 就是错的。
 
 ## 三条不可违背的约束
 

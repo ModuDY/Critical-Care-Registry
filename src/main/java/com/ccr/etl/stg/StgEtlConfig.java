@@ -24,6 +24,7 @@ import org.springframework.context.annotation.Configuration;
  * 对账缓存放在各自 handler 里，互不干扰。
  */
 @Configuration
+@com.ccr.config.DbBoundEtlConfig
 public class StgEtlConfig {
 
     /**
