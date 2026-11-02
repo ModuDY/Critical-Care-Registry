@@ -257,6 +257,68 @@ class VasoactiveDoseTest {
         }
 
         @Test
+        @DisplayName("选药按 SOFA 得分而非当量——当量最高不等于病情最重")
+        void dominantByScoreNotEquivalent() {
+            // 多巴胺 12 µg/kg/min → 当量 0.12，SOFA 3 分
+            // 去甲  0.11 µg/kg/min → 当量 0.11，SOFA 4 分
+            // 构造方式：剂量 × 60 × 60 / 80 = 泵速 ml/h
+            var dopamine12 = VasoactiveDose.convert(
+                    VasoactiveDose.Drug.DOPAMINE, 540.0, 80.0, 60.0);
+            assertEquals(12.0, dopamine12.ugPerKgPerMin(), 1e-6);
+
+            // 去甲 0.11：0.11 × 60 × 60 / 80 = 4.95 ml/h
+            var nor011 = VasoactiveDose.convert(
+                    VasoactiveDose.Drug.NOREPINEPHRINE, 4.95, 80.0, 60.0);
+            assertEquals(0.11, nor011.ugPerKgPerMin(), 1e-6);
+
+            // 当量：多巴胺 12/100 = 0.12 > 去甲 0.11 —— 旧实现必然选中多巴胺得 3 分
+            assertEquals(3, SofaCalculator.cardio(null, dopamine12.toSofaVasopressor()));
+            assertEquals(4, SofaCalculator.cardio(null, nor011.toSofaVasopressor()));
+
+            for (var order : List.of(
+                    List.of(dopamine12, nor011),   // 多巴胺在前
+                    List.of(nor011, dopamine12))) { // 去甲在前
+                var chosen = VasoactiveDose.dominant(order);
+                assertEquals(VasoactiveDose.Drug.NOREPINEPHRINE, chosen.drug(),
+                        "必须选 SOFA 得分更高的去甲（4 分），而不是当量更高的多巴胺（3 分）");
+                assertEquals(4, SofaCalculator.cardio(null, chosen.toSofaVasopressor()));
+            }
+        }
+
+        @Test
+        @DisplayName("当量相同时结果必须与源表行序无关")
+        void dominantDeterministicOnTie() {
+            // 多巴胺 5 → 当量 0.05、SOFA 2 分；去甲 0.05 → 当量 0.05、SOFA 3 分
+            var dopa5 = VasoactiveDose.convert(VasoactiveDose.Drug.DOPAMINE, 225.0, 80.0, 60.0);
+            var nor005 = VasoactiveDose.convert(VasoactiveDose.Drug.NOREPINEPHRINE, 2.25, 80.0, 60.0);
+            assertEquals(5.0, dopa5.ugPerKgPerMin(), 1e-6);
+            assertEquals(0.05, nor005.ugPerKgPerMin(), 1e-6);
+
+            int a = SofaCalculator.cardio(null,
+                    VasoactiveDose.dominant(List.of(dopa5, nor005)).toSofaVasopressor());
+            int b = SofaCalculator.cardio(null,
+                    VasoactiveDose.dominant(List.of(nor005, dopa5)).toSofaVasopressor());
+            assertEquals(a, b,
+                    "当量相同、得分不同时，旧实现取「先遇到的」，导致同一份数据两次重跑分期可能不同");
+            assertEquals(3, a, "应取 3 分的去甲（得分更高）");
+        }
+
+        @Test
+        @DisplayName("多药联用取最重档：多巴酚丁胺 2 分不能盖过去甲的 4 分")
+        void dobutamineDoesNotOverridePressor() {
+            var nor = VasoactiveDose.convert(
+                    VasoactiveDose.Drug.NOREPINEPHRINE, 9.0, 80.0, 60.0); // 0.2 → 4 分
+            var dob = VasoactiveDose.convert(
+                    VasoactiveDose.Drug.DOBUTAMINE, 9.0, 80.0, 60.0);     // 固定 2 分
+
+            var chosen = VasoactiveDose.dominant(List.of(dob, nor));
+            assertEquals(VasoactiveDose.Drug.NOREPINEPHRINE, chosen.drug(),
+                    "多巴酚丁胺当量记为 0，旧实现下它不会被选中是对的；"
+                            + "但若只按当量、且它排在最前，也需保证不压低分期");
+            assertEquals(4, SofaCalculator.cardio(null, chosen.toSofaVasopressor()));
+        }
+
+        @Test
         @DisplayName("全部失败时返回 null，不返回 0")
         void allFailed() {
             var failed = VasoactiveDose.convert(

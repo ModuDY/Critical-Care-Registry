@@ -252,20 +252,45 @@ public final class VasoactiveDose {
      * （多巴胺 &gt;15 才是 4 分，去甲 &gt;0.1 就是 4 分）。
      * 用当量会抹掉这个差异，把「大剂量多巴胺」和「小剂量去甲」混为一谈。
      * <p>
-     * 因此这条路径保留「药 + 原始剂量」，只用当量<b>选药</b>——取出等效剂量最高的那个，
-     * 再由 {@link SofaCalculator#cardio} 按该药自己的阈值定档。
+     * 因此这条路径保留「药 + 原始剂量」，再按该药自己的阈值定档。
+     *
+     * <h3>选药判据是「得分最高」，不是「当量最高」</h3>
+     *
+     * <p><b>原实现按当量选药，会稳定低估病情。</b>当量是跨药的<b>升压效力</b>比较，
+     * 而 SOFA 的分档阈值是按药各自定的，两者并不单调对应。反例：
+     * <pre>
+     *   多巴胺 12 µg/kg/min → 当量 0.12，SOFA 3 分
+     *   去甲   0.11 µg/kg/min → 当量 0.11，SOFA 4 分
+     * </pre>
+     * 当量 0.12 &gt; 0.11，于是<b>必然</b>选中多巴胺得 3 分，而患者实际按 SOFA 应是 4 分。
+     * 这不是随机偏差，是每次都会发生的固定偏移，且方向偏向「病情更轻」。
+     *
+     * <p>还有一类更隐蔽的：当量<b>恰好相等</b>时（多巴胺 5 与去甲 0.05 都是 2/3 分的
+     * 分界附近、当量都是 0.05），原实现用严格大于比较，选中哪个取决于
+     * <b>源表行的物理顺序</b>——两次重跑可能给出不同的分期。科研数据里不可接受。
+     *
+     * <p>改为「取 SOFA 得分最高的一项」，同分时用当量、再给药名序做确定性 tie-break。
+     * 这正是 SOFA 的语义：它取的是最重状态。
      *
      * @param doses 已成功折算的剂量列表
-     * @return 等效剂量最高的那一项；无有效项时返回 null
+     * @return SOFA 循环项得分最高的那一项；无有效项时返回 null
      */
     public static Result dominant(List<Result> doses) {
         if (doses == null || doses.isEmpty()) {
             return null;
         }
         Result best = null;
+        int bestScore = -1;
         double bestEq = -1;
         for (Result r : doses) {
             if (!r.ok()) {
+                continue;
+            }
+            // 用 SOFA 循环项自己的阈值打分来选药：map 传 null，
+            // 因为存在升压药时 cardio 不看 MAP（见 SofaCalculator.cardio 注释）
+            Integer score = SofaCalculator.cardio(null, r.toSofaVasopressor());
+            if (score == null) {
+                // 该药无法定档（例如多巴酚丁胺之外缺剂量），跳过而非当作 0 分
                 continue;
             }
             double eq = switch (r.drug()) {
@@ -273,7 +298,10 @@ public final class VasoactiveDose {
                 case DOPAMINE -> r.ugPerKgPerMin() / 100.0;
                 case DOBUTAMINE -> 0.0;
             };
-            if (eq > bestEq) {
+            // 主轴是得分；同分时当量高者优先；仍相同则保留先遇到的（两者得分相同，
+            // 对最终分期无影响，因此顺序不确定在此处不产生后果）
+            if (score > bestScore || (score == bestScore && eq > bestEq)) {
+                bestScore = score;
                 bestEq = eq;
                 best = r;
             }

@@ -215,6 +215,48 @@ class FluidBalanceTest {
         }
 
         @Test
+        @DisplayName("入科当天不完整时必须按累计小时摊分——不能把半天当成一整天")
+        void partialFirstDay() {
+            // 实测形态：入科当天只有 4 小时（例如 20:00 入科），次日 24 小时
+            // 若按「第几个元素」求：at24h = 2000 + 1000 = 3000（那其实是 28 小时）
+            var days = List.of(
+                    new FluidBalance.Day(3000.0, 1000.0, 4.0),   // 4h，净 +2000
+                    new FluidBalance.Day(3000.0, 2000.0, 24.0)); // 24h，净 +1000
+
+            // 真实 24h 累积 = 2000 + 1000×(20/24) ≈ 2833.3
+            assertEquals(2000.0 + 1000.0 * 20.0 / 24.0,
+                    FluidBalance.cumulativeAtHours(days, 24), 1e-6,
+                    "入科当天 4 小时，24h 时点应摊分第 2 天内的 20 小时，"
+                            + "而不是把 4 小时窗口也算成整天");
+
+            var t = FluidBalance.trajectory(days);
+            assertEquals(2000.0 + 1000.0 * 20.0 / 24.0, t.at24h(), 1e-6);
+            // 累计时长只有 28h，48h 与 72h 时点数据不足
+            assertNull(t.at48h(), "累计 28 小时不足 48 小时，不得用全程值顶替");
+            assertNull(t.at72h());
+            assertEquals(3000.0, t.overall(), EPS);
+        }
+
+        @Test
+        @DisplayName("窗口跨越时点按小时线性摊分")
+        void splitsCrossingWindow() {
+            // 单个 48h 窗口，净 +4800 → 24h 处应得一半
+            var days = List.of(new FluidBalance.Day(6000.0, 1200.0, 48.0));
+            assertEquals(2400.0, FluidBalance.cumulativeAtHours(days, 24), 1e-6);
+            assertEquals(4800.0, FluidBalance.cumulativeAtHours(days, 48), 1e-6);
+            assertNull(FluidBalance.cumulativeAtHours(days, 72), "48h 数据不足以回答 72h");
+        }
+
+        @Test
+        @DisplayName("覆盖小时数必须为正——否则摊分会出现除零")
+        void rejectsZeroCoverage() {
+            assertThrows(IllegalArgumentException.class,
+                    () -> new FluidBalance.Day(1000.0, 500.0, 0.0));
+            assertThrows(IllegalArgumentException.class,
+                    () -> new FluidBalance.Day(1000.0, 500.0, -2.0));
+        }
+
+        @Test
         @DisplayName("超过 3 天：前三个时点固定在第 1/2/3 天，全程继续累加")
         void longerStay() {
             List<FluidBalance.Day> days = List.of(

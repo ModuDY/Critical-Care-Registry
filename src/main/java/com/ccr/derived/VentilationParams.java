@@ -127,7 +127,41 @@ public final class VentilationParams {
             return peakPressureCmH2O - peepCmH2O;
         }
 
-        /** 潮气量按实际体重折算 ml/kg；缺任一则返回 null */
+        /**
+         * 潮气量按<b>预测体重</b>（PBW）折算 ml/kg。
+         *
+         * <p><b>必须用 PBW，不能用实际体重——这是 ARDSnet 原文的口径。</b>
+         * {@link LungProtective} 的判据（≤6 ml/kg）出自 ARDSnet，
+         * 而该标准的分母是「按身高性别推算的预测体重」：肺容积随身高增长，
+         * 不随脂肪组织增长。用实际体重代 PBW 会让肥胖患者的 ml/kg
+         * <b>系统性偏小</b>——一位 100kg/165cm 的患者 PBW 约 58kg，
+         * 设定 500ml 潮气量按 PBW 是 8.6 ml/kg（明显超标），
+         * 按实际体重却只有 5.0 ml/kg（判为「达标」）。
+         *
+         * <p>偏差方向固定为「更容易判达标」，即<b>高估肺保护性通气的达标率</b>，
+         * 而这个指标正是课题 3 的主要结局。且肥胖患者在该指标上占比不低，
+         * 偏差不会被样本量抵消。
+         *
+         * @param predictedBodyWeightKg 预测体重 kg（见 {@link #predictedBodyWeight}）
+         * @return ml/kg；缺任一则返回 null
+         */
+        public Double tidalVolumePerKgPredicted(Double predictedBodyWeightKg) {
+            if (tidalVolumeMl == null || predictedBodyWeightKg == null
+                    || predictedBodyWeightKg <= 0) {
+                return null;
+            }
+            return tidalVolumeMl / predictedBodyWeightKg;
+        }
+
+        /**
+         * 潮气量按实际体重折算 ml/kg。
+         *
+         * <p><b>不要用它做 ARDSnet 达标判定。</b>保留此方法只为数据探索与
+         * 完整性参考（例如与 PBW 口径比较、观察肥胖人群偏差）。
+         * 达标判定请用 {@link #tidalVolumePerKgPredicted}。
+         *
+         * @param weightKg 实际体重 kg
+         */
         public Double tidalVolumePerKg(Double weightKg) {
             if (tidalVolumeMl == null || weightKg == null || weightKg <= 0) {
                 return null;
@@ -139,7 +173,14 @@ public final class VentilationParams {
     /**
      * 肺保护性通气达标判定（ARDSnet 标准）。
      *
-     * @param tidalVolumePerKg 潮气量 ml/kg 预测体重
+     * <p><b>{@code tidalVolumePerKg} 必须是「ml/kg 预测体重」，不是实际体重。</b>
+     * 构造它时请用
+     * {@code new Snapshot(...).tidalVolumePerKgPredicted(predictedBodyWeight(身高, 男性))}。
+     * 用实际体重会让肥胖患者更容易被判达标，而达标率正是课题 3 的主要结局。
+     * 参数名不改是为了兼容既有调用方，含义已在
+     * {@link Snapshot#tidalVolumePerKgPredicted} 中钉住。
+     *
+     * @param tidalVolumePerKg 潮气量 ml/kg <b>预测体重</b>
      * @param peepCmH2O PEEP
      * @param plateauPressureCmH2O 平台压；<b>为 null 时不参与判定</b>
      */
@@ -192,6 +233,41 @@ public final class VentilationParams {
     }
 
     /**
+     * 按 ARDSnet 公式推算预测体重（PBW，predicted body weight）。
+     *
+     * <pre>
+     *   男性 PBW (kg) = 50 + 0.91 × (身高cm − 152.4)
+     *   女性 PBW (kg) = 45.5 + 0.91 × (身高cm − 152.4)
+     * </pre>
+     *
+     * <p><b>为什么肺保护性通气必须用它而不是实际体重：</b>ARDSnet 的
+     * 6 ml/kg 分母是 PBW——肺容积随身高增长，不随脂肪增长。
+     * 用实际体重会让肥胖患者的 ml/kg 系统性偏小、更容易被判为达标，
+     * 从而高估达标率（详见 {@link Snapshot#tidalVolumePerKgPredicted}）。
+     *
+     * <p><b>身高缺失时返回 null，不用 170cm 默认值兜底。</b>
+     * 身高差 10cm 会让 PBW 差约 9kg，对 60kg 上下的患者就是 15% 的偏差；
+     * 而这会直接改变「是否 ≤6ml/kg」的判定，方向取决于个体，
+     * 假阴性假阳性都会出现。宁可记为缺项。
+     *
+     * @param heightCm 身高 cm
+     * @param male     true 男性 / false 女性；<b>未知性别传 null</b>并返回 null
+     * @return PBW kg；输入缺失或身高超出生理可信区间时返回 null
+     */
+    public static Double predictedBodyWeight(Double heightCm, Boolean male) {
+        if (heightCm == null || male == null) {
+            return null;
+        }
+        // 生理可信区间。超出范围的多为录入错误（如 17 或 1700），
+        // 直接返回 null 而不是截断——截断会把明显错误变成一个看似合理的体重。
+        if (heightCm < 100.0 || heightCm > 250.0) {
+            return null;
+        }
+        double base = male ? 50.0 : 45.5;
+        return base + 0.91 * (heightCm - 152.4);
+    }
+
+    /**
      * 从一段时间内的多次观测中取代表值。
      * <p>
      * 用<b>中位数</b>而非最大值或均值：单次参数受吸痰、体位改变等瞬时扰动，
@@ -225,7 +301,16 @@ public final class VentilationParams {
      * 两者不一致的病例正是需要人工核查的。
      * <p>
      * 判据：<b>连续两次观测有 PEEP 或 FiO2 设定值</b>视为通气中。
-     * 单次记录可能是误录，连续两次更可靠。
+     * 单次记录可能是误录（实测存在孤立的 PEEP 记录），连续两次更可靠。
+     *
+     * <p><b>原实现与这段判据不一致：</b>注释写「连续两次」，代码却是
+     * {@code count(onVentilator) / size}——把<b>单次</b>孤立记录也算作通气中。
+     * 这是一个「注释描述 A、代码实现 B」的缺陷，且无法从结果看出：
+     * 占比只比真实值略高，看起来完全合理。若有患者在非通气期只被记录了一次
+     * 误录的 PEEP，就会被整段计入通气中。
+     *
+     * <p>本方法按注释的本意实现：只有<b>相邻两条</b>都满足 {@link Snapshot#onVentilator()}
+     * 时才把这两条各计一次。因此孤立的单次记录不计入。
      *
      * @param snapshots 按时间升序的观测序列
      * @return 通气中观测的占比；序列为空时返回 null
@@ -234,7 +319,24 @@ public final class VentilationParams {
         if (snapshots == null || snapshots.isEmpty()) {
             return null;
         }
-        long on = snapshots.stream().filter(Snapshot::onVentilator).count();
-        return (double) on / snapshots.size();
+        int n = snapshots.size();
+        if (n == 1) {
+            // 只有一条记录：没有「相邻两条」，按判据无法确认为通气中。
+            // 返回 0 而不是 1——单条孤立记录正是这个判据要排除的情形。
+            return 0.0;
+        }
+        int counted = 0;
+        for (int i = 0; i < n; i++) {
+            boolean pairWithPrev = i > 0
+                    && snapshots.get(i).onVentilator()
+                    && snapshots.get(i - 1).onVentilator();
+            boolean pairWithNext = i < n - 1
+                    && snapshots.get(i).onVentilator()
+                    && snapshots.get(i + 1).onVentilator();
+            if (pairWithPrev || pairWithNext) {
+                counted++;
+            }
+        }
+        return (double) counted / n;
     }
 }

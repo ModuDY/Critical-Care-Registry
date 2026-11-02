@@ -1,6 +1,5 @@
 package com.ccr.derived;
 
-import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -20,14 +19,34 @@ public final class FluidBalance {
     }
 
     /**
-     * 单日（或单窗口）的出入量。
+     * 一个统计窗口内的出入量。
      *
-     * @param intakeMl 入量 mL
-     * @param outputMl 出量 mL
+     * @param intakeMl     入量 mL
+     * @param outputMl     出量 mL
+     * @param hoursCovered 该窗口<b>实际覆盖</b>的小时数
      */
-    public record Day(double intakeMl, double outputMl) {
+    public record Day(double intakeMl, double outputMl, double hoursCovered) {
 
-        /** 当日净平衡 = 入 − 出；正值表示正平衡（液体潴留） */
+        public Day {
+            if (hoursCovered <= 0) {
+                throw new IllegalArgumentException(
+                        "统计窗口必须覆盖正的小时数，实际: " + hoursCovered
+                        + "。覆盖 0 小时的窗口无正平衡可言，不能参与累加。");
+            }
+        }
+
+        /**
+         * 一个完整自然日（24 小时）。
+         *
+         * <p><b>只在窗口确实是整日时才可用。</b>入 ICU 当天通常是半天甚至几小时
+         * （例如 20:00 入科只有 4 小时），按 24 小时记会让该窗口的出入量
+         * 被当成一整天的量，累积平衡随之出现系统性偏差。
+         */
+        public Day(double intakeMl, double outputMl) {
+            this(intakeMl, outputMl, 24.0);
+        }
+
+        /** 当窗净平衡 = 入 − 出；正值表示正平衡（液体潴留） */
         public double net() {
             return intakeMl - outputMl;
         }
@@ -125,7 +144,27 @@ public final class FluidBalance {
     /**
      * 计算累积平衡轨迹。
      *
-     * @param days 按时间升序的每日出入量
+     * <p><b>按累计小时数求，不按「第几个列表元素」求。</b>
+     * 原实现把 {"第 1 个元素"} 当作 24h、{"第 2 个"} 当作 48h，隐含假设
+     * 每个元素都恰好覆盖 24 小时。但入 ICU 当天几乎总是不完整的一天
+     * （例如 20:00 入科，当窗只有 4 小时），于是：
+     * <pre>
+     *   入科当天 4h  +2000，次日 24h +1000
+     *   原实现 → at24h = 2000 + 1000 = 3000  （实际 28 小时内）
+     *   实际 24h 累积 ≈ 2000 + 1000×(20/24) ≈ 2833
+     * </pre>
+     * 偏差方向不固定、量级随入科时刻变化，而这种偏差在跨患者汇总时
+     * <b>不会互相抵消</b>——入科时间分布并不对称。课题 2 的核心指标
+     * 「第 24 小时累积平衡」因此不可比，而这个数字看起来完全正常。
+     *
+     * <p>做法：按累计小时数走到时点，若某个窗口跨越时点则按小时数<b>线性摊分</b>。
+     * 摊分的前提是「窗口内匀速」，这是液体治疗的常规近似，也必须写进
+     * {@code window_rule} 留痕。
+     *
+     * <p>累计时长不足该时点时返回 null，<b>不外推</b>——用更短的窗口顶替
+     * 会让不同停留之间不可比，与原实现保持一致。
+     *
+     * @param days 按时间升序的统计窗口
      * @return 轨迹；某时点数据不足时该字段为 null
      */
     public static Trajectory trajectory(List<Day> days) {
@@ -133,17 +172,38 @@ public final class FluidBalance {
             return new Trajectory(null, null, null, null);
         }
         return new Trajectory(
-                cumulativeUpTo(days, 1),
-                cumulativeUpTo(days, 2),
-                cumulativeUpTo(days, 3),
+                cumulativeAtHours(days, 24),
+                cumulativeAtHours(days, 48),
+                cumulativeAtHours(days, 72),
                 cumulative(days));
     }
 
-    private static Double cumulativeUpTo(List<Day> days, int n) {
-        if (days.size() < n) {
+    /**
+     * 累计到第 {@code targetHours} 小时的净平衡。
+     *
+     * <p>窗口跨越目标时点按小时数线性摊分；累计时长不足时返回 null。
+     */
+    public static Double cumulativeAtHours(List<Day> days, double targetHours) {
+        if (days == null || days.isEmpty() || targetHours <= 0) {
             return null;
         }
-        List<Day> sub = new ArrayList<>(days.subList(0, n));
-        return cumulative(sub);
+        double elapsed = 0;
+        double sum = 0;
+        for (Day d : days) {
+            if (elapsed + d.hoursCovered() <= targetHours) {
+                elapsed += d.hoursCovered();
+                sum += d.net();
+                continue;
+            }
+            // 本窗口跨越目标时点：按覆盖小时数线性摊分
+            double take = targetHours - elapsed;
+            if (take <= 0) {
+                return sum;
+            }
+            sum += d.net() * (take / d.hoursCovered());
+            return sum;
+        }
+        // 所有窗口用尽仍未达到目标时点：数据不足
+        return elapsed >= targetHours ? sum : null;
     }
 }

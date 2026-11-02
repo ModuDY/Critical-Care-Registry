@@ -117,6 +117,52 @@ class VentilationParamsTest {
             assertNull(new VentilationParams.Snapshot(null, null, null, null)
                     .tidalVolumePerKg(70.0));
         }
+
+        @Test
+        @DisplayName("ARDSnet 达标判定的分母必须是预测体重——用实际体重会高估达标率")
+        void predictedWeightMatters() {
+            // 100kg / 165cm 男性的 PBW ≈ 50 + 0.91×12.6 ≈ 61.5kg
+            Double pbw = VentilationParams.predictedBodyWeight(165.0, true);
+            assertNotNull(pbw);
+            assertEquals(61.47, pbw, 0.01);
+
+            var snap = new VentilationParams.Snapshot(null, 5.0, 500.0, 25.0);
+            // 按 PBW：500/61.47 ≈ 8.13 ml/kg —— 明显超过 6，不达标
+            assertEquals(8.13, snap.tidalVolumePerKgPredicted(pbw), 0.01);
+            assertFalse(new VentilationParams.LungProtective(
+                    snap.tidalVolumePerKgPredicted(pbw), 5.0, 25.0).lowTidalVolume());
+
+            // 按实际体重：500/100 = 5.0 ml/kg —— 会被判为「达标」，方向偏向乐观
+            assertEquals(5.0, snap.tidalVolumePerKg(100.0), EPS);
+            assertTrue(new VentilationParams.LungProtective(
+                    snap.tidalVolumePerKg(100.0), 5.0, 25.0).lowTidalVolume(),
+                    "这个反例说明用实际体重的偏差方向是「更容易判达标」，"
+                            + "而达标率是课题 3 的主要结局");
+        }
+
+        @Test
+        @DisplayName("PBW 按性别分开，女性基数低 4.5kg")
+        void pbwBySex() {
+            assertEquals(50.0, VentilationParams.predictedBodyWeight(152.4, true), EPS);
+            assertEquals(45.5, VentilationParams.predictedBodyWeight(152.4, false), EPS);
+        }
+
+        @Test
+        @DisplayName("身高或性别缺失返回 null——不用 170cm 兜底")
+        void pbwMissingInputs() {
+            assertNull(VentilationParams.predictedBodyWeight(null, true));
+            assertNull(VentilationParams.predictedBodyWeight(170.0, null),
+                    "性别未知时不能用男性公式代入：差 4.5kg 会改变是否达标");
+        }
+
+        @Test
+        @DisplayName("身超出可信区间返回 null，不截断成合理值")
+        void pbwOutOfRange() {
+            assertNull(VentilationParams.predictedBodyWeight(17.0, true),
+                    "17cm 是录入错误；截断到 100cm 会把错误变成看似合理的体重");
+            assertNull(VentilationParams.predictedBodyWeight(1700.0, true));
+            assertNotNull(VentilationParams.predictedBodyWeight(170.0, true));
+        }
     }
 
     @Nested
@@ -212,10 +258,25 @@ class VentilationParamsTest {
         }
 
         @Test
-        @DisplayName("空序列返回 null——「0 分钟通气」与「无记录」不同")
-        void empty() {
-            assertNull(VentilationParams.ventilatedRatio(null));
-            assertNull(VentilationParams.ventilatedRatio(Collections.emptyList()));
+        @DisplayName("孤立单次记录不算通气中——注释写「连续两次」，代码曾只按单条计")
+        void isolatedRecordNotCounted() {
+            // 4 条里只有第 2 条有 PEEP 设定值，前后都是纯潮气量（非通气）
+            List<VentilationParams.Snapshot> seq = List.of(
+                    new VentilationParams.Snapshot(null, null, 400.0, null),
+                    new VentilationParams.Snapshot(null, 5.0, null, null),
+                    new VentilationParams.Snapshot(null, null, 420.0, null),
+                    new VentilationParams.Snapshot(null, null, 380.0, null));
+            assertEquals(0.0, VentilationParams.ventilatedRatio(seq), EPS,
+                    "单独一条 PEEP 记录可能是误录，正是「连续两次」判据要排除的情形；"
+                            + "旧实现会对每条 onVentilator 直接计数，得 0.25");
+        }
+
+        @Test
+        @DisplayName("只有一条记录时不算通气中——没有「相邻两条」可确认")
+        void singleSnapshotCannotConfirm() {
+            assertEquals(0.0, VentilationParams.ventilatedRatio(
+                    List.of(new VentilationParams.Snapshot(40.0, 5.0, null, null))), EPS,
+                    "单条记录按判据无法确认为通气中，返回 1 会让「只误录过一次」变成「全程通气」");
         }
     }
 }
