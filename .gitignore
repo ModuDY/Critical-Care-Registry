@@ -18,12 +18,17 @@ cfg-*.yml
 # config/application.yml 含真实库地址与账号，conf/ccr.env 含脱敏密钥 ——
 # 这两个一旦入库就是凭据泄露，必须整目录忽略而不是只忽略文件名：
 # 按文件名忽略时，换个名字（如 application-prod.yml）就会漏过去。
-config/
-conf/
+#
+# 【前导斜杠不能省】不带斜杠的 `config/` 会匹配任意层级，实测把
+# src/main/java/com/ccr/config/（放 @Configuration 与 DbBoundEtlConfig 的源码目录）
+# 一起忽略了——git add 时静默跳过，编译能过、测试能过，但提交里少了那个类，
+# 换台机器检出就是「找不到符号」。这类缺陷只在下一个人 clone 时暴露。
+/config/
+/conf/
 
 # install.sh 直连模式的运行态产物
 backend.pid
-runtime/
+/runtime/
 
 # DbInit 的现场重编译产物（tools/db-init-classes）。
 # 预编译的 tools/db-init/*.class 由 *.class 覆盖，此处只挡「按需重编译」的目录。
