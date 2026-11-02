@@ -1,41 +1,80 @@
 package com.ccr.web;
 
+import com.ccr.db.DataSourceRegistry;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
+import javax.sql.DataSource;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.util.HexFormat;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * 极简登录鉴权（单容器约束：不用 Redis，session 存进程内存）。
- * <p>
- * <b>这是占位实现</b>：账号密码来自内存表，仅用于跑通「登录 → 各页面」的流程测试。
- * 接入院方正式账号体系（LDAP / 统一认证）前，<b>不得用于生产</b>。
- * <p>
- * 已做的正确部分：口令以 SHA-256 摘要比对、不存明文；token 有时效；退出即失效。
+ * 登录鉴权（单容器约束：不用 Redis，session 存进程内存）。
+ *
+ * <p><b>账号来源已经从内存表改为数据库表 {@code job_sys_user}</b>。
+ * 原先是构造器里写死三个占位账号，只能跑通登录流程，无法做权限管理
+ * —— 账号不能停用、不能改口令、重启即丢失。用户表由
+ * {@code sql/{mysql,dm}/013_sys_user.sql} 建，并插入初始管理员。
+ *
+ * <p><b>为什么保留无参构造器：</b>单元测试直接用 {@code new AuthService()}
+ * 验证 token 生命周期等逻辑，那些用例不该为了一个会话对象去连数据库。
+ * 无参构造器只装配会话表、<b>不预置任何可登录账号</b>——
+ * 这样既让测试能跑，又不会在连库模式下留下一个「内存里有个 admin」的后门。
+ * 生产连库时走 {@link #AuthService(DataSourceRegistry)}。
+ *
+ * <p><b>口令比对：</b>库里只存 SHA-256 摘要，不存明文；比对用定长摘要比较。
+ *
+ * <p><b>表不可读时怎么办：</b>返回 null（登录失败），并记一条告警。
+ * 不抛异常的原因——登录页是唯一的入口，抛 500 会让用户看到堆栈而无从下手；
+ * 记日志能让运维查到真实原因（连不上库 / 表没建）。
  */
 @Service
 public class AuthService {
 
+    private static final Logger log = LoggerFactory.getLogger(AuthService.class);
+
     /** token 有效期：8 小时（一个工作班次） */
     private static final long TTL_MS = 8L * 3600 * 1000;
 
-    /** 占位账号表：用户名 -> {SHA-256(口令), 显示名, 角色} */
+    /**
+     * 内存账号缓存，语义已变更：<b>只在无参构造器（单测）下被填充</b>。
+     * 连库模式下本表始终为空，账号一律现查数据库 ——
+     * 不做缓存是刻意的：账号被停用后应当<b>立刻</b>失效，
+     * 而缓存会让「已停用的账号还能登录」持续一个 TTL。
+     */
     private final Map<String, Account> accounts = new ConcurrentHashMap<>();
 
     /** token -> 会话 */
     private final Map<String, Session> sessions = new ConcurrentHashMap<>();
 
+    /** 连库模式下的数据源；为 null 表示单测/无库模式 */
+    private final DataSourceRegistry registry;
+
+    /**
+     * 单测专用构造器：不连库、也不预置任何账号。
+     * <p>刻意不再预置 admin/admin123 之类的账号：那会让「密码写死在代码里」
+     * 这个已被修掉的问题以另一种形式回来。
+     */
     public AuthService() {
-        // 仅测试用账号。生产必须改为外部认证源。
-        add("admin", "admin123", "系统管理员", "ADMIN");
-        add("research", "research123", "科研人员", "RESEARCHER");
-        add("viewer", "viewer123", "数据查看", "VIEWER");
+        this.registry = null;
     }
 
-    private void add(String user, String plainPwd, String displayName, String role) {
+    @Autowired
+    public AuthService(DataSourceRegistry registry) {
+        this.registry = registry;
+    }
+
+    /** 仅测试用：注册一个内存账号（供用例准备数据，不参与生产路径） */
+    void addForTest(String user, String plainPwd, String displayName, String role) {
         accounts.put(user, new Account(sha256(plainPwd), displayName, role));
     }
 
@@ -63,7 +102,8 @@ public class AuthService {
         if (user == null || plainPwd == null) {
             return null;
         }
-        Account acc = accounts.get(user.trim());
+        String name = user.trim();
+        Account acc = registry == null ? accounts.get(name) : loadAccount(name);
         if (acc == null) {
             return null;
         }
@@ -72,10 +112,45 @@ public class AuthService {
             return null;
         }
         String token = randomToken();
-        Session s = new Session(user.trim(), acc.displayName(), acc.role(),
+        Session s = new Session(name, acc.displayName(), acc.role(),
                 System.currentTimeMillis() + TTL_MS);
         sessions.put(token, s);
         return new LoginResult(token, s);
+    }
+
+    /**
+     * 从 {@code job_sys_user} 读取账号。不存在、已停用、已软删一律返回 null。
+     *
+     * <p>失败与不存在都返回 null（不区分），原因见类注释：
+     * 登录页抛 500 对现场毫无帮助，而日志能定位真实原因。
+     *
+     * <p>强调 {@code del_flag} 与 {@code status} 两个判据都要看：
+     * 业务上「停用」（status=DISABLED）是可恢复的，「删除」（del_flag=1）是终态。
+     * 只判 del_flag 会让停用形同虚设 —— 那是最常见的运维操作。
+     */
+    private Account loadAccount(String name) {
+        String sql = "SELECT pwd_hash, display_name, role FROM job_sys_user"
+                + " WHERE username = ? AND del_flag = '0' AND status = 'ACTIVE'";
+        try (Connection conn = registry.getResearch().getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, name);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    return null;
+                }
+                return new Account(rs.getString(1), rs.getString(2), rs.getString(3));
+            }
+        } catch (SQLException | IllegalStateException e) {
+            // 连不上库 / 表未建 / 无权限：都归到这里。登录失败但日志有真因。
+            //
+            // ⚠️ 必须同时捕获 IllegalStateException：无库模式（skip-db-checks）下
+            // DataSourceRegistry.getResearch() 抛的是 IllegalStateException
+            // （「数据源 research 的 url 未配置，无法建立连接池」），不是 SQLException。
+            // 实测只捕 SQLException 时，异常会穿透到 Controller 变成 500 ——
+            // 登录页只会显示"网络异常"，而真正原因（没配库）被藏起来了。
+            log.warn("读取 job_sys_user 失败，本次登录按失败处理（账号 {}）：{}", name, e.getMessage());
+            return null;
+        }
     }
 
     /** 校验 token，过期或不存在返回 null 并顺带清理 */
