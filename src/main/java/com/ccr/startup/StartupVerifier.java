@@ -128,6 +128,19 @@ public class StartupVerifier implements ApplicationRunner {
                     + "且对账仍显示通过，fact_lab 将永久为空");
         }
 
+        // 观测取数口径：不配就会按「某一院的口径」静默跑，取错不报错。
+        //
+        // 为什么必须在启动期拦：A 院取 _record 会丢改值前的原始记录
+        // （实测 crrt 同键多值 21,461 组、ecmo 2,449 组，这些旧值 del_flag 仍为 0，
+        // 不会被动过滤）；B 院取 _history 会丢 item_unit 与 del_flag，
+        // 前者让带单位的指标无法跨患者比较，后者把作废记录当成有效数据。
+        // 两种都不报错，只在研究时表现为「数字怪怪的」。
+        try {
+            com.ccr.etl.stg.ObserveSource.parse(ds.getIcu().getObserveSource());
+        } catch (IllegalArgumentException e) {
+            errors.add("datasources.icu.observe-source 配置有误：" + e.getMessage());
+        }
+
         // 目标 schema 命名约束：必须 ICU_* 且不得与源库同名（见 TargetSchemaGuard 类注释）
         errors.addAll(TargetSchemaGuard.violations(ds));
 

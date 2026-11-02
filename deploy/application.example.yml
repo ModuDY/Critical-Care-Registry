@@ -28,6 +28,16 @@ datasources:
       - "<PLATELET_CODE>"
       - "<TOTAL_BILIRUBIN_CODE>"
       - "<CREATININE_CODE>"
+    # 观测类事实的「当前值」取数口径：record 或 history-dedup。必须显式填，无默认值。
+    # 两院的 _record / _history 语义相反，取错不报错、只让数据静默变化：
+    #   record       → 取 _record 并过滤 del_flag，带 item_unit（B 院实测适用）
+    #   history-dedup→ 取 _history 按 (computer_record_id, item_code, item_time)
+    #                  保留最新版本（A 院实测适用）
+    # A 院取 record 会丢掉护士改值前的原始记录（crrt 21,461 组 / ecmo 2,449 组，
+    # 这些旧值 del_flag 仍为 0，不会被动过滤）；
+    # B 院取 history 会丢 item_unit 与 del_flag，前者让血压 mmHg/kPa 混算。
+    # 判据：看 _record 是否有 item_unit 与 del_flag。有 → record；没有 → history-dedup。
+    observe-source: "<record|history-dedup>"
 
   # ② 医生系统库（源，只读）
   doctor:
@@ -67,9 +77,21 @@ deid:
 # 同机部署时容器与院方数据库抢同一台机器，这是最容易拖垮临床业务的地方
 etl:
   concurrency: 1              # 固定为 1，并发 2 会显著抬高源库负担
-  batch-size: 50000           # 单批行数上限
-  statement-timeout: 60s
-  transaction-timeout: 10m
+  batch-size: 50000           # 单批行数上限（对所有 STG 表生效，见下）
+  # 注意：此前这里写过 statement-timeout / transaction-timeout，但 EtlProperties
+  # 并没有这两个字段，Spring Boot 宽松绑定下它们会被静默忽略——改了不会有任何效果。
+  # 已删除而不是保留“看起来更完备”的配置项：一个改了不生效的配置比它不存在更害人。
+  #
+  # batch-size 的语义是**上限**（min），不是覆盖：
+  #   LIS 表在代码里另有 5,000 的表级上限（实测 5 万/批必 Socket error），
+  #   这里改成 100000 也抬不高它；改成 1000 则会把它一起压到 1000。
+  # 想减轻源库压力就调小这个值，这是无需改代码、当场生效的那一个参数。
+  #
+  # 语句超时仍硬编码在 StgExtractor（600 秒），源库负载的实际闸门是：
+  #   etl.concurrency=1（单线程，不会并发压源库）
+  #   etl.batch-size（单批行数，直接决定单条语句的扫描量）
+  #   etl.window（只在夜间窗口执行）
+  #   deploy/run.sh 的 --cpus 2 --memory 4g（限住容器自身）
   window:                     # 抽取时间窗，避开临床高峰
     start: "01:00"
     end: "06:00"

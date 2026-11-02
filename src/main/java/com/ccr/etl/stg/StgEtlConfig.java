@@ -33,8 +33,11 @@ public class StgEtlConfig {
      * 让「无库可连」的开发模式直接启动失败。抽取器内部转成 Supplier，取连接时才求值。
      */
     @Bean
-    public StgExtractor stgExtractor(DataSourceProperties props, DataSourceRegistry registry) {
-        return StgExtractor.from(props, registry);
+    public StgExtractor stgExtractor(DataSourceProperties props, DataSourceRegistry registry,
+                                     com.ccr.config.EtlProperties etlProps) {
+        // 带上 etl.batch-size：它此前对 STG 抽取完全不生效（只有校验在读），
+        // 运维把 50000 改成 5000 想减轻源库压力时，实际上一点没变。
+        return StgExtractor.from(props, registry, etlProps);
     }
 
     // ---------- 十张 STG 表各一个通道 ----------

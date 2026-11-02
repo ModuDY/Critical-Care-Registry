@@ -59,9 +59,29 @@ public class DataSourceProperties {
          */
         private java.util.List<String> lisSofaCodes = java.util.List.of();
 
+        /**
+         * 观测类事实的「当前值」取数口径：{@code record} 或 {@code history-dedup}。
+         *
+         * <p><b>为什么必须按站点显式配置：</b>两院的 {@code _record} / {@code _history}
+         * 语义相反，取错都不会报错，只会让数据静默变化（详见 {@link com.ccr.etl.stg.ObserveSource}）：
+         * <ul>
+         *   <li>A 院取 {@code _record}：丢掉改值前的原始记录（实测 crrt 21,461 组、ecmo 2,449 组）；</li>
+         *   <li>B 院取 {@code _history}：丢 {@code item_unit} 与 {@code del_flag}。</li>
+         * </ul>
+         *
+         * <p>与 {@code lisSofaCodes} 同样<b>不给默认值</b>：默认值会把「没配」
+         * 变成「悄悄按某一院口径跑」，而排查时只会看到「数据好像少了点」。
+         */
+        private String observeSource = "";
+
         public java.util.List<String> getLisSofaCodes() { return lisSofaCodes; }
         public void setLisSofaCodes(java.util.List<String> lisSofaCodes) {
             this.lisSofaCodes = lisSofaCodes == null ? java.util.List.of() : lisSofaCodes;
+        }
+
+        public String getObserveSource() { return observeSource; }
+        public void setObserveSource(String observeSource) {
+            this.observeSource = observeSource == null ? "" : observeSource;
         }
     }
 

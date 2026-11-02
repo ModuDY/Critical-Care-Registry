@@ -152,6 +152,9 @@ class CoreDimHandlerTest {
                 return p;
             });
             ctx.registerBean(DataSourceRegistry.class);
+            // stgExtractor 依赖 EtlProperties（etl.batch-size 作单批上限）。
+            // 生产环境由 @ConfigurationPropertiesScan 注册，最小上下文里手工补上。
+            ctx.registerBean(com.ccr.config.EtlProperties.class);
             ctx.registerBean(HmacHasher.class,
                     () -> new HmacHasher(new DeidentificationProperties()));
             ctx.refresh();

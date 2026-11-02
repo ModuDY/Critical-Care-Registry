@@ -36,6 +36,10 @@ class StgEtlConfigTest {
             p.getIcu().setLisSofaCodes(StgMappings.LIS_SOFA_CODES);
             return p;
         });
+        // stgExtractor 现在还需要 EtlProperties（读 etl.batch-size 作单批上限）。
+        // 生产环境由 @ConfigurationPropertiesScan 扫描注册，这里手工注册一个即可；
+        // 用默认值（batch-size=50000）比显式给数字更贴近真实部署。
+        ctx.registerBean(com.ccr.config.EtlProperties.class);
         ctx.registerBean(com.ccr.db.DataSourceRegistry.class);
         ctx.refresh();
         return ctx;
@@ -79,6 +83,9 @@ class StgEtlConfigTest {
             ctx.register(StgEtlConfig.class);
             ctx.registerBean(com.ccr.config.DataSourceProperties.class);
             ctx.registerBean(com.ccr.db.DataSourceRegistry.class);
+            // 必须给 EtlProperties：否则 refresh 会先因「缺 EtlProperties」失败，
+            // 本用例就变成在验证另一个错误，反而不检查 LIS 编码缺失这条真正要守的
+            ctx.registerBean(com.ccr.config.EtlProperties.class);
 
             Exception ex = assertThrows(Exception.class, ctx::refresh);
             String msg = String.valueOf(ex.getMessage())

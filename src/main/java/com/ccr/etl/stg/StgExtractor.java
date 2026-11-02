@@ -83,6 +83,26 @@ public class StgExtractor {
     private final boolean mysqlDialect;
 
     /**
+     * 全局单批上限（{@code etl.batch-size}），对所有 STG 表生效。
+     *
+     * <p><b>为什么需要它——此前这个配置项是「写了但不生效」的：</b>
+     * {@code StgExtractor} 只认 {@code mapping.chunkSize()}，
+     * {@code etl.batch-size} 只在校验与启动自检里被读到。结果是运维
+     * 把 50000 改成 5000 想减轻源库压力，<b>实际一点没变</b>，
+     * 而这类「看起来生效其实没有」的配置比它不存在更危险：
+     * 人会据此认为「我已经调小了，可以放心跑了」。
+     *
+     * <p><b>语义是上限而不是覆盖：</b>取 {@code min(mapping.chunkSize(), this)}
+     * 而不是直接替换。理由：LIS 表已按实测把 chunkSize 降到 5,000
+     * （50000 时单批 34.5 秒必 Socket error），若全局值改成一个较大的数
+     * （例如有人想「加速」调到 100000），直接覆盖会把 LIS 重新推回超时，
+     * 而且症状是「跑一半断开」、看不出是配置引起的。
+     *
+     * <p>默认 {@code Integer.MAX_VALUE} 表示不设上限，此时行为与改动前完全一致。
+     */
+    private int maxChunk = Integer.MAX_VALUE;
+
+    /**
      * @param researchProvider 目标库数据源的惰性提供者
      * @param researchDb       目标库名（单库方案下四层同库）
      * @param sourceDb         源库名（配置给出，不写死）
@@ -94,6 +114,25 @@ public class StgExtractor {
         this.researchDb = researchDb;
         this.sourceDb = sourceDb;
         this.mysqlDialect = mysqlDialect;
+    }
+
+    /** 设置全局单批上限（{@code etl.batch-size}）。非正数视为「不设上限」并抛错 */
+    public void setMaxChunk(int maxChunk) {
+        if (maxChunk <= 0) {
+            throw new IllegalArgumentException("单批上限必须大于 0: " + maxChunk);
+        }
+        this.maxChunk = maxChunk;
+    }
+
+    /**
+     * 本表实际使用的单批行数 = min(表级设定, 全局上限)。
+     *
+     * <p>见表级设定的说明：LIS 走源库 range 扫描 + 回表，5 万/批必超时；
+     * 其余表在本库内搬，5 万/批稳定在 20 秒内。所以表级值优先，
+     * 全局值只能往下压，不能往上抬。
+     */
+    private int effectiveChunk(StgMapping mapping) {
+        return Math.min(mapping.chunkSize(), maxChunk);
     }
 
     /**
@@ -117,6 +156,21 @@ public class StgExtractor {
                 && (props.getIcu().getUrl().startsWith("jdbc:mysql:")
                     || props.getIcu().getUrl().startsWith("jdbc:mariadb:"));
         return new StgExtractor(registry::getEtl, db, src, mysql);
+    }
+
+    /**
+     * 从配置构造，并把 {@code etl.batch-size} 接成全局单批上限。
+     *
+     * <p>与 {@link #from(DataSourceProperties, DataSourceRegistry)} 分成两个重载，
+     * 是为了不破坏已有调用方与单测：无 etlProps 时行为与改动前完全一致（不设上限）。
+     */
+    public static StgExtractor from(DataSourceProperties props, DataSourceRegistry registry,
+                                    com.ccr.config.EtlProperties etlProps) {
+        StgExtractor ex = from(props, registry);
+        if (etlProps != null) {
+            ex.setMaxChunk(etlProps.getBatchSize());
+        }
+        return ex;
     }
 
     /**
@@ -965,7 +1019,8 @@ public class StgExtractor {
         // 实测该表 INSERT ... SELECT ... ORDER BY check_time LIMIT 50000 需 34.5 秒，
         // 而 A 院单语句窗口约 15 秒 → 每批都 Socket error。
         // 其余表用默认 50,000 一直正常（它们只在本库内搬，不跨源库 range 扫描）。
-        int chunk = mapping.chunkSize();
+        // 再叠一层全局上限 etl.batch-size，让运维可在不改代码的前提下再往下压。
+        int chunk = effectiveChunk(mapping);
 
         // FROM 部分：有 JOIN 时给主表起别名 s，否则列名直接裸写。
         // 起别名的原因：JOIN 子句里已有别名 p（上级表），主表列若不限定，
