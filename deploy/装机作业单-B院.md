@@ -26,7 +26,7 @@
 | `mvn package` | 成功，`target/app.jar` 29.2 MB |
 | **无库模式启动** | `--deployment.skip-db-checks=true` 启动成功，健康检查 `UP` |
 | **7 个页面** | 未登录全部 302 到登录页；登录后 `dashboard/cohort/variables/quality/datasets/projects/settings` 全部 200 |
-| **登录** | `admin/admin123` 返回 200 + HttpOnly cookie |
+| **登录** | `admin/zing@123` 返回 200 + HttpOnly cookie（账号来自 `job_sys_user` 表） |
 
 > 无库模式的启动成功是本次新增的修复。此前这个开关<b>从来没真正可用过</b>：
 > ETL 通道在构造期要求 schema 非空，启动自检又要求 url 非空，
@@ -154,6 +154,7 @@ ls deploy/sql/dm/
 # 010_stg_score.sql
 # 011_etl_checkpoint.sql       断点续跑
 # 012_table_stat.sql           统计快照
+# 013_sys_user.sql             平台登录账号（含初始管理员）
 ```
 
 **执行前必须先做一件事**：把 `001_schemas.sql` 里的 `<RESEARCH_RW_USER>` 替换成实际账号
@@ -217,7 +218,7 @@ curl -s http://127.0.0.1:2003/actuator/health
 |---|---|---|
 | 1 | 容器在跑且健康 | `docker ps` 显示 `healthy`；`curl /actuator/health` 返回 `"status":"UP"` |
 | 2 | 未登录被拦 | 浏览器打开 `http://<host>:2003/app/dashboard`，应跳到登录页 |
-| 3 | 登录成功 | `admin` / `admin123`，进入后能看到用户名 |
+| 3 | 登录成功 | `admin` / `zing@123`，进入后能看到用户名 |
 | 4 | **7 个页面都能打开** | dashboard / cohort / variables / quality / datasets / projects / settings |
 | 5 | 日志无 ERROR 堆栈 | `docker logs ccr 2>&1 \| grep ERROR` 应为空（除已知的占位提示） |
 

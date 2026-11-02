@@ -94,7 +94,7 @@ function section(t) { console.log('\n' + t); }
     r = await req('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: 'admin', password: 'admin123' }),
+        body: JSON.stringify({ username: 'admin', password: 'zing@123' }),
     });
     ok('正确凭据登录 200', r.status === 200, 'status=' + r.status);
     ok('返回显示名', r.text.includes('系统管理员'));

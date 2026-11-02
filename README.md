@@ -101,16 +101,27 @@ deployment:
 > 这一步的诱惑在于「让自检通过」。**它不验证任何数据库能力**，不能作为交付依据。
 > 正式测试或生产部署必须关闭该开关，完成单库 `zing_ccr_db_prod` 初始化，并注入有效的 `CCR_DEID_KEY`。
 
-## 演示账号
+## 登录账号
 
-| 账号 | 密码 | 角色 |
-|---|---|---|
-| `admin` | `admin123` | 管理员 |
-| `research` | `research123` | 科研人员 |
-| `viewer` | `viewer123` | 只读 |
+账号存在数据库表 `job_sys_user`（由 `sql/{mysql,dm}/013_sys_user.sql` 建表并插入初始管理员），
+**不再写死在代码里**。口令只存 SHA-256 摘要，不存明文。
 
-> **占位实现**：账号来自内存表，口令以 SHA-256 摘要比对，不能用于生产。
-> 接入院方 LDAP / 统一认证前不得上线（见任务 T5.5）。
+| 账号 | 密码 | 角色 | 来源 |
+|---|---|---|---|
+| `admin` | `zing@123` | ADMIN | `013_sys_user.sql` 的初始 INSERT |
+
+登录时现查数据库，因此：账号可直接在表里停用（`status='DISABLED'`）或删除（`del_flag='1'`），
+改动立即生效，不需要重启服务。
+
+> **上线前必须改口令**：`zing@123` 写在交付包内，拿到包的人都知道。
+> 改法——算出新口令的 SHA-256 摘要，更新 `job_sys_user.pwd_hash`：
+> ```sql
+> -- 例：把 admin 的摘要改成新值（摘要算法见 AuthService.sha256）
+> UPDATE zing_ccr_db_prod.job_sys_user
+>    SET pwd_hash = '<新口令的 SHA-256 十六进制>', update_time = CURRENT_TIMESTAMP
+>  WHERE username = 'admin';
+> ```
+> 接院方统一认证（LDAP）后可整体替换本表读取逻辑（见任务 T5.5）。
 
 ## 铁律
 

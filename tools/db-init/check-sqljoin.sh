@@ -39,10 +39,10 @@ cdb="$(grep -c '^CREATE DATABASE' "$OUT" || true)"
 ctb="$(grep -c '^CREATE TABLE' "$OUT" || true)"
 cidx="$(grep -c '^CREATE INDEX' "$OUT" || true)"
 echo "  CREATE DATABASE = $cdb（应 1）"
-echo "  CREATE TABLE    = $ctb（应 32）"
+echo "  CREATE TABLE    = $ctb（应 33）"
 echo "  CREATE INDEX    = $cidx（应 4）"
 [ "$cdb" = "1" ] || fail=1
-[ "$ctb" = "32" ] || fail=1
+[ "$ctb" = "33" ] || fail=1
 [ "$cidx" = "4" ] || fail=1
 
 # 粘连检测：截断符号后面应紧跟换行，不得出现「xxx-- 下一文件首行」

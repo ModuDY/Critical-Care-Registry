@@ -25,7 +25,7 @@
 #   6) 等健康检查真正返回 UP 才算成功
 #
 # ⚠️ 与医生决策系统 install.sh 的**关键差异**：
-#   本项目 deploy/sql 下 12 份脚本全部是裸 CREATE TABLE，**不带 IF NOT EXISTS**，
+#   本项目 deploy/sql 下 13 份脚本全部是裸 CREATE TABLE，**不带 IF NOT EXISTS**，
 #   因此**不可重复执行**。那边靠「增量脚本 + 幂等」支持老库升级；
 #   这里没有增量脚本，也就没有「自动补表」这条路——失败必须停手，不许自动重试。
 # =====================================================================
@@ -46,7 +46,7 @@ _SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # 交付包布局旁的 install.sh 会被判成「在源码仓库」，进而在错误的 ROOT 下找 sql/。
 # ⚠️ 不能用 set -f/+f 切换通配：函数改的是整个 shell 的全局状态，
 #    返回后脚本里所有 `for f in "$SQL_DIR"/*.sql` 都会失效 —— 一个函数把
-#    后续 SQL 清单判空，最后表现为「12 份脚本全被判成不存在」。
+#    后续 SQL 清单判空，最后表现为「全部脚本被判成不存在」。
 #    这里只做 [ -f ] 判断，不碰任何 shell 选项。
 _has_pkg_jar(){
   local d="$1" f
@@ -221,12 +221,14 @@ if [ -z "$JAR" ] && [ -d "$ROOT/app" ]; then
 fi
 [ -n "$JAR" ] || JAR="$ROOT/app/app.jar"   # 都没有时保留交付包路径用于报错提示
 # 建表后复核用的关键表清单：每份脚本各取一张有代表性的表，
-# 共 12 项，对应 12 份脚本 —— 漏执行任何一份都会少一张，于是能精确指认「哪份没跑成」。
+# 共 13 项，对应 13 份脚本 —— 漏执行任何一份都会少一张，于是能精确指认「哪份没跑成」。
 # 刻意不只数「表总数≥N」：那种判法在脚本新增/删减表时会失真，
 # 而这里每项都绑定了具体脚本，将来脚本变动只需同步这份清单。
-KEY_TABLES="map_patient,job_etl_task,dim_stay,fact_observation,derived_sofa,stg_observe_module_item_record,stg_patient_info_lis_item,stg_advice_execute,stg_doc_record_score,job_etl_checkpoint,job_table_stat,fact_medication"
-KEY_TOTAL=12
-# 12 份建表脚本，按编号顺序执行（顺序 = 依赖顺序，不要随意调整）
+# ⚠️ 新增脚本时必须同时改三处：这里、下面的 SQL_FILES、以及 tools/pack.js 的 expected。
+#    只改其中一处会出现「脚本执行了但复核不查」或「打包时判定缺脚本」两种不一致。
+KEY_TABLES="map_patient,job_etl_task,dim_stay,fact_observation,derived_sofa,stg_observe_module_item_record,stg_patient_info_lis_item,stg_advice_execute,stg_doc_record_score,job_etl_checkpoint,job_table_stat,fact_medication,job_sys_user"
+KEY_TOTAL=13
+# 13 份建表脚本，按编号顺序执行（顺序 = 依赖顺序，不要随意调整）
 SQL_FILES=(
   "001_schemas.sql"
   "002_p1_identity.sql"
@@ -240,6 +242,7 @@ SQL_FILES=(
   "010_stg_score.sql"
   "011_etl_checkpoint.sql"
   "012_table_stat.sql"
+  "013_sys_user.sql"
 )
 
 # ---------- 1. 环境检查 ----------
@@ -321,7 +324,7 @@ fi
 # ---------- 方言必须先确定（供后续所有步骤共用）----------
 # ⚠️ 方言不能只在「生成配置文件」分支里赋值：那样在「配置文件已存在」
 #    走沿用分支时 DB_DIALECT 是空的，于是 SQL_DIR 拼成 sql//，
-#    12 份脚本全被判成「不存在」—— 一个假错误，且方向完全相反。
+#    全部脚本被判成「不存在」—— 一个假错误，且方向完全相反。
 #    已有配置时从配置里的 JDBC 前缀反推，反推不出来才回退到环境变量。
 DB_DIALECT="${DB_DIALECT:-}"
 APPCFG="$CONFIG_DIR/application.yml"
@@ -674,7 +677,7 @@ db_exec(){
   if [ "$DB_DIALECT" = "mysql" ] && command -v mysql >/dev/null 2>&1; then
     # ⚠️ 绝不带 -D "$INIT_DB"：001 的职责就是建这个库，库此刻还不存在，
     #    客户端会在连接阶段报 1049 Unknown database，001 里的 CREATE DATABASE 根本跑不到。
-    #    本项目 12 份脚本全部用「库名全限定」写法（CREATE TABLE zing_ccr_db_prod.xxx），
+    #    本项目各份脚本全部用「库名全限定」写法（CREATE TABLE zing_ccr_db_prod.xxx），
     #    不依赖当前库，所以不带 -D 完全安全 —— 这一点已逐条核对过 37 条语句。
     # 客户端超时走 --connect-timeout（连不上时别干等），整体时长走 with_timeout
     cat_sql_files "${files[@]}" | with_timeout "$SQL_TIMEOUT" \
@@ -770,7 +773,7 @@ init_db(){
   probe_tables "$INIT_URL" "$INIT_USER" "$INIT_PWD" "$TARGET_DB" "$KEY_TABLES"
   if [ -z "$EXIST_COUNT" ]; then
     # 探测不到 = 无法区分「全新库」和「已在使用的老库」。默认 fail-closed 直接停：
-    # 猜错的代价不对称 —— 猜成全新库会重复执行 12 份不幂等的 CREATE TABLE，
+    # 猜错的代价不对称 —— 猜成全新库会重复执行全部不幂等的 CREATE TABLE，
     # 第一条就报「已存在」然后停下，库处于半成品状态；停在原地只是重跑一次。
     if [ "$FORCE_FULL_INIT" = "yes" ]; then
       warn "无法探测 $TARGET_DB 是否已有业务表（无客户端且 JDBC 探测失败）"
@@ -840,7 +843,7 @@ init_db(){
     err "  处理：DROP DATABASE $TARGET_DB 后重跑，或手工补齐对应脚本"
     exit 1
   fi
-  ok "建表后复核通过（$KEY_TOTAL 张代表性表均存在，12 份脚本都已生效）"
+  ok "建表后复核通过（$KEY_TOTAL 张代表性表均存在，${#SQL_FILES[@]} 份脚本都已生效）"
 }
 
 if [ "$SKIP_DB" = "yes" ]; then
@@ -1034,7 +1037,7 @@ kv "密钥文件" "$ENV_FILE"
 kv "目标库"   "$TARGET_DB"
 kv "日志查看" "$LOG_HINT"
 printf "\n"
-info "演示账号（占位实现，接入院方 LDAP 前不得上线）：admin/admin123"
+info "登录账号（已写入 job_sys_user 表）：admin / zing@123"
 printf "\n"
 warn "首次登录后请先到「设置」页核对：方言判定、schema、实例指纹、ETL 窗口"
 warn "ETL 只在夜间 01:00–06:00 运行；白天联调请用「样本模式」（见 DBA作业单）"

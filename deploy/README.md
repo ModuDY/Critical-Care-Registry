@@ -40,7 +40,7 @@ node tools/pack.js --dev        # 开发期试打包（允许 -SNAPSHOT，包名
 | 2 | 仓库门禁 | 命名 / 行尾 / 涉密已有问题时，包也不该出 |
 | 3 | 构建 + 驱动完整性 | jar 内缺 mariadb / dm 驱动时，无客户端现场就装不上 |
 | 4 | 编译 `DbInit.class` | `.gitignore` 排除了 `*.class`，不显式编译则包内无 JDBC 兜底通道 |
-| 5-6 | 结构 + SQL 12 份齐全 | 少一份脚本会静默少表，装完才发现 |
+| 5-6 | 结构 + SQL 13 份齐全 | 少一份脚本会静默少表，装完才发现 |
 | 7 | VERSION.txt / sha256.txt | **在压缩前生成**，否则进不了包 |
 | 8 | 打包 | 自写 ZIP 写入器（UTF-8 标志位），`jar` 命令会把中文名压成乱码 |
 | 9 | 解压回验 | 真解一次，确认关键文件与中文文件名在 zip 里没丢没坏 |
@@ -150,7 +150,7 @@ DB_DIALECT=dm OBSERVE_SOURCE=record ... bash deploy/install.sh
 
 ### ⚠️ 本项目建表脚本不幂等
 
-`sql/` 下 12 份脚本全部是**裸 `CREATE TABLE`，不带 `IF NOT EXISTS`**，因此**不可重复执行**。
+`sql/` 下 13 份脚本全部是**裸 `CREATE TABLE`，不带 `IF NOT EXISTS`**，因此**不可重复执行**。
 `install.sh` 的探测逻辑是 **fail-closed**：无法判断「新库还是老库」时直接停手，不做任何写入。
 
 失败后的正确处理是 `DROP DATABASE zing_ccr_db_prod` 后重跑，**不是**直接再跑一遍——
@@ -185,7 +185,7 @@ chmod 600 /opt/ccr/ccr.env
 # 2b. DBA 按目标库方言执行初始化（仅首次；脚本不会由应用自动执行）
 #    DM8 先替换 001_schemas.sql 中的 <RESEARCH_RW_USER>（仅此一处，全量替换即可）
 #    在 sql/<dm|mysql>/ 下按编号执行 001 及当前交付包内全部后续脚本（当前到 012）。
-#    ⚠️ 002~012 共 11 份全是裸 CREATE TABLE，**不可重复执行**；
+#    ⚠️ 002~013 共 12 份全是裸 CREATE TABLE，**不可重复执行**；
 #       中途失败必须 DROP DATABASE zing_ccr_db_prod 后重来，不能直接重跑。
 #    只执行 001/002 会让 ETL 因任务队列表或 STG 表缺失而失败。
 #    漏执行 011 / 012 不会让启动失败，但会静默失去两项能力：

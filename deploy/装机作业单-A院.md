@@ -161,7 +161,7 @@ bash deploy/install.sh --no-start
 [1/5] 环境检查 ...            → [完成] Java 版本 21 / 后端产物 ... （约 30M）
 [2/5] 生成外挂配置与脱敏密钥  → [完成] 已生成配置 ...（mysql 方言）
 [3/5] 初始化科研库 ...        → [完成] 建表脚本执行完成
-                                [完成] 建表后复核通过（12 张代表性表均存在，12 份脚本都已生效）
+                                [完成] 建表后复核通过（13 张代表性表均存在，13 份脚本都已生效）
 [4/5] 已按要求不启动服务
 ```
 
@@ -188,11 +188,11 @@ cd deploy/sql/mysql
 
 # ⚠️ 不要加 -D zing_ccr_db_prod：001 的职责就是建这个库，
 #    库若还不存在，客户端会在连接阶段报 1049 Unknown database，001 根本跑不到。
-#    本项目 12 份脚本全部用「库名全限定」写法，不带 -D 是安全的。
+#    本项目各份脚本全部用「库名全限定」写法，不带 -D 是安全的。
 for f in 001_schemas.sql 002_p1_identity.sql 003_etl_queue.sql \
          004_p1_dims.sql 005_p2_facts.sql 006_p3_derived.sql \
          007_stg_events.sql 008_stg_pipeline_lab.sql 009_stg_advice_tube_patient.sql \
-         010_stg_score.sql 011_etl_checkpoint.sql 012_table_stat.sql; do
+         010_stg_score.sql 011_etl_checkpoint.sql 012_table_stat.sql 013_sys_user.sql; do
   echo "== $f"
   mysql -h <HOST> -P <PORT> -u <RESEARCH_RW_USER> -p < "$f" || { echo "失败于 $f，停止"; break; }
 done
@@ -215,7 +215,7 @@ bash deploy/install.sh --skip-db      # 跳过建库建表，只起服务
 
 ## 6. ⚠️ 失败后怎么重来（这是本项目最容易踩的坑）
 
-`sql/` 下 12 份脚本是**裸 `CREATE TABLE`，不带 `IF NOT EXISTS`**，因此**不可重复执行**。
+`sql/` 下 13 份脚本是**裸 `CREATE TABLE`，不带 `IF NOT EXISTS`**，因此**不可重复执行**。
 002 及其后共 11 份都不带 `IF NOT EXISTS`（只有 001 的 `CREATE DATABASE` 带）。
 
 **失败的正确处理是彻底重来，不是再跑一遍**：
@@ -273,7 +273,7 @@ curl -s http://127.0.0.1:2003/actuator/health
 |---|---|---|
 | 1 | 进程在跑、健康 UP | `curl /actuator/health` 返回 `"status":"UP"` |
 | 2 | 未登录被拦 | 浏览器开 `http://<host>:2003/app/dashboard`，应跳登录页 |
-| 3 | 登录成功 | `admin` / `admin123`，进后能看到用户名 |
+| 3 | 登录成功 | `admin` / `zing@123`，进后能看到用户名（账号在 `job_sys_user` 表，不是代码里写死的） |
 | 4 | **7 页都能开** | dashboard / cohort / variables / quality / datasets / projects / settings |
 | 5 | 日志无 ERROR 堆栈 | `grep ERROR logs/app-console.log` 应为空（除已知占位提示） |
 
@@ -341,7 +341,7 @@ bash deploy/install.sh --skip-db                 # 重起（库不动）
 [ ] 7. OBSERVE_SOURCE          → history-dedup（不是 record）
 [ ] 8. LIS 三项                → 502227 / 502330 / 502338
 [ ] 9. 口令含特殊字符已用单引号 → '<口令>'
-[ ]10. --no-start 跑通，看到    → [完成] 建表后复核通过（12 张代表性表均存在）
+[ ]10. --no-start 跑通，看到    → [完成] 建表后复核通过（13 张代表性表均存在）
 [ ]11. --skip-db 启动，健康检查 → "status":"UP"
 [ ]12. 7 页 + 登录              → 全部 200
 ```

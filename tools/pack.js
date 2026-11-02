@@ -363,7 +363,7 @@ for (const dialect of ['mysql', 'dm']) {
   copyDir(src, path.join(stageDir, 'sql', dialect), (p, e) =>
     e.isFile() && p.endsWith('.sql'));
   const n = fs.readdirSync(path.join(stageDir, 'sql', dialect)).length;
-  info(`sql/${dialect}/  ${n} 份`);
+  info(`sql/${dialect}/  ${n} 份（含 013_sys_user 初始管理员）`);
 }
 
 // 5.3 配置样例（占位符版，不含真实地址口令）
@@ -506,7 +506,10 @@ for (const r of required) {
 }
 if (missing.length) die(`包内缺少必需文件: ${missing.join(', ')}`);
 
-// SQL 清单：两套方言都必须 12 份，少一份就会静默少表
+// SQL 清单：两套方言都必须 13 份，少一份就会静默少表
+// ⚠️ 这份清单与 install.sh 的 SQL_FILES / KEY_TABLES 必须保持一致。
+//    三个清单各自独立硬编码是刻意的（各自服务于不同校验目的），
+//    但因此新增脚本时三处都要改，漏一处就会出现「能打包但装不全」。
 for (const dialect of ['mysql', 'dm']) {
   const dir = path.join(stageDir, 'sql', dialect);
   const files = fs.readdirSync(dir).filter((f) => f.endsWith('.sql')).sort();
@@ -515,12 +518,13 @@ for (const dialect of ['mysql', 'dm']) {
     '005_p2_facts.sql', '006_p3_derived.sql', '007_stg_events.sql',
     '008_stg_pipeline_lab.sql', '009_stg_advice_tube_patient.sql',
     '010_stg_score.sql', '011_etl_checkpoint.sql', '012_table_stat.sql',
+    '013_sys_user.sql',
   ];
   const miss = expected.filter((f) => !files.includes(f));
   if (miss.length) die(`sql/${dialect} 缺脚本: ${miss.join(', ')}`);
   const extra = files.filter((f) => !expected.includes(f));
   if (extra.length) warn(`sql/${dialect} 有未登记脚本: ${extra.join(', ')}`);
-  info(`sql/${dialect}: 12 份齐全`);
+  info(`sql/${dialect}: ${expected.length} 份齐全`);
 }
 
 // 绝不能进包的东西：真实配置与密钥
@@ -646,7 +650,7 @@ try {
 }
 const mustExist = [
   'install.sh', 'setup.sh', 'VERSION.txt', 'sha256.txt',
-  `app/${jarVersioned}`, 'sql/mysql/001_schemas.sql', 'sql/dm/012_table_stat.sql',
+  `app/${jarVersioned}`, 'sql/mysql/001_schemas.sql', 'sql/dm/013_sys_user.sql',
   'tools/db-init/DbInit.class', 'ccr-install.conf.example',
 ];
 const lostInZip = mustExist.filter((r) => !fs.existsSync(path.join(restored, r)));

@@ -53,7 +53,7 @@ function run(args, timeoutMs = 25000) {
     }
 
     await run(['fill', refs.user, 'admin']);
-    await run(['fill', refs.pwd, 'admin123']);
+    await run(['fill', refs.pwd, 'zing@123']);
     await run(['click', refs.btn]);
     await new Promise(res => setTimeout(res, 2500));
 
