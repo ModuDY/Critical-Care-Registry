@@ -14,12 +14,52 @@
 
 | 文件 | 作用 |
 |---|---|
+| `install.sh` | **一键安装**：环境检查 → 生配置与密钥 → 建库建表 → 起服务 → 等健康检查 |
 | `Dockerfile` | 运行镜像（仅 jar + 前端静态资源；从仓库根目录构建） |
 | `entrypoint.sh` | 容器内启动前置检查，失败即 `exit 1` |
 | `application.example.yml` | 配置样例，**含占位符，实施时须替换** |
 | `run.sh` | 宿主机启动脚本，带内存/CPU 限流 |
 | `sql/<dm\|mysql>/001_schemas.sql` | DBA 首次创建单一科研库 `zing_ccr_db_prod`（DM 侧需替换账号占位符） |
 | `sql/<dm\|mysql>/002_*.sql` 及后续脚本 | 按编号创建 crosswalk、任务队列、维表、事实表、派生表和 STG 表 |
+
+## 一键安装（推荐）
+
+```bash
+# A 院（MariaDB）：一次性提供库地址与账号
+DB_DIALECT=mysql \
+ICU_URL="jdbc:mariadb://<HOST>:<PORT>/zing_icu_db_prod?useSsl=false" \
+ICU_USER=<ICU_READONLY_USER> ICU_PWD=<PWD> ICU_SCHEMA=zing_icu_db_prod \
+DOC_URL="jdbc:mariadb://<HOST>:<PORT>/zing_doctor_db_prod" \
+DOC_USER=<DOC_READONLY_USER> DOC_PWD=<PWD> DOC_SCHEMA=zing_doctor_db_prod \
+RESEARCH_URL="jdbc:mariadb://<HOST>:<PORT>/zing_ccr_db_prod" \
+RESEARCH_USER=<RESEARCH_RW_USER> RESEARCH_PWD=<PWD> \
+bash deploy/install.sh
+
+# B 院（达梦）：换方言与地址
+DB_DIALECT=dm OBSERVE_SOURCE=record ... bash deploy/install.sh
+```
+
+| 参数 | 说明 |
+|---|---|
+| `--skip-db` | 跳过建库建表（DBA 已手工执行过 SQL 时用） |
+| `--init-db` | 探测不到业务表时强制按全新库初始化 |
+| `--no-start` | 只备好库与配置，不启动服务 |
+| `DB_DIALECT` | `mysql`（A 院）/ `dm`（B 院）。不填时从已有配置的 JDBC 前缀反推 |
+| `LIS_PLT_CODE` 等 | LIS 三项编码，默认 A 院值 502227/502330/502338；B 院须改 |
+| `OBSERVE_SOURCE` | `record`（B 院）/`history-dedup`（A 院），默认后者 |
+
+脚本会在 `config/application.yml` 与 `conf/ccr.env` 生成外挂配置与脱敏密钥
+（两者均已 `.gitignore`，**绝不入库**）。密钥建库后不可更换——
+换掉会让 `map_patient` 里已生成的哈希全部对不上，历史患者标识失去关联能力。
+
+### ⚠️ 本项目建表脚本不幂等
+
+`sql/` 下 12 份脚本全部是**裸 `CREATE TABLE`，不带 `IF NOT EXISTS`**，因此**不可重复执行**。
+`install.sh` 的探测逻辑是 **fail-closed**：无法判断「新库还是老库」时直接停手，不做任何写入。
+
+失败后的正确处理是 `DROP DATABASE zing_ccr_db_prod` 后重跑，**不是**直接再跑一遍——
+重跑会在第一条 CREATE 上报「已存在」然后停下，库停在半成品状态，
+表现为应用启动时只报「某张表不存在」，看不出是装了一半。
 
 ## 部署步骤
 
@@ -28,7 +68,11 @@
 #    tar 名与 tag 均随版本变化，取交付包内 VERSION.txt 的值
 docker load -i zing-ccr-platform-v1.0.0-image.tar
 
-# 2. 准备配置与口令
+# 2. 一键安装（推荐；生配置、建库建表、起服务、等健康检查，见上节）
+DB_DIALECT=mysql ICU_URL=... RESEARCH_URL=... bash deploy/install.sh
+
+# —— 或手工分步 ——
+# 2a. 准备配置与口令
 mkdir -p /opt/ccr/{config,data,logs}
 cp application.example.yml /opt/ccr/config/application.yml
 vi /opt/ccr/config/application.yml      # 替换所有 <占位符>
@@ -42,9 +86,11 @@ CCR_DEID_KEY=<至少32字节随机密钥>
 EOF
 chmod 600 /opt/ccr/ccr.env
 
-# 3. DBA 按目标库方言执行初始化（仅首次；脚本不会由应用自动执行）
+# 2b. DBA 按目标库方言执行初始化（仅首次；脚本不会由应用自动执行）
 #    DM8 先替换 001_schemas.sql 中的 <RESEARCH_RW_USER>（仅此一处，全量替换即可）
 #    在 sql/<dm|mysql>/ 下按编号执行 001 及当前交付包内全部后续脚本（当前到 012）。
+#    ⚠️ 002~012 共 11 份全是裸 CREATE TABLE，**不可重复执行**；
+#       中途失败必须 DROP DATABASE zing_ccr_db_prod 后重来，不能直接重跑。
 #    只执行 001/002 会让 ETL 因任务队列表或 STG 表缺失而失败。
 #    漏执行 011 / 012 不会让启动失败，但会静默失去两项能力：
 #      011_etl_checkpoint  断点续跑（长装载中断后必须从头再来）

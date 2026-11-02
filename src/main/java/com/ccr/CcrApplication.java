@@ -15,12 +15,21 @@ import org.springframework.boot.context.properties.ConfigurationPropertiesScan;
  * 连接由 {@code StartupVerifier} 按配置文件在运行时创建，不使用 Spring 的 DataSource bean。
  * 若保留自动配置，它会因 {@code spring.datasource.url} 缺失而抢先失败，
  * 把「配置没填」这一条真实原因淹没在框架报错里，自检也就永远跑不到。
+ *
+ * <p><b>{@link ConfigPreflight} 解决同一类问题的第二个变种：</b>
+ * ETL 通道的 Bean 在容器刷新阶段创建，构造期就要求 schema 非空。
+ * 配置为空时它先于 {@code StartupVerifier} 抛异常，用户看到的是
+ * 200 行 Bean 创建失败堆栈，而不是「datasources.icu.url 未配置」。
+ * 把预检挂到 {@code ApplicationEnvironmentPreparedEvent} 上，
+ * 就能在刷新之前给出同样的可执行提示。
  */
 @SpringBootApplication(exclude = DataSourceAutoConfiguration.class)
 @ConfigurationPropertiesScan
 public class CcrApplication {
 
     public static void main(String[] args) {
-        SpringApplication.run(CcrApplication.class, args);
+        SpringApplication app = new SpringApplication(CcrApplication.class);
+        app.addListeners(new com.ccr.startup.ConfigPreflight());
+        app.run(args);
     }
 }

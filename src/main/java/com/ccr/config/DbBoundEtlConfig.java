@@ -8,9 +8,9 @@ import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 
 /**
- * 标记「需要数据库才能成立」的 ETL 通道配置类。
+ * 标记「只在连库模式生效」的 ETL 通道配置类。
  *
- * <p><b>为什么需要这个注解：</b>{@code deployment.skip-db-checks=true} 的语义是
+ * <p><b>为什么需要它：</b>{@code deployment.skip-db-checks=true} 的语义是
  * 「跳过连库、只看页面流程」（README 与 {@link DeploymentProperties#isSkipDbChecks()}
  * 都这么写）。但实测发现它<b>根本起不来</b>：
  *
@@ -25,16 +25,17 @@ import java.lang.annotation.Target;
  * （这是对的——生产环境配错必须早失败），而开发配置里 schema 是空串占位。
  * 两边都合理，冲突点在于「无库模式不该创建需要库的 Bean」。
  *
- * <p>所以给全部 ETL 通道配置类加上本注解：无库模式下它们不注册，
- * 调度器也就没有通道可跑——这恰好是无库模式的正确语义。
+ * <p><b>这个注解只管「跳库模式」，不管「配置填没填」。</b>
+ * 后者是另一件事，由 {@code CcrApplication} 的启动前预检负责——
+ * 那里能在 Spring 容器刷新之前就检查配置并给出可执行提示，
+ * 避免用户看到 200 行 Bean 创建失败的堆栈。
+ * 两者分开的原因：本注解会被单元测试的 {@code AnnotationConfigApplicationContext}
+ * 一并求值，而测试故意不提供 schema（用来验证「缺配置必须失败」）。
+ * 若把「schema 为空」也做进条件里，那些用例会一个 Bean 都拿不到，
+ * 等于把「早失败」这条保护悄悄关掉。
  *
  * <p><b>不用 {@code @Profile}：</b>那是按 Spring profile 分支，
  * 而「是否跳库」是业务配置项，与 profile 正交。
- * 混用会让「生产 profile + 误开 skip」这种组合失去保护。
- *
- * <p><b>写成元注解而不是在每个类上重复 {@code @ConditionalOnProperty}：</b>
- * 条件只写一次。新增通道配置类时漏写一个，无库模式又起不来，
- * 而报错信息指向的是某个具体 loader，很难联想到「还有配置类没加注解」。
  */
 @Target(ElementType.TYPE)
 @Retention(RetentionPolicy.RUNTIME)

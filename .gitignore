@@ -14,6 +14,21 @@ application-local.yml
 ccr.env
 cfg-*.yml
 
+# install.sh 在仓库根目录生成的外挂配置与密钥目录（deploy/install.sh）。
+# config/application.yml 含真实库地址与账号，conf/ccr.env 含脱敏密钥 ——
+# 这两个一旦入库就是凭据泄露，必须整目录忽略而不是只忽略文件名：
+# 按文件名忽略时，换个名字（如 application-prod.yml）就会漏过去。
+config/
+conf/
+
+# install.sh 直连模式的运行态产物
+backend.pid
+runtime/
+
+# DbInit 的现场重编译产物（tools/db-init-classes）。
+# 预编译的 tools/db-init/*.class 由 *.class 覆盖，此处只挡「按需重编译」的目录。
+tools/db-init-classes/
+
 # 探针的本地连接配置（真实院内地址与口令），模板 *.example 才入库
 tools/dm-probe/dm-probe.local.properties
 
