@@ -121,4 +121,39 @@ class ProdGuardCoverageTest {
                             + "它曾在业务时段跑全量装载，把院方实例 IO 占满、影响科室使用");
         }
     }
+
+    @Test
+    @DisplayName("样本模式白名单只能列出真正实现了 --limit 的工具")
+    void sampleWhitelistOnlyListsRealSampleTools() throws IOException {
+        String guard = Files.readString(PROBE_DIR.resolve("ProdGuard.java"));
+
+        int at = guard.indexOf("SAMPLE_CAPABLE");
+        assertTrue(at >= 0,
+                "ProdGuard 必须有样本模式白名单——按「有 --limit 就放行」判断的话，"
+                        + "给 LabOnly 加个 --limit 1 就能在白天跑全量，护栏形同虚设");
+        assertTrue(guard.contains("Set.of("),
+                "白名单必须是显式列举，不能是空集合或通配");
+
+        // 逐个核实白名单里的工具真的会解析 --limit，否则放行等于放开全量
+        for (String tool : List.of("ObsOnly")) {
+            Path p = PROBE_DIR.resolve(tool + ".java");
+            assertTrue(Files.exists(p), "白名单里的工具不存在: " + tool);
+            String src = Files.readString(p);
+            assertTrue(src.contains("\"--limit\""),
+                    tool + " 被列为样本模式工具，但源码里没有解析 --limit——"
+                            + "护栏会放行它，而它照样跑全量");
+        }
+    }
+
+    @Test
+    @DisplayName("白天放行只针对样本模式，全量仍然被拒")
+    void businessHoursOnlyAllowSampleMode() throws IOException {
+        String src = Files.readString(PROBE_DIR.resolve("ProdGuard.java"));
+        int guardAt = src.indexOf("if (heavy && inBusiness");
+        assertTrue(guardAt >= 0, "业务时段判断仍须保留");
+        String gate = src.substring(guardAt, Math.min(src.length(), guardAt + 200));
+        assertTrue(gate.contains("!sample"),
+                "业务时段拒绝必须带 !sample 例外，否则拒绝提示里「白天用 --limit 验证」"
+                        + "这条建议永远走不通，人就会去绕过护栏");
+    }
 }

@@ -19,10 +19,14 @@ import java.time.Instant;
  * 既不知道跑到哪，也不知道是「跑到 90% 才断」还是「一开始就断」——
  * 而这两种情况的重跑成本差几个数量级。
  *
- * <p>每 5 万行打印一次累计行数与瞬时速率，写到文件的同时刷到控制台，
- * 便于用 {@code Get-Content -Tail} 观察。
+ * <p><b>进度怎么看：</b>本工具本身只在跑完（或失败）时写结果文件，
+ * 中途不打印。装载期间请只读 {@code job_etl_checkpoint} 的那一行
+ * （SQL 见《DBA作业单-观测全量装载》§5）——每批提交后 {@code watermark}
+ * 会推进，那就是实时进度。
+ * 不要在此期间跑 {@code CheckpointProbe}：它附带全表 {@code COUNT(*)}，
+ * 在 1,812 万行的表上本身就是一次重扫描。
  *
- * <p>用法：{@code java ObsOnly <A|B> [batch]}
+ * <p>用法：{@code java ObsOnly <A|B> [batch] [--limit N] [--yes]}
  */
 public class ObsOnly {
 

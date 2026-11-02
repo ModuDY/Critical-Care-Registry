@@ -30,6 +30,19 @@ public final class ProdGuard {
     private static final LocalTime BUSINESS_START = LocalTime.of(8, 0);
     private static final LocalTime BUSINESS_END = LocalTime.of(20, 0);
 
+    /**
+     * 真正实现了 {@code --limit} 的工具白名单。
+     *
+     * <p><b>为什么必须逐个点名，而不是「有 --limit 就放行」：</b>
+     * 若按参数判断，任何人给 {@code LabOnly} 加上 {@code --limit 1}
+     * 就能在白天跑全量——那个工具根本不认这个参数，会静默忽略并照跑不误。
+     * 护栏必须知道「谁真的会只跑一小块」，否则它就成了一个可被随手绕过的形式。
+     *
+     * <p>新增支持样本模式的工具时，同时改这里与
+     * {@code ProdGuardCoverageTest} 的白名单用例，两处都改才算接上。
+     */
+    private static final java.util.Set<String> SAMPLE_CAPABLE = java.util.Set.of("ObsOnly");
+
     private ProdGuard() {
     }
 
@@ -50,12 +63,21 @@ public final class ProdGuard {
                 confirmed = true;
             }
         }
+        // 样本模式（--limit N，N>0）不算重度：它只处理 N 块（每块 2 万行、实测约 8 秒），
+        // 不写检查点、不清理旧数据、不做全表 COUNT(*)，对源库的压力与一次普通页面查询同级。
+        //
+        // 【为什么必须把它从「业务时段一律拒绝」里摘出来】
+        // 上一版护栏把样本模式一起拒了，而拒绝提示里又写着「白天验证请用 --limit」——
+        // 于是白天永远无法验证代码，只能等到夜里，人就会去想办法绕过护栏。
+        // 护栏的正确形态是「拦危险动作」而不是「拦所有动作」：
+        // 留一条白天可走的小样本通道，人才不会去撬锁。
+        boolean sample = isSampleMode(tool, args);
 
         LocalDateTime now = LocalDateTime.now();
         LocalTime t = now.toLocalTime();
         boolean inBusiness = !t.isBefore(BUSINESS_START) && t.isBefore(BUSINESS_END);
 
-        if (heavy && inBusiness) {
+        if (heavy && inBusiness && !sample) {
             reject(tool, now, "现在是业务时段（" + BUSINESS_START.format(HHMM)
                     + "–" + BUSINESS_END.format(HHMM) + "），批量连库会拖慢科室业务系统");
         }
@@ -64,9 +86,33 @@ public final class ProdGuard {
         }
         if (heavy) {
             System.out.println("[ProdGuard] " + tool + " 已确认，开始执行（"
-                    + now.format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")) + "）");
+                    + now.format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")) + "）"
+                    + (sample ? "——样本模式，结果不能当作该批次装载完成的依据" : ""));
         }
         return true;
+    }
+
+    /**
+     * 是否样本模式：工具在白名单里，且命令行有 {@code --limit N} 且 N 为正整数。
+     *
+     * <p>参数非法（缺值、非数字、<=0）时<b>判为不是样本模式</b>——
+     * 让它继续走重度流程被拒，而不是把写错的参数当成「安全的样本模式」放行。
+     */
+    private static boolean isSampleMode(String tool, String[] args) {
+        if (!SAMPLE_CAPABLE.contains(tool)) {
+            return false;
+        }
+        for (int i = 0; i < args.length - 1; i++) {
+            if (!"--limit".equals(args[i])) {
+                continue;
+            }
+            try {
+                return Integer.parseInt(args[i + 1]) > 0;
+            } catch (NumberFormatException e) {
+                return false;
+            }
+        }
+        return false;
     }
 
     private static final DateTimeFormatter HHMM = DateTimeFormatter.ofPattern("HH:mm");
