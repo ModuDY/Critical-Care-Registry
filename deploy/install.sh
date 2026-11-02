@@ -248,21 +248,6 @@ SQL_FILES=(
 # ---------- 1. 环境检查 ----------
 step "环境检查（Java / 数据库 / 部署方式）"
 
-if ! command -v java >/dev/null 2>&1; then
-  err "未找到 java。本项目要求 JDK/JRE 21（jar 以 Java 21 编译，低版本会报"
-  err "  UnsupportedClassVersionError）。请安装 OpenJDK 21 后重试。"
-  exit 1
-fi
-JAVA_VER="$(java -version 2>&1 | head -1 | sed -n 's/.*"\([0-9][0-9]*\).*/\1/p')"
-if [ -z "$JAVA_VER" ]; then
-  warn "无法解析 Java 版本，继续（若启动报 UnsupportedClassVersionError 请升级到 21）"
-elif [ "$JAVA_VER" -lt 21 ] 2>/dev/null; then
-  err "Java 版本为 $JAVA_VER，本项目要求 21。低版本会报 UnsupportedClassVersionError"
-  exit 1
-else
-  ok "Java 版本 $JAVA_VER"
-fi
-
 # jar 是部署的核心产物，缺了后面全都白走
 if [ ! -f "$JAR" ]; then
   err "缺少后端产物（找过 app/app.jar 与 target/app.jar）"
@@ -271,7 +256,11 @@ if [ ! -f "$JAR" ]; then
 fi
 info "后端产物: $JAR（$(du -h "$JAR" 2>/dev/null | cut -f1)）"
 
-# 部署方式自动探测：有 Docker 则用容器（限流更可控），否则 java -jar 直连
+# 部署方式自动探测：有 Docker 则用容器（限流更可控），否则 java -jar 直连。
+# ⚠️ 必须排在 Java 版本检查之前：容器模式下服务由镜像内的 JRE 21 运行，
+#    宿主机装的是 Java 8 也不影响启动。原先把 Java 检查放在前面，
+#    现场某台已装 Docker、但宿主 Java 只有 8 的机器会被直接拦死，
+#    而那台机器本来走容器就能装成 —— 拦错的代价比放行大。
 if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
   MODE="docker"
   ok "Docker 可用，将使用容器部署（--memory 4g --cpus 2 限流）"
@@ -283,6 +272,62 @@ else
     warn "未安装 Docker，改用内网直连部署（java -jar）"
   fi
   warn "直连模式无法限流：请自行确认本机内存与 CPU 余量，ETL 会与院方数据库抢同一台机器"
+fi
+
+# ---------- Java 版本检查 ----------
+# 解析 `java -version` 的主版本号。注意 Java 8 及更早用 "1.8.0_402" 形式，
+# 主版本号在**第二段**；只取第一个数字段会把 1.8 判成 1。
+#   "1.8.0_402" -> 8    "11.0.20" -> 11    "21.0.2" -> 21
+java_major(){
+  local raw ver first rest major
+  raw="$(java -version 2>&1 | head -1)"
+  # 先取出引号内的整串（可能带 -ea / -LTS 后缀），再按 . 切分。
+  # 不在这一步用字符类限制：字符类写 [0-9._-] 时 - 会被当成范围，
+  # 且 "1.8.0_402-ea" 里的字母会直接被排除导致匹配不到。
+  ver="$(printf '%s' "$raw" | sed -n 's/.*"\([^"]*\)".*/\1/p')"
+  [ -n "$ver" ] || return 1
+  # 只保留开头的数字/点段（去掉 -ea 之类后缀，避免污染后续判断）
+  ver="$(printf '%s' "$ver" | sed -n 's/^\([0-9][0-9.]*\).*/\1/p')"
+  [ -n "$ver" ] || return 1
+  first="${ver%%.*}"
+  if [ "$first" = "1" ]; then
+    # Java 1.x 形式：主版本号在第二段（1.8.0_402 -> 8）
+    rest="${ver#*.}"
+    major="${rest%%.*}"
+  else
+    major="$first"
+  fi
+  case "$major" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  printf '%s' "$major"
+}
+
+JAVA_VER=""
+if ! command -v java >/dev/null 2>&1; then
+  if [ "$MODE" = "direct" ]; then
+    err "未找到 java。直连模式要求 JDK/JRE 21（jar 以 Java 21 编译，低版本会报"
+    err "  UnsupportedClassVersionError）。请安装 OpenJDK 21 后重试；"
+    err "  若本机可用 Docker，也可直接装 Docker 改走容器模式（镜像内已含 JRE 21）。"
+    exit 1
+  fi
+  warn "宿主机未安装 java。容器模式不影响服务启动（镜像内已含 JRE 21），"
+  warn "  但数据库初始化的 JDBC 兜底通道（tools/db-init）不可用，需靠本机 mysql/disql 客户端。"
+elif ! JAVA_VER="$(java_major)"; then
+  warn "无法解析 Java 版本，继续（若启动报 UnsupportedClassVersionError 请升级到 21）"
+elif [ "$JAVA_VER" -lt 21 ]; then
+  if [ "$MODE" = "direct" ]; then
+    err "Java 版本为 $JAVA_VER，直连模式要求 21。低版本会报 UnsupportedClassVersionError"
+    err "  处理二选一：① 装 OpenJDK 21；② 装 Docker 改走容器模式（镜像内已含 JRE 21，"
+    err "  宿主机 Java 版本不再影响服务启动）。"
+    exit 1
+  fi
+  # 容器模式：服务能跑，但 DbInit 通道跑不了（DbInit.class 以 Java 21 编译、源码用了 record）。
+  warn "宿主机 Java 版本为 $JAVA_VER（低于 21）。容器模式服务不受影响（镜像内已含 JRE 21）。"
+  warn "  但数据库初始化的 JDBC 兜底通道不可用（DbInit 以 Java 21 编译，$JAVA_VER 跑不了），"
+  warn "  建表只能靠本机 mysql 客户端 / 达梦 disql；两者都没有时脚本会停在第 3 步并给出手工指引。"
+else
+  ok "Java 版本 $JAVA_VER"
 fi
 
 # ---------- 2. 生成外挂配置与密钥 ----------
@@ -636,8 +681,25 @@ probe_tables(){
     local cp
     cp="$(extract_drivers || true)"
     [ -n "$cp" ] || return 0
-    local n
-    n="$(java -cp "$cp:$DBINIT_CP" DbInit --probe "$url" "$user" "$pwd" "$schema" "$tables" 2>/dev/null | tail -1 || true)"
+    local n jout
+    # ⚠️ 必须套 with_timeout。原先是裸跑 java，JDBC 侧没有任何超时：
+    #    目标库地址写错或网络不通时，驱动会一直重试而不返回，
+    #    现场看到的是「卡在探测这一步，光标不动、没有输出」——
+    #    既不知道在等什么，也不知道该不该 Ctrl-C。mysql 客户端那条有
+    #    --connect-timeout 兜底，JDBC 这条没有，两条通道行为不一致。
+    # 同时把 java 自身输出收进变量：JRE 21 以下跑 DbInit 会立刻报
+    #    UnsupportedClassVersionError（class 是 65），那是「不可用」
+    #    而不是「探测结果为 0」，不能静默当成「库是空的」继续建表。
+    jout="$(with_timeout "$DB_TIMEOUT" java -cp "$cp:$DBINIT_CP" DbInit --probe \
+              "$url" "$user" "$pwd" "$schema" "$tables" 2>&1 || true)"
+    n="$(printf '%s' "$jout" | tail -1)"
+    case "$jout" in
+      *UnsupportedClassVersionError*)
+        warn "JDBC 探测通道不可用：当前 java 版本低于 21（DbInit.class 以 21 编译）"
+        warn "  探测改由本机 mysql / disql 客户端完成；若两者都没有，第 3 步会停手并给手工指引"
+        return 0
+        ;;
+    esac
     # 只有纯数字才算探测成功；空串或任何日志都视为「没探成」
     case "$n" in
       ''|*[!0-9]*) : ;;
