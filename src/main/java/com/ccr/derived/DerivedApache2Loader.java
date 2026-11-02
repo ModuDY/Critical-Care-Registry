@@ -171,22 +171,29 @@ public class DerivedApache2Loader {
     }
 
     private Row compute(StayWindow stay, Facts facts, Instant to) {
-        // 生命体征：窗口内最差值（APACHE II 用最差，不用均值）
-        Double temp = facts.worst(stay.stayId(), "temp");
-        Double map = facts.worst(stay.stayId(), "map");
-        Double hr = facts.worstWide(stay.stayId(), "hr");
-        Double rr = facts.worstWide(stay.stayId(), "rr");
+        Instant from = stay.inDepart();
 
-        // 氧合：PaO2 + FiO2 同一时点配对
-        Double pao2 = facts.pao2(stay.stayId());
-        Double fio2 = facts.fio2(stay.stayId());
+        // 生命体征：窗口内最差值（APACHE II 用最差，不用均值）
+        // 【修正】此前三个取值方法都不接收窗口，to 参数算出来却没人用，
+        // 实际取的是「整段停留」的最差值，不是「入 ICU 后 24 小时」。
+        Double temp = facts.worst(stay.stayId(), "temp", from, to);
+        Double map = facts.worst(stay.stayId(), "map", from, to);
+        Double hr = facts.worstWide(stay.stayId(), "hr", from, to);
+        Double rr = facts.worstWide(stay.stayId(), "rr", from, to);
+
+        // 氧合：PaO2 与 FiO2 必须来自同一次血气（同一 item_time）
+        // 【修正】此前 PaO2 取全停留最低、FiO2 取全停留最高，是两个时刻的值拼在一起，
+        // P/F 会被算得比任何一个真实时刻都低。
+        BloodgasPoint bg = facts.worstBloodgas(stay.stayId(), from, to);
+        Double pao2 = bg == null ? null : bg.pao2();
+        Double fio2 = bg == null ? null : bg.fio2Fraction();
 
         // 肌酐：源为 µmol/L，APACHE II 原表用 mg/dL，必须换算
-        Double creatUmol = facts.creatinine(stay.stayId());
+        Double creatUmol = facts.creatinine(stay.stayId(), from, to);
         Double creatMgDl = creatUmol == null ? null : creatUmol / 88.4;
 
         // GCS：取窗口内最差（最低）总分
-        Integer gcs = facts.worstGcs(stay.stayId());
+        Integer gcs = facts.worstGcs(stay.stayId(), from, to);
 
         // —— 组装 12 项，顺序必须与 Apache2Score.PHYSIOLOGY_ITEMS 一致 ——
         List<Apache2Score.Band> physiology = new ArrayList<>(12);
@@ -195,14 +202,22 @@ public class DerivedApache2Loader {
         physiology.add(Apache2Score.heartRate(hr));                        // 2 hr
         physiology.add(Apache2Score.respiratoryRate(rr));                  // 3 rr
         physiology.add(Apache2Score.oxygenation(pao2, fio2));              // 4 oxygenation
-        // pH：fact_bloodgas 里没有 pH 项（面板只取了 PaO2/FiO2/Lac 三项），如实缺项
+        // —— 以下三项缺项的性质是「本层没装」，不是「源里没有」 ——
+        // pH、血钠、血钾：源库血气面板实测有这三项（{@link SofaItemCodes#BLOODGAS_PANEL}
+        // 里的 502844=PH、502848=Na+、502847=K+，各约 10.48 万条，与 PaO2 同一次检测出全套）。
+        // 但 {@code BloodgasItemResolver.Role} 只定义了 PAO2/FIO2/LACTATE 三个角色，
+        // fact_bloodgas 装载时按 panelCodes() 过滤，其余项被<b>明确过滤并计入对账</b>
+        // （见 FactBloodgasLoader 的「不在本层取数范围」note）。
+        // 因此要说清楚：这是取数范围没扩，不是数据不存在。
+        // 要补必须同时改 Role 枚举、正常气面板解析与装载口径，属新增取数范围而非修 bug。
         physiology.add(Apache2Score.ph(null));                             // 5 ph
-        // 血钠、血钾：事实层无数据源（lab 字典只有血小板/胆红素/肌酐）
         physiology.add(Apache2Score.sodium(null));                         // 6 sodium
         physiology.add(Apache2Score.potassium(null));                      // 7 potassium
         physiology.add(creatMgDl == null ? null
                 : Apache2Score.creatininePoints(creatMgDl, Boolean.FALSE)); // 8 creatinine
-        // 红细胞压积、白细胞：事实层无数据源
+        // 红细胞压积、白细胞：这两项<b>确属源侧无取数范围</b>——
+        // LIS 抽取的 scope 固定为 {血小板, 总胆红素, 肌酐} 三项（StgMappings.LIS_SOFA_CODES），
+        // 而该表 8,125 万行必须靠 scope 裁剪才能抽得动。要补需扩 scope 并重抽，代价是夜间作业级。
         physiology.add(Apache2Score.hematocrit(null));                     // 9 hematocrit
         physiology.add(Apache2Score.whiteBloodCell(null));                 // 10 wbc
         physiology.add(gcs == null ? null : Apache2Score.gcs(gcs));        // 11 gcs
@@ -255,7 +270,7 @@ public class DerivedApache2Loader {
      */
     private Facts readFacts(Connection c, List<StayWindow> stays) throws SQLException {
         Map<Long, List<Point>> vitals = new LinkedHashMap<>();
-        Map<Long, List<Point>> bloodgas = new LinkedHashMap<>();
+        Map<Long, List<BloodgasPoint>> bloodgas = new LinkedHashMap<>();
         Map<Long, List<Point>> creat = new LinkedHashMap<>();
         Map<Long, List<Point>> gcs = new LinkedHashMap<>();
 
@@ -282,13 +297,18 @@ public class DerivedApache2Loader {
             }
         }
 
-        // 血气：PaO2 与 FiO2 分别收集，配对在 consume 时按时点做
+        // 血气：PaO2 与 FiO2 必须在同一次检测内配对，靠 (stay, item_time) 归组。
+        // 各自独立收集会让两个不同时刻的值拼出一个不存在的 P/F，见 worstBloodgas 注释。
         String bgSql = "SELECT f.stay_id, f.item_time, f.item_value, i.item_code"
                 + " FROM " + db + ".fact_bloodgas f"
                 + " JOIN " + db + ".dim_item i ON i.id = f.item_id"
                 + " WHERE f.del_flag = '0' AND f.item_value IS NOT NULL"
                 + " AND i.item_code IN ('" + SofaItemCodes.PAO2 + "','"
                 + SofaItemCodes.FIO2_BLOODGAS + "')";
+        Map<String, Double> pao2ByRecord = new LinkedHashMap<>();
+        Map<String, Double> fio2ByRecord = new LinkedHashMap<>();
+        Map<String, Instant> recordAt = new LinkedHashMap<>();
+        Map<String, Long> recordStay = new LinkedHashMap<>();
         try (PreparedStatement ps = c.prepareStatement(bgSql);
              ResultSet rs = ps.executeQuery()) {
             while (rs.next()) {
@@ -296,11 +316,31 @@ public class DerivedApache2Loader {
                 if (t == null) {
                     continue;
                 }
-                String kind = SofaItemCodes.PAO2.equals(rs.getString("item_code"))
-                        ? "pao2" : "fio2";
-                bloodgas.computeIfAbsent(rs.getLong("stay_id"), k -> new ArrayList<>())
-                        .add(new Point(t.toInstant(), rs.getDouble("item_value"), kind));
+                long stayId = rs.getLong("stay_id");
+                String key = stayId + "|" + t.toInstant();
+                double v = rs.getDouble("item_value");
+                if (SofaItemCodes.PAO2.equals(rs.getString("item_code"))) {
+                    pao2ByRecord.put(key, v);
+                } else {
+                    fio2ByRecord.put(key, v);
+                }
+                recordAt.put(key, t.toInstant());
+                recordStay.put(key, stayId);
             }
+        }
+        for (Map.Entry<String, Double> e : pao2ByRecord.entrySet()) {
+            String key = e.getKey();
+            Double fio2 = fio2ByRecord.get(key);
+            if (fio2 == null) {
+                // 只有一半的配对算不出 P/F；留给缺项，不拿别的时刻凑
+                continue;
+            }
+            Double fio2Fraction = BloodgasPoint.toFraction(fio2);
+            if (fio2Fraction == null || fio2Fraction <= 0) {
+                continue;
+            }
+            bloodgas.computeIfAbsent(recordStay.get(key), k -> new ArrayList<>())
+                    .add(new BloodgasPoint(recordAt.get(key), e.getValue(), fio2Fraction));
         }
 
         // 肌酐：fact_lab 是住院级，按 patient_id + 时点归到唯一停留
@@ -504,9 +544,15 @@ public class DerivedApache2Loader {
         setDouble(ps, 30, row.wbc());
         setInt(ps, 31, row.gcs());
         ps.setString(32, "0");
-        // 死亡率一律写 NULL：原式需要「诊断权重」与「是否急诊术后」两个输入，
-        // 事实层都没有来源。硬填 0 会让结果看起来精确、实际不可信；
-        // 缺项时 predictedMortality() 本身也会返回 null。
+        // 死亡率<b>当前恒为 NULL</b>，且是三重原因叠加，不是单一缺口：
+        //   ① 原式需要「诊断权重」与「是否急诊术后」两个输入，事实层都没有来源；
+        //   ② 12 项生理分里 pH / 钠 / 钾 / 红细胞压积 / 白细胞 五项当前未装载，
+        //      慢性健康分也无来源，故 complete() 恒为 false；
+        //   ③ predictedMortality() 明确拒绝在缺项时返回数字（那是刻意的设计：
+        //      缺项时总分只是下界，代入原式会系统性低估死亡率）。
+        // 结论：<b>本字段在现有取数范围内不可用</b>，研究导出不应把它当作可用列。
+        // 若将来要用 APACHE II 的预计死亡率做基线比较，必须先补齐 ①② 两项取数，
+        // 而不是在这里填一个数字。填 0 只会让结果看起来精确、实际不可信。
         setDouble(ps, 33, null);
         ps.setInt(34, r.missingItems().size());
         String codes = String.join(",", r.missingItems());
@@ -558,11 +604,11 @@ public class DerivedApache2Loader {
     }
 
     /** 派生计算需要的全部事实，按 stay 索引 */
-    record Facts(Map<Long, List<Point>> vitals, Map<Long, List<Point>> bloodgas,
+    record Facts(Map<Long, List<Point>> vitals, Map<Long, List<BloodgasPoint>> bloodgas,
                  Map<Long, List<Point>> creatinine, Map<Long, List<Point>> gcs) {
 
         /** 窗口内某项体征的最差值（偏离正常更远的那个） */
-        Double worst(long stayId, String kind) {
+        Double worst(long stayId, String kind, Instant from, Instant to) {
             List<Point> list = vitals.get(stayId);
             if (list == null) {
                 return null;
@@ -570,7 +616,7 @@ public class DerivedApache2Loader {
             Double min = null;
             Double max = null;
             for (Point p : list) {
-                if (!kind.equals(p.kind())) {
+                if (!kind.equals(p.kind()) || !inWindow(p.at(), from, to)) {
                     continue;
                 }
                 min = min == null ? p.value() : Math.min(min, p.value());
@@ -580,8 +626,40 @@ public class DerivedApache2Loader {
         }
 
         /** 心率/呼吸频率在两院编码不同，任一命中即可 */
-        Double worstWide(long stayId, String kind) {
-            return worst(stayId, kind);
+        Double worstWide(long stayId, String kind, Instant from, Instant to) {
+            return worst(stayId, kind, from, to);
+        }
+
+        /**
+         * 窗口内 P/F 最低的那一次血气。
+         *
+         * <p><b>必须成对取，不能「各取各的最差」。</b>旧实现让 PaO2 取窗口内最低、
+         * FiO2 取窗口内最高，两者可能来自相隔数小时的两份血气：FiO2 0.21 时 PaO2 60
+         * （P/F≈286）与 FiO2 1.0 时 PaO2 300（P/F=300）会拼出 P/F≈60，
+         * 而真实最差只有 286。方向固定为<b>高估低氧严重度</b>，
+         * 直接把氧合项推到 4 分，进而抬高总分与预计死亡率。
+         *
+         * <p>配对口径与 {@code DerivedSofaLoader.worstBloodgas} 一致：
+         * 同一次检测内 PaO2 与 FiO2 缺一不可，不足就留给缺项，不拿别的时刻凑。
+         */
+        BloodgasPoint worstBloodgas(long stayId, Instant from, Instant to) {
+            List<BloodgasPoint> list = bloodgas.get(stayId);
+            if (list == null) {
+                return null;
+            }
+            BloodgasPoint worst = null;
+            double worstPf = Double.MAX_VALUE;
+            for (BloodgasPoint p : list) {
+                if (!inWindow(p.at(), from, to)) {
+                    continue;
+                }
+                double pf = p.pao2() / p.fio2Fraction();
+                if (pf < worstPf) {
+                    worstPf = pf;
+                    worst = p;
+                }
+            }
+            return worst;
         }
 
         /**
@@ -605,42 +683,29 @@ public class DerivedApache2Loader {
             };
         }
 
-        /** 窗口内 PaO2 最低值 */
-        Double pao2(long stayId) {
-            return extreme(bloodgas.get(stayId), "pao2", false);
-        }
-
-        /** 窗口内 FiO2 最高值 */
-        Double fio2(long stayId) {
-            Double v = extreme(bloodgas.get(stayId), "fio2", true);
-            if (v == null) {
-                return null;
-            }
-            // 源侧 FiO2 以百分数存（21–100），Apache2Score.oxygenation 要小数形式
-            return v > 1.5 ? v / 100.0 : v;
-        }
-
-        Double creatinine(long stayId) {
-            return extreme(creatinine.get(stayId), "cr", true);
+        /** 窗口内最高肌酐（越高越差） */
+        Double creatinine(long stayId, Instant from, Instant to) {
+            return extreme(creatinine.get(stayId), "cr", true, from, to);
         }
 
         /** 窗口内最差（最低）GCS 总分 */
-        Double worstGcsValue(long stayId) {
-            return extreme(gcs.get(stayId), "gcs", false);
+        Double worstGcsValue(long stayId, Instant from, Instant to) {
+            return extreme(gcs.get(stayId), "gcs", false, from, to);
         }
 
-        Integer worstGcs(long stayId) {
-            Double v = worstGcsValue(stayId);
+        Integer worstGcs(long stayId, Instant from, Instant to) {
+            Double v = worstGcsValue(stayId, from, to);
             return v == null ? null : (int) Math.round(v);
         }
 
-        private static Double extreme(List<Point> list, String kind, boolean max) {
+        private static Double extreme(List<Point> list, String kind, boolean max,
+                                      Instant from, Instant to) {
             if (list == null) {
                 return null;
             }
             Double out = null;
             for (Point p : list) {
-                if (!kind.equals(p.kind())) {
+                if (!kind.equals(p.kind()) || !inWindow(p.at(), from, to)) {
                     continue;
                 }
                 if (out == null) {
@@ -650,6 +715,26 @@ public class DerivedApache2Loader {
                 }
             }
             return out;
+        }
+
+        /** 窗口为闭区间：入科与出科那一刻的记录都属于本次停留，与 SOFA loader 同口径 */
+        private static boolean inWindow(Instant at, Instant from, Instant to) {
+            return at != null && from != null && to != null
+                    && !at.isBefore(from) && !at.isAfter(to);
+        }
+    }
+
+    /**
+     * 一次血气检测的配对值。
+     *
+     * <p>源侧 FiO2 以百分数存（21–100），而 {@link Apache2Score#oxygenation}
+     * 要小数形式，故在这里一次性转换，并把<b>小数</b>作为对外暴露的值。
+     */
+    record BloodgasPoint(Instant at, Double pao2, Double fio2Fraction) {
+
+        /** 百分数 → 小数，取值域 21–100；≤1 视为已是小数 */
+        static Double toFraction(Double fio2) {
+            return fio2 == null ? null : (fio2 > 1.0 ? fio2 / 100.0 : fio2);
         }
     }
 

@@ -62,9 +62,6 @@ public class DerivedKdigoLoader {
     /** 尿量项目编码：实测两院一致（{\code ii_nl} 尿量，io_type='o'}） */
     static final String URINE_ITEM_CODE = "ii_nl";
 
-    /** 尿量分期的观察步长：按 6 小时滑动窗口评估一次 */
-    static final int URINE_STEP_HOURS = 6;
-
     /**
      * 有尿量但缺体重时的缺项名。
      *
@@ -72,6 +69,20 @@ public class DerivedKdigoLoader {
      * 后者是「根本没采」。混成同一个名字会让运维不知道该去补哪一项。
      */
     static final String WEIGHT_MISSING_CODE = "weight_for_urine";
+
+    /**
+     * 有尿量记录、但不足以判定时长时的缺项名。
+     *
+     * <p>「有数据但算不了」的第三种形态，必须与前两种分开：
+     * <ul>
+     *   <li>{@code urine}：完全没有尿量记录</li>
+     *   <li>{@code weight_for_urine}：有尿量，缺体重无法折算出 ml/kg/h</li>
+     *   <li>{@code urine_unevaluable}：有尿量有体重，但记录间隔过长，
+     *       无法证明「持续了多久」</li>
+     * </ul>
+     * 三者混成一个名字，运维就不知道该补记录、补体重，还是什么都不用做。
+     */
+    static final String URINE_UNEVALUABLE_CODE = "urine_unevaluable";
 
     private static final Logger log = LoggerFactory.getLogger(DerivedKdigoLoader.class);
 
@@ -190,9 +201,16 @@ public class DerivedKdigoLoader {
         Instant from = stay.inDepart();
 
         // —— 肌酐：窗口内最差值（KDIGO 用最差，不用均值）——
-        Double current = facts.worstCreatinine(stay.stayId());
-        // 基线：入 ICU 后首次值。没有首次值就用窗口内最早值（同一患者同一段停留）
-        Double baseline = facts.firstCreatinine(stay.stayId());
+        //
+        // 【修正】旧实现把「最差」与「首次」在 readFacts 里就压成标量，
+        // 取的是该停留**整段**的最大值与最早值，`to` 在肌酐这一路上完全没被使用。
+        // 于是住 30 天的患者，第 25 天的肌酐会被算进「入 ICU 后 7 天」的分期里。
+        // 注意这一项与尿量不同：尿量一直正确地把 from/to 传给了 UrineStageEvaluator，
+        // 只有肌酐这一路漏了窗口——两条标准的窗口口径本应一致。
+        Double current = facts.worstCreatinine(stay.stayId(), from, to);
+        // 基线：窗口内首个值（ADMISSION_FIRST 口径）。
+        // 基线必须先于「最差」按时间取，故与 worst 分开取值，不能共用同一次排序结果。
+        Double baseline = facts.firstCreatinine(stay.stayId(), from, to);
 
         List<String> missing = new ArrayList<>();
         if (current == null) {
@@ -204,7 +222,13 @@ public class DerivedKdigoLoader {
 
         Integer creatStage = KdigoStage.creatinineStage(current, baseline, Boolean.FALSE);
 
-        // —— 尿量：按 6 小时滑动窗口，取最重的一档 ——
+        // —— 尿量：按 KDIGO 三档时长（6/12/24h）评估，取最重的一档 ——
+        //
+        // 【此前这里有一个静默失效】旧实现用 6h 作窗口长度，而 2 期要 ≥12h、
+        // 3 期要 ≥24h，于是尿量这一路只能输出 0 或 1 期，数学上够不到 2/3 期。
+        // 分期分布看着正常（0 期 2,468 / 1 期 102 / 2 期 21 / 3 期 174）是因为
+        // 那 21 与 174 全部来自肌酐标准——尿量的输出混在里面，看不出问题。
+        // 详见 UrineStageEvaluator 的类注释。
         Integer urineStage = null;
         Double urineRate = null;
         Double urineHours = null;
@@ -214,10 +238,19 @@ public class DerivedKdigoLoader {
                 // 用固定体重代会让肥胖患者的少尿被系统性低估，宁可标缺项。
                 missing.add("weight_for_urine");
             } else {
-                UrineResult u = worstUrine(facts.urine(stay.stayId()), weight, from, to);
+                List<UrineStageEvaluator.Point> pts = new ArrayList<>();
+                for (UrinePoint up : facts.urine(stay.stayId())) {
+                    pts.add(new UrineStageEvaluator.Point(up.at(), up.ml()));
+                }
+                UrineStageEvaluator.Result u = UrineStageEvaluator.worst(pts, weight, from, to);
                 urineStage = u.stage();
                 urineRate = u.rate();
                 urineHours = u.hours();
+                if (u.stage() == null) {
+                    // 有尿量记录但没有任何可评估区间（如记录间隔过长、无法证明时长）。
+                    // 与「完全没有尿量」区分开：这里是「有数据但不足以分期」。
+                    missing.add(URINE_UNEVALUABLE_CODE);
+                }
             }
         } else {
             missing.add("urine");
@@ -232,50 +265,6 @@ public class DerivedKdigoLoader {
         KdigoStage kdigo = new KdigoStage(stage, creatStage, urineStage, missing,
                 ALGORITHM_VERSION, KdigoStage.BaselineRule.ADMISSION_FIRST, WINDOW_RULE);
         return new Row(kdigo, current, baseline, urineRate, urineHours, Boolean.FALSE);
-    }
-
-    /**
-     * 在窗口内按 {@link #URINE_STEP_HOURS} 步长滑动，取最重的尿量分期。
-     *
-     * <p><b>为什么必须带时长：</b>单看「6 小时尿了 200ml」判断不了是少尿还是正常，
-     * 因为不知道这 200ml 对应多长时间。所以每个窗口都算出
-     * 「ml/kg/h + 持续小时数」再交给 {@link KdigoStage#urineStage}。
-     */
-    private UrineResult worstUrine(List<UrinePoint> points, double weightKg,
-                                   Instant from, Instant to) {
-        Integer worst = null;
-        Double worstRate = null;
-        Double worstHours = null;
-
-        Instant cursor = from;
-        double stepMs = URINE_STEP_HOURS * 3600_000.0;
-        while (cursor.isBefore(to)) {
-            Instant end = cursor.plusMillis((long) stepMs);
-            if (end.isAfter(to)) {
-                end = to;
-            }
-            double hours = Duration.between(cursor, end).toMillis() / 3600_000.0;
-            double sum = 0;
-            boolean any = false;
-            for (UrinePoint p : points) {
-                if (!p.at().isBefore(cursor) && !p.at().isAfter(end)) {
-                    sum += p.ml();
-                    any = true;
-                }
-            }
-            if (any && hours > 0) {
-                double rate = sum / weightKg / hours;
-                Integer s = KdigoStage.urineStage(
-                        new KdigoStage.UrineWindow(rate, hours, null));
-                if (s != null && (worst == null || s > worst)) {
-                    worst = s;
-                    worstRate = rate;
-                    worstHours = hours;
-                }
-            }
-            cursor = end;
-        }
-        return new UrineResult(worst, worstRate, worstHours);
     }
 
     private List<StayWindow> readStays(Connection c) throws SQLException {
@@ -397,19 +386,10 @@ public class DerivedKdigoLoader {
             }
         }
 
-        Map<Long, Double> worst = new LinkedHashMap<>();
-        Map<Long, Double> first = new LinkedHashMap<>();
-        for (Map.Entry<Long, List<LabPoint>> e : creat.entrySet()) {
-            List<LabPoint> list = e.getValue();
-            list.sort((a, b) -> a.at().compareTo(b.at()));
-            first.put(e.getKey(), list.get(0).value());
-            double max = Double.NEGATIVE_INFINITY;
-            for (LabPoint p : list) {
-                max = Math.max(max, p.value());
-            }
-            worst.put(e.getKey(), max);
-        }
-        return new Facts(worst, first, urine);
+        // 【修正】不再在读取阶段压成标量。保留原始 (时点, 值) 序列，
+        // 由 compute 按每个停留自己的窗口取「最差」与「首次」。
+        // 压成标量会让窗口无法生效，而窗口正是 KDIGO 分期定义的一部分。
+        return new Facts(creat, urine);
     }
 
     /** 时点落在多段停留时返回 null——归属歧义不猜 */
@@ -504,18 +484,54 @@ public class DerivedKdigoLoader {
     record UrinePoint(Instant at, double ml) {
     }
 
-    record UrineResult(Integer stage, Double rate, Double hours) {
-    }
-
     /** 派生计算需要的全部事实，按 stay 索引 */
-    record Facts(Map<Long, Double> worstCreatinine, Map<Long, Double> firstCreatinine,
+    record Facts(Map<Long, List<LabPoint>> creatinineByStay,
                  Map<Long, List<UrinePoint>> urineByStay) {
-        Double worstCreatinine(long stayId) {
-            return worstCreatinine.get(stayId);
+
+        /**
+         * 窗口内最高肌酐（KDIGO 用最差，不用均值）。
+         *
+         * <p><b>必须带窗口。</b>此前的无参版本取的是整段停留的最大值，
+         * 让「入 ICU 后 7 天」这个口径根本没生效。
+         */
+        Double worstCreatinine(long stayId, Instant from, Instant to) {
+            Double max = null;
+            for (LabPoint p : inWindow(creatinineByStay.get(stayId), from, to)) {
+                max = max == null ? p.value() : Math.max(max, p.value());
+            }
+            return max;
         }
 
-        Double firstCreatinine(long stayId) {
-            return firstCreatinine.get(stayId);
+        /**
+         * 窗口内最早一次肌酐（{@code ADMISSION_FIRST} 基线口径）。
+         *
+         * <p>取「时点最早」而不是「列表第一个」：读取时的顺序由 SQL 返回决定，
+         * 不保证按时间排序。这里显式比较时点，避免依赖数据库返回顺序。
+         */
+        Double firstCreatinine(long stayId, Instant from, Instant to) {
+            List<LabPoint> lt = inWindow(creatinineByStay.get(stayId), from, to);
+            LabPoint first = null;
+            for (LabPoint p : lt) {
+                if (first == null || p.at().isBefore(first.at())) {
+                    first = p;
+                }
+            }
+            return first == null ? null : first.value();
+        }
+
+        /** 窗口为闭区间：入科与出科那一刻的记录都属于本次停留，与 SOFA loader 同口径 */
+        private static List<LabPoint> inWindow(List<LabPoint> list, Instant from, Instant to) {
+            List<LabPoint> out = new ArrayList<>();
+            if (list == null) {
+                return out;
+            }
+            for (LabPoint p : list) {
+                if (p.at() != null && from != null && to != null
+                        && !p.at().isBefore(from) && !p.at().isAfter(to)) {
+                    out.add(p);
+                }
+            }
+            return out;
         }
 
         List<UrinePoint> urine(long stayId) {

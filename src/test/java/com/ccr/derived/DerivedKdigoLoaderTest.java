@@ -64,6 +64,83 @@ class DerivedKdigoLoaderTest {
     }
 
     @Nested
+    @DisplayName("肌酐必须按窗口取值，不能取整段停留的最值")
+    class CreatinineWindow {
+
+        private static DerivedKdigoLoader.LabPoint lp(int hours, double v) {
+            return new DerivedKdigoLoader.LabPoint(
+                    Instant.parse("2026-01-01T00:00:00Z").plus(Duration.ofHours(hours)), v);
+        }
+
+        private static DerivedKdigoLoader.Facts facts(
+                java.util.List<DerivedKdigoLoader.LabPoint> creat) {
+            java.util.Map<Long, java.util.List<DerivedKdigoLoader.LabPoint>> m =
+                    new java.util.LinkedHashMap<>();
+            m.put(1L, creat);
+            return new DerivedKdigoLoader.Facts(m, new java.util.LinkedHashMap<>());
+        }
+
+        private static Instant in() {
+            return Instant.parse("2026-01-01T00:00:00Z");
+        }
+
+        @Test
+        @DisplayName("第 25 天的高肌酐不得进入 7 天窗口的「最差」")
+        void afterWindowExcluded() {
+            // 窗口内 100，窗口外（第 25 天，约 600h）400
+            var f = facts(java.util.List.of(lp(100, 100.0), lp(600, 400.0)));
+
+            Double worst = f.worstCreatinine(1L, in(), in().plus(Duration.ofDays(7)));
+            assertEquals(100.0, worst, 1e-9,
+                    "窗口外的 400 若被算进来，分期会从 0 期直接变 3 期");
+        }
+
+        @Test
+        @DisplayName("整段取值会把 0 期算成 3 期——这就是旧行为")
+        void showsTheStagingImpact() {
+            // 基线 100（窗口内首次），窗口内最高也是 100 → 比值 1.0 → 0 期
+            Integer correct = KdigoStage.creatinineStage(100.0, 100.0, Boolean.FALSE);
+            assertEquals(0, correct);
+
+            // 若把第 25 天的 400 当「最差」：400/100 = 4.0 倍 → 3 期
+            Integer wrong = KdigoStage.creatinineStage(400.0, 100.0, Boolean.FALSE);
+            assertEquals(3, wrong, "这个 3 期是旧实现给的、不属于第一个 7 天的分期");
+        }
+
+        @Test
+        @DisplayName("基线取窗口内最早的时点，且不依赖列表顺序")
+        void firstIsEarliestByTimeNotByListOrder() {
+            // 故意把晚的那个放在前面：按列表顺序取第一个会拿到 200（错误基线）
+            var f = facts(java.util.List.of(lp(200, 200.0), lp(10, 80.0)));
+
+            Double first = f.firstCreatinine(1L, in(), in().plus(Duration.ofDays(7)));
+            assertEquals(80.0, first, 1e-9,
+                    "基线必须是时点最早的 80，不是列表首元素 200");
+
+            // 基线错了会把分期算错方向相反：200 作基线 → 比值 1.0 → 0 期（漏诊）
+            assertEquals(0, KdigoStage.creatinineStage(200.0, 200.0, Boolean.FALSE));
+            // 正确基线 80 → 200/80 = 2.5 倍 → 2 期
+            assertEquals(2, KdigoStage.creatinineStage(200.0, 80.0, Boolean.FALSE));
+        }
+
+        @Test
+        @DisplayName("窗口内无肌酐时两项都返回 null，不拿窗口外的值顶上")
+        void emptyWindowReturnsNull() {
+            var f = facts(java.util.List.of(lp(600, 400.0)));
+            assertNull(f.worstCreatinine(1L, in(), in().plus(Duration.ofDays(7))));
+            assertNull(f.firstCreatinine(1L, in(), in().plus(Duration.ofDays(7))));
+        }
+
+        @Test
+        @DisplayName("边界为闭区间：入科那一刻与正好 7 天都在窗口内")
+        void closedInterval() {
+            var f = facts(java.util.List.of(lp(0, 120.0), lp(168, 130.0)));
+            assertEquals(130.0, f.worstCreatinine(1L, in(), in().plus(Duration.ofDays(7))), 1e-9);
+            assertEquals(120.0, f.firstCreatinine(1L, in(), in().plus(Duration.ofDays(7))), 1e-9);
+        }
+    }
+
+    @Nested
     @DisplayName("口径声明")
     class Declarations {
 
@@ -118,6 +195,37 @@ class DerivedKdigoLoaderTest {
                     "两院编码完全不同（A 院 502338 / B 院 100210），写死会让另一个院取不到数");
             assertThrows(IllegalArgumentException.class,
                     () -> new DerivedKdigoLoader(() -> null, "db", " "));
+        }
+    }
+
+    @Nested
+    @DisplayName("尿量窗口必须由 UrineStageEvaluator 负责")
+    class UrineWiring {
+
+        @Test
+        @DisplayName("装载器不得再自带窗口循环——旧实现的 6h 窗口让 2/3 期不可达")
+        void noInlineWindowLoop() throws Exception {
+            String src = java.nio.file.Files.readString(
+                    java.nio.file.Path.of(
+                            "src/main/java/com/ccr/derived/DerivedKdigoLoader.java"));
+            String code = src.lines()
+                    .filter(l -> !l.trim().startsWith("//") && !l.trim().startsWith("*"))
+                    .reduce("", (a, b) -> a + "\n" + b);
+            assertFalse(code.contains("URINE_STEP_HOURS"),
+                    "旧常量已删除。若它回来，说明又有人把「步长」当成了「窗口长度」，"
+                            + "而那正是让 2 期(≥12h)/3 期(≥24h)永远够不到的根因");
+            assertTrue(code.contains("UrineStageEvaluator.worst"),
+                    "尿量评估必须委托给 UrineStageEvaluator，不要在这里重新实现");
+        }
+
+        @Test
+        @DisplayName("「有数据但不足以分期」必须与「完全没数据」用不同的缺项名")
+        void unevaluableDistinctFromMissing() {
+            assertEquals("urine_unevaluable", DerivedKdigoLoader.URINE_UNEVALUABLE_CODE);
+            assertNotEquals(DerivedKdigoLoader.URINE_UNEVALUABLE_CODE,
+                    DerivedKdigoLoader.WEIGHT_MISSING_CODE,
+                    "缺体重、记录间隔过长、完全无记录是三种不同处境，"
+                            + "混成一个名字运维不知道该补哪一项");
         }
     }
 

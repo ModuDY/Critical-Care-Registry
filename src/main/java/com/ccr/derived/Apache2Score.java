@@ -26,8 +26,23 @@ public final class Apache2Score {
             "temp", "map", "hr", "rr", "oxygenation", "ph", "sodium",
             "potassium", "creatinine", "hematocrit", "wbc", "gcs");
 
-    /** 12 项生理分与 3 项附加分的上限合计，用于校验 */
-    public static final int MAX_PHYSIOLOGY = 48;
+    /**
+     * 12 项生理分的理论上限 = <b>60</b>，不是 48。
+     *
+     * <p>旧值 48 是按「12 项 × 4 分」算的，<b>漏掉了两个真实规则</b>：
+     * <ul>
+     *   <li>GCS 项不是分档，而是 {@code 15 − GCS} 线性映射，<b>上限 12 分</b>（不是 4 分）</li>
+     *   <li>肌酐项在急性肾衰时<b>加倍</b>，上限 8 分（不是 4 分）</li>
+     * </ul>
+     * 于是正确上限是 4×4（体温/钠/钾/红细胞压积 之外的常规项）+ 12 + ... 逐项加得
+     * <b>60</b>；而 APACHE II 总分 0–71 = 60（生理）+ 6（年龄）+ 5（慢性健康）。
+     * 用 48 做上限校验，会把合法的 50 分重症判成「越界」。
+     *
+     * <p><b>现在它已是校验使用点</b>：{@link Result} 的构造器用 {@link #ITEM_MAX}
+     * 逐项校验，而 {@code ITEM_MAX} 的合计必须等于本值——两者不一致时说明
+     * 要么漏了某个项的加倍规则，要么上限算错了。
+     */
+    public static final int MAX_PHYSIOLOGY = 60;
 
     private Apache2Score() {
     }
@@ -44,13 +59,17 @@ public final class Apache2Score {
     // ---------- 12 项生理指标 ----------
 
     /**
-     * 体温（直肠温度，°C）。
+     * 体温（直肠温度，°C）。分档按 Knaus 1985 原表（默沙东专业版转载已逐档核对）。
+     * <pre>
+     *   +4          +3        +2        +1         0         +1        +2        +3        +4
+     *   ≥41    39–40.9        —    38.5–38.9   36–38.4   34–35.9   32–33.9   30–31.9   ≤29.9
+     * </pre>
      * <p>
-     * 原表分档：≥41 或 ≤29.9 为 4 分；39–40.9 或 30–31.9 为 3 分；
-     * 38.5–38.9 或 32–33.9 为 1 分；36–38.4 为 0 分；34–35.9 为 2 分。
-     * <p>
-     * 注意原表<b>不是等距分档</b>：38.5–38.9 只给 1 分，而 34–35.9 给 2 分，
-     * 因为低温的危害大于轻度发热。按「偏离 37 越远分越高」来简化实现会算错。
+     * <b>原表两侧不对称，且低温侧是三次+1递进，不是+1/+2/+3跳档。</b>
+     * 旧实现把 34–35.9 记 2 分、32–33.9 记 3 分、30–31.9 记 4 分，<b>整段低温侧各高一档</b>：
+     * 32.5°C 的患者会拿到 3 分而非 2 分，30.5°C 拿到 4 分而非 3 分。
+     * 这不是个别边界，而是覆盖 30–35.9°C 整段——低温在 ICU 里占比不低，
+     * 而错误方向是「病情更重」，会抬高 APACHE II 总分与预计死亡率。
      */
     public static Band temperature(Double celsius) {
         if (celsius == null) {
@@ -60,23 +79,37 @@ public final class Apache2Score {
         if (celsius >= 39.0) return new Band(3, "39-40.9");
         if (celsius >= 38.5) return new Band(1, "38.5-38.9");
         if (celsius >= 36.0) return new Band(0, "36-38.4");
-        if (celsius >= 34.0) return new Band(2, "34-35.9");
-        if (celsius >= 32.0) return new Band(3, "32-33.9");
-        if (celsius >= 30.0) return new Band(4, "30-31.9");
+        if (celsius >= 34.0) return new Band(1, "34-35.9");
+        if (celsius >= 32.0) return new Band(2, "32-33.9");
+        if (celsius >= 30.0) return new Band(3, "30-31.9");
         return new Band(4, "<=29.9");
     }
 
-    /** 平均动脉压 mmHg：≥160 或 ≤49 为 4 分；130–159 或 50–69 为 2 分；70–109 为 0 分；110–129 为 1 分。 */
+    /**
+     * 平均动脉压 mmHg。原表分档：
+     * <pre>
+     *   +4       +3        +2        +1    0        +1     +2      +3     +4
+     *   ≥160   130–159   110–129     —   70–109    —    50–69     —     ≤49
+     * </pre>
+     * <b>两处旧实现错误，方向相反：</b>
+     * <ul>
+     *   <li>130–159 记 2 分 → <b>应为 3 分</b>（旧实现把它与 110–129 同档，低血压未被算足）</li>
+     *   <li>110–129 记 1 分 → <b>应为 2 分</b>（原表 +1 档为空，110–129 是 +2）</li>
+     * </ul>
+     * 这两段是 ICU 里最常见的血压区间（MAP 110–159 覆盖大量患者），
+     * 因此不是「边界上的少数人」，而是<b>主流人群系统性少算 1 分</b>。
+     * 对 MAP 110–159 的患者，旧实现让 APACHE II 总分偏低，预计死亡率也偏低。
+     */
     public static Band meanArterialPressure(Double mmhg) {
         if (mmhg == null) {
             return null;
         }
         if (mmhg >= 160.0) return new Band(4, ">=160");
-        if (mmhg >= 130.0) return new Band(2, "130-159");
-        if (mmhg >= 110.0) return new Band(1, "110-129");
+        if (mmhg >= 130.0) return new Band(3, "130-159");
+        if (mmhg >= 110.0) return new Band(2, "110-129");
         if (mmhg >= 70.0) return new Band(0, "70-109");
         if (mmhg >= 50.0) return new Band(2, "50-69");
-        return new Band(4, "<50");
+        return new Band(4, "<=49");
     }
 
     /** 心率 次/分：≥180 或 ≤39 为 4 分；140–179 或 40–54 为 3 分；110–139 或 55–69 为 2 分；70–109 为 0 分。 */
@@ -94,7 +127,14 @@ public final class Apache2Score {
     }
 
     /**
-     * 呼吸频率 次/分：≥50 或 ≤5 为 4 分；35–49 或 6–9 为 3 分；25–34 或 10–11 为 1 分；12–24 为 0 分。
+     * 呼吸频率 次/分。原表分档：
+     * <pre>
+     *   +4      +3        +2      +1     0        +1      +2     +3     +4
+     *   ≥50    35–49       —    25–34  12–24   10–11   6–9     —     ≤5
+     * </pre>
+     * <b>旧实现把 6–9 记 3 分，应为 2 分</b>——原表 +3 档在低值侧是空的。
+     * 呼吸频率 6–9 次/分在镇静或抑制通气的患者并不少见，
+     * 高估 1 分的方向仍是「病情更重」。
      * <p>
      * <b>只能用自主呼吸频率。</b>机械通气患者的设定频率反映的是机器参数而非病情，
      * 若把设定值当自主频率，通气越充分反而得分越低——方向完全反了。
@@ -108,29 +148,53 @@ public final class Apache2Score {
         if (perMin >= 25.0) return new Band(1, "25-34");
         if (perMin >= 12.0) return new Band(0, "12-24");
         if (perMin >= 10.0) return new Band(1, "10-11");
-        if (perMin >= 6.0) return new Band(3, "6-9");
+        if (perMin >= 6.0) return new Band(2, "6-9");
         return new Band(4, "<=5");
     }
 
     /**
-     * 氧合。分档依据是 PaO2 与 FiO2 的组合，<b>不只看 PaO2</b>。
+     * 氧合。FiO2 ≥0.5 与 &lt;0.5 用两套完全不同的判据。
      *
-     * @param pao2MmHg 动脉氧分压
+     * <h3>FiO2 &lt; 0.5：按 PaO2 绝对值</h3>
+     * <pre>
+     *   0 分: &gt;70    1 分: 61–70    3 分: 55–60    4 分: &lt;55
+     * </pre>
+     * 这一段旧实现是正确的。
+     *
+     * <h3>FiO2 ≥ 0.5：原表看 A-aDO2，本实现用 P/F 近似</h3>
+     * 原表此档的判据是 <b>A-a 梯度</b>：<code>&lt;200→0，200–349→2，350–499→3，≥500→4</code>。
+     * 本类拿不到 PaCO2（算 A-a 需要 {@code PAO2 = FiO2×(760−47) − PaCO2/0.8}），
+     * 故用 P/F 近似。<b>近似必须说清楚，因为两者不等价，且旧实现的档位是错的。</b>
+     *
+     * <p>旧实现把 P/F 档映射成 <code>&lt;100→4，100–199→3，200–349→2，≥350→1</code>。
+     * 其中<b>「P/F ≥350 给 1 分」在原表里根本没有这一档</b>——原表该档只有 0/2/3/4 四档。
+     * 后果：FiO2 0.5、PaO2 200（P/F=400）这种氧合尚可的患者会被记 1 分，
+     * 而按原表应为 0 分。方向是「病情更重」。
+     *
+     * <p>近似映射按原表的分数刻度对齐（0/2/3/4），不再自造 1 分档：
+     * <pre>
+     *   P/F ≥ 300   → 0 分   （对应 A-a &lt;200 的正常氧合）
+     *   200 ≤ P/F &lt; 300 → 2 分
+     *   150 ≤ P/F &lt; 200 → 3 分
+     *   P/F &lt; 150   → 4 分
+     * </pre>
+     * <b>这仍是近似，不能与「原表 A-a 口径的 APACHE II」混为一谈。</b>
+     * 需要严格原文口径时，调用方须提供 PaCO2 并改用 A-a 计算。
+     *
+     * @param pao2MmHg     动脉氧分压
      * @param fio2Fraction FiO2 小数形式（0.21–1.0）
-     * @return 4/3/2/1/0 分档；FiO2 ≥0.5 时看 A-a 梯度，本实现用 P/F 近似并在 band 中标明
+     * @return 0/1/2/3/4 分档；band 中标明用的是 PaO2 还是 P/F 近似
      */
     public static Band oxygenation(Double pao2MmHg, Double fio2Fraction) {
         if (pao2MmHg == null || fio2Fraction == null) {
             return null;
         }
         if (fio2Fraction >= 0.5) {
-            // 原表此档看 A-a 梯度（需 FiO2 与 PaCO2）；用 P/F 近似，
-            // 在 band 中写明是近似口径，避免与原文结果混为一谈
             double pf = pao2MmHg / fio2Fraction;
-            if (pf < 100) return new Band(4, "fio2>=0.5, P/F<100 (A-a 近似)");
-            if (pf < 200) return new Band(3, "fio2>=0.5, P/F 100-199 (A-a 近似)");
-            if (pf < 350) return new Band(2, "fio2>=0.5, P/F 200-349 (A-a 近似)");
-            return new Band(1, "fio2>=0.5, P/F>=350 (A-a 近似)");
+            if (pf < 150) return new Band(4, "fio2>=0.5, P/F<150 (A-a 近似)");
+            if (pf < 200) return new Band(3, "fio2>=0.5, P/F 150-199 (A-a 近似)");
+            if (pf < 300) return new Band(2, "fio2>=0.5, P/F 200-299 (A-a 近似)");
+            return new Band(0, "fio2>=0.5, P/F>=300 (A-a 近似)");
         }
         if (pao2MmHg > 70.0) return new Band(0, "fio2<0.5, PaO2>70");
         if (pao2MmHg >= 61.0) return new Band(1, "fio2<0.5, PaO2 61-70");
@@ -167,14 +231,23 @@ public final class Apache2Score {
         return new Band(4, "<=110");
     }
 
-    /** 血钾 mmol/L：≥7.0 或 <2.5 为 4 分；6.0–6.9 为 3 分；5.5–5.9 或 2.5–2.9 为 2 分；3.5–5.4 为 0 分；3.0–3.4 为 1 分。 */
+    /**
+     * 血钾 mmol/L。原表分档：
+     * <pre>
+     *   +4      +3         +2     +1     0         +1      +2      +3     +4
+     *   ≥7.0   6.0–6.9     —     5.5–5.9   3.5–5.4  3.0–3.4  2.5–2.9   —   &lt;2.5
+     * </pre>
+     * <b>旧实现把 5.5–5.9 记 2 分，应为 1 分</b>——原表 +2 档在高值侧是空的。
+     * 这与钠项 150–154 只给 1 分是同一类「表格跳档」，也是最常被抄错的一处。
+     * 轻中度高钾在 ICU 常见，旧实现会稳定多算 1 分。
+     */
     public static Band potassium(Double mmol) {
         if (mmol == null) {
             return null;
         }
         if (mmol >= 7.0) return new Band(4, ">=7.0");
         if (mmol >= 6.0) return new Band(3, "6.0-6.9");
-        if (mmol >= 5.5) return new Band(2, "5.5-5.9");
+        if (mmol >= 5.5) return new Band(1, "5.5-5.9");
         if (mmol >= 3.5) return new Band(0, "3.5-5.4");
         if (mmol >= 3.0) return new Band(1, "3.0-3.4");
         if (mmol >= 2.5) return new Band(2, "2.5-2.9");
@@ -327,6 +400,15 @@ public final class Apache2Score {
         return new Result(physiology, agePoints, chronicPoints, algorithmVersion, windowRule);
     }
 
+    /**
+     * 各生理项在原表里的<b>单项上限</b>，按 {@link #PHYSIOLOGY_ITEMS} 顺序。
+     *
+     * <p><b>不是所有项都是 4 分：</b>GCS 是 {@code 15−GCS} 线性映射（上限 12），
+     * 肌酐在 ARF 时加倍（上限 8）。前 11 项上限合计 48，
+     * 加 GCS 的 12 正好等于 {@link #MAX_PHYSIOLOGY}=60。
+     */
+    static final int[] ITEM_MAX = {4, 4, 4, 4, 4, 4, 4, 4, 8, 4, 4, 12};
+
     /** 一次 APACHE II 评分结果 */
     public record Result(
             List<Band> physiology,
@@ -345,6 +427,37 @@ public final class Apache2Score {
             }
             if (windowRule == null || windowRule.isBlank()) {
                 throw new IllegalArgumentException("windowRule 必填，APACHE II 对取数窗口极敏感");
+            }
+
+            // 分值域校验。SofaScore 一直有这条，APACHE II 此前没有——
+            // 于是「GCS 项被塞了 15」「某项被塞了 5 分」这类错误可以静默到落库：
+            // 总分照样是个数字，physiologyTotal() 不会报任何异常。
+            // 注意各单项上限不同（GCS 12、肌酐 8），不能统一按 4 校验。
+            if (physiology.size() != PHYSIOLOGY_ITEMS.size()) {
+                throw new IllegalArgumentException(
+                        "physiology 必须恰好 " + PHYSIOLOGY_ITEMS.size() + " 项，实际: "
+                                + physiology.size());
+            }
+            for (int i = 0; i < physiology.size(); i++) {
+                Band b = physiology.get(i);
+                if (b == null) {
+                    continue;   // 缺失是合法状态
+                }
+                if (b.points() < 0 || b.points() > ITEM_MAX[i]) {
+                    throw new IllegalArgumentException(
+                            PHYSIOLOGY_ITEMS.get(i) + " 分值必须在 0–" + ITEM_MAX[i]
+                                    + "，实际: " + b.points());
+                }
+            }
+            checkAux(agePoints, 6, "年龄分");
+            checkAux(chronicPoints, 5, "慢性健康分");
+        }
+
+        /** 附加分的取值域校验；null 表示缺项，合法 */
+        private static void checkAux(Band b, int max, String name) {
+            if (b != null && (b.points() < 0 || b.points() > max)) {
+                throw new IllegalArgumentException(
+                        name + "必须在 0–" + max + "，实际: " + b.points());
             }
         }
 

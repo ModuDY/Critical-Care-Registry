@@ -31,32 +31,48 @@ class Apache2ScoreTest {
     class Temperature {
 
         @Test
-        @DisplayName("每档取一个代表值")
+        @DisplayName("每档取一个代表值（低温侧是 +1/+2/+3 递进，不是跳档）")
         void everyBand() {
             assertEquals(4, p(Apache2Score.temperature(41.5)));
             assertEquals(3, p(Apache2Score.temperature(39.5)));
             assertEquals(1, p(Apache2Score.temperature(38.7)));
             assertEquals(0, p(Apache2Score.temperature(37.0)));
-            assertEquals(2, p(Apache2Score.temperature(35.0)));
-            assertEquals(3, p(Apache2Score.temperature(33.0)));
-            assertEquals(4, p(Apache2Score.temperature(31.0)));
+            // 原表：34–35.9→1，32–33.9→2，30–31.9→3。旧实现整段各高一档。
+            assertEquals(1, p(Apache2Score.temperature(35.0)), "34–35.9 是 1 分，不是 2 分");
+            assertEquals(2, p(Apache2Score.temperature(33.0)), "32–33.9 是 2 分，不是 3 分");
+            assertEquals(3, p(Apache2Score.temperature(31.0)), "30–31.9 是 3 分，不是 4 分");
             assertEquals(4, p(Apache2Score.temperature(29.0)));
         }
 
         @Test
-        @DisplayName("边界成对：38.5/38.4、36.0/35.9")
+        @DisplayName("边界成对：38.5/38.4、36.0/35.9、34.0/33.9、32.0/31.9")
         void boundaries() {
             assertEquals(1, p(Apache2Score.temperature(38.5)), "38.5 属 1 分档");
             assertEquals(0, p(Apache2Score.temperature(38.4)), "38.4 落回 0 分档");
             assertEquals(0, p(Apache2Score.temperature(36.0)));
-            assertEquals(2, p(Apache2Score.temperature(35.9)), "35.9 已进入 2 分档");
+            assertEquals(1, p(Apache2Score.temperature(35.9)), "35.9 属 34–35.9 的 1 分档");
+            assertEquals(1, p(Apache2Score.temperature(34.0)));
+            assertEquals(2, p(Apache2Score.temperature(33.9)));
+            assertEquals(2, p(Apache2Score.temperature(32.0)));
+            assertEquals(3, p(Apache2Score.temperature(31.9)));
+            assertEquals(3, p(Apache2Score.temperature(30.0)));
+            assertEquals(4, p(Apache2Score.temperature(29.9)), "≤29.9 是 4 分档");
         }
 
         @Test
-        @DisplayName("38.5–38.9 只给 1 分而 34–35.9 给 2 分——按偏离中心简化实现会算错")
-        void lowTempScoresHigherThanMildFever() {
-            assertTrue(p(Apache2Score.temperature(35.0)) > p(Apache2Score.temperature(38.7)),
-                    "35.0 度的分值应高于 38.7 度");
+        @DisplayName("低温侧整段曾被高估一档——30–35.9°C 全员受影响，方向是「病情更重」")
+        void hypothermiaSideWasOffByOneBand() {
+            // 这三个值在旧实现下分别得 2/3/4 分，全部高一档
+            assertEquals(1, p(Apache2Score.temperature(35.0)));
+            assertEquals(2, p(Apache2Score.temperature(32.5)));
+            assertEquals(3, p(Apache2Score.temperature(30.5)));
+        }
+
+        @Test
+        @DisplayName("38.5–38.9 与 34–35.9 在原表里都是 1 分（旧注释把后者当成 2 分）")
+        void mildFeverAndMildHypothermiaAreBothOnePoint() {
+            assertEquals(1, p(Apache2Score.temperature(38.7)));
+            assertEquals(1, p(Apache2Score.temperature(35.0)));
         }
 
         @Test
@@ -70,12 +86,19 @@ class Apache2ScoreTest {
     class Vitals {
 
         @Test
+        @DisplayName("MAP：原表 +1 档为空，110–129 是 2 分、130–159 是 3 分")
         void map() {
             assertEquals(4, p(Apache2Score.meanArterialPressure(160.0)));
-            assertEquals(2, p(Apache2Score.meanArterialPressure(130.0)));
-            assertEquals(1, p(Apache2Score.meanArterialPressure(110.0)));
+            // 旧实现 130–159 记 2 分 → 原表 3 分
+            assertEquals(3, p(Apache2Score.meanArterialPressure(130.0)), "130–159 是 3 分");
+            assertEquals(3, p(Apache2Score.meanArterialPressure(159.0)));
+            // 旧实现 110–129 记 1 分 → 原表 2 分
+            assertEquals(2, p(Apache2Score.meanArterialPressure(110.0)), "110–129 是 2 分");
+            assertEquals(2, p(Apache2Score.meanArterialPressure(129.0)));
             assertEquals(0, p(Apache2Score.meanArterialPressure(70.0)));
+            assertEquals(0, p(Apache2Score.meanArterialPressure(109.0)));
             assertEquals(2, p(Apache2Score.meanArterialPressure(50.0)));
+            assertEquals(2, p(Apache2Score.meanArterialPressure(69.0)));
             assertEquals(4, p(Apache2Score.meanArterialPressure(49.9)));
         }
 
@@ -91,13 +114,18 @@ class Apache2ScoreTest {
         }
 
         @Test
+        @DisplayName("RR：6–9 是 2 分（原表低值侧无 +3 档）")
         void respiratoryRate() {
             assertEquals(4, p(Apache2Score.respiratoryRate(50.0)));
             assertEquals(3, p(Apache2Score.respiratoryRate(35.0)));
             assertEquals(1, p(Apache2Score.respiratoryRate(25.0)));
             assertEquals(0, p(Apache2Score.respiratoryRate(12.0)));
+            assertEquals(0, p(Apache2Score.respiratoryRate(24.0)));
             assertEquals(1, p(Apache2Score.respiratoryRate(10.0)));
-            assertEquals(3, p(Apache2Score.respiratoryRate(6.0)));
+            assertEquals(1, p(Apache2Score.respiratoryRate(11.0)));
+            // 旧实现 6–9 记 3 分 → 原表 2 分
+            assertEquals(2, p(Apache2Score.respiratoryRate(6.0)), "6–9 是 2 分，不是 3 分");
+            assertEquals(2, p(Apache2Score.respiratoryRate(9.0)));
             assertEquals(4, p(Apache2Score.respiratoryRate(5.0)));
         }
     }
@@ -116,23 +144,34 @@ class Apache2ScoreTest {
         }
 
         @Test
-        @DisplayName("FiO2 ≥0.5 时按 P/F 分档，band 标注为近似口径")
+        @DisplayName("FiO2 ≥0.5 时按 P/F 近似，档位只能是 0/2/3/4——原表该档没有 1 分")
         void highFio2() {
             Apache2Score.Band b = Apache2Score.oxygenation(60.0, 1.0);
             assertEquals(4, b.points());
             assertTrue(b.band().contains("近似"), "须标明是 A-a 梯度的近似替代：" + b.band());
 
-            assertEquals(4, p(Apache2Score.oxygenation(90.0, 1.0)), "P/F=90 <100 得 4 分");
-            assertEquals(3, p(Apache2Score.oxygenation(150.0, 1.0)), "P/F=150 落在 100-199，得 3 分");
-            assertEquals(2, p(Apache2Score.oxygenation(200.0, 1.0)), "P/F=200 落在 200-349，得 2 分");
-            assertEquals(1, p(Apache2Score.oxygenation(400.0, 1.0)));
+            assertEquals(4, p(Apache2Score.oxygenation(90.0, 1.0)), "P/F=90 → 4 分");
+            assertEquals(4, p(Apache2Score.oxygenation(140.0, 1.0)), "P/F=140 → 4 分");
+            assertEquals(3, p(Apache2Score.oxygenation(180.0, 1.0)), "P/F=180 → 3 分");
+            assertEquals(2, p(Apache2Score.oxygenation(250.0, 1.0)), "P/F=250 → 2 分");
+            // 旧实现给 1 分，原表该档只有 0/2/3/4
+            assertEquals(0, p(Apache2Score.oxygenation(400.0, 1.0)),
+                    "P/F=400 氧合良好应为 0 分；旧实现自造了一个原表没有的 1 分档");
+        }
+
+        @Test
+        @DisplayName("自造 1 分档会导致「氧合尚可」也被扣分")
+        void noInventedOnePointBand() {
+            for (double pao2 : new double[] {200.0, 300.0, 400.0, 500.0}) {
+                assertNotEquals(1, p(Apache2Score.oxygenation(pao2, 1.0)),
+                        "PaO2=" + pao2 + " 在 FiO2=1.0 下不应落进 1 分——原表无此档");
+            }
         }
 
         @Test
         @DisplayName("0.5 是分界：0.5 走 P/F，0.49 走绝对值")
         void fio2Boundary() {
-            // PaO2 100：绝对值档（>70）0 分；P/F(100/0.5=200) 走 200-349 档 2 分。
-            // 用 200 这个正好落在区间左端点的值，能同时验证分界与档位归属。
+            // PaO2 100、FiO2 0.5 → P/F=200 → 2 分；FiO2 0.49 → 走绝对值 >70 → 0 分
             assertEquals(2, p(Apache2Score.oxygenation(100.0, 0.50)));
             assertEquals(0, p(Apache2Score.oxygenation(100.0, 0.49)));
         }
@@ -173,11 +212,16 @@ class Apache2ScoreTest {
         }
 
         @Test
+        @DisplayName("钾：5.5–5.9 是 1 分（原表高值侧无 +2 档）")
         void potassium() {
             assertEquals(4, p(Apache2Score.potassium(7.0)));
             assertEquals(3, p(Apache2Score.potassium(6.0)));
-            assertEquals(2, p(Apache2Score.potassium(5.5)));
+            assertEquals(3, p(Apache2Score.potassium(6.9)));
+            // 旧实现 5.5–5.9 记 2 分 → 原表 1 分
+            assertEquals(1, p(Apache2Score.potassium(5.5)), "5.5–5.9 是 1 分，不是 2 分");
+            assertEquals(1, p(Apache2Score.potassium(5.9)));
             assertEquals(0, p(Apache2Score.potassium(3.5)));
+            assertEquals(0, p(Apache2Score.potassium(5.4)));
             assertEquals(1, p(Apache2Score.potassium(3.0)));
             assertEquals(2, p(Apache2Score.potassium(2.5)));
             assertEquals(4, p(Apache2Score.potassium(2.4)));
@@ -262,6 +306,179 @@ class Apache2ScoreTest {
         void gcsRange() {
             assertThrows(IllegalArgumentException.class, () -> Apache2Score.gcs(2));
             assertThrows(IllegalArgumentException.class, () -> Apache2Score.gcs(16));
+        }
+    }
+
+    @Nested
+    @DisplayName("生理分上限与原表逐档完整性")
+    class TableIntegrity {
+
+        @Test
+        @DisplayName("生理分上限是 60——12×4=48 漏掉了 GCS 的 12 分上限与肌酐加倍")
+        void maxPhysiologyIsSixty() {
+            // 逐项算：体温/钠/钾/红细胞压积/白细胞 各 4；MAP 4；心率 4；RR 4；
+            // 氧合 4；pH 4；肌酐上限 8（ARF 加倍）；GCS 上限 12
+            int sum = 0;
+            sum += 4; // temp
+            sum += 4; // map
+            sum += 4; // hr
+            sum += 4; // rr
+            sum += 4; // oxygenation
+            sum += 4; // ph
+            sum += 4; // sodium
+            sum += 4; // potassium
+            sum += 8; // creatinine（ARF ×2）
+            sum += 4; // hematocrit
+            sum += 4; // wbc
+            sum += 12; // gcs = 15-3
+            assertEquals(60, sum, "生理项上限应为 60");
+            assertEquals(60, Apache2Score.MAX_PHYSIOLOGY,
+                    "旧值 48 会把合法的 50 分重症判成越界；0-71 = 60 + 6(年龄) + 5(慢性)");
+        }
+
+        @Test
+        @DisplayName("0–71 是原表声明的总分范围")
+        void totalRangeIs71() {
+            assertEquals(71, Apache2Score.MAX_PHYSIOLOGY + 6 + 5,
+                    "60 生理 + 6 年龄 + 5 慢性健康 = 71");
+        }
+
+        @Test
+        @DisplayName("体温低温侧必须是 30→3 / 32→2 / 34→1，不能跳档")
+        void temperatureLowSideIsDense() {
+            assertEquals(1, p(Apache2Score.temperature(34.0)));
+            assertEquals(2, p(Apache2Score.temperature(32.0)));
+            assertEquals(3, p(Apache2Score.temperature(30.0)));
+            assertEquals(4, p(Apache2Score.temperature(29.99)));
+        }
+
+        @Test
+        @DisplayName("分数只能在原表出现的档位上——不许自造 1 分档")
+        void noInventedBands() {
+            // 氧合 FiO2>=0.5 原表只有 0/2/3/4
+            for (int pao2 = 60; pao2 <= 600; pao2 += 10) {
+                int pts = p(Apache2Score.oxygenation((double) pao2, 1.0));
+                assertTrue(pts == 0 || pts == 2 || pts == 3 || pts == 4,
+                        "PaO2=" + pao2 + " 得 " + pts + " 分，但原表该档只有 0/2/3/4");
+            }
+            // 钾高值侧原表只有 0/1/3/4（5.5–5.9 是 1 分）
+            assertNotEquals(2, p(Apache2Score.potassium(5.5)));
+            // 呼吸频率低值侧原表只有 0/1/2/4（6–9 是 2 分）
+            assertNotEquals(3, p(Apache2Score.respiratoryRate(8.0)));
+        }
+    }
+
+    @Nested
+    @DisplayName("分值域校验：APACHE II 此前完全没有，SofaScore 一直有")
+    class RangeValidation {
+
+        /** 造一份全 0 分的合法 12 项，便于逐位置覆盖 */
+        private static java.util.List<Apache2Score.Band> zeros() {
+            java.util.List<Apache2Score.Band> list = new java.util.ArrayList<>();
+            for (int i = 0; i < 12; i++) {
+                list.add(new Apache2Score.Band(0, "0"));
+            }
+            return list;
+        }
+
+        @Test
+        @DisplayName("ITEM_MAX 合计必须等于 MAX_PHYSIOLOGY——两者不一致说明漏了某条加倍规则")
+        void itemMaxSumMatchesMaxPhysiology() {
+            int sum = 0;
+            for (int m : Apache2Score.ITEM_MAX) {
+                sum += m;
+            }
+            assertEquals(Apache2Score.MAX_PHYSIOLOGY, sum,
+                    "逐项上限合计应与 60 相等；不等就说明单项上限或总量算错了");
+        }
+
+        @Test
+        @DisplayName("GCS 项上限是 12，不是 4——塞 15 必须被拦住")
+        void gcsOverflowRejected() {
+            java.util.List<Apache2Score.Band> bad = zeros();
+            bad.set(11, new Apache2Score.Band(15, "15-0"));
+            assertThrows(IllegalArgumentException.class,
+                    () -> Apache2Score.summarize(bad, null, null, "v", "w"),
+                    "GCS 项塞 15 是典型的「误把 GCS 总分当 APACHE 分值」");
+        }
+
+        @Test
+        @DisplayName("肌酐项上限是 8（ARF 加倍），9 必须被拦住")
+        void creatinineOverflowRejected() {
+            java.util.List<Apache2Score.Band> bad = zeros();
+            bad.set(8, new Apache2Score.Band(9, ">=3.5 ×2"));
+            assertThrows(IllegalArgumentException.class,
+                    () -> Apache2Score.summarize(bad, null, null, "v", "w"));
+        }
+
+        @Test
+        @DisplayName("普通项超过 4 分必须被拦住")
+        void regularItemOverflowRejected() {
+            java.util.List<Apache2Score.Band> bad = zeros();
+            bad.set(0, new Apache2Score.Band(5, "x"));
+            assertThrows(IllegalArgumentException.class,
+                    () -> Apache2Score.summarize(bad, null, null, "v", "w"));
+        }
+
+        @Test
+        @DisplayName("负分必须被拦住")
+        void negativeRejected() {
+            java.util.List<Apache2Score.Band> bad = zeros();
+            bad.set(3, new Apache2Score.Band(-1, "x"));
+            assertThrows(IllegalArgumentException.class,
+                    () -> Apache2Score.summarize(bad, null, null, "v", "w"));
+        }
+
+        @Test
+        @DisplayName("年龄分上限 6、慢性健康分上限 5")
+        void auxOverflowRejected() {
+            assertThrows(IllegalArgumentException.class,
+                    () -> Apache2Score.summarize(zeros(),
+                            new Apache2Score.Band(7, ">=75"), null, "v", "w"));
+            assertThrows(IllegalArgumentException.class,
+                    () -> Apache2Score.summarize(zeros(), null,
+                            new Apache2Score.Band(6, "x"), "v", "w"));
+        }
+
+        @Test
+        @DisplayName("合法边界与缺项不被误伤：GCS 12、肌酐 8、null 全部通过")
+        void legalValuesAccepted() {
+            java.util.List<Apache2Score.Band> ok = zeros();
+            ok.set(8, new Apache2Score.Band(8, ">=3.5 ×2(ARF)"));
+            ok.set(11, new Apache2Score.Band(12, "15-3"));
+            assertDoesNotThrow(() -> Apache2Score.summarize(ok,
+                    new Apache2Score.Band(6, ">=75"),
+                    new Apache2Score.Band(5, "非择期"), "v", "w"));
+
+            java.util.List<Apache2Score.Band> withNull = zeros();
+            withNull.set(5, null);   // pH 缺项是常态
+            assertDoesNotThrow(() -> Apache2Score.summarize(withNull, null, null, "v", "w"),
+                    "缺项必须仍然合法，校验不能把 null 当越界");
+        }
+
+        @Test
+        @DisplayName("真实分档函数产出的值全部通过校验——校验不能反过来卡住正常路径")
+        void realBandsPassValidation() {
+            java.util.List<Apache2Score.Band> real = java.util.List.of(
+                    Apache2Score.temperature(41.5),                      // 4
+                    Apache2Score.meanArterialPressure(160.0),            // 4
+                    Apache2Score.heartRate(180.0),                       // 4
+                    Apache2Score.respiratoryRate(50.0),                  // 4
+                    Apache2Score.oxygenation(60.0, 1.0),                 // 4
+                    Apache2Score.ph(6.9),                                // 4
+                    Apache2Score.sodium(180.0),                          // 4
+                    Apache2Score.potassium(7.0),                         // 4
+                    Apache2Score.creatininePoints(5.0, Boolean.TRUE),    // 4 ×2 = 8
+                    Apache2Score.hematocrit(65.0),                       // 4
+                    Apache2Score.whiteBloodCell(40.0),                   // 4（≥40，不是 20–39.9 的 2 分）
+                    Apache2Score.gcs(3));                               // 15−3 = 12
+            Apache2Score.Result r = Apache2Score.summarize(real,
+                    Apache2Score.age(80), Apache2Score.chronicHealth(true, false), "v", "w");
+
+            assertEquals(Apache2Score.MAX_PHYSIOLOGY, r.physiologyTotal(),
+                    "取每项的最重档，生理分合计应正好等于上限 60");
+            assertEquals(71, r.total(), "60 + 6(年龄) + 5(慢性) = 71，原表声明的总分上限");
+            assertTrue(r.complete());
         }
     }
 
