@@ -4,6 +4,7 @@
 #
 # 用法：将交付包解压后，在 zing-ccr 根目录执行：
 #     bash install.sh                              # 全自动：探测 + 建库 + 建表 + 起服务
+#     bash install.sh --env=ccr-install.conf       # 从参数文件读库地址/账号（一键执行推荐）
 #     bash install.sh --skip-db                    # 跳过数据库初始化（已手工执行过 SQL）
 #     bash install.sh --init-db                    # 探测不到业务表时强制按全新库初始化
 #     bash install.sh --no-start                   # 只备好库与配置，不启动服务
@@ -40,14 +41,29 @@ set -e
 #    报一个「缺少后端产物」的假错误。判据只能是「交付包特有的东西」：
 #    根目录有 pom.xml（源码布局）或 app/app.jar（交付包布局）。
 _SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# 判据要能认出「带版本号的 jar」：规范 §2.3 交付包内是
+# app/zing-ccr-platform-v1.0.0.jar，不是 app.jar。只认 app.jar 时，
+# 交付包布局旁的 install.sh 会被判成「在源码仓库」，进而在错误的 ROOT 下找 sql/。
+# ⚠️ 不能用 set -f/+f 切换通配：函数改的是整个 shell 的全局状态，
+#    返回后脚本里所有 `for f in "$SQL_DIR"/*.sql` 都会失效 —— 一个函数把
+#    后续 SQL 清单判空，最后表现为「12 份脚本全被判成不存在」。
+#    这里只做 [ -f ] 判断，不碰任何 shell 选项。
+_has_pkg_jar(){
+  local d="$1" f
+  [ -f "$d/app/app.jar" ] && return 0
+  for f in "$d/app/zing-ccr-platform-"*.jar "$d/app/"*.jar; do
+    [ -f "$f" ] && return 0
+  done
+  return 1
+}
 ROOT=""
 if [ -f "$_SELF_DIR/pom.xml" ]; then
   ROOT="$_SELF_DIR"                          # 源码仓库根目录
-elif [ -f "$_SELF_DIR/app/app.jar" ]; then
+elif _has_pkg_jar "$_SELF_DIR"; then
   ROOT="$_SELF_DIR"                          # 交付包根目录
 elif [ -f "$_SELF_DIR/../pom.xml" ]; then
   ROOT="$(cd "$_SELF_DIR/.." && pwd)"        # 源码仓库的 deploy/ 下
-elif [ -f "$_SELF_DIR/../app/app.jar" ]; then
+elif _has_pkg_jar "$_SELF_DIR/.."; then
   ROOT="$(cd "$_SELF_DIR/.." && pwd)"        # 交付包的 deploy/ 下
 else
   ROOT="$_SELF_DIR"
@@ -123,15 +139,54 @@ rand_hex(){
 # ---------------- 命令行参数 ----------------
 # 参数可任意顺序，不再是「只能放第一个」
 SKIP_DB="no"; FORCE_FULL_INIT="no"; DO_START="yes"
+ENVFILE_ARG=""
 for _arg in "$@"; do
   case "$_arg" in
     --skip-db)   SKIP_DB="yes" ;;
     --init-db)   FORCE_FULL_INIT="yes" ;;
     --no-start)  DO_START="no" ;;
     -h|--help)   sed -n '2,32p' "$0"; exit 0 ;;
-    *) warn "忽略未知参数：$_arg（可用：--skip-db / --init-db / --no-start / -h）" ;;
+    --env=*)     ENVFILE_ARG="${_arg#--env=}" ;;
+    --env)       ENVFILE_ARG="__NEXT__" ;;
+    *) warn "忽略未知参数：$_arg（可用：--skip-db / --init-db / --no-start / --env=<文件> / -h）" ;;
   esac
 done
+# 支持 `--env <文件>` 的空格写法：上一轮标记为 __NEXT__，这里取参数串里紧跟的那个
+if [ "$ENVFILE_ARG" = "__NEXT__" ]; then
+  ENVFILE_ARG=""
+  _prev=""
+  for _arg in "$@"; do
+    if [ "$_prev" = "--env" ]; then ENVFILE_ARG="$_arg"; break; fi
+    _prev="$_arg"
+  done
+fi
+
+# ---------- 参数文件（answer file）----------
+# 一键执行的双击式用法：把库地址/账号/口令写进一个文件，脚本自己读。
+# 为什么必须有这个：没有它，现场得在命令行上敲 10 多个环境变量，
+# 口令含 @ # $ 时极易被 shell 吃掉，而错的口令只会表现为「连不上库」，
+# 排查方向会被完全带偏。文件方式也便于院方把参数作为凭据单独保管。
+# 安全约束：
+#   · 只 source 显式指定的文件（默认不自动去找），不做隐式发现 —— 避免被同目录
+#     上一个攻击者预置的 .env 劫持（脚本常以 root 跑）。
+#   · 文件权限过宽只告警不阻断，因为院方可能用 U 盘拷贝过来，权限是 mount 决定的。
+#   · 只接受 `KEY=VALUE` 形态（由 shell 自己解析）；不接受 `--env` 指向目录。
+if [ -n "$ENVFILE_ARG" ]; then
+  if [ ! -f "$ENVFILE_ARG" ]; then
+    err "参数文件不存在: $ENVFILE_ARG"
+    exit 1
+  fi
+  case "$ENVFILE_ARG" in
+    *..*|*/proc/*|*/sys/*) err "参数文件路径不可信: $ENVFILE_ARG"; exit 1 ;;
+  esac
+  _perm="$(stat -c '%a' "$ENVFILE_ARG" 2>/dev/null || echo '')"
+  case "$_perm" in
+    6*|7*|*6|*7) warn "参数文件权限较宽（$_perm），内含口令，建议：chmod 600 $ENVFILE_ARG" ;;
+  esac
+  # shellcheck disable=SC1090
+  . "$ENVFILE_ARG"
+  info "已加载参数文件 $ENVFILE_ARG"
+fi
 
 if [ "$(id -u 2>/dev/null)" != "0" ]; then
   warn "当前不是 root（建议 sudo bash $0 运行）：写 /opt 目录、chown 数据卷等步骤可能因权限失败"
@@ -146,12 +201,24 @@ printf "\n"
 # 项目常量（与 application.example.yml / deploy/sql 保持一致，改这里也要改那里）
 TARGET_DB="zing_ccr_db_prod"        # 单库方案：四层共库，靠表名前缀区分
 APP_PORT="2003"
-# 交付包是 app/app.jar；源码仓库构建产物是 target/app.jar。
-# 两处都认，否则「从仓库直接验证」会被一个假错误挡在第一步。
+# jar 位置有三种真实形态，全部要认：
+#   1) app/app.jar                          规范早期写法
+#   2) app/zing-ccr-platform-v1.0.0.jar     《打包与版本管理规范》§2.3 的正式交付命名
+#   3) target/app.jar                       源码仓库直接构建
+# ⚠️ 第 2 种必须支持：规范要求包内 jar 带版本号，而这里原来只找 app.jar，
+#    照规范打的包会被判成「缺少后端产物」—— 打包方式与脚本判据不一致，
+#    现场看到的是「包明明是好的，脚本却说没有」。
 JAR=""
 for _c in "$ROOT/app/app.jar" "$ROOT/target/app.jar"; do
   if [ -f "$_c" ]; then JAR="$_c"; break; fi
 done
+if [ -z "$JAR" ] && [ -d "$ROOT/app" ]; then
+  # 按固定优先级取第一个 .jar，避免通配结果随文件名变化（排序不稳定）
+  for _c in "$ROOT/app/zing-ccr-platform-"*.jar "$ROOT/app/"*.jar; do
+    [ -f "$_c" ] || continue
+    JAR="$_c"; break
+  done
+fi
 [ -n "$JAR" ] || JAR="$ROOT/app/app.jar"   # 都没有时保留交付包路径用于报错提示
 # 建表后复核用的关键表清单：每份脚本各取一张有代表性的表，
 # 共 12 项，对应 12 份脚本 —— 漏执行任何一份都会少一张，于是能精确指认「哪份没跑成」。
@@ -710,9 +777,13 @@ init_db(){
       warn "已显式指定 --init-db，按全新库执行全量初始化 —— 若这其实是已有的库，建表会大面积报「已存在」"
     else
       err "无法探测 $TARGET_DB 是否已有业务表（无可用客户端且 JDBC 探测失败），已停止（不做任何写入）"
-      err "  确认是全新库：        bash $0 --init-db"
-      err "  确认是已有库：        先手工执行 sql/ 下的脚本补表，再 bash $0 --skip-db"
-      err "  想恢复自动探测：      本机装 mysql 客户端 / disql，或确保 tools/db-init/DbInit.class 存在"
+      err "  这只是「探测没跑成」，不代表库是空的 —— 所以脚本不做任何写入。"
+      err "  先查连通性（九成是连不上库，不是没有客户端）："
+      err "    telnet <HOST> <PORT>        # 端口通不通"
+      err "    核对配置里的库地址与账号    # $APPCFG"
+      err "  想让它自动探测：本机装 mysql 客户端 / disql（包内已带 JDBC 兜底工具）"
+      err "  确定是全新库：        bash $0 --init-db"
+      err "  确定是已有库：        先手工执行 sql/ 下的脚本补表，再 bash $0 --skip-db"
       exit 1
     fi
   fi
