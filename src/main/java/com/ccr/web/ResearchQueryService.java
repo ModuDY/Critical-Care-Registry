@@ -104,8 +104,8 @@ public class ResearchQueryService {
             // 合成一个数会掩盖「某一张还是 0」这种真问题。
             items.add(item("检验记录", String.format("%,d", scalar(c, "SELECT COUNT(*) FROM "
                     + db + ".fact_lab")), "血小板 / 总胆红素 / 肌酐", "条"));
-            items.add(item("观测记录", String.format("%,d", scalar(c, "SELECT COUNT(*) FROM "
-                    + db + ".fact_observation")), "生命体征 / 护理观察", "条"));
+            items.add(item("观测记录", String.format("%,d", observationCount(c)),
+                    "生命体征 / 护理观察", "条"));
             items.add(item("出入量", String.format("%,d",
                     scalar(c, "SELECT COUNT(*) FROM " + db + ".fact_input")
                             + scalar(c, "SELECT COUNT(*) FROM " + db + ".fact_output")),
@@ -154,7 +154,10 @@ public class ResearchQueryService {
         if (scalar(c, "SELECT COUNT(*) FROM " + db + ".fact_lab") == 0) {
             missing.add("实验室检验");
         }
-        if (scalar(c, "SELECT COUNT(*) FROM " + db + ".fact_observation") == 0) {
+        // 【只判断「有没有」，不数总量】这里原来写的是 COUNT(*)==0，
+        // 对 fact_observation 来说那是一次读盘的全表扫描（8 GB / 128 MB buffer pool）。
+        // 判断存在性用 SELECT 1 ... LIMIT 1，走 load_batch 或主键前缀，代价可忽略。
+        if (!existsObservation(c)) {
             missing.add("观测");
         }
         if (scalar(c, "SELECT COUNT(*) FROM " + db + ".fact_input") == 0
@@ -540,6 +543,68 @@ public class ResearchQueryService {
         m.put("delta", delta);
         m.put("icon", icon);
         return m;
+    }
+
+    /**
+     * {@code fact_observation} 的行数：优先读预计算快照，读不到才回退到 COUNT。
+     *
+     * <p><b>为什么不能直接 COUNT：</b>这张表装满后 1,700 万行、8 GB，
+     * 而院方实例的 {@code innodb_buffer_pool_size} 仅 128 MB。
+     * 对它做一次 COUNT(*) 要把索引页从磁盘逐页读进来——
+     * 这正是装载吞吐掉到 300–850 行/秒的同一个原因，只是伤害从写移到了读。
+     * 首页每刷新一次就付一次这个代价。
+     *
+     * <p><b>为什么不干脆返回「未知」：</b>首页的核心指标就是数据量，
+     * 显示「—」会让评审以为系统坏了。快照缺失（未执行 012 脚本、或装载器尚未
+     * 写过一次）时回退到 COUNT 是慢但正确的做法，比给一个假数字或空值都好。
+     * 回退会在日志里留 WARN（由 {@link com.ccr.etl.TableStat} 打），
+     * 谁都能看出「这里慢了是因为少跑了一个 DDL」。
+     */
+    private long observationCount(Connection c) throws SQLException {
+        Long snapshot = new com.ccr.etl.TableStat(db, mysqlDialect(c))
+                .readLatest(c, "fact_observation");
+        if (snapshot != null) {
+            return snapshot;
+        }
+        log.warn("无 fact_observation 统计快照，回退到直接 COUNT（会扫 8 GB，页面将变慢）；"
+                + "执行 deploy/sql 下的 012_table_stat.sql 并重跑装载即可消除");
+        return scalar(c, "SELECT COUNT(*) FROM " + db + ".fact_observation");
+    }
+
+    /**
+     * {@code fact_observation} 是否有数据。
+     *
+     * <p>用 {@code SELECT 1 ... LIMIT 1} 而不是 {@code COUNT(*) == 0}：
+     * 「有没有」和「有多少」是两件事，前者能在拿到第一行就停，
+     * 后者必须扫完。这里的答案只用来决定要不要在提示里写「观测未装载」。
+     */
+    private boolean existsObservation(Connection c) throws SQLException {
+        // DM8 不支持 LIMIT，用 ROWNUM；两侧都只看一行
+        String sql = mysqlDialect(c)
+                ? "SELECT 1 FROM " + db + ".fact_observation LIMIT 1"
+                : "SELECT * FROM (SELECT 1 AS one FROM " + db
+                        + ".fact_observation) WHERE ROWNUM <= 1";
+        try (Statement st = c.createStatement();
+             ResultSet rs = st.executeQuery(sql)) {
+            return rs.next();
+        }
+    }
+
+    /**
+     * 由连接自身判定方言，而不是靠配置猜。
+     * <p>与 {@code Dialect} 同一依据：{@code getDatabaseProductName()}
+     * 返回 {@code MariaDB} / {@code DM DBMS}，是唯一可靠判据。
+     * 这里只关心「是不是 MySQL 系」，取不到元数据时按 MySQL 处理即可——
+     * 唯一的影响是 {@code LIMIT} 与 {@code ROWNUM} 的取舍，两侧语法都合法时不会出错。
+     */
+    private static boolean mysqlDialect(Connection c) {
+        try {
+            String product = c.getMetaData().getDatabaseProductName();
+            return product != null && product.toLowerCase().contains("mysql")
+                    || product != null && product.toLowerCase().contains("mariadb");
+        } catch (SQLException e) {
+            return true;
+        }
     }
 
     private long scalar(Connection c, String sql) throws SQLException {

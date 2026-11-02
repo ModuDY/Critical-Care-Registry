@@ -73,6 +73,7 @@ public class FactObservationLoader {
     private final String db;
     private final boolean mysqlDialect;
     private final EtlCheckpoint checkpoint;
+    private final com.ccr.etl.TableStat tableStat;
 
     public FactObservationLoader(Supplier<DataSource> researchProvider, String db,
                                  boolean mysqlDialect) {
@@ -86,6 +87,7 @@ public class FactObservationLoader {
         this.db = db;
         this.mysqlDialect = mysqlDialect;
         this.checkpoint = new EtlCheckpoint(db);
+        this.tableStat = new com.ccr.etl.TableStat(db, mysqlDialect);
     }
 
     public Reconciliation load(String loadBatch) throws SQLException {
@@ -231,6 +233,10 @@ public class FactObservationLoader {
                 // 跑完了就清掉检查点：留着会让「已完成的批次」看起来像
                 // 「跑到一半的中间态」，下次同批重跑会误以为可以续跑而跳过全部数据。
                 checkpoint.clear(c, TASK_CODE, loadBatch);
+                // 清完检查点后顺手记统计快照：分钟级的准确行数在这里是免费的
+                // （batch 级 DELETE 走索引，不是全表扫），而页面每次查询都 COUNT
+                // 这张 8 GB 的表要读盘。慢查询的责任放在装载侧，不放在页面上。
+                writeTableStat(loadBatch);
                 return rec;
             } catch (SQLException | RuntimeException e) {
                 // 外层是自动提交连接，不能 rollback；各批已在自己的事务里提交或回滚。
@@ -239,6 +245,42 @@ public class FactObservationLoader {
                 log.error("fact_observation 装载失败，检查点保留在已提交位置，"
                         + "以同批号重跑即从断点继续（batch={}）: {}", loadBatch, e.toString());
                 throw e;
+            }
+        }
+    }
+
+    /**
+     * 记录本表本批的行数快照，供页面 O(1) 读取。
+     *
+     * <p><b>为什么在装载结束时数，而不是让页面数：</b>这张表 1,700 万行、8 GB，
+     * 实例 buffer pool 仅 128 MB。页面每打开一次首页就要 COUNT 一遍，
+     * 而装载侧此时本来就要对账——用的是 {@code WHERE load_batch = ?}，
+     * 走 load_batch 索引，代价远小于全表扫。
+     *
+     * <p><b>失败不得影响装载结论：</b>快照只是缓存，装载与对账已经完成。
+     * 若因为快照表缺失或写入失败就抛异常，等于「没跑 012 脚本整批装载算失败」，
+     * 而数据其实一行不少。所以这里吞掉异常并记 WARN，
+     * 页面侧会因读不到快照而回退到直接 COUNT（慢，但正确）。
+     */
+    private void writeTableStat(String loadBatch) {
+        try (Connection c = researchProvider.get().getConnection()) {
+            c.setAutoCommit(true);
+            long rows = countLoaded(c, loadBatch);
+            tableStat.write(c, "fact_observation", TASK_CODE, loadBatch, rows);
+            log.info("统计快照已更新：fact_observation 本批 {} 行", rows);
+        } catch (SQLException | RuntimeException e) {
+            log.warn("统计快照写入失败（装载本身已完成，页面将回退到直接 COUNT）: {}",
+                    e.toString());
+        }
+    }
+
+    /** 本表指定批次的实际行数，走 load_batch 索引 */
+    private long countLoaded(Connection c, String loadBatch) throws SQLException {
+        String sql = "SELECT COUNT(*) FROM " + db + ".fact_observation WHERE load_batch = ?";
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, loadBatch);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getLong(1) : 0;
             }
         }
     }
