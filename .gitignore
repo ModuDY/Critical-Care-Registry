@@ -6,6 +6,10 @@ build/
 
 # 交付包与归档（见《打包与版本管理规范》§5）：包体 30 MB 级，绝不入库
 dist/
+# 若有人手工解压交付包到仓库根目录（或早前打包脚本用 jar xf 解到 cwd），
+# 会留下一个 zing-ccr-platform-v*/ 目录，里面是 30 MB 的 jar 副本。
+# 这类目录一旦被 git add 就进了仓库，必须挡掉。
+/zing-ccr-platform-v*/
 
 # 本地联调配置：含真实库地址与口令，绝不入库
 config-test-*.yml

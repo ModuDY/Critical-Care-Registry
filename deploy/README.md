@@ -15,6 +15,7 @@
 | 文件 | 作用 |
 |---|---|
 | `install.sh` | **一键安装**：环境检查 → 生配置与密钥 → 建库建表 → 起服务 → 等健康检查 |
+| `../tools/pack.js` | **打包出交付包**（9 道闸门，产出 `dist/*.zip` + `.sha256`） |
 | `Dockerfile` | 运行镜像（仅 jar + 前端静态资源；从仓库根目录构建） |
 | `entrypoint.sh` | 容器内启动前置检查，失败即 `exit 1` |
 | `application.example.yml` | 配置样例，**含占位符，实施时须替换** |
@@ -22,7 +23,102 @@
 | `sql/<dm\|mysql>/001_schemas.sql` | DBA 首次创建单一科研库 `zing_ccr_db_prod`（DM 侧需替换账号占位符） |
 | `sql/<dm\|mysql>/002_*.sql` 及后续脚本 | 按编号创建 crosswalk、任务队列、维表、事实表、派生表和 STG 表 |
 
-## 一键安装（推荐）
+## 打包出交付包
+
+```bash
+node tools/pack.js              # 正式出包（要求 pom.xml 已定版，无 -SNAPSHOT）
+node tools/pack.js --dev        # 开发期试打包（允许 -SNAPSHOT，包名带 -dev）
+```
+
+产物在 `dist/`：`zing-ccr-platform-v<版本>.zip` 与同名 `.sha256`。
+
+出包脚本会依次过 9 道闸门，**任何一道不过就中止，不产生半成品**：
+
+| # | 闸门 | 为什么必须挡 |
+|---|---|---|
+| 1 | 版本一致性 | `-SNAPSHOT` 不许交付；包名与 pom 版本必须一致 |
+| 2 | 仓库门禁 | 命名 / 行尾 / 涉密已有问题时，包也不该出 |
+| 3 | 构建 + 驱动完整性 | jar 内缺 mariadb / dm 驱动时，无客户端现场就装不上 |
+| 4 | 编译 `DbInit.class` | `.gitignore` 排除了 `*.class`，不显式编译则包内无 JDBC 兜底通道 |
+| 5-6 | 结构 + SQL 12 份齐全 | 少一份脚本会静默少表，装完才发现 |
+| 7 | VERSION.txt / sha256.txt | **在压缩前生成**，否则进不了包 |
+| 8 | 打包 | 自写 ZIP 写入器（UTF-8 标志位），`jar` 命令会把中文名压成乱码 |
+| 9 | 解压回验 | 真解一次，确认关键文件与中文文件名在 zip 里没丢没坏 |
+
+包内结构（严格按《打包与版本管理规范》§2.3）：
+
+```
+zing-ccr-platform-v1.0.0/
+├── setup.sh                    ← 一键入口（= install.sh + 自动带参数文件）
+├── install.sh                  ← 实际安装逻辑
+├── ccr-install.conf.example    ← 参数模板，现场填这一个文件即可
+├── VERSION.txt / sha256.txt
+├── app/zing-ccr-platform-v1.0.0.jar
+├── config/application.example.yml  application.b-dm.example.yml
+├── sql/{mysql,dm}/001~012.sql
+├── tools/db-init/{DbInit.java,DbInit.class}
+└── docs/
+```
+
+> 包里**绝不含** `config/application.yml` 与 `conf/ccr.env`（真实库地址、口令、脱敏密钥）。
+> 出包脚本会显式检查这两项，出现即中止。
+
+## 现场一键安装（推荐）
+
+```bash
+# 1) 校验完整性
+sha256sum -c zing-ccr-platform-v1.0.0.zip.sha256
+
+# 2) 解压
+unzip zing-ccr-platform-v1.0.0.zip
+cd zing-ccr-platform-v1.0.0
+
+# 3) 填参数（只改这一个文件）
+cp ccr-install.conf.example ccr-install.conf
+chmod 600 ccr-install.conf
+vi ccr-install.conf          # 填库地址、账号、口令；A 院 DB_DIALECT=mysql
+
+# 4) 一键安装
+bash setup.sh --env=ccr-install.conf
+```
+
+`setup.sh` 会自动带参数文件；同目录有 `ccr-install.conf` 时连 `--env` 都可省略。
+
+常用变体：
+
+```bash
+bash setup.sh --env=ccr-install.conf --no-start   # 只建库建表 + 生配置，不启动
+bash setup.sh --skip-db                          # 库已由 DBA 建好，只起服务
+bash setup.sh --env=ccr-install.conf --init-db    # 确认是全新库，强制初始化
+```
+
+### 参数文件内容（A 院示例）
+
+```bash
+DB_DIALECT=mysql
+ICU_URL=jdbc:mariadb://<HOST>:<PORT>/zing_icu_db_prod?useSsl=false
+DOC_URL=jdbc:mariadb://<HOST>:<PORT>/zing_doctor_db_prod?useSsl=false
+RESEARCH_URL=jdbc:mariadb://<HOST>:<PORT>/zing_ccr_db_prod?useSsl=false
+ICU_SCHEMA=zing_icu_db_prod
+DOC_SCHEMA=zing_doctor_db_prod
+ICU_USER=<只读账号>
+ICU_PWD='<口令>'
+DOC_USER=<只读账号>
+DOC_PWD='<口令>'
+RESEARCH_USER=<读写账号>
+RESEARCH_PWD='<口令>'
+DEPLOY_MODE=colocated
+LIS_PLT_CODE=502227
+LIS_BIL_CODE=502330
+LIS_CRT_CODE=502338
+OBSERVE_SOURCE=history-dedup
+```
+
+> ⚠️ 两处**填错不报错、只让数据静默变化**的项：
+> · `LIS_*_CODE` 三项必须一起换（A 院 502227/502330/502338，B 院 200050/100010/100210）
+> · `OBSERVE_SOURCE` A 院必须 `history-dedup`，B 院必须 `record`
+
+## 一键安装（不打包，直接用环境变量）
 
 ```bash
 # A 院（MariaDB）：一次性提供库地址与账号
