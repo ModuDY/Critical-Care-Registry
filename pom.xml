@@ -15,7 +15,7 @@
     <artifactId>critical-care-research</artifactId>
     <!-- 软件版本，独立于《工程方案》的文档版本。规则见《打包与版本管理规范》§1。
          开发期为 -SNAPSHOT；出包前去掉后缀并升号，见规范 §3.2。 -->
-    <version>1.0.0-SNAPSHOT</version>
+    <version>1.0.0</version>
     <name>zing-ccr-platform</name>
     <description>重症医学临床科研数据平台（CCR）· 单容器应用（配置驱动多库）</description>
 
