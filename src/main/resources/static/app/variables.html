@@ -33,34 +33,42 @@
     (function () {
         (async function () {
             await CCR.shell('variables');
-            document.getElementById('noticeSlot').appendChild(
-                CCR.placeholderNotice('变量清单为占位数据，实际变量以核心层表落地结果为准。')
-            );
+            var slot = document.getElementById('noticeSlot');
 
             var data = await CCR.api('/api/variables');
 
-            var total = data.groups.reduce(function (a, g) { return a + g.count; }, 0);
-            document.getElementById('kpis').innerHTML =
-                '<div class="kpi"><div class="ico i1">变</div><div><div class="t">变量总数</div>' +
-                '<div class="v num">' + total + '</div><div class="d">跨 5 个分组</div></div></div>' +
-                '<div class="kpi"><div class="ico i2">组</div><div><div class="t">分组</div>' +
-                '<div class="v num">' + data.groups.length + '</div><div class="d">人口学至治疗</div></div></div>';
+            if (data.error) {
+                slot.appendChild(CCR.errorNotice('变量目录加载失败：' + data.error));
+            } else {
+                if (data.degraded && data.note) {
+                    slot.appendChild(CCR.warnNotice(data.note));
+                }
 
-            var html = '';
-            data.groups.forEach(function (g) {
-                html += '<div style="margin-bottom:18px">' +
-                    '<div style="display:flex;align-items:baseline;gap:8px;margin-bottom:8px">' +
-                    '<span style="font-size:14px;font-weight:600;color:var(--text)">' +
-                    CCR.escape(g.name) + '</span>' +
-                    '<span class="num" style="font-size:11px;color:var(--sub-dark)">' +
-                    g.count + ' 项</span></div>' +
-                    '<div style="display:flex;flex-wrap:wrap;gap:8px">' +
-                    g.items.map(function (v) {
-                        return '<span class="tag tag-blue">' + CCR.escape(v) + '</span>';
-                    }).join('') +
-                    '</div></div>';
-            });
-            document.getElementById('groupSlot').innerHTML = html;
+                var total = data.groups.reduce(function (a, g) { return a + g.count; }, 0);
+                document.getElementById('kpis').innerHTML =
+                    '<div class="kpi"><div class="ico i1">变</div><div><div class="t">变量总数</div>' +
+                    '<div class="v num">' + total + '</div>' +
+                    '<div class="d">跨 ' + data.groups.length + ' 个分组</div></div></div>' +
+                    '<div class="kpi"><div class="ico i2">组</div><div><div class="t">分组</div>' +
+                    '<div class="v num">' + data.groups.length + '</div>' +
+                    '<div class="d">按来源模块划分</div></div></div>';
+
+                var html = '';
+                data.groups.forEach(function (g) {
+                    html += '<div style="margin-bottom:18px">' +
+                        '<div style="display:flex;align-items:baseline;gap:8px;margin-bottom:8px">' +
+                        '<span style="font-size:14px;font-weight:600;color:var(--text)">' +
+                        CCR.escape(g.name) + '</span>' +
+                        '<span class="num" style="font-size:11px;color:var(--sub-dark)">' +
+                        g.count + ' 项</span></div>' +
+                        '<div style="display:flex;flex-wrap:wrap;gap:8px">' +
+                        g.items.map(function (v) {
+                            return '<span class="tag tag-blue">' + CCR.escape(v) + '</span>';
+                        }).join('') +
+                        '</div></div>';
+                });
+                document.getElementById('groupSlot').innerHTML = html;
+            }
         })();
     })();
 </script>

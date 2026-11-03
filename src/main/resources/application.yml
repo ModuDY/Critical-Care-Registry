@@ -2,6 +2,11 @@
 # 铁律：本文件不得提交真实 IP / 库名 / 口令
 server:
   port: 2003
+  # 400（筛选条件不合法）必须把原因带回前端：CohortFilterParser 会点名
+  # 「哪个字段、什么值、允许范围」，若不放开 include-message，响应体没有
+  # message 字段，页面只能显示「请求失败 HTTP 400」——等于让用户猜哪里填错了。
+  error:
+    include-message: always
 
 spring:
   application:

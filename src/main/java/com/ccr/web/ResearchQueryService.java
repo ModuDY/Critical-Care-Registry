@@ -174,7 +174,15 @@ public class ResearchQueryService {
                 + "；依赖它们的 SOFA 项与 KDIGO 分期暂时算不出";
     }
 
-    /** 首页趋势：近 12 个月每月入 ICU 停留数（真实按月聚合，不是硬编码 7 个点） */
+    /**
+     * 首页趋势：近 24 个月每月入 ICU 停留数（真实按月聚合，不是硬编码 7 个点）。
+     *
+     * <p><b>同一条语义要写两侧方言：</b>
+     * MySQL/MariaDB 用 {@code DATE_FORMAT(...,'%Y-%m')} + {@code LIMIT}；
+     * DM8 无 {@code DATE_FORMAT}、不认 {@code LIMIT}，
+     * 改用 {@code TO_CHAR(...,'YYYY-MM')} 分组、{@code ROWNUM} 限行。
+     * 只在 MySQL 一侧写死，B 院 DM8 上首页会直接 SQL 报错。
+     */
     public Map<String, Object> trend() {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("placeholder", false);
@@ -184,21 +192,19 @@ public class ResearchQueryService {
         // 只取近 24 个月：实测源库跨度 2020-11 至 2026-05 共 66 个月，
         // 全塞给一条趋势线会让最近的变化被压成一条平线，页面也放不下。
         // 按时间倒序取 24 个月再正序展示，保证最新月份留在图上。
-        String sql = "SELECT ym, n FROM ("
-                + " SELECT DATE_FORMAT(in_depart_time, '%Y-%m') AS ym, COUNT(*) AS n"
-                + " FROM " + db + ".dim_stay WHERE del_flag = '0'"
-                + " AND in_depart_time IS NOT NULL"
-                + " GROUP BY DATE_FORMAT(in_depart_time, '%Y-%m')"
-                + " ORDER BY ym DESC LIMIT " + TREND_MONTHS + ") t ORDER BY ym";
-        try (Connection c = registry.getResearch().getConnection();
-             PreparedStatement ps = c.prepareStatement(sql);
-             ResultSet rs = ps.executeQuery()) {
-            while (rs.next()) {
-                labels.add(rs.getString("ym"));
-                values.add(rs.getLong("n"));
+        try (Connection c = registry.getResearch().getConnection()) {
+            boolean mysql = QueryDialect.isMysql(c);
+            String sql = QueryDialect.monthlyStayCount(db, TREND_MONTHS, mysql);
+            try (PreparedStatement ps = c.prepareStatement(sql);
+                 ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    labels.add(rs.getString("ym"));
+                    values.add(rs.getLong("n"));
+                }
             }
             m.put("labels", labels);
             m.put("values", values);
+            m.put("months", TREND_MONTHS);
             if (labels.isEmpty()) {
                 m.put("degraded", true);
                 m.put("note", "dim_stay 里没有入科时间，无法按月聚合");
@@ -237,7 +243,7 @@ public class ResearchQueryService {
         int safeLimit = Math.max(1, Math.min(limit, 500));
 
         try (Connection c = registry.getResearch().getConnection()) {
-            boolean mysql = mysqlDialect(c);
+            boolean mysql = QueryDialect.isMysql(c);
 
             com.ccr.web.cohort.CohortFilterSql.Compiled where =
                     com.ccr.web.cohort.CohortFilterSql.compile(filter, db, mysql);
@@ -255,11 +261,12 @@ public class ResearchQueryService {
 
             long total = countCohort(c, "SELECT COUNT(*)" + from, where.params());
 
-            String sql = "SELECT s.id AS stay_id, s.patient_id, s.encounter_id,"
-                    + " s.ward_name, s.in_depart_time, s.out_depart_time, s.los_hours,"
-                    + " s.outcome, p.gender, p.birth_year, p.is_deceased" + from
-                    + com.ccr.web.cohort.CohortFilterSql.orderBy(filter, db, mysql)
-                    + " LIMIT " + safeLimit;
+            String sql = QueryDialect.limit(
+                    "SELECT s.id AS stay_id, s.patient_id, s.encounter_id,"
+                            + " s.ward_name, s.in_depart_time, s.out_depart_time, s.los_hours,"
+                            + " s.outcome, p.gender, p.birth_year, p.is_deceased" + from
+                            + com.ccr.web.cohort.CohortFilterSql.orderBy(filter, db, mysql),
+                    safeLimit, mysql);
 
             try (PreparedStatement ps = c.prepareStatement(sql)) {
                 bindAll(ps, where.params());
@@ -399,10 +406,7 @@ public class ResearchQueryService {
         };
     }
 
-    private static String instant(ResultSet rs, String col) throws SQLException {
-        java.sql.Timestamp t = rs.getTimestamp(col);
-        return t == null ? null : DATE.format(t.toInstant());
-    }
+
 
     /**
      * 变量目录：以真实 {@code dim_item} 的项目为准。
@@ -421,10 +425,11 @@ public class ResearchQueryService {
         try (Connection c = registry.getResearch().getConnection();
              PreparedStatement ps = c.prepareStatement(sql);
              ResultSet rs = ps.executeQuery()) {
+            boolean mysql = QueryDialect.isMysql(c);
             while (rs.next()) {
                 String module = rs.getString("source_module");
                 long count = rs.getLong("n");
-                List<String> items = itemNames(c, module, 30);
+                List<String> items = itemNames(c, module, 30, mysql);
                 Map<String, Object> g = new LinkedHashMap<>();
                 g.put("name", moduleLabel(module));
                 g.put("module", module);
@@ -445,11 +450,14 @@ public class ResearchQueryService {
         return m;
     }
 
-    private List<String> itemNames(Connection c, String module, int limit) throws SQLException {
+    private List<String> itemNames(Connection c, String module, int limit, boolean mysql)
+            throws SQLException {
         List<String> names = new ArrayList<>();
-        String sql = "SELECT item_name FROM " + db + ".dim_item"
-                + " WHERE del_flag = '0' AND source_module = ? AND item_name IS NOT NULL"
-                + " ORDER BY item_code LIMIT " + limit;
+        String sql = QueryDialect.limit(
+                "SELECT item_name FROM " + db + ".dim_item"
+                        + " WHERE del_flag = '0' AND source_module = ? AND item_name IS NOT NULL"
+                        + " ORDER BY item_code",
+                limit, mysql);
         try (PreparedStatement ps = c.prepareStatement(sql)) {
             ps.setString(1, module);
             try (ResultSet rs = ps.executeQuery()) {
@@ -495,6 +503,7 @@ public class ResearchQueryService {
         List<Map<String, Object>> rules = new ArrayList<>();
 
         try (Connection c = registry.getResearch().getConnection()) {
+            boolean mysql = QueryDialect.isMysql(c);
             // 1. 评分解析成功率。
             //
             // 【实测纠正】成功取值不是单一的 'ok'，而是四种：
@@ -526,9 +535,15 @@ public class ResearchQueryService {
                     sofaUsable, sofaTotal - sofaUsable,
                     "六项齐全为通过；缺项数按 stay_id 去重统计（派生表可能存多个批次）"));
 
-            // 3. 血气三项配对：同一 (停留, 时点) 上 PaO2 与 FiO2 同时存在
-            long bgTotal = scalar(c, "SELECT COUNT(DISTINCT CONCAT(stay_id, '|', item_time))"
-                    + " FROM " + db + ".fact_bloodgas WHERE del_flag = '0'");
+            // 3. 血气三项配对：同一 (停留, 时点) 上 PaO2 与 FiO2 同时存在。
+            //    拼接方式按方言分开：MySQL 的 CONCAT 支持多参，DM8 只认 2 参，
+            //    直接写三参 CONCAT 在 B 院会报「参数个数不匹配」。
+            long bgTotal = scalar(c, mysql
+                    ? "SELECT COUNT(DISTINCT CONCAT(stay_id, '|', item_time))"
+                            + " FROM " + db + ".fact_bloodgas WHERE del_flag = '0'"
+                    : "SELECT COUNT(DISTINCT (CAST(stay_id AS VARCHAR) || '|'"
+                            + " || TO_CHAR(item_time, 'YYYY-MM-DD HH24:MI:SS')))"
+                            + " FROM " + db + ".fact_bloodgas WHERE del_flag = '0'");
             long bgPaired = pairedBloodgas(c);
             rules.add(rule("PaO2/FiO2 配对率",
                     bgPaired, Math.max(0, bgTotal - bgPaired),
@@ -681,19 +696,11 @@ public class ResearchQueryService {
 
     /**
      * 由连接自身判定方言，而不是靠配置猜。
-     * <p>与 {@code Dialect} 同一依据：{@code getDatabaseProductName()}
-     * 返回 {@code MariaDB} / {@code DM DBMS}，是唯一可靠判据。
-     * 这里只关心「是不是 MySQL 系」，取不到元数据时按 MySQL 处理即可——
-     * 唯一的影响是 {@code LIMIT} 与 {@code ROWNUM} 的取舍，两侧语法都合法时不会出错。
+     * <p>与 {@code Dialect} 同一依据：{@code getDatabaseProductName()}。
+     * 这里只做一层薄封装，让旧调用点不用改签名；新代码直接调 {@link QueryDialect#isMysql}。
      */
     private static boolean mysqlDialect(Connection c) {
-        try {
-            String product = c.getMetaData().getDatabaseProductName();
-            return product != null && product.toLowerCase().contains("mysql")
-                    || product != null && product.toLowerCase().contains("mariadb");
-        } catch (SQLException e) {
-            return true;
-        }
+        return QueryDialect.isMysql(c);
     }
 
     private long scalar(Connection c, String sql) throws SQLException {

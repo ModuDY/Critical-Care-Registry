@@ -22,7 +22,7 @@
     <div class="kpis" id="kpis"></div>
 
     <div class="card">
-        <h2 class="card-title">近 7 日入 ICU 人次</h2>
+        <h2 class="card-title" id="trendTitle">入 ICU 人次趋势</h2>
         <div class="chart" id="chart"></div>
         <div class="chart-axis" id="axis"></div>
     </div>
@@ -37,35 +37,54 @@
             document.getElementById('greet').textContent =
                 session.displayName + '，欢迎回来。以下为平台数据总览。';
 
-            document.getElementById('noticeSlot').appendChild(
-                CCR.placeholderNotice('概览指标与趋势图为占位数据，尚未接入真实库。')
-            );
+            var slot = document.getElementById('noticeSlot');
 
             // KPI
             var k = await CCR.api('/api/dashboard/kpis');
             var box = document.getElementById('kpis');
-            k.items.forEach(function (it) {
-                var d = CCR.el('div', 'kpi',
-                    '<div class="ico ' + it.style + '">' + CCR.escape(it.icon) + '</div>' +
-                    '<div><div class="t">' + CCR.escape(it.label) + '</div>' +
-                    '<div class="v num">' + CCR.escape(it.value) + '</div>' +
-                    '<div class="d">' + CCR.escape(it.delta) + '</div></div>');
-                box.appendChild(d);
-            });
+            if (k.error) {
+                slot.appendChild(CCR.errorNotice('KPI 数据加载失败：' + k.error));
+            } else {
+                if (k.degraded && k.note) {
+                    slot.appendChild(CCR.warnNotice(k.note));
+                }
+                k.items.forEach(function (it) {
+                    var d = CCR.el('div', 'kpi',
+                        '<div class="ico">' + CCR.escape(it.icon) + '</div>' +
+                        '<div><div class="t">' + CCR.escape(it.label) + '</div>' +
+                        '<div class="v num">' + CCR.escape(it.value) + '</div>' +
+                        '<div class="d">' + CCR.escape(it.delta) + '</div></div>');
+                    box.appendChild(d);
+                });
+                if (k.dataNote) {
+                    slot.appendChild(CCR.warnNotice(k.dataNote));
+                }
+            }
 
             // 趋势
             var t = await CCR.api('/api/dashboard/trend');
-            var max = Math.max.apply(null, t.values);
-            var chart = document.getElementById('chart');
-            var axis = document.getElementById('axis');
-            t.values.forEach(function (v, i) {
-                var h = Math.max(6, Math.round(v / max * 100));
-                var col = CCR.el('div', 'col' + (i % 2 ? ' n2' : ''));
-                col.innerHTML = '<b style="height:' + h + '%"></b>';
-                col.title = t.labels[i] + '：' + v + ' 人次';
-                chart.appendChild(col);
-                axis.appendChild(CCR.el('span', null, CCR.escape(t.labels[i])));
-            });
+            if (t.error) {
+                slot.appendChild(CCR.errorNotice('趋势数据加载失败：' + t.error));
+            } else {
+                if (t.months) {
+                    document.getElementById('trendTitle').textContent =
+                        '近 ' + t.months + ' 个月入 ICU 人次';
+                }
+                if (t.degraded && t.note) {
+                    slot.appendChild(CCR.warnNotice(t.note));
+                }
+                var max = Math.max.apply(null, t.values);
+                var chart = document.getElementById('chart');
+                var axis = document.getElementById('axis');
+                t.values.forEach(function (v, i) {
+                    var h = Math.max(6, Math.round(v / max * 100));
+                    var col = CCR.el('div', 'col' + (i % 2 ? ' n2' : ''));
+                    col.innerHTML = '<b style="height:' + h + '%"></b>';
+                    col.title = t.labels[i] + '：' + v + ' 人次';
+                    chart.appendChild(col);
+                    axis.appendChild(CCR.el('span', null, CCR.escape(t.labels[i])));
+                });
+            }
         })();
     })();
 </script>

@@ -95,6 +95,31 @@
         return d;
     };
 
+    /**
+     * 数据加载失败提示：接口返回了 error 字段时使用。
+     * <p>与 placeholderNotice 的区别：那是「数据是演的」，这是「数据没上来」。
+     * 两者必须看起来不一样，否则用户会把「连不上库」误读成「还在用假数据」。
+     */
+    CCR.errorNotice = function (text) {
+        const d = document.createElement('div');
+        d.className = 'notice';
+        d.style.cssText = 'border-color:var(--red,#C0392B);background:#FEF0EE;color:#A93226;';
+        d.innerHTML = '<span>✕</span><span><b>加载失败</b>　' + CCR.escape(text) + '</span>';
+        return d;
+    };
+
+    /**
+     * 数据降质/口径说明提示：接口返回了 degraded:true 或 note 字段时使用。
+     * <p>用于「数据是真数据，但不全/口径需要说明」的情况，
+     * 例如某张事实表尚未装载、某规则的分母口径特殊。
+     */
+    CCR.warnNotice = function (text) {
+        const d = document.createElement('div');
+        d.className = 'notice';
+        d.innerHTML = '<span>◈</span><span><b>说明</b>　' + CCR.escape(text) + '</span>';
+        return d;
+    };
+
     CCR.el = function (tag, cls, html) {
         const e = document.createElement(tag);
         if (cls) e.className = cls;
