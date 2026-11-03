@@ -1,0 +1,321 @@
+package com.ccr.web.cohort;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+
+import java.util.LinkedHashSet;
+import java.util.Set;
+
+/**
+ * {@code filter_json} → {@link CohortFilter} 的解析器（T5.2）。
+ *
+ * <p><b>为什么单独一个类而不是塞进 Controller：</b>
+ * 这段逻辑的失败模式是「静默忽略某些条件」——用户填了 6 个条件，
+ * 系统悄悄只用了 4 个，查询照样返回结果，用户看不出少了什么。
+ * 一旦这种静默丢失存在，所有队列结论都不可信，而且没有任何迹象可追。
+ * 所以它必须能被逐条单测覆盖，不能藏在 Controller 里靠手工点页面验证。
+ *
+ * <p><b>原则：任何看不懂的输入一律报错，绝不猜测。</b>
+ * <ul>
+ *   <li>未知字段名 → 报错（而不是忽略）。否则前端改名后，
+ *       后端会「成功」返回未筛选的结果；</li>
+ *   <li>类型不对（如年龄传成 {@code "abc"}）→ 报错；</li>
+ *   <li>取值越界（如年龄 -5、KDIGO 分期 99）→ 报错；</li>
+ *   <li>区间颠倒（min &gt; max）→ 报错。静默交换两者等于替用户改条件。</li>
+ * </ul>
+ *
+ * <p>报错信息必须点名<b>哪个字段、什么值、允许范围</b>，
+ * 因为使用者是研究者而不是开发者，只说「参数错误」等于没说。
+ */
+public final class CohortFilterParser {
+
+    private static final ObjectMapper JSON = new ObjectMapper();
+
+    /** 已知字段：不在这张表里的一律报错，见类注释第一条 */
+    private static final Set<String> KNOWN_FIELDS = Set.of(
+            "keyword", "ageMin", "ageMax", "genders",
+            "sofaMin", "sofaMax", "apache2Min", "apache2Max",
+            "kdigoMin", "kdigoMax",
+            "inDepartFrom", "inDepartTo", "losDaysMin", "losDaysMax",
+            "onlyDeceased", "sortBy", "sortDesc");
+
+    /** 明确的拒绝原因，供 Controller 转成 400 */
+    public static class InvalidFilterException extends RuntimeException {
+        public InvalidFilterException(String message) {
+            super(message);
+        }
+    }
+
+    private CohortFilterParser() {
+    }
+
+    /**
+     * 解析筛选条件。
+     *
+     * @param raw {@code filter_json} 原文；空串 / {@code null} / {@code "{}"} 均表示不筛选
+     */
+    public static CohortFilter parse(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return CohortFilter.empty();
+        }
+        JsonNode root;
+        try {
+            root = JSON.readTree(raw);
+        } catch (Exception e) {
+            throw new InvalidFilterException("筛选条件不是合法 JSON：" + brief(e.getMessage()));
+        }
+        if (root == null || root.isNull()) {
+            return CohortFilter.empty();
+        }
+        if (!root.isObject()) {
+            throw new InvalidFilterException("筛选条件必须是 JSON 对象，实际是 "
+                    + root.getNodeType());
+        }
+
+        // 未知字段先查：否则下面逐个取值时，拼错的字段名会被当成「没填」静默跳过
+        root.fieldNames().forEachRemaining(name -> {
+            if (!KNOWN_FIELDS.contains(name)) {
+                throw new InvalidFilterException("未知的筛选字段「" + name + "」，"
+                        + "可用字段：" + String.join(", ", KNOWN_FIELDS.stream().sorted().toList()));
+            }
+        });
+
+        Integer ageMin = intField(root, "ageMin");
+        Integer ageMax = intField(root, "ageMax");
+        requireRange(ageMin, ageMax, "年龄", CohortFilter.ageFloor(),
+                (double) CohortFilter.ageCeil());
+
+        Double sofaMin = doubleField(root, "sofaMin");
+        Double sofaMax = doubleField(root, "sofaMax");
+        // SOFA 单项 0–4、六项合计 0–24。留 0–24 是硬边界：
+        // 填 30 说明用户把别的评分看成了 SOFA，查出来必然为空，不如直接说清楚。
+        requireRange(sofaMin, sofaMax, "SOFA", 0, 24.0);
+
+        Double apacheMin = doubleField(root, "apache2Min");
+        Double apacheMax = doubleField(root, "apache2Max");
+        // APACHE II 理论 0–71（生理 0–60 + 年龄 0–6 + 慢性健康 0–5）
+        requireRange(apacheMin, apacheMax, "APACHE II", 0, 71.0);
+
+        Integer kdigoMin = intField(root, "kdigoMin");
+        Integer kdigoMax = intField(root, "kdigoMax");
+        // KDIGO 分期 0–3；0 表示未达 AKI，是合法筛选值
+        requireRange(kdigoMin, kdigoMax, "KDIGO 分期", 0, 3.0);
+
+        Double losMin = doubleField(root, "losDaysMin");
+        Double losMax = doubleField(root, "losDaysMax");
+        requireRange(losMin, losMax, "停留天数", 0);
+
+        Set<String> genders = genders(root);
+        String from = dateField(root, "inDepartFrom");
+        String to = dateField(root, "inDepartTo");
+        if (from != null && to != null && from.compareTo(to) > 0) {
+            // 日期是 ISO 格式，字典序即时间序，可以直接比字符串
+            throw new InvalidFilterException(
+                    "入 ICU 起始日期 " + from + " 晚于结束日期 " + to + "，请检查");
+        }
+
+        boolean onlyDeceased = boolField(root, "onlyDeceased");
+
+        String sortBy = textField(root, "sortBy");
+        if (sortBy != null && !CohortFilter.SORTABLE.contains(sortBy)) {
+            throw new InvalidFilterException("不支持的排序字段「" + sortBy + "」，"
+                    + "可用：" + String.join(", ", CohortFilter.SORTABLE));
+        }
+        // sortDesc 缺省为 true（最近的在前），与页面默认一致
+        Boolean sortDesc = root.hasNonNull("sortDesc") ? boolField(root, "sortDesc") : Boolean.TRUE;
+
+        return new CohortFilter(textField(root, "keyword"), ageMin, ageMax, genders,
+                sofaMin, sofaMax, apacheMin, apacheMax, kdigoMin, kdigoMax,
+                from, to, losMin, losMax, onlyDeceased,
+                sortBy, Boolean.TRUE.equals(sortDesc));
+    }
+
+    // ---------- 取值辅助：类型与取值域统一在这里拒绝 ----------
+
+    private static String textField(JsonNode root, String name) {
+        JsonNode n = root.get(name);
+        if (n == null || n.isNull()) {
+            return null;
+        }
+        if (!n.isTextual()) {
+            throw new InvalidFilterException("字段「" + name + "」应为字符串，实际是 "
+                    + n.getNodeType());
+        }
+        String v = n.asText().trim();
+        return v.isEmpty() ? null : v;
+    }
+
+    private static Integer intField(JsonNode root, String name) {
+        JsonNode n = root.get(name);
+        if (n == null || n.isNull()) {
+            return null;
+        }
+        if (n.isIntegralNumber()) {
+            return n.asInt();
+        }
+        // 允许 "18" 这种字符串形态：表单控件取到的值天然是字符串，
+        // 强迫前端做类型转换只会让「填了但没生效」更难发现。
+        if (n.isTextual()) {
+            String v = n.asText().trim();
+            if (v.isEmpty()) {
+                return null;
+            }
+            try {
+                return Integer.parseInt(v);
+            } catch (NumberFormatException e) {
+                throw new InvalidFilterException("字段「" + name + "」应为整数，实际「" + v + "」");
+            }
+        }
+        throw new InvalidFilterException("字段「" + name + "」应为整数，实际是 "
+                + n.getNodeType());
+    }
+
+    private static Double doubleField(JsonNode root, String name) {
+        JsonNode n = root.get(name);
+        if (n == null || n.isNull()) {
+            return null;
+        }
+        double v;
+        if (n.isNumber()) {
+            v = n.asDouble();
+        } else if (n.isTextual()) {
+            String s = n.asText().trim();
+            if (s.isEmpty()) {
+                return null;
+            }
+            try {
+                v = Double.parseDouble(s);
+            } catch (NumberFormatException e) {
+                throw new InvalidFilterException("字段「" + name + "」应为数值，实际「" + s + "」");
+            }
+        } else {
+            throw new InvalidFilterException("字段「" + name + "」应为数值，实际是 "
+                    + n.getNodeType());
+        }
+        // NaN / Infinity 能通过 parseDouble，但一旦进入 SQL 参数，
+        // 不同驱动行为不一致（有的当 0，有的报错）。在这里就拒绝，不留到驱动层。
+        if (!Double.isFinite(v)) {
+            throw new InvalidFilterException("字段「" + name + "」不是有限数值：" + v);
+        }
+        return v;
+    }
+
+    private static boolean boolField(JsonNode root, String name) {
+        JsonNode n = root.get(name);
+        if (n == null || n.isNull()) {
+            return false;
+        }
+        if (n.isBoolean()) {
+            return n.asBoolean();
+        }
+        if (n.isTextual()) {
+            String v = n.asText().trim();
+            if ("true".equalsIgnoreCase(v) || "1".equals(v)) {
+                return true;
+            }
+            if ("false".equalsIgnoreCase(v) || "0".equals(v) || v.isEmpty()) {
+                return false;
+            }
+            throw new InvalidFilterException("字段「" + name + "」应为布尔值，实际「" + v + "」");
+        }
+        throw new InvalidFilterException("字段「" + name + "」应为布尔值，实际是 "
+                + n.getNodeType());
+    }
+
+    /** 日期只做格式校验，不做时区换算——日期是用户看到的「那一天」，不该被时区挪动 */
+    private static String dateField(JsonNode root, String name) {
+        String v = textField(root, name);
+        if (v == null) {
+            return null;
+        }
+        // 允许 yyyy-MM-dd 与 yyyy-MM-ddTHH:mm:ss 两种；后者截到日期
+        String datePart = v.length() > 10 ? v.substring(0, 10) : v;
+        if (!datePart.matches("\\d{4}-\\d{2}-\\d{2}")) {
+            throw new InvalidFilterException("字段「" + name + "」应为 yyyy-MM-dd 格式，实际「"
+                    + v + "」");
+        }
+        try {
+            java.time.LocalDate.parse(datePart);
+        } catch (java.time.format.DateTimeParseException e) {
+            // 形如 2026-02-30 能过正则但不是真实日期
+            throw new InvalidFilterException("字段「" + name + "」不是有效日期：「" + v + "」");
+        }
+        return datePart;
+    }
+
+    private static Set<String> genders(JsonNode root) {
+        JsonNode n = root.get("genders");
+        if (n == null || n.isNull()) {
+            return Set.of();
+        }
+        if (!n.isArray()) {
+            throw new InvalidFilterException("字段「genders」应为字符串数组");
+        }
+        Set<String> out = new LinkedHashSet<>();
+        for (JsonNode e : n) {
+            if (!e.isTextual()) {
+                throw new InvalidFilterException("字段「genders」的元素应为字符串，实际是 "
+                        + e.getNodeType());
+            }
+            String g = CohortFilter.normalizeGender(e.asText());
+            if (g == null) {
+                throw new InvalidFilterException("字段「genders」含无法识别的取值「"
+                        + e.asText() + "」，只接受 男/女（或 M/F/1/2）");
+            }
+            out.add(g);
+        }
+        return out;
+    }
+
+    /**
+     * 区间校验：上下限各自合法，且下限不得大于上限。
+     *
+     * @param ceil 上限；{@code null} 表示不设上限
+     */
+    private static void requireRange(Number min, Number max, String label,
+                                     double floor, Double ceil) {
+        requireRange0(min, max, label, floor, ceil);
+    }
+
+    /** 无上限的重载：停留天数没有天然上界（住 200 天是可能的） */
+    private static void requireRange(Number min, Number max, String label, double floor) {
+        requireRange0(min, max, label, floor, null);
+    }
+
+    private static void requireRange0(Number min, Number max, String label,
+                                      double floor, Double ceil) {
+        for (Number v : new Number[]{min, max}) {
+            if (v == null) {
+                continue;
+            }
+            double d = v.doubleValue();
+            if (d < floor) {
+                throw new InvalidFilterException(label + " 不能小于 " + trimNum(floor)
+                        + "，实际 " + trimNum(d));
+            }
+            if (ceil != null && d > ceil) {
+                throw new InvalidFilterException(label + " 不能大于 " + trimNum(ceil)
+                        + "，实际 " + trimNum(d)
+                        + (d > 24 && "SOFA".equals(label) ? "（SOFA 六项合计满分为 24）" : "")
+                        + (d > 71 && label.startsWith("APACHE") ? "（APACHE II 满分为 71）" : ""));
+            }
+        }
+        if (min != null && max != null && min.doubleValue() > max.doubleValue()) {
+            throw new InvalidFilterException(label + " 的下限 " + trimNum(min.doubleValue())
+                    + " 大于上限 " + trimNum(max.doubleValue()) + "，请检查");
+        }
+    }
+
+    /** 18.0 显示成 18，避免界面上出现一堆无意义的小数 */
+    private static String trimNum(double d) {
+        return d == Math.rint(d) ? String.valueOf((long) d) : String.valueOf(d);
+    }
+
+    private static String brief(String s) {
+        if (s == null) {
+            return "";
+        }
+        String t = s.replaceAll("\\s+", " ").trim();
+        return t.length() > 120 ? t.substring(0, 120) + "..." : t;
+    }
+}

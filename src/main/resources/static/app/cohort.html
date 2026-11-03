@@ -20,30 +20,241 @@
     <div id="noticeSlot"></div>
 
     <div class="card">
-        <form id="searchForm" style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end">
-            <div class="field" style="margin:0;flex:1;min-width:220px">
+        <h2 class="card-title">筛选条件</h2>
+        <form id="filterForm" class="filter-grid">
+            <div class="field">
                 <label for="q">关键词</label>
-                <input id="q" type="text" placeholder="患者号 / 诊断 / 病区">
+                <input id="q" type="text" placeholder="患者号 / 住院次">
             </div>
-            <button class="btn btn-primary" type="submit">查 询</button>
-            <button class="btn" type="button" id="resetBtn"
-                    style="border-color:var(--line);color:var(--text-2)">重 置</button>
+
+            <div class="field">
+                <label>年龄（岁）</label>
+                <div class="range">
+                    <input id="ageMin" type="number" min="0" max="130" placeholder="下限">
+                    <span>–</span>
+                    <input id="ageMax" type="number" min="0" max="130" placeholder="上限">
+                </div>
+            </div>
+
+            <div class="field">
+                <label>性别</label>
+                <div class="range" style="align-items:center;gap:14px">
+                    <label class="chk"><input id="sexM" type="checkbox" value="男"> 男</label>
+                    <label class="chk"><input id="sexF" type="checkbox" value="女"> 女</label>
+                </div>
+            </div>
+
+            <div class="field">
+                <label>SOFA（0–24）</label>
+                <div class="range">
+                    <input id="sofaMin" type="number" min="0" max="24" step="1" placeholder="下限">
+                    <span>–</span>
+                    <input id="sofaMax" type="number" min="0" max="24" step="1" placeholder="上限">
+                </div>
+            </div>
+
+            <div class="field">
+                <label>APACHE II（0–71）</label>
+                <div class="range">
+                    <input id="apache2Min" type="number" min="0" max="71" step="1" placeholder="下限">
+                    <span>–</span>
+                    <input id="apache2Max" type="number" min="0" max="71" step="1" placeholder="上限">
+                </div>
+            </div>
+
+            <div class="field">
+                <label>KDIGO 分期（0–3）</label>
+                <div class="range">
+                    <input id="kdigoMin" type="number" min="0" max="3" step="1" placeholder="下限">
+                    <span>–</span>
+                    <input id="kdigoMax" type="number" min="0" max="3" step="1" placeholder="上限">
+                </div>
+            </div>
+
+            <div class="field">
+                <label>入 ICU 日期</label>
+                <div class="range">
+                    <input id="inDepartFrom" type="date">
+                    <span>至</span>
+                    <input id="inDepartTo" type="date">
+                </div>
+            </div>
+
+            <div class="field">
+                <label>停留天数</label>
+                <div class="range">
+                    <input id="losDaysMin" type="number" min="0" step="0.5" placeholder="下限">
+                    <span>–</span>
+                    <input id="losDaysMax" type="number" min="0" step="0.5" placeholder="上限">
+                </div>
+            </div>
+
+            <div class="field">
+                <label>其他</label>
+                <div class="range" style="align-items:center;gap:14px">
+                    <label class="chk"><input id="onlyDeceased" type="checkbox"> 仅已故</label>
+                </div>
+            </div>
+
+            <div class="field">
+                <label for="sortBy">排序</label>
+                <div class="range">
+                    <select id="sortBy">
+                        <option value="inDepart">入 ICU 日期</option>
+                        <option value="losDays">停留天数</option>
+                        <option value="age">年龄</option>
+                        <option value="sofa">SOFA</option>
+                        <option value="apache2">APACHE II</option>
+                        <option value="kdigo">KDIGO 分期</option>
+                    </select>
+                    <select id="sortDesc">
+                        <option value="true">降序</option>
+                        <option value="false">升序</option>
+                    </select>
+                </div>
+            </div>
+
+            <div class="field filter-actions">
+                <button class="btn btn-primary" type="submit">查 询</button>
+                <button class="btn" type="button" id="resetBtn"
+                        style="border-color:var(--line);color:var(--text-2)">重 置</button>
+            </div>
         </form>
+
+        <div id="filterEcho" class="filter-echo"></div>
+        <div id="filterError" class="filter-error" hidden></div>
     </div>
 
     <div class="card">
         <h2 class="card-title">结果 <span class="num" id="total" style="font-weight:400;color:var(--sub-dark)"></span></h2>
+        <div id="resultNote" class="page-desc" style="margin:4px 0 10px"></div>
         <div id="tableSlot"></div>
     </div>
 </main>
 </div>
 
+<style>
+    /* 只放本页需要的排版：把 11 个字段排成栅格，窄屏自动落成单列 */
+    .filter-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+        gap: 14px 18px;
+        align-items: end;
+    }
+    .filter-grid .field { margin: 0; }
+    .filter-grid .range { display: flex; align-items: center; gap: 6px; }
+    .filter-grid .range input,
+    .filter-grid .range select { min-width: 0; flex: 1; }
+    .filter-grid .chk { display: flex; align-items: center; gap: 6px; font-size: 14px; }
+    .filter-actions { display: flex; gap: 10px; }
+    .filter-echo {
+        margin-top: 12px; font-size: 13px; color: var(--sub-dark);
+        display: flex; flex-wrap: wrap; gap: 6px;
+    }
+    .filter-echo .chip {
+        background: var(--line-2); color: var(--text-2);
+        border-radius: 10px; padding: 2px 8px;
+    }
+    .filter-error {
+        margin-top: 10px; padding: 8px 12px; border-radius: 6px;
+        background: #fff1f0; color: #a8071a; font-size: 13px;
+    }
+</style>
+
 <script src="/js/app.js"></script>
 <script>
     (function () {
-        async function render(q) {
-            var data = await CCR.api('/api/cohort' + (q ? '?q=' + encodeURIComponent(q) : ''));
+        var num = function (id) {
+            var v = document.getElementById(id).value.trim();
+            return v === '' ? null : Number(v);
+        };
+        var dateVal = function (id) {
+            var v = document.getElementById(id).value.trim();
+            return v === '' ? null : v;
+        };
+
+        /**
+         * 收集成结构化 filter_json。
+         * 空值一律不放进对象——后端把「没填」与「填了 0」当作两件不同的事，
+         * 混在一起会让「不限年龄」被当成「年龄 ≥ 0」。
+         */
+        function collect() {
+            var f = {};
+            var q = document.getElementById('q').value.trim();
+            if (q) f.keyword = q;
+
+            [['ageMin', num('ageMin')], ['ageMax', num('ageMax')],
+             ['sofaMin', num('sofaMin')], ['sofaMax', num('sofaMax')],
+             ['apache2Min', num('apache2Min')], ['apache2Max', num('apache2Max')],
+             ['kdigoMin', num('kdigoMin')], ['kdigoMax', num('kdigoMax')],
+             ['losDaysMin', num('losDaysMin')], ['losDaysMax', num('losDaysMax')]
+            ].forEach(function (p) {
+                if (p[1] !== null && !isNaN(p[1])) f[p[0]] = p[1];
+            });
+
+            [['inDepartFrom', 'inDepartFrom'], ['inDepartTo', 'inDepartTo']]
+                .forEach(function (p) {
+                    var v = dateVal(p[1]);
+                    if (v) f[p[0]] = v;
+                });
+
+            var genders = [];
+            if (document.getElementById('sexM').checked) genders.push('男');
+            if (document.getElementById('sexF').checked) genders.push('女');
+            if (genders.length) f.genders = genders;
+
+            if (document.getElementById('onlyDeceased').checked) f.onlyDeceased = true;
+
+            var sortBy = document.getElementById('sortBy').value;
+            var sortDesc = document.getElementById('sortDesc').value === 'true';
+            if (sortBy !== 'inDepart') f.sortBy = sortBy;
+            if (!sortDesc) f.sortDesc = false;
+            return f;
+        }
+
+        function renderEcho(list, isEmpty) {
+            var slot = document.getElementById('filterEcho');
+            if (!list || !list.length) {
+                slot.innerHTML = isEmpty
+                    ? '<span class="chip">未设置筛选条件（显示全部停留）</span>'
+                    : '';
+                return;
+            }
+            slot.innerHTML = list.map(function (s) {
+                return '<span class="chip">' + CCR.escape(s) + '</span>';
+            }).join('');
+        }
+
+        function showError(msg) {
+            var box = document.getElementById('filterError');
+            if (!msg) {
+                box.hidden = true;
+                box.textContent = '';
+                return;
+            }
+            box.hidden = false;
+            box.textContent = msg;
+        }
+
+        async function render() {
+            var f = collect();
+            var qs = Object.keys(f).length
+                ? '?filter=' + encodeURIComponent(JSON.stringify(f))
+                : '';
+            var data;
+            try {
+                data = await CCR.api('/api/cohort' + qs + (qs ? '&' : '?') + 'limit=200');
+                showError('');
+            } catch (e) {
+                // 条件不合法时后端返回 400 并说明原因；把原因原样显示出来，
+                // 只显示「请求失败」会让用户不知道是哪个条件填错了。
+                showError(e.detail || e.message);
+                return;
+            }
+
+            renderEcho(data.filter, data.filterEmpty);
             document.getElementById('total').textContent = '共 ' + data.total + ' 条';
+            document.getElementById('resultNote').textContent = data.note || '';
 
             var slot = document.getElementById('tableSlot');
             slot.innerHTML = '';
@@ -52,13 +263,18 @@
                 slot.innerHTML =
                     '<div class="empty"><div class="icon">空</div>' +
                     '<div class="t">没有匹配的记录</div>' +
-                    '<div class="d">调整关键词后重试</div></div>';
+                    '<div class="d">' +
+                    (data.filterEmpty ? '队列为空，可能尚未装载数据' : '条件可能过严，放宽后重试') +
+                    '</div></div>';
                 return;
             }
 
+            // 列名必须与后端 cohortRow 返回的键一致。
+            // 之前这里写的是 unit / admitDate / los，而后端返回 ward / inDepart / losDays，
+            // 三列会静默显示为空——表格看起来「有数据」，只是那几格没值。
             var cols = [
                 ['patientId', '患者号'], ['sex', '性别'], ['age', '年龄'],
-                ['unit', '病区'], ['admitDate', '入 ICU 日期'], ['los', '停留(天)'],
+                ['ward', '病区'], ['inDepart', '入 ICU 日期'], ['losDays', '停留(天)'],
                 ['diagnosis', '主要诊断'], ['outcome', '结局']
             ];
 
@@ -69,11 +285,19 @@
             data.rows.forEach(function (r) {
                 html += '<tr>';
                 cols.forEach(function (c) {
-                    var v = CCR.escape(r[c[0]]);
-                    if (c[0] === 'los') v = '<span class="num">' + v + '</span>';
-                    if (c[0] === 'outcome') {
-                        v = '<span class="tag ' +
-                            (r.outcome === '死亡' ? 'tag-red' : 'tag-green') + '">' + v + '</span>';
+                    var raw = r[c[0]];
+                    var v = (raw === null || raw === undefined || raw === '')
+                        ? '<span style="color:var(--sub-dark,#9aa4b2)">—</span>'
+                        : CCR.escape(raw);
+                    if (c[0] === 'losDays') v = '<span class="num">' + v + '</span>';
+                    if (c[0] === 'age' && r.ageApproximate && v !== '—') {
+                        // 年龄是「入科年 − 出生年」推算的，误差 ≤1 岁。
+                        // 不加这个标记，读者会把它当精确年龄写进论文。
+                        v = v + '<span style="font-size:12px;color:var(--sub-dark,#9aa4b2)">≈</span>';
+                    }
+                    if (c[0] === 'outcome' && v !== '—') {
+                        v = '<span class="tag ' + outcomeClass(raw) + '">'
+                            + CCR.escape(outcomeLabel(raw)) + '</span>';
                     }
                     html += '<td>' + v + '</td>';
                 });
@@ -84,21 +308,48 @@
             slot.innerHTML = html;
         }
 
+        /**
+         * 结局着色。取值来自 StayOutcome：death / hospice / transfer_ward /
+         * discharge / transfer_hospital / unknown。
+         *
+         * unknown 是一等公民——未结算时它就是 unknown，
+         * 不能为了让界面好看而染成绿色（那等于把「不知道」说成「存活」）。
+         */
+        function outcomeClass(raw) {
+            switch (String(raw).toLowerCase()) {
+                case 'death': return 'tag-red';
+                case 'hospice': return 'tag-red';
+                case 'discharge': return 'tag-green';
+                case 'transfer_ward': return 'tag-blue';
+                case 'transfer_hospital': return 'tag-blue';
+                default: return 'tag-gray';
+            }
+        }
+
+        function outcomeLabel(raw) {
+            switch (String(raw).toLowerCase()) {
+                case 'death': return '死亡';
+                case 'hospice': return '临终';
+                case 'discharge': return '出院';
+                case 'transfer_ward': return '转科';
+                case 'transfer_hospital': return '转院';
+                case 'unknown': return '未结算';
+                default: return raw;
+            }
+        }
+
         (async function () {
             await CCR.shell('cohort');
-            document.getElementById('noticeSlot').appendChild(
-                CCR.placeholderNotice('队列记录为占位数据，尚未接入真实 ICU 库。')
-            );
-            await render('');
+            await render();
 
-            document.getElementById('searchForm').addEventListener('submit', async function (e) {
+            document.getElementById('filterForm').addEventListener('submit', async function (e) {
                 e.preventDefault();
-                await render(document.getElementById('q').value.trim());
+                await render();
             });
 
             document.getElementById('resetBtn').addEventListener('click', async function () {
-                document.getElementById('q').value = '';
-                await render('');
+                document.getElementById('filterForm').reset();
+                await render();
             });
         })();
     })();

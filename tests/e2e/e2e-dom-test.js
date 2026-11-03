@@ -94,7 +94,10 @@ function inlineScripts(html) {
     // ---------- 3. 占位数据必须显式标注 ----------
     section('[3] 占位数据标注');
 
-    const placeholderPages = ['dashboard.html', 'cohort.html', 'datasets.html',
+    // cohort 已移除：它的接口早已返回 placeholder:false 的真实数据，
+    // 页面上却还挂着「占位数据」提示——那不是谨慎，是把真数据说成假的，
+    // 同样会误导评审。
+    const placeholderPages = ['dashboard.html', 'datasets.html',
         'variables.html', 'projects.html', 'quality.html'];
     for (const f of placeholderPages) {
         const html = fs.readFileSync(path.join(STATIC, 'app', f), 'utf8');
@@ -176,7 +179,7 @@ function inlineScripts(html) {
     // 页面返回的 HTML 必须包含挂载点（说明 forward 到正确文件）
     for (const [key, ids] of Object.entries({
         dashboard: ['kpis', 'chart'],
-        cohort: ['searchForm', 'tableSlot'],
+        cohort: ['filterForm', 'tableSlot'],
         settings: ['runtimeSlot'],
     })) {
         r = await req('/app/' + key);

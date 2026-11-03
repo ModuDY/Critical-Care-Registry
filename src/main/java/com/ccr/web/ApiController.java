@@ -1,7 +1,9 @@
 package com.ccr.web;
 
 import com.ccr.config.DeploymentProperties;
+import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.lang.management.ManagementFactory;
 import java.util.LinkedHashMap;
@@ -39,10 +41,44 @@ public class ApiController {
         return query.trend();
     }
 
+    /**
+     * 队列检索（T5.2）。
+     *
+     * <p><b>两种入参都支持：</b>
+     * <ul>
+     *   <li>{@code q} —— 单关键词，兼容旧页面与既有 E2E 用例；</li>
+     *   <li>{@code filter} —— 结构化 {@code filter_json}，编译成参数化 SQL。</li>
+     * </ul>
+     * 两者同时给出时合并：关键词作为条件之一。不设「二选一」，
+     * 因为「搜患者号 + 加年龄条件」是最常见的组合。
+     *
+     * <p><b>条件非法时返回 400 而不是忽略。</b>忽略会让用户看到
+     * 「筛选了却好像没生效」的结果，而这类问题在结果页上完全看不出来。
+     */
     @GetMapping("/cohort")
     public Map<String, Object> cohort(@RequestParam(defaultValue = "") String q,
+                                      @RequestParam(defaultValue = "") String filter,
                                       @RequestParam(defaultValue = "100") int limit) {
-        return query.cohort(q, limit);
+        try {
+            com.ccr.web.cohort.CohortFilter parsed =
+                    com.ccr.web.cohort.CohortFilterParser.parse(filter);
+            // 关键词与结构化条件合并：filter 里已有 keyword 时以 filter 为准
+            com.ccr.web.cohort.CohortFilter effective =
+                    (q == null || q.isBlank() || parsed.keyword() != null)
+                            ? parsed
+                            : new com.ccr.web.cohort.CohortFilter(
+                                    q.trim(), parsed.ageMin(), parsed.ageMax(), parsed.genders(),
+                                    parsed.sofaMin(), parsed.sofaMax(),
+                                    parsed.apache2Min(), parsed.apache2Max(),
+                                    parsed.kdigoMin(), parsed.kdigoMax(),
+                                    parsed.inDepartFrom(), parsed.inDepartTo(),
+                                    parsed.losDaysMin(), parsed.losDaysMax(),
+                                    parsed.onlyDeceased(), parsed.sortBy(), parsed.sortDesc());
+            return query.cohort(effective, limit);
+        } catch (com.ccr.web.cohort.CohortFilterParser.InvalidFilterException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "筛选条件不合法：" + e.getMessage(), e);
+        }
     }
 
     @GetMapping("/variables")

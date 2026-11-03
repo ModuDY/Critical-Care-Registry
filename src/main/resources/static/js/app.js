@@ -5,7 +5,13 @@
 
     const CCR = {};
 
-    /** 统一的 API 请求：401 自动跳登录页 */
+    /**
+     * 统一的 API 请求：401 自动跳登录页。
+     *
+     * 非 2xx 时尽量把后端的 message 带出来：筛选条件不合法时后端会返回 400
+     * 并说明「哪个字段、什么值、允许范围」，只抛「HTTP 400」等于让用户
+     * 自己猜哪个条件填错了。
+     */
     CCR.api = async function (path, options) {
         const resp = await fetch(path, Object.assign({ credentials: 'same-origin' }, options));
         if (resp.status === 401) {
@@ -13,7 +19,18 @@
             throw new Error('未登录');
         }
         if (!resp.ok) {
-            throw new Error('请求失败 HTTP ' + resp.status);
+            let detail = '';
+            try {
+                const body = await resp.json();
+                // Spring 默认把 message 放在 message 字段；也兼容 error 字段
+                detail = body.message || body.error || '';
+            } catch (e) {
+                // 响应不是 JSON（如网关返回 HTML）：保留状态码即可
+            }
+            const err = new Error(detail || ('请求失败 HTTP ' + resp.status));
+            err.status = resp.status;
+            err.detail = detail;
+            throw err;
         }
         return resp.json();
     };

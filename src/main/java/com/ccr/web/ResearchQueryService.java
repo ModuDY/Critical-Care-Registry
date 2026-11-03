@@ -213,54 +213,121 @@ public class ResearchQueryService {
     }
 
     /**
-     * 真实队列表。
+     * 真实队列表（支持结构化条件筛选，T5.2）。
      *
-     * <p><b>只列出有真实停留的患者，不做任何编造。</p>
-     * 年龄由 {@code dim_patient} 出生日期推算；诊断与结局当前事实层无来源，
-     * 返回 null 而不是「重症肺炎」「存活」这类看起来合理的假值。
+     * <p><b>只列出有真实停留的患者，不做任何编造。</b>
+     * 诊断与结局当前事实层无来源，返回 null 而不是「重症肺炎」「存活」这类
+     * 看起来合理的假值。
+     *
+     * <p><b>筛选走 {@link com.ccr.web.cohort.CohortFilterSql} 编译的参数化 SQL。</b>
+     * 不接收任何 SQL 片段：方案 §14.6 要求「仅生成受控 filter_json，禁止自由 SQL」。
+     * 条件本身已由 {@code CohortFilterParser} 校验过取值域。
+     *
+     * <p><b>为什么同时返回 {@code total} 与 {@code rows}：</b>
+     * total 是「符合条件的总数」，rows 是「本页拿到的」，两者在分页时必然不同。
+     * 只返回其中一个，会让「共 N 条」在超过 limit 时变成谎报。
+     *
+     * @param filter 结构化筛选条件；{@code CohortFilter.empty()} 表示不筛选
+     * @param limit  最多返回多少行
      */
-    public Map<String, Object> cohort(String q, int limit) {
+    public Map<String, Object> cohort(com.ccr.web.cohort.CohortFilter filter, int limit) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("placeholder", false);
         List<Map<String, Object>> rows = new ArrayList<>();
+        int safeLimit = Math.max(1, Math.min(limit, 500));
 
-        // dim_patient 只有 birth_year（没有出生日期），也没有姓名字段——
-        // 后者是脱敏要求，前者是源系统只存年份。年龄按「入科年 - 出生年」估算，
-        // 误差最多 1 岁，且必须在 note 里写明，不能让人当成精确年龄。
-        String sql = "SELECT s.id AS stay_id, s.patient_id, s.encounter_id,"
-                + " s.in_depart_time, s.out_depart_time,"
-                + " p.gender, p.birth_year, p.is_deceased"
-                + " FROM " + db + ".dim_stay s"
-                + " LEFT JOIN " + db + ".dim_patient p ON p.id = s.patient_id"
-                + " WHERE s.del_flag = '0'"
-                + (q != null && !q.isBlank()
-                   // 只按真实存在的列过滤，避免「搜不到」被误认为「没有这个病人」
-                   ? " AND (CAST(s.patient_id AS CHAR) LIKE ?"
-                     + " OR CAST(s.encounter_id AS CHAR) LIKE ?)"
-                   : "")
-                + " ORDER BY s.in_depart_time DESC LIMIT " + Math.max(1, Math.min(limit, 500));
+        try (Connection c = registry.getResearch().getConnection()) {
+            boolean mysql = mysqlDialect(c);
 
-        try (Connection c = registry.getResearch().getConnection();
-             PreparedStatement ps = c.prepareStatement(sql)) {
-            if (q != null && !q.isBlank()) {
-                ps.setString(1, "%" + q.trim() + "%");
-                ps.setString(2, "%" + q.trim() + "%");
-            }
-            try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) {
-                    rows.add(cohortRow(rs));
+            com.ccr.web.cohort.CohortFilterSql.Compiled where =
+                    com.ccr.web.cohort.CohortFilterSql.compile(filter, db, mysql);
+
+            // 计数与取数共用同一份 FROM + WHERE，避免「算总数」和「查明细」
+            // 用了不同条件——那种不一致会让「共 N 条」与列表条数永远对不上，
+            // 而两边各自都跑得通，最难查。
+            //
+            // 基础过滤 s.del_flag='0' 必须单独写：dim_stay 里的已删停留若混进来，
+            // 队列总数会偏大，且偏大的部分无从解释。
+            String from = " FROM " + db + ".dim_stay s"
+                    + " LEFT JOIN " + db + ".dim_patient p ON p.id = s.patient_id"
+                    + " WHERE s.del_flag = '0'"
+                    + (where.hasWhere() ? " AND (" + where.whereClause() + ")" : "");
+
+            long total = countCohort(c, "SELECT COUNT(*)" + from, where.params());
+
+            String sql = "SELECT s.id AS stay_id, s.patient_id, s.encounter_id,"
+                    + " s.ward_name, s.in_depart_time, s.out_depart_time, s.los_hours,"
+                    + " s.outcome, p.gender, p.birth_year, p.is_deceased" + from
+                    + com.ccr.web.cohort.CohortFilterSql.orderBy(filter, db, mysql)
+                    + " LIMIT " + safeLimit;
+
+            try (PreparedStatement ps = c.prepareStatement(sql)) {
+                bindAll(ps, where.params());
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        rows.add(cohortRow(rs));
+                    }
                 }
             }
+
             m.put("rows", rows);
-            m.put("total", rows.size());
-            m.put("note", "诊断与结局当前事实层无来源，故留空而不是填示例值");
+            m.put("total", total);
+            m.put("returned", rows.size());
+            m.put("limit", safeLimit);
+            m.put("filter", filter.describe());
+            m.put("filterEmpty", filter.isEmpty());
+            m.put("note", cohortNote(total, rows.size(), filter));
         } catch (SQLException e) {
             log.error("队列查询失败", e);
             m.put("error", "数据库查询失败：" + e.getMessage());
             m.put("rows", List.of());
             m.put("total", 0);
+            m.put("returned", 0);
         }
         return m;
+    }
+
+    /** 按参数列表绑定，顺序与 SQL 中的 ? 一致 */
+    private static void bindAll(PreparedStatement ps, List<Object> params) throws SQLException {
+        for (int i = 0; i < params.size(); i++) {
+            Object v = params.get(i);
+            ps.setObject(i + 1, v);
+        }
+    }
+
+    private long countCohort(Connection c, String sql, List<Object> params) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
+            bindAll(ps, params);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getLong(1) : 0;
+            }
+        }
+    }
+
+    /**
+     * 结果说明。
+     *
+     * <p>三种情况必须说清楚，否则用户会误判：
+     * <ol>
+     *   <li>没筛选 → 这是全部队列，不是「筛出来的」；</li>
+     *   <li>筛出 0 条 → 是条件太严，不是库是空的；</li>
+     *   <li>命中数超过返回上限 → 只给了前 N 条，总数在 total 里。</li>
+     * </ol>
+     */
+    private static String cohortNote(long total, int returned, com.ccr.web.cohort.CohortFilter f) {
+        if (!f.isEmpty() && total == 0) {
+            return "当前条件下没有匹配的停留。条件可能过严，或该指标尚未装载；"
+                    + "请放宽条件后重试，不要据此判断库中没有这类患者";
+        }
+        if (f.isEmpty()) {
+            return "未设置筛选条件，列出的是全部「未逻辑删除」的 ICU 停留；"
+                    + "诊断与结局当前事实层无来源，故留空而不是填示例值";
+        }
+        if (total > returned) {
+            return "符合条件共 " + total + " 条，已按排序返回前 " + returned
+                    + " 条；调整上限或加严条件可缩小范围";
+        }
+        return "符合条件共 " + total + " 条，已全部返回";
     }
 
     private Map<String, Object> cohortRow(ResultSet rs) throws SQLException {
@@ -282,6 +349,21 @@ public class ResearchQueryService {
         row.put("outDepart", fmt(rs.getTimestamp("out_depart_time") == null
                 ? null : rs.getTimestamp("out_depart_time").toInstant()));
 
+        // 停留天数：优先用 dim_stay 已算好的 los_hours，缺失时按出入科时间折算。
+        // 这一列必须与「按停留天数筛选」用同一个口径，否则会出现
+        // 「列表显示 3.2 天但按 ≥3 天筛不到」。
+        java.math.BigDecimal losHours = rs.getBigDecimal("los_hours");
+        if (losHours != null) {
+            row.put("losDays", round1(losHours.doubleValue() / 24.0));
+        } else {
+            Instant out = rs.getTimestamp("out_depart_time") == null ? null
+                    : rs.getTimestamp("out_depart_time").toInstant();
+            row.put("losDays", in == null || out == null ? null
+                    : round1(java.time.Duration.between(in, out).toMinutes() / 1440.0));
+        }
+
+        row.put("ward", rs.getString("ward_name"));
+
         // is_deceased 是真实列，但只有「是否死亡」没有「何时」和「何因」，
         // 且它不等同于本次住院结局（可能死在后来的住院）。照实返回，
         // 由页面显示为「已故」而不是「本次结局：死亡」。
@@ -289,10 +371,17 @@ public class ResearchQueryService {
         row.put("deceased", deceased == null ? null
                 : (deceased.trim().equals("1") || deceased.trim().equalsIgnoreCase("true")));
 
-        // 这两项确实没有数据来源：留 null 让页面显示「—」，不填假值
+        // dim_stay.outcome 是真实结局（来源 out_vest_type 映射）。
+        // 未结算时 is_finalized=0，outcome 会是 unknown —— 原样返回，不美化成「存活」。
+        row.put("outcome", rs.getString("outcome"));
+
+        // 这一项确实没有数据来源：留 null 让页面显示「—」，不填假值
         row.put("diagnosis", null);
-        row.put("outcome", null);
         return row;
+    }
+
+    private static double round1(double v) {
+        return Math.round(v * 10.0) / 10.0;
     }
 
     private static String fmt(Instant t) {

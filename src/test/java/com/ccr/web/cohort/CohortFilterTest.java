@@ -1,0 +1,317 @@
+package com.ccr.web.cohort;
+
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * 队列筛选条件的解析与 SQL 编译守护（T5.2）。
+ *
+ * <p><b>这组用例守的是「静默丢失」和「注入」两类问题，两者都不会报错：</b>
+ * <ul>
+ *   <li><b>静默丢失</b>：用户填了 6 个条件，系统悄悄只用 4 个。
+ *       查询照样返回结果，用户看不出少了什么——所有队列结论都不可信，
+ *       且没有任何迹象可追。</li>
+ *   <li><b>注入</b>：某个值被拼进 SQL 字符串。它可能一直不触发，
+ *       直到某天有人传了一个带引号的关键词。</li>
+ * </ul>
+ *
+ * <p><b>为什么逐条测而不跑数据库：</b>这两类问题的表现都是「SQL 执行成功、
+ * 结果略少」或「一直正常，直到某个输入」。连库抽查几行完全看不出来，
+ * 只能把生成结果钉死在断言里。
+ */
+class CohortFilterTest {
+
+    // ---------- 解析：合法输入 ----------
+
+    @Test
+    @DisplayName("空输入等于不筛选，而不是筛出 0 条")
+    void emptyMeansNoFilter() {
+        assertTrue(CohortFilterParser.parse(null).isEmpty());
+        assertTrue(CohortFilterParser.parse("").isEmpty());
+        assertTrue(CohortFilterParser.parse("   ").isEmpty());
+        assertTrue(CohortFilterParser.parse("{}").isEmpty());
+        assertTrue(CohortFilterParser.parse("null").isEmpty());
+
+        // 这条是关键：空条件若被当成「条件为假」，用户会看到「没有匹配记录」，
+        // 而实际是全库都在。两者在界面上长得一模一样。
+        assertEquals("inDepart", CohortFilterParser.parse(null).sortBy());
+        assertTrue(CohortFilterParser.parse(null).sortDesc());
+    }
+
+    @Test
+    @DisplayName("完整条件应逐项解析，一项都不能丢")
+    void parsesAllFields() {
+        CohortFilter f = CohortFilterParser.parse("""
+                {"keyword":"184600","ageMin":18,"ageMax":65,
+                 "genders":["男","2"],
+                 "sofaMin":2,"sofaMax":12,
+                 "apache2Min":10,"apache2Max":40,
+                 "kdigoMin":1,"kdigoMax":3,
+                 "inDepartFrom":"2026-01-01","inDepartTo":"2026-06-30",
+                 "losDaysMin":1.5,"losDaysMax":30,
+                 "onlyDeceased":true,"sortBy":"sofa","sortDesc":false}
+                """);
+        assertEquals("184600", f.keyword());
+        assertEquals(18, f.ageMin());
+        assertEquals(65, f.ageMax());
+        // 性别归一化：2 应变成「女」，且不能重复计入
+        assertEquals(java.util.Set.of("男", "女"), f.genders());
+        assertEquals(2.0, f.sofaMin());
+        assertEquals(12.0, f.sofaMax());
+        assertEquals(10.0, f.apache2Min());
+        assertEquals(40.0, f.apache2Max());
+        assertEquals(1, f.kdigoMin());
+        assertEquals(3, f.kdigoMax());
+        assertEquals("2026-01-01", f.inDepartFrom());
+        assertEquals("2026-06-30", f.inDepartTo());
+        assertEquals(1.5, f.losDaysMin());
+        assertEquals(30.0, f.losDaysMax());
+        assertTrue(f.onlyDeceased());
+        assertEquals("sofa", f.sortBy());
+        assertFalse(f.sortDesc());
+        assertFalse(f.isEmpty());
+    }
+
+    @Test
+    @DisplayName("字符串形态的数字应被接受——表单控件天然给字符串")
+    void acceptsNumericStrings() {
+        CohortFilter f = CohortFilterParser.parse(
+                "{\"ageMin\":\"18\",\"sofaMin\":\"2.5\"}");
+        assertEquals(18, f.ageMin());
+        assertEquals(2.5, f.sofaMin());
+    }
+
+    @Test
+    @DisplayName("回显必须列出每个生效条件，缺一项用户就发现不了条件被吃掉")
+    void describeCoversEachCondition() {
+        CohortFilter f = CohortFilterParser.parse(
+                "{\"ageMin\":18,\"genders\":[\"女\"],\"sofaMin\":2,\"onlyDeceased\":true}");
+        List<String> d = f.describe();
+        assertEquals(4, d.size(), "四条条件应各回显一行，实际：" + d);
+        assertTrue(d.stream().anyMatch(s -> s.contains("18")));
+        assertTrue(d.stream().anyMatch(s -> s.contains("女")));
+        assertTrue(d.stream().anyMatch(s -> s.contains("SOFA")));
+        assertTrue(d.stream().anyMatch(s -> s.contains("已故")));
+    }
+
+    // ---------- 解析：非法输入必须报错，不得静默忽略 ----------
+
+    @Test
+    @DisplayName("未知字段必须报错——否则前端改名后后端会「成功」返回未筛选结果")
+    void rejectsUnknownField() {
+        var e = assertThrows(CohortFilterParser.InvalidFilterException.class,
+                () -> CohortFilterParser.parse("{\"ageMinimum\":18}"));
+        assertTrue(e.getMessage().contains("ageMinimum"), "必须点名是哪个字段");
+        assertTrue(e.getMessage().contains("ageMin"), "并应列出可用字段名");
+    }
+
+    @Test
+    @DisplayName("类型错误必须报错并指出实际值")
+    void rejectsWrongType() {
+        var e = assertThrows(CohortFilterParser.InvalidFilterException.class,
+                () -> CohortFilterParser.parse("{\"ageMin\":\"abc\"}"));
+        assertTrue(e.getMessage().contains("ageMin"));
+        assertTrue(e.getMessage().contains("abc"));
+    }
+
+    @Test
+    @DisplayName("取值越界必须报错——超范围的值查出来必然为空，不如直说")
+    void rejectsOutOfRange() {
+        // 年龄
+        assertThrows(CohortFilterParser.InvalidFilterException.class,
+                () -> CohortFilterParser.parse("{\"ageMin\":-1}"));
+        assertThrows(CohortFilterParser.InvalidFilterException.class,
+                () -> CohortFilterParser.parse("{\"ageMax\":200}"));
+        // SOFA 满分 24
+        var sofa = assertThrows(CohortFilterParser.InvalidFilterException.class,
+                () -> CohortFilterParser.parse("{\"sofaMin\":30}"));
+        assertTrue(sofa.getMessage().contains("24"), "应告知满分是 24");
+        // KDIGO 只有 0–3
+        assertThrows(CohortFilterParser.InvalidFilterException.class,
+                () -> CohortFilterParser.parse("{\"kdigoMax\":5}"));
+        // APACHE II 满分 71
+        var ap = assertThrows(CohortFilterParser.InvalidFilterException.class,
+                () -> CohortFilterParser.parse("{\"apache2Max\":100}"));
+        assertTrue(ap.getMessage().contains("71"));
+    }
+
+    @Test
+    @DisplayName("上下限颠倒必须报错，不能替用户交换")
+    void rejectsInvertedRange() {
+        var e = assertThrows(CohortFilterParser.InvalidFilterException.class,
+                () -> CohortFilterParser.parse("{\"ageMin\":65,\"ageMax\":18}"));
+        assertTrue(e.getMessage().contains("大于上限"),
+                "静默交换等于替用户改条件，实际：" + e.getMessage());
+    }
+
+    @Test
+    @DisplayName("不支持的排序字段必须报错，不得回退到默认排序")
+    void rejectsUnknownSort() {
+        var e = assertThrows(CohortFilterParser.InvalidFilterException.class,
+                () -> CohortFilterParser.parse("{\"sortBy\":\"patientName\"}"));
+        assertTrue(e.getMessage().contains("patientName"));
+        assertTrue(e.getMessage().contains("sofa"), "应列出可用排序字段");
+    }
+
+    @Test
+    @DisplayName("非法性别必须报错，不能当成「其他」放行")
+    void rejectsUnknownGender() {
+        assertThrows(CohortFilterParser.InvalidFilterException.class,
+                () -> CohortFilterParser.parse("{\"genders\":[\"未知\"]}"));
+        assertThrows(CohortFilterParser.InvalidFilterException.class,
+                () -> CohortFilterParser.parse("{\"genders\":\"男\"}"), "应为数组");
+    }
+
+    @Test
+    @DisplayName("非法日期必须报错，包括 2 月 30 日这种「格式对但不存在」的值")
+    void rejectsInvalidDate() {
+        assertThrows(CohortFilterParser.InvalidFilterException.class,
+                () -> CohortFilterParser.parse("{\"inDepartFrom\":\"2026/01/01\"}"));
+        assertThrows(CohortFilterParser.InvalidFilterException.class,
+                () -> CohortFilterParser.parse("{\"inDepartFrom\":\"2026-02-30\"}"));
+    }
+
+    @Test
+    @DisplayName("日期区间颠倒必须报错")
+    void rejectsInvertedDateRange() {
+        var e = assertThrows(CohortFilterParser.InvalidFilterException.class,
+                () -> CohortFilterParser.parse(
+                        "{\"inDepartFrom\":\"2026-06-30\",\"inDepartTo\":\"2026-01-01\"}"));
+        assertTrue(e.getMessage().contains("晚于"));
+    }
+
+    @Test
+    @DisplayName("NaN / Infinity 必须在解析层拒绝，不能留到驱动层")
+    void rejectsNonFinite() {
+        assertThrows(CohortFilterParser.InvalidFilterException.class,
+                () -> CohortFilterParser.parse("{\"sofaMin\":\"NaN\"}"));
+        assertThrows(CohortFilterParser.InvalidFilterException.class,
+                () -> CohortFilterParser.parse("{\"sofaMin\":\"Infinity\"}"));
+    }
+
+    @Test
+    @DisplayName("非对象 JSON 必须报错")
+    void rejectsNonObject() {
+        assertThrows(CohortFilterParser.InvalidFilterException.class,
+                () -> CohortFilterParser.parse("[1,2,3]"));
+        assertThrows(CohortFilterParser.InvalidFilterException.class,
+                () -> CohortFilterParser.parse("not json"));
+    }
+
+    // ---------- SQL 编译 ----------
+
+    @Test
+    @DisplayName("空条件不产生任何 WHERE 片段")
+    void emptyFilterCompilesToNothing() {
+        CohortFilterSql.Compiled c = CohortFilterSql.compile(
+                CohortFilter.empty(), "zing_ccr_db_prod", true);
+        assertFalse(c.hasWhere());
+        assertTrue(c.params().isEmpty());
+    }
+
+    @Test
+    @DisplayName("所有用户输入都必须进参数列表，SQL 文本里不得出现值")
+    void valuesNeverAppearInSql() {
+        CohortFilter f = CohortFilterParser.parse("""
+                {"keyword":"O'Reilly","ageMin":18,"ageMax":65,
+                 "genders":["男"],"sofaMin":2,"losDaysMin":1}
+                """);
+        CohortFilterSql.Compiled c = CohortFilterSql.compile(f, "zing_ccr_db_prod", true);
+
+        // 关键词带单引号：注入攻击最经典的入口
+        assertFalse(c.whereClause().contains("O'Reilly"),
+                "关键词被拼进了 SQL，注入面存在：" + c.whereClause());
+        assertFalse(c.whereClause().contains("18"),
+                "年龄被拼进了 SQL：" + c.whereClause());
+        assertFalse(c.whereClause().contains("65"));
+        // 但参数里必须有它们
+        assertTrue(c.params().contains("%O'Reilly%"),
+                "关键词应以参数形式绑定，实际参数：" + c.params());
+        assertTrue(c.params().contains(18));
+        assertTrue(c.params().contains(65));
+        assertTrue(c.params().contains(2.0));
+        assertTrue(c.params().contains(1.0));
+    }
+
+    @Test
+    @DisplayName("占位符个数必须与参数个数完全一致——错位会让条件绑到别的列上")
+    void placeholderCountMatchesParams() {
+        CohortFilter f = CohortFilterParser.parse("""
+                {"keyword":"x","ageMin":18,"ageMax":65,"sofaMin":2,"sofaMax":12,
+                 "inDepartFrom":"2026-01-01","inDepartTo":"2026-06-30",
+                 "losDaysMin":1,"losDaysMax":30}
+                """);
+        CohortFilterSql.Compiled c = CohortFilterSql.compile(f, "zing_ccr_db_prod", true);
+        long q = c.whereClause().chars().filter(ch -> ch == '?').count();
+        assertEquals(q, c.params().size(),
+                "占位符 " + q + " 个但参数 " + c.params().size() + " 个，"
+                        + "错位会把条件绑到别的列上，且不报错：" + c.whereClause());
+    }
+
+    @Test
+    @DisplayName("评分条件用子查询取最值，不能 JOIN——JOIN 会让一个停留扇出成多行")
+    void scoresUseSubqueryNotJoin() {
+        CohortFilter f = CohortFilterParser.parse("{\"sofaMin\":10}");
+        CohortFilterSql.Compiled c = CohortFilterSql.compile(f, "zing_ccr_db_prod", true);
+        assertTrue(c.whereClause().contains("SELECT MAX(d.sofa_total)"),
+                "应取该停留最重的一次，实际：" + c.whereClause());
+        assertTrue(c.whereClause().contains("d.stay_id = s.id"));
+        assertFalse(c.whereClause().toUpperCase().contains("JOIN"),
+                "派生表条件不得用 JOIN，否则行数翻倍：" + c.whereClause());
+    }
+
+    @Test
+    @DisplayName("性别条件的常量值必须覆盖源侧两种写法")
+    void genderCoversBothRawForms() {
+        CohortFilter f = CohortFilterParser.parse("{\"genders\":[\"男\"]}");
+        String sql = CohortFilterSql.compile(f, "zing_ccr_db_prod", true).whereClause();
+        assertTrue(sql.contains("'1'") && sql.contains("'M'"),
+                "源侧性别有 1/2 与 M/F 两套写法，只写一种会漏人：" + sql);
+        assertFalse(sql.contains("'2'") || sql.contains("'F'"),
+                "选了男就不该把女的原始值也带上：" + sql);
+    }
+
+    @Test
+    @DisplayName("结束日期用「次日 00:00」做开区间，避免漏掉 23:59:59.5")
+    void endDateUsesExclusiveNextDay() {
+        CohortFilter f = CohortFilterParser.parse("{\"inDepartTo\":\"2026-06-30\"}");
+        String my = CohortFilterSql.compile(f, "zing_ccr_db_prod", true).whereClause();
+        assertTrue(my.contains("DATE_ADD(?, INTERVAL 1 DAY)"), my);
+        assertTrue(my.contains("<"), "必须是开区间：" + my);
+
+        // DM 侧用 DATEADD，DM8 不支持 MySQL 的 DATE_ADD 写法
+        String dm = CohortFilterSql.compile(f, "zing_ccr_db_prod", false).whereClause();
+        assertTrue(dm.contains("DATEADD(DAY, 1, ?)"), dm);
+    }
+
+    @Test
+    @DisplayName("排序必须带确定性 tie-breaker，否则同分时分页结果会漂移")
+    void orderByHasTieBreaker() {
+        CohortFilter f = CohortFilterParser.parse("{\"sortBy\":\"sofa\",\"sortDesc\":true}");
+        String order = CohortFilterSql.orderBy(f, "zing_ccr_db_prod", true);
+        assertTrue(order.contains("sofa_total"), order);
+        assertTrue(order.contains("s.id ASC"),
+                "按评分排序时大量患者同分，没有 tie-breaker 两次查询顺序会变：" + order);
+    }
+
+    @Test
+    @DisplayName("排序方向应按条件生效")
+    void orderDirectionFollowsFilter() {
+        CohortFilter asc = CohortFilterParser.parse("{\"sortBy\":\"age\",\"sortDesc\":false}");
+        assertTrue(CohortFilterSql.orderBy(asc, "db", true).contains(" ASC"));
+        CohortFilter desc = CohortFilterParser.parse("{\"sortBy\":\"age\",\"sortDesc\":true}");
+        assertTrue(CohortFilterSql.orderBy(desc, "db", true).contains(" DESC"));
+    }
+
+    @Test
+    @DisplayName("方言分支都要生成合法函数名，不能只有一侧可用")
+    void dialectFunctionsCoverBothSides() {
+        // 停留天数：MySQL 用 TIMESTAMPDIFF，DM 用 DATEDIFF
+        assertTrue(CohortFilterSql.losDaysExpr(true).contains("TIMESTAMPDIFF"));
+        assertTrue(CohortFilterSql.losDaysExpr(false).contains("DATEDIFF(HOUR"));
+    }
+}
