@@ -40,7 +40,7 @@ node tools/pack.js --dev        # 开发期试打包（允许 -SNAPSHOT，包名
 | 2 | 仓库门禁 | 命名 / 行尾 / 涉密已有问题时，包也不该出 |
 | 3 | 构建 + 驱动完整性 | jar 内缺 mariadb / dm 驱动时，无客户端现场就装不上 |
 | 4 | 编译 `DbInit.class` | `.gitignore` 排除了 `*.class`，不显式编译则包内无 JDBC 兜底通道 |
-| 5-6 | 结构 + SQL 13 份齐全 | 少一份脚本会静默少表，装完才发现 |
+| 5-6 | 结构 + SQL 14 份齐全 | 少一份脚本会静默少表，装完才发现 |
 | 7 | VERSION.txt / sha256.txt | **在压缩前生成**，否则进不了包 |
 | 8 | 打包 | 自写 ZIP 写入器（UTF-8 标志位），`jar` 命令会把中文名压成乱码 |
 | 9 | 解压回验 | 真解一次，确认关键文件与中文文件名在 zip 里没丢没坏 |
@@ -55,7 +55,7 @@ zing-ccr-platform-v1.0.0/
 ├── VERSION.txt / sha256.txt
 ├── app/zing-ccr-platform-v1.0.0.jar
 ├── config/application.example.yml  application.b-dm.example.yml
-├── sql/{mysql,dm}/001~012.sql
+├── sql/{mysql,dm}/001~014.sql  ← 14 份脚本、34 张表
 ├── tools/db-init/{DbInit.java,DbInit.class}
 └── docs/
 ```
@@ -111,12 +111,15 @@ DEPLOY_MODE=colocated
 LIS_PLT_CODE=502227
 LIS_BIL_CODE=502330
 LIS_CRT_CODE=502338
-OBSERVE_SOURCE=history-dedup
 ```
 
-> ⚠️ 两处**填错不报错、只让数据静默变化**的项：
-> · `LIS_*_CODE` 三项必须一起换（A 院 502227/502330/502338，B 院 200050/100010/100210）
-> · `OBSERVE_SOURCE` A 院必须 `history-dedup`，B 院必须 `record`
+> ⚠️ **填错不报错、只让数据静默变化**的是 `LIS_*_CODE` 三项：
+> 必须一起换（A 院 502227/502330/502338，B 院 200050/100010/100210）。
+> 只改其中一两项会生成跨院混搭编码，抽到 0 行的项不报警。
+>
+> `OBSERVE_SOURCE` 已随代码删除（2026-11）：5 张模块表统一取 `_record`，
+> 不存在「按站点选 record 还是 history」这个决策，详见 T3.1。早期版本的
+> 参数文件里若还留着这一行，删掉即可——脚本不再读取它。
 
 ## 一键安装（不打包，直接用环境变量）
 
@@ -132,7 +135,7 @@ RESEARCH_USER=<RESEARCH_RW_USER> RESEARCH_PWD=<PWD> \
 bash deploy/install.sh
 
 # B 院（达梦）：换方言与地址
-DB_DIALECT=dm OBSERVE_SOURCE=record ... bash deploy/install.sh
+DB_DIALECT=dm ... bash deploy/install.sh
 ```
 
 | 参数 | 说明 |
@@ -142,7 +145,6 @@ DB_DIALECT=dm OBSERVE_SOURCE=record ... bash deploy/install.sh
 | `--no-start` | 只备好库与配置，不启动服务 |
 | `DB_DIALECT` | `mysql`（A 院）/ `dm`（B 院）。不填时从已有配置的 JDBC 前缀反推 |
 | `LIS_PLT_CODE` 等 | LIS 三项编码，默认 A 院值 502227/502330/502338；B 院须改 |
-| `OBSERVE_SOURCE` | `record`（B 院）/`history-dedup`（A 院），默认后者 |
 
 脚本会在 `config/application.yml` 与 `conf/ccr.env` 生成外挂配置与脱敏密钥
 （两者均已 `.gitignore`，**绝不入库**）。密钥建库后不可更换——
@@ -150,7 +152,7 @@ DB_DIALECT=dm OBSERVE_SOURCE=record ... bash deploy/install.sh
 
 ### ⚠️ 本项目建表脚本不幂等
 
-`sql/` 下 13 份脚本全部是**裸 `CREATE TABLE`，不带 `IF NOT EXISTS`**，因此**不可重复执行**。
+`sql/` 下 14 份脚本全部是**裸 `CREATE TABLE`，不带 `IF NOT EXISTS`**，因此**不可重复执行**。
 `install.sh` 的探测逻辑是 **fail-closed**：无法判断「新库还是老库」时直接停手，不做任何写入。
 
 失败后的正确处理是 `DROP DATABASE zing_ccr_db_prod` 后重跑，**不是**直接再跑一遍——
@@ -184,13 +186,16 @@ chmod 600 /opt/ccr/ccr.env
 
 # 2b. DBA 按目标库方言执行初始化（仅首次；脚本不会由应用自动执行）
 #    DM8 先替换 001_schemas.sql 中的 <RESEARCH_RW_USER>（仅此一处，全量替换即可）
-#    在 sql/<dm|mysql>/ 下按编号执行 001 及当前交付包内全部后续脚本（当前到 012）。
-#    ⚠️ 002~013 共 12 份全是裸 CREATE TABLE，**不可重复执行**；
+#    在 sql/<dm|mysql>/ 下按编号执行 001 到 014，一个都不能少。
+#    ⚠️ 001–014 共 14 份脚本、34 条 CREATE TABLE；其中 002–014 这 13 份全是裸
+#       CREATE TABLE（不带 IF NOT EXISTS），**不可重复执行**；
 #       中途失败必须 DROP DATABASE zing_ccr_db_prod 后重来，不能直接重跑。
 #    只执行 001/002 会让 ETL 因任务队列表或 STG 表缺失而失败。
-#    漏执行 011 / 012 不会让启动失败，但会静默失去两项能力：
+#    漏执行以下脚本不会让启动失败，但会静默失去对应能力：
 #      011_etl_checkpoint  断点续跑（长装载中断后必须从头再来）
 #      012_table_stat      首页统计快照（页面回退到对全表 COUNT，会很慢）
+#      013_sys_user        登录账号表（**登录直接失败**，不是静默问题）
+#      014_fact_revision   修订层（改值前的旧值无法落库，当前值统计不受影响）
 #
 #    单库方案：stg/core/derived/research 四个配置值均为 zing_ccr_db_prod，
 #    四层靠 stg_ / dim_ / fact_ / derived_ / research_ / job_ 等表名前缀区分。
@@ -202,38 +207,27 @@ chmod 600 /opt/ccr/ccr.env
 IMAGE=zing-ccr-platform:v1.0.0 sh run.sh
 ```
 
-## 三项没有默认值的必填配置
+## 两项没有默认值的必填配置
 
-以下三项**留空或填错都会让启动自检直接失败**，且失败原因各不相同。
-它们不是「有默认值可以忽略」的选项——两院实测值完全相反或完全不同，
-任何一处猜错都不会报错，只会让数据静默变化。
+以下两项**留空或填错都会让启动自检直接失败**，且失败原因各不相同。
+它们不是「有默认值可以忽略」的选项——两院实测值完全不同，
+猜错既不会报错，也只会让数据静默变化。
 
 | 配置项 | 取值 | 填错的后果 |
 |---|---|---|
 | `datasources.icu.lis-sofa-codes` | 3 个 LIS 项目编码：血小板计数 / 总胆红素 / 肌酐 | 留空则 LIS 整表抽不出来（上亿行）；填成另一院的编码则**抽到 0 行，而对账仍显示「通过 0 = 0」**，`fact_lab` 永久为空且不报警 |
-| `datasources.icu.observe-source` | `record` 或 `history-dedup` | 两院的 `_record` / `_history` 语义**相反**：A 院必须 `history-dedup`（否则丢改值前原始记录：crrt 21,461 组 / ecmo 2,449 组）；B 院必须 `record`（否则丢 `item_unit` 与 `del_flag`，血压 mmHg/kPa 混算、作废记录当有效） |
 | `deid.hmac-key` | 至少 32 字节随机串，由 `ccr.env` 注入 | 启动即拒。**建库后不可更换**，换了等于全部患者标识重新脱敏，历史关联全断 |
 
 **已实测的两院值**（按当前院选一组，不要混用）：
 
-| 侧 | `lis-sofa-codes` | `observe-source` |
-|---|---|---|
-| A 院（MariaDB） | `502227` / `502330` / `502338` | `history-dedup` |
-| B 院（达梦） | `200050` / `100010` / `100210` | `record` |
+| 侧 | `lis-sofa-codes` |
+|---|---|
+| A 院（MariaDB） | `502227` / `502330` / `502338` |
+| B 院（达梦） | `200050` / `100010` / `100210` |
 
-**如何确认 `observe-source` 该填哪个**（换新院时用）：
-
-```sql
--- 看 _record 是否有 item_unit 与 del_flag 两列
-SELECT COLUMN_NAME FROM ALL_TAB_COLUMNS
- WHERE OWNER = '<ICU_SCHEMA>'
-   AND TABLE_NAME = 'PATIENT_OBSERVE_MODULE_ITEM_RECORD'
-   AND COLUMN_NAME IN ('ITEM_UNIT', 'DEL_FLAG');
--- 两列都有 → record；都没有 → history-dedup
-```
-
-> 判据为什么是这两列：`item_unit` 决定「不同单位的数值能不能放在一起比」，
-> `del_flag` 决定「作废记录会不会被当成有效数据」。缺任一项，取 `record` 就是错的。
+> `datasources.icu.observe-source` 已删除，不再是配置项。5 张模块表统一取
+> `_record`（实测均带业务键唯一键，本身就是当前值），`_history` 缺
+> `item_unit` / `del_flag` 且不是全量。详见《开发任务清单》T3.1。
 
 ## 三条不可违背的约束
 

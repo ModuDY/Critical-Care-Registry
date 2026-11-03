@@ -109,13 +109,16 @@ vi /opt/ccr/config/application.yml
 | `<ICU_READONLY_USER>` / `<DOC_READONLY_USER>` | 院方提供的只读账号 |
 | `<RESEARCH_RW_USER>` | 科研库读写账号 |
 
-**以下三项已经填好，不要改**：
+**以下两项已经填好，不要改**：
 
 | 配置 | 值 | 改错的后果 |
 |---|---|---|
 | `lis-sofa-codes` | `200050` / `100010` / `100210` | 填成 A 院那组会抽到 0 行，且对账仍显示「通过 0 = 0」 |
-| `observe-source` | `record` | 改成 `history-dedup` 会丢 `item_unit` 与 `del_flag`，血压 mmHg/kPa 混算 |
 | `research.schemas.*` | `zing_ccr_db_prod` | 必须以 `ZING_CCR_` 开头，且不得与 icu/doctor 同名 |
+
+> `observe-source` 已随代码删除（2026-11），不是配置项。5 张模块表统一取
+> `_record`（实测 B 院 `_record` 带 `item_unit` 与 `del_flag`，且有业务键唯一键），
+> 不存在「按站点二选一」这个决策。
 
 **口令不写进配置文件**：
 
@@ -138,7 +141,7 @@ openssl rand -base64 32
 
 ## 4. 初始化数据库
 
-在 `deploy/sql/dm/` 下按编号顺序执行 **001 到 012，一个都不能少**：
+在 `deploy/sql/dm/` 下按编号顺序执行 **001 到 014，一个都不能少**（14 份脚本、34 张表）：
 
 ```bash
 ls deploy/sql/dm/
@@ -155,12 +158,13 @@ ls deploy/sql/dm/
 # 011_etl_checkpoint.sql       断点续跑
 # 012_table_stat.sql           统计快照
 # 013_sys_user.sql             平台登录账号（含初始管理员）
+# 014_fact_revision.sql        修订层（改值前的旧值）
 ```
 
 **执行前必须先做一件事**：把 `001_schemas.sql` 里的 `<RESEARCH_RW_USER>` 替换成实际账号
 （全量替换即可，仅此一处）。
 
-**漏执行的后果**（都不报错，只是能力静默缺失）：
+**漏执行的后果**（除 013 / 014 外都不报错，只是能力静默缺失）：
 
 | 漏掉的脚本 | 后果 |
 |---|---|
@@ -168,6 +172,8 @@ ls deploy/sql/dm/
 | 004~010 | 对应层的装载全部失败 |
 | **011** | 长装载中断后必须从头再来（6 小时的工作作废） |
 | **012** | 首页退回对 8 GB 表做 `COUNT(*)`，每次打开都读盘全表扫描 |
+| **013** | `job_sys_user` 不存在 → **登录直接失败**（账号存在这张表里，不再写死在代码中） |
+| **014** | 修订层表缺失 → 改值前的旧值无法落库，DB 报「表不存在」，不影响当前值统计 |
 
 > DM8 的 `001` 不支持 `IF NOT EXISTS`，重跑会报「模式已存在」。这是正常的，
 > 说明库已建好，直接执行后续脚本即可。
@@ -239,8 +245,8 @@ curl -s http://127.0.0.1:2003/actuator/health
 | `/app/data 不可写` | 宿主机目录属主不对 | `chown -R 10001:10001 /opt/ccr/{data,logs}` |
 | **启动自检失败：`datasources.icu.url 仍含未替换的占位符`** | 还有 `<...>` 没改 | 全文搜 `<` 逐个替换 |
 | `datasources.icu.lis-sofa-codes 必须配置 3 个` | 漏填或填了 2 个 | 用 `200050` / `100010` / `100210` |
-| `datasources.icu.observe-source 配置有误` | 填了别的值 | B 院必须是 `record` |
-| `schema 不存在或当前账号不可见` | 没执行 DDL，或账号无权限 | 先跑完 001–012 |
+| 登录失败、日志报 `读取 job_sys_user 失败` | 漏执行 `013_sys_user.sql` | 补执行该脚本（含初始管理员 `admin` / `zing@123`），再试登录 |
+| `schema 不存在或当前账号不可见` | 没执行 DDL，或账号无权限 | 先跑完 001–014 |
 | `deployment.mode=colocated 但三个数据源指纹不一致` | 实际是分机部署 | 改 `mode: separated` |
 | `research schema '...' 不是本系统自建对象` | 目标库名没以 `ZING_CCR_` 开头 | 必须是 `zing_ccr_db_prod` |
 | `deid.hmac-key 未配置` 或长度不足 | `ccr.env` 缺 `CCR_DEID_KEY` | 补上至少 32 字节 |

@@ -440,13 +440,16 @@ RESEARCH_PWD=
 DEPLOY_MODE=colocated
 
 # ---- LIS 三项编码（A 院 502227/502330/502338；B 院 200050/100010/100210）----
+# 三项必须一起换；只改其中一两项会生成跨院混搭编码，抽到 0 行的项不报错
 LIS_PLT_CODE=502227
 LIS_BIL_CODE=502330
 LIS_CRT_CODE=502338
 
-# ---- 观测取数口径：A 院必须 history-dedup；B 院必须 record ----
-# 填错不报错，只会让数据静默变化（A 院取 record 会丢护士改值前的原始记录）
-OBSERVE_SOURCE=history-dedup
+# ---- 观测取数口径：没有这个开关 ----
+# 5 张模块表统一取 _record（本身就是当前值，带唯一键），_history 缺 item_unit /
+# del_flag 且不是全量，详见 docs/开发任务清单.md 的 T3.1。
+# 早期版本这里有一个 OBSERVE_SOURCE=history-dedup，已随代码删除；
+# 脚本不再认它，填了也只会被 Spring 静默忽略，徒增误解。
 `;
 fs.writeFileSync(path.join(stageDir, 'ccr-install.conf.example'), ansTmpl, 'utf8');
 
@@ -518,7 +521,7 @@ for (const dialect of ['mysql', 'dm']) {
     '005_p2_facts.sql', '006_p3_derived.sql', '007_stg_events.sql',
     '008_stg_pipeline_lab.sql', '009_stg_advice_tube_patient.sql',
     '010_stg_score.sql', '011_etl_checkpoint.sql', '012_table_stat.sql',
-    '013_sys_user.sql',
+    '013_sys_user.sql', '014_fact_revision.sql',
   ];
   const miss = expected.filter((f) => !files.includes(f));
   if (miss.length) die(`sql/${dialect} 缺脚本: ${miss.join(', ')}`);

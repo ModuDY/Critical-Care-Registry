@@ -61,9 +61,20 @@ class ModuleTablesUseRecordTest {
         }
     }
 
+    /**
+     * 允许读 {@code _module_item_history} 的<b>唯一</b>一处：修订层装载器。
+     *
+     * <p>这不是放宽，而是把例外收窄到可审计的范围：只有它一个文件能读 history，
+     * 且它的用途是明确的（只取被改写掉的旧值，写进 fact_observation_revision）。
+     * 任何<b>新增</b>文件想读 history 都会让这条用例变红，逼人重新回答一次
+     * 「为什么需要改值历史」——那正是本类存在的意义。
+     */
+    private static final String REVISION_LOADER =
+            "core/FactObservationRevisionLoader.java";
+
     @Test
-    @DisplayName("源码里不得再出现指向 _history 的源表名")
-    void noHistoryAsSourceTable() throws IOException {
+    @DisplayName("除修订层装载器外，源码不得把 _history 当取数源")
+    void noHistoryAsSourceExceptRevisionLayer() throws IOException {
         // 扫描范围是整个 src/main，而不是只看 StgMappings：
         // 将来若有人加一个「补历史值」的旁路通道，它同样会绕开唯一键与 del_flag 过滤。
         //
@@ -74,18 +85,46 @@ class ModuleTablesUseRecordTest {
         List<String> hits = new java.util.ArrayList<>();
         try (var walk = Files.walk(MAIN)) {
             for (Path p : walk.filter(f -> f.toString().endsWith(".java")).toList()) {
+                String rel = MAIN.relativize(p).toString().replace('\\', '/');
+                if (REVISION_LOADER.equals(rel)) {
+                    continue;   // 唯一允许项，见上方常量注释
+                }
                 String src = stripComments(Files.readString(p, StandardCharsets.UTF_8));
                 if (src.contains("_module_item_history")) {
-                    hits.add(MAIN.relativize(p).toString());
+                    hits.add(rel);
                 }
             }
         }
         assertTrue(hits.isEmpty(),
-                "以下文件的<b>代码</b>里仍引用 _module_item_history：" + hits
-                        + "。history 缺 item_unit / del_flag（observe、measure 尤甚），"
-                        + "且 observe / measure / io 根本没有 computer_record_id，"
-                        + "原先的去重键在它们上无法执行。若确需改值历史，"
-                        + "应另立「修订层」任务并先补齐列，而不是让它顶替事实取数");
+                "以下文件的<b>代码</b>里把 _module_item_history 当取数源：" + hits
+                        + "。当前值只能来自 _record（history 缺 item_unit / del_flag，"
+                        + "且不是全量）。改值前旧值只允许由 " + REVISION_LOADER
+                        + " 写入 fact_observation_revision —— 若确有第二处需求，"
+                        + "请先说明为什么现有的修订层不够用");
+    }
+
+    @Test
+    @DisplayName("修订层只能写旧值表，不得写 fact_observation")
+    void revisionLayerDoesNotWriteCurrentValues() throws IOException {
+        // 这是最容易越界的一步：既然已经读到了 history 的全部版本，
+        // 顺手把「最新版本」也写进 fact_observation 看起来更省事。
+        // 但那会让当前值有两个来源（record 与 history），
+        // 一旦两者不一致（源侧在抽取间隙又改了一次），事实表就会自相矛盾，
+        // 且对账无法发现——两张表各自都能自圆其说。
+        //
+        // 【判据怎么定】直接找「对 fact_observation 发 INSERT/UPDATE/DELETE」的语句形态。
+        // 不写成「代码里不许出现 fact_observation 字样」——那样连注释和
+        // 「统计须用 fact_observation」这句正确说明都会被判违规。
+        String src = stripComments(Files.readString(MAIN.resolve(REVISION_LOADER),
+                StandardCharsets.UTF_8));
+        for (String verb : List.of("INSERT INTO", "UPDATE", "DELETE FROM")) {
+            assertFalse(src.matches("(?s).*\\b" + verb + "\\s+\\\"\\s*\\+\\s*db\\s*\\+\\s*\\\"\\."
+                            + "fact_observation\\b.*"),
+                    "修订层不得对 fact_observation 执行 " + verb
+                            + "；当前值只能由 FactObservationLoader 写");
+        }
+        assertTrue(src.contains("fact_observation_revision"),
+                "修订层的目标表必须是 fact_observation_revision");
     }
 
     /** 去掉行注释与块注释，只留可执行代码（字符串常量里的内容保留，那是真正的表名引用） */

@@ -4,7 +4,7 @@
 |---|---|
 | 作业编号 | OPS-2026-11-02-03 |
 | 目标站 | A 院，MariaDB 10.5.6，实例 `read_only=0` / `lower_case_table_names=0` |
-| 目标 | **`install.sh` 在真实库上跑通一次**：建表 32 张 → 服务启动 → 健康检查 UP → 7 页可登录 |
+| 目标 | **`install.sh` 在真实库上跑通一次**：建表 34 张 → 服务启动 → 健康检查 UP → 7 页可登录 |
 | 用到脚本 | `deploy/install.sh`（不是 `run.sh`；本单不含 Docker） |
 | 前置 | 已有 `zing_icu_db_prod` / `zing_doctor_db_prod` 只读账号；`zing_ccr_db_prod` **库已建、表未建** |
 | 预计耗时 | 首次约 40–60 分钟（含排查） |
@@ -21,17 +21,17 @@
 
 | 项 | 结果 |
 |---|---|
-| 单测 | **979 项全过** |
+| 单测 | **985 项全过** |
 | 仓库门禁 | 4/4 通过（命名、行尾、版本、涉密） |
 | `mvn package` | 成功，`target/app.jar` 29.2 MB |
 | `install.sh` 语法 | `bash -n` 通过 |
-| SQL 拼接校验 | 通过：`SET NAMES` 在首位，1 建库 / **32 建表** / 4 索引，文件间无粘连 |
+| SQL 拼接校验 | 通过：`SET NAMES` 在首位，1 建库 / **34 建表** / 4 索引，文件间无粘连 |
 | 达梦占位符替换 | 通过（`AUTHORIZATION <RESEARCH_RW_USER>` → 实际账号，残留 0） |
 | 无库模式启动 | `--deployment.skip-db-checks=true` 启动成功，健康检查 UP |
 | 7 页 + 登录 | 未登录 302；登录后 7 页全部 200 |
 
-**没验证过的（本作业要验证的就是这一条）**：`install.sh` 在真实 MariaDB 上把 32 张表真正建出来。
-此前所有验证都在「不连库」的前提下完成，`001`→`012` 的执行段**一次都没真实跑过**。
+**没验证过的（本作业要验证的就是这一条）**：`install.sh` 在真实 MariaDB 上把 34 张表真正建出来。
+此前所有验证都在「不连库」的前提下完成，`001`→`014` 的执行段**一次都没真实跑过**。
 
 ---
 
@@ -79,11 +79,13 @@ SHOW VARIABLES LIKE 'lower_case_table_names';
 | `RESEARCH_URL` | 科研库（**会被写**） | `jdbc:mariadb://.../zing_ccr_db_prod` |
 | `*_USER` / `*_PWD` | 三类账号口令 | 院方提供 |
 | `LIS_*_CODE` | LIS 三项 | **A 院默认已是** `502227` / `502330` / `502338`，不用改 |
-| `OBSERVE_SOURCE` | 观测口径 | **`history-dedup`**（默认值，不用改） |
 
-> ⚠️ **`OBSERVE_SOURCE` 千万不要写成 `record`**。两院的 `_record`/`_history` 语义相反：
-> A 院必须 `history-dedup`，改成 `record` 会丢掉护士改值前的原始记录（实测 crrt 21,461 组 /
-> ecmo 2,449 组），且**不报错**，只是数据静默变化。
+> `OBSERVE_SOURCE` 已随代码删除（2026-11），本单不再需要填。
+> 5 张模块表统一取 `_record`：实测五张都有业务键唯一键
+> `(patient_id, item_code, item_time)`，本身就是当前值；`_history` 缺
+> `item_unit` / `del_flag` / `update_time`（observe、measure 只有 10 列）且不是全量。
+> 给 A 院算出来的效果与旧口径不同：**不再保留护士改值前的旧值**。
+> 若科研上需要改值历史，那要另立「修订层」项目，不能靠改这个开关拿到。
 
 ---
 
@@ -161,7 +163,7 @@ bash deploy/install.sh --no-start
 [1/5] 环境检查 ...            → [完成] Java 版本 21 / 后端产物 ... （约 30M）
 [2/5] 生成外挂配置与脱敏密钥  → [完成] 已生成配置 ...（mysql 方言）
 [3/5] 初始化科研库 ...        → [完成] 建表脚本执行完成
-                                [完成] 建表后复核通过（13 张代表性表均存在，13 份脚本都已生效）
+                                [完成] 建表后复核通过（14 张代表性表均存在，14 份脚本都已生效）
 [4/5] 已按要求不启动服务
 ```
 
@@ -181,7 +183,7 @@ bash deploy/install.sh --skip-db
 
 适用两种情况：① 无任何数据库客户端/JDBC 通道；② 运维规范要求 DDL 由 DBA 执行。
 
-**DBA 侧**（在能连库的机器上，按编号顺序，**001 → 012 一个不能少**）：
+**DBA 侧**（在能连库的机器上，按编号顺序，**001 → 014 一个不能少**）：
 
 ```bash
 cd deploy/sql/mysql
@@ -192,18 +194,23 @@ cd deploy/sql/mysql
 for f in 001_schemas.sql 002_p1_identity.sql 003_etl_queue.sql \
          004_p1_dims.sql 005_p2_facts.sql 006_p3_derived.sql \
          007_stg_events.sql 008_stg_pipeline_lab.sql 009_stg_advice_tube_patient.sql \
-         010_stg_score.sql 011_etl_checkpoint.sql 012_table_stat.sql 013_sys_user.sql; do
+         010_stg_score.sql 011_etl_checkpoint.sql 012_table_stat.sql \
+         013_sys_user.sql 014_fact_revision.sql; do
   echo "== $f"
   mysql -h <HOST> -P <PORT> -u <RESEARCH_RW_USER> -p < "$f" || { echo "失败于 $f，停止"; break; }
 done
 ```
 
-**建完复核（期望 32）**：
+**建完复核（期望 34）**：
 
 ```sql
 SELECT COUNT(*) FROM information_schema.TABLES
- WHERE TABLE_SCHEMA = 'zing_ccr_db_prod' AND TABLE_NAME LIKE '%';   -- 期望 32
+ WHERE TABLE_SCHEMA = 'zing_ccr_db_prod' AND TABLE_NAME LIKE '%';   -- 期望 34
 ```
+
+> 34 = 001 建库（无表）+ 002~014 共 13 份脚本里的 34 条 `CREATE TABLE`。
+> 若得 33，先查是不是漏了 `014_fact_revision`（修订层，只影响改值追溯）；
+> 若少了 `job_sys_user`，直接后果是**登录失败**——账号存在那张表里。
 
 **应用侧**：
 
@@ -215,8 +222,8 @@ bash deploy/install.sh --skip-db      # 跳过建库建表，只起服务
 
 ## 6. ⚠️ 失败后怎么重来（这是本项目最容易踩的坑）
 
-`sql/` 下 13 份脚本是**裸 `CREATE TABLE`，不带 `IF NOT EXISTS`**，因此**不可重复执行**。
-002 及其后共 11 份都不带 `IF NOT EXISTS`（只有 001 的 `CREATE DATABASE` 带）。
+`sql/` 下 14 份脚本是**裸 `CREATE TABLE`，不带 `IF NOT EXISTS`**，因此**不可重复执行**。
+002 及其后共 13 份都不带 `IF NOT EXISTS`（只有 001 的 `CREATE DATABASE` 带）。
 
 **失败的正确处理是彻底重来，不是再跑一遍**：
 
@@ -297,7 +304,7 @@ curl -s http://127.0.0.1:2003/actuator/health
 | 建库/建表超时（rc=124） | 数据库端在等元数据锁 | 另开窗口 `SHOW FULL PROCESSLIST;` 查 `Waiting` 行；等批算结束再重跑 |
 | `deployment.mode=colocated 但三个数据源指纹不一致` | 实际是分机部署 | 配置改 `mode: separated` |
 | `datasources.icu.lis-sofa-codes 必须配置 3 个` | 漏填/填错 | A 院用 `502227`/`502330`/`502338` |
-| `datasources.icu.observe-source 配置有误` | 填了别的值 | A 院必须 `history-dedup` |
+| 登录失败、日志报 `读取 job_sys_user 失败` | 漏执行 `013_sys_user.sql` | 补执行该脚本（含初始管理员 `admin` / `zing@123`），再试登录 |
 | `deid.hmac-key 未配置` 或长度不足 | `conf/ccr.env` 缺 `CCR_DEID_KEY` | 补至少 32 字节；**建库后不可更换** |
 
 ---
@@ -338,10 +345,10 @@ bash deploy/install.sh --skip-db                 # 重起（库不动）
 [ ] 4. 库内表数                 → 0（不是 0 先清）
 [ ] 5. 数据库通道三选一         → 有 mysql 客户端 / 有 javac / 有 DbInit.class
 [ ] 6. 旧空配置已备份删除       → config/application.yml 不存在
-[ ] 7. OBSERVE_SOURCE          → history-dedup（不是 record）
-[ ] 8. LIS 三项                → 502227 / 502330 / 502338
-[ ] 9. 口令含特殊字符已用单引号 → '<口令>'
-[ ]10. --no-start 跑通，看到    → [完成] 建表后复核通过（13 张代表性表均存在）
-[ ]11. --skip-db 启动，健康检查 → "status":"UP"
-[ ]12. 7 页 + 登录              → 全部 200
+[ ] 7. LIS 三项                → 502227 / 502330 / 502338
+[ ] 8. 口令含特殊字符已用单引号 → '<口令>'
+[ ] 9. --no-start 跑通，看到    → [完成] 建表后复核通过（14 张代表性表均存在）
+[ ]10. --skip-db 启动，健康检查 → "status":"UP"
+[ ]11. 建表总数                 → 34（少一张先查是不是漏了 013_sys_user / 014_fact_revision）
+[ ]12. 7 页 + 登录              → 全部 200，账号 admin / zing@123
 ```

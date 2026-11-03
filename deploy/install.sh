@@ -221,14 +221,14 @@ if [ -z "$JAR" ] && [ -d "$ROOT/app" ]; then
 fi
 [ -n "$JAR" ] || JAR="$ROOT/app/app.jar"   # 都没有时保留交付包路径用于报错提示
 # 建表后复核用的关键表清单：每份脚本各取一张有代表性的表，
-# 共 13 项，对应 13 份脚本 —— 漏执行任何一份都会少一张，于是能精确指认「哪份没跑成」。
+# 共 14 项，对应 14 份脚本 —— 漏执行任何一份都会少一张，于是能精确指认「哪份没跑成」。
 # 刻意不只数「表总数≥N」：那种判法在脚本新增/删减表时会失真，
 # 而这里每项都绑定了具体脚本，将来脚本变动只需同步这份清单。
 # ⚠️ 新增脚本时必须同时改三处：这里、下面的 SQL_FILES、以及 tools/pack.js 的 expected。
 #    只改其中一处会出现「脚本执行了但复核不查」或「打包时判定缺脚本」两种不一致。
-KEY_TABLES="map_patient,job_etl_task,dim_stay,fact_observation,derived_sofa,stg_observe_module_item_record,stg_patient_info_lis_item,stg_advice_execute,stg_doc_record_score,job_etl_checkpoint,job_table_stat,fact_medication,job_sys_user"
-KEY_TOTAL=13
-# 13 份建表脚本，按编号顺序执行（顺序 = 依赖顺序，不要随意调整）
+KEY_TABLES="map_patient,job_etl_task,dim_stay,fact_observation,derived_sofa,stg_observe_module_item_record,stg_patient_info_lis_item,stg_advice_execute,stg_doc_record_score,job_etl_checkpoint,job_table_stat,fact_medication,job_sys_user,fact_observation_revision"
+KEY_TOTAL=14
+# 14 份建表脚本，按编号顺序执行（顺序 = 依赖顺序，不要随意调整）
 SQL_FILES=(
   "001_schemas.sql"
   "002_p1_identity.sql"
@@ -243,6 +243,7 @@ SQL_FILES=(
   "011_etl_checkpoint.sql"
   "012_table_stat.sql"
   "013_sys_user.sql"
+  "014_fact_revision.sql"
 )
 
 # ---------- 1. 环境检查 ----------
