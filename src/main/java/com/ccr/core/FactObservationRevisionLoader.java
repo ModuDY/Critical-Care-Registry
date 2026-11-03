@@ -196,24 +196,36 @@ public class FactObservationRevisionLoader {
         List<String> patients = readPatients(recTable);
         log.info("模块 {}：待处理患者 {} 人", module, patients.size());
 
+        int done = 0;
         for (String patientId : patients) {
-            List<HistoryRow> rows = readHistory(patientId, srcTable);
-            if (rows.isEmpty()) {
-                continue;
+            // 【一个患者只借一次连接】早先读 history、读 record、写目标表各借一次，
+            // 6,623 个患者 × 每模块就是两万多次借还。池里只有几条连接，
+            // 每次都走一遍 borrow/return 与连接有效性检查，纯开销。
+            // 合并成一次后，三类语句共享同一连接的会话状态。
+            try (Connection c = researchProvider.get().getConnection()) {
+                c.setAutoCommit(true);
+                List<HistoryRow> rows = readHistory(c, patientId, srcTable);
+                if (rows.isEmpty()) {
+                    continue;
+                }
+                // 已按 (item_code, item_time, create_time DESC, id DESC) 排序，
+                // 所以同一业务键的第一行就是最新版本 = 当前值。
+                Map<String, List<HistoryRow>> byKey = new LinkedHashMap<>();
+                for (HistoryRow r : rows) {
+                    byKey.computeIfAbsent(businessKey(r), k -> new ArrayList<>()).add(r);
+                }
+                Map<String, RecordExtra> extras = readRecordExtras(c, patientId, recTable);
+                insertPatient(c, module, byKey, extras, items, stays, loadBatch, tally);
             }
-            // 已按 (item_code, item_time, create_time DESC, id DESC) 排序，
-            // 所以同一业务键的第一行就是最新版本 = 当前值。
-            Map<String, List<HistoryRow>> byKey = new LinkedHashMap<>();
-            for (HistoryRow r : rows) {
-                byKey.computeIfAbsent(businessKey(r), k -> new ArrayList<>()).add(r);
+            if (++done % 500 == 0) {
+                log.info("模块 {} 进度：{}/{} 患者（本层累计入仓 {} 行）",
+                        module, done, patients.size(), tally.loaded);
             }
-            Map<String, RecordExtra> extras = readRecordExtras(patientId, recTable);
-            insertPatient(module, byKey, extras, items, stays, loadBatch, tally);
         }
     }
 
     /** 写单个患者的旧值。逐患者独立提交，失败只影响本患者 */
-    private void insertPatient(String module, Map<String, List<HistoryRow>> byKey,
+    private void insertPatient(Connection c, String module, Map<String, List<HistoryRow>> byKey,
                                Map<String, RecordExtra> extras, Map<String, Long> items,
                                Map<Long, List<FactScoreMapper.StayWindow>> stays,
                                String loadBatch, Tally tally) throws SQLException {
@@ -223,7 +235,7 @@ public class FactObservationRevisionLoader {
                 + "  superseded_time, src_record_id, load_batch)"
                 + " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
         List<Outcome> batch = new ArrayList<>();
-        // 先把本患者映射完，再决定要不要连库：全部被过滤时省掉一次建连
+        // 先把本患者映射完，再决定要不要开事务：全部被过滤时省掉一次提交
         for (Map.Entry<String, List<HistoryRow>> e : byKey.entrySet()) {
             List<HistoryRow> versions = e.getValue();
             // 第 0 行是最新版本（当前值），由 fact_observation 承载，不进本层分母
@@ -247,24 +259,26 @@ public class FactObservationRevisionLoader {
         if (batch.isEmpty()) {
             return;
         }
-        try (Connection c = researchProvider.get().getConnection()) {
-            c.setAutoCommit(false);
-            try (PreparedStatement ps = c.prepareStatement(sql)) {
-                for (Outcome o : batch) {
-                    bind(ps, o, loadBatch);
-                    ps.addBatch();
-                }
-                ps.executeBatch();
-                c.commit();
-                tally.loaded += batch.size();
-            } catch (SQLException | RuntimeException ex) {
-                try {
-                    c.rollback();
-                } catch (SQLException ignore) {
-                    // 回滚失败不能盖住主因，见 SafeRollback 的注释
-                }
-                throw ex;
+        // 用同一个连接开事务：连接已在调用方借好，这里只切提交模式。
+        // finally 里恢复自动提交——连接要还给池，带事务状态还回去会污染下一个借用者。
+        c.setAutoCommit(false);
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
+            for (Outcome o : batch) {
+                bind(ps, o, loadBatch);
+                ps.addBatch();
             }
+            ps.executeBatch();
+            c.commit();
+            tally.loaded += batch.size();
+        } catch (SQLException | RuntimeException ex) {
+            try {
+                c.rollback();
+            } catch (SQLException ignore) {
+                // 回滚失败不能盖住主因，见 SafeRollback 的注释
+            }
+            throw ex;
+        } finally {
+            c.setAutoCommit(true);
         }
     }
 
@@ -362,36 +376,46 @@ public class FactObservationRevisionLoader {
         LinkedHashSet<String> seen = new LinkedHashSet<>();
         String rec = sourceDb + "." + recTable;
         String cursor = null;
-        while (true) {
-            String sql = "SELECT id, patient_id FROM " + rec
-                    + (cursor == null ? "" : " WHERE id > ?")
-                    + " ORDER BY id LIMIT " + CURSOR_STEP;
-            try (Connection c = researchProvider.get().getConnection();
-                 PreparedStatement ps = c.prepareStatement(sql)) {
-                ps.setQueryTimeout(600);
-                if (cursor != null) {
-                    ps.setString(1, cursor);
-                }
-                int n = 0;
-                try (ResultSet rs = ps.executeQuery()) {
-                    while (rs.next()) {
-                        cursor = rs.getString(1);
-                        String pid = rs.getString(2);
-                        if (pid != null && !pid.isBlank()) {
-                            seen.add(pid.trim());
-                        }
-                        n++;
+        // 游标循环用同一个连接：每轮借还一次在千万行表上会走几十次，
+        // 而这条查询本身是顺序扫主键，不需要事务语义。
+        try (Connection c = researchProvider.get().getConnection()) {
+            c.setAutoCommit(true);
+            while (true) {
+                String sql = "SELECT id, patient_id FROM " + rec
+                        + (cursor == null ? "" : " WHERE id > ?")
+                        + " ORDER BY id LIMIT " + CURSOR_STEP;
+                try (PreparedStatement ps = c.prepareStatement(sql)) {
+                    ps.setQueryTimeout(600);
+                    if (cursor != null) {
+                        ps.setString(1, cursor);
                     }
-                }
-                if (n < CURSOR_STEP) {
-                    break;
+                    int n = 0;
+                    try (ResultSet rs = ps.executeQuery()) {
+                        while (rs.next()) {
+                            cursor = rs.getString(1);
+                            String pid = rs.getString(2);
+                            if (pid != null && !pid.isBlank()) {
+                                seen.add(pid.trim());
+                            }
+                            n++;
+                        }
+                    }
+                    if (n < CURSOR_STEP) {
+                        break;
+                    }
                 }
             }
         }
         return new ArrayList<>(seen);
     }
 
-    private List<HistoryRow> readHistory(String patientId, String srcTable) throws SQLException {
+    /**
+     * 读某患者的 history 全版本（已排序）。
+     *
+     * @param c 调用方借好的连接——本方法不再自己借还，见 {@link #loadModule} 的说明
+     */
+    private List<HistoryRow> readHistory(Connection c, String patientId, String srcTable)
+            throws SQLException {
         // 排序在 SQL 内完成：同一业务键的版本顺序就是「谁是当前值、谁是旧值」的定义，
         // 放到 Java 里排会多一次全量 materialize，且容易与去重口径分叉。
         String sql = "SELECT id, patient_id, item_code, item_value, item_time, create_time"
@@ -400,8 +424,7 @@ public class FactObservationRevisionLoader {
                 + " ORDER BY item_code, item_time, create_time DESC, id DESC"
                 + " LIMIT " + PATIENT_ROW_CAP;
         List<HistoryRow> rows = new ArrayList<>();
-        try (Connection c = researchProvider.get().getConnection();
-             PreparedStatement ps = c.prepareStatement(sql)) {
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
             ps.setQueryTimeout(600);
             ps.setString(1, patientId);
             try (ResultSet rs = ps.executeQuery()) {
@@ -420,14 +443,13 @@ public class FactObservationRevisionLoader {
     }
 
     /** 从 record 补 history 缺的列（item_unit / is_auto），按业务键索引 */
-    private Map<String, RecordExtra> readRecordExtras(String patientId, String recTable)
-            throws SQLException {
+    private Map<String, RecordExtra> readRecordExtras(Connection c, String patientId,
+                                                      String recTable) throws SQLException {
         Map<String, RecordExtra> map = new LinkedHashMap<>();
         String sql = "SELECT item_code, item_time, item_unit, is_auto"
                 + " FROM " + sourceDb + "." + recTable
                 + " WHERE patient_id = ?";
-        try (Connection c = researchProvider.get().getConnection();
-             PreparedStatement ps = c.prepareStatement(sql)) {
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
             ps.setQueryTimeout(600);
             ps.setString(1, patientId);
             try (ResultSet rs = ps.executeQuery()) {

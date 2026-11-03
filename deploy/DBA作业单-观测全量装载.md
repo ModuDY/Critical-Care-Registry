@@ -1,17 +1,21 @@
-# DBA 作业单：A 院 `fact_observation` 全量装载
+# DBA 作业单：A 院 `fact_observation` 全量装载 + 修订层
 
 | 项 | 内容 |
 |---|---|
 | 作业编号 | OPS-2026-11-02-01 |
 | 目标实例 | A 院 MariaDB 10.5.6（`<MY_HOST>:<MY_PORT>`） |
-| 目标库 | `zing_ccr_db_prod`，表 `fact_observation` |
+| 目标库 | `zing_ccr_db_prod`，表 `fact_observation`、`fact_observation_revision` |
 | 前置批次 | `full-20261101`（STG 观测已抽取完成，18,123,679 行） |
-| 预计耗时 | **6–16 小时**（视实例当时 IO 负载，见 §9） |
+| 预计耗时 | **主作业 6–16 小时**（视实例当时 IO 负载，见 §10）；**修订层另加 1–3 小时**（§8） |
 | 执行窗口 | **20:00 – 次日 08:00**，必须连续 |
-| 可中断性 | **可中断**，重跑同一条命令即从断点继续 |
-| 作业性质 | 只读源库 `stg_observe_module_item_record`，只写 `fact_observation` 与 `job_etl_checkpoint` |
+| 可中断性 | 主作业**可中断**，重跑即从断点继续；**修订层不续跑**，中断需整批重来（§8.3） |
+| 作业性质 | 只读源库 `stg_observe_module_item_record` 与 `patient_*_module_item_history`，只写目标库 |
 
 > 本作业单**不涉及** B 院（达梦侧观测已装完：8,546,220 行，对账平衡，26 分钟）。
+>
+> **两段作业，先主后修订**：先把 `fact_observation`（当前值）装完，再跑修订层（改值前旧值）。
+> 两者数据不重叠，技术上互不依赖；先装主表是为了尽早看到体征填充率是否恢复，
+> 而修订层不跑不影响任何统计结果——它只用于敏感度分析与审计追溯。
 
 ---
 
@@ -33,28 +37,54 @@ APACHE II 的体温/血压/心率/呼吸四项填充率只有 5.6%，页面上�
 
 工具里已内置两道闸门，白天启动会被直接拒绝（`exit 2`），不是靠人自觉。
 
+### 1.1 修订层是这次一并要做的第二段
+
+护士改数时，源系统把旧值追加进 `patient_observe_module_item_history`，并在
+`_record` 里原地更新。**只取 `_record` 会让「改之前记的是什么」永久消失**——
+A 院实测被改写掉的旧值约 130 万行（observe 1,295,515 / io 162,015），
+而且这些旧值的 `del_flag` 仍是 0，不会有任何迹象提示「少了东西」。
+
+所以本次多装一张 `fact_observation_revision`，只保存**被改写掉的那些版本**，
+最新版本（= 当前值）仍由 `fact_observation` 承载，两者不重复。
+
+| 模块 | record | history | 旧值上限 | 是否纳入 |
+|---|---|---|---|---|
+| observe | 13,851,032 | 15,146,547 | 1,295,515 | ✅ |
+| io | 977,302 | 1,139,317 | 162,015 | ✅ |
+| measure | 7,561,818 | 7,489,020 | —（history 反而少 72,798） | ❌ 覆盖不全 |
+| crrt / ecmo | 634,834 / 54,987 | 661,485 / 57,601 | 26,651 / 2,614 | ❌ 无字典，取不到 `item_id` |
+
+实际覆盖 observe + io 两模块，约 146 万行，**占全部旧值的 98%**。
+measure 之所以排除：它的 history 比 record 还少 7.3 万行，
+意味着「改成现在的值之前是什么」有一部分根本不在 history 里；
+建进来会得到一张看似完整、实际有洞的表，比没有更危险。
+
 ---
 
-## 2. 前置检查（4 项，缺一项就不要开始）
+## 2. 前置检查（5 项，缺一项就不要开始）
 
 | # | 检查项 | 命令/方法 | 不满足怎么办 |
 |---|---|---|---|
-| 1 | 建表脚本已执行 | 见下方 SQL，应能查到 `job_etl_checkpoint` | 执行 `deploy/sql/mysql/011_etl_checkpoint.sql` |
-| 2 | 磁盘余量 ≥ 3 GB | `df -h` / 实例所在盘的剩余空间 | 先清理或扩容。装载约产生 1 GB 数据+索引，另需 undo/binlog 余量 |
+| 1 | 建表脚本已执行 | 见下方 SQL，应能查到 `job_etl_checkpoint` 与 `fact_observation_revision` | 分别执行 `deploy/sql/mysql/011_etl_checkpoint.sql`、`014_fact_revision.sql` |
+| 2 | 磁盘余量 ≥ 4 GB | `df -h` / 实例所在盘的剩余空间 | 先清理或扩容。主作业约产生 1 GB 数据+索引，修订层再加约 300 MB，另需 undo/binlog 余量 |
 | 3 | JDK 21 可用 | `D:\work\app\JDK\bin\java.exe -version` 应显示 `21.x` | 装 JDK 21；本项目 class 文件版本为 65 |
 | 4 | 配置文件就位 | `tools/dm-probe/dm-probe.local.properties` 存在且 `my.url` 指向 A 院 | 见 §3.2 |
+| 5 | 两段作业都已编译 | `out\` 下有 `ObsOnly.class` 与 `RevOnly.class` | 见 §3.3 |
 
 检查 1 的 SQL（只读，秒级）：
 
 ```sql
-SELECT COUNT(*) FROM information_schema.tables
+SELECT table_name FROM information_schema.tables
  WHERE table_schema = 'zing_ccr_db_prod'
-   AND table_name   = 'job_etl_checkpoint';
--- 期望 1
+   AND table_name IN ('job_etl_checkpoint', 'fact_observation_revision');
+-- 期望 2 行
 ```
 
-> 若结果是 0，装载仍能跑，但**失去断点续跑**——中断一次就得从头再来。
+> 少 `job_etl_checkpoint`：主作业仍能跑，但**失去断点续跑**——中断一次就得从头再来。
 > 本作业预计 6 小时以上，没有续跑等于「大概率装不完」，所以请先补表。
+>
+> 少 `fact_observation_revision`：主作业不受影响，**修订层会直接报「表不存在」**。
+> 补执行 `014_fact_revision.sql` 即可，不需要重跑主作业。
 
 ---
 
@@ -103,16 +133,19 @@ my.url=jdbc:mariadb://<MY_HOST>:<MY_PORT>/?connectTimeout=8000&socketTimeout=150
 
 ### 3.3 编译装载工具
 
+两段作业各有一个入口，都要编译：
+
 ```powershell
 cd d:\work\ResearchDataBase\tools\dm-probe
 $depCp = (Get-Content runtime-cp.txt -Raw).Trim()
 $cp = "d:/work/ResearchDataBase/target/classes;$depCp"
 
 javac -encoding UTF-8 -sourcepath . -cp $cp -d out ObsOnly.java
+javac -encoding UTF-8 -sourcepath . -cp $cp -d out RevOnly.java
 ```
 
 `-sourcepath .` 会自动带上同目录的 `DmEnv.java` 与 `ProdGuard.java`，不用逐个列出。
-编译成功会在 `out\` 下生成 3 个 `.class`。
+编译成功会在 `out\` 下生成对应 `.class`（含内部类）。
 
 ---
 
@@ -156,6 +189,32 @@ $cp = "out;d:/work/ResearchDataBase/target/classes;$depCp"
 > 默认拒绝连接。它是「这道命令确实要连院内生产库」的显式声明，不是可以省掉的形式。
 > 若改用环境变量 `CCR_ALLOW_PROD=1`，注意它一次设置会长期生效，忘了取消就再没有护栏——
 > 请用命令行参数。
+
+### 4.1 修订层的自检只能用 SQL，没有样本模式
+
+`RevOnly` **刻意不提供 `--limit`**：修订层的幂等靠「按 `load_batch` 先清空再插入」，
+样本模式若只跑一部分患者，会先删掉整批再只补回一小块——数据静默变少，而对账照样平衡。
+所以白天想确认映射对不对，用下面这条只读 SQL 抽查一个患者即可（走 `patient_id` 索引）：
+
+```sql
+-- 任选一个在 record 里有数据的患者（LIMIT 不扫全表）
+SELECT patient_id FROM zing_icu_db_prod.patient_observe_module_item_record LIMIT 1;
+
+-- 把 <PID> 换成上面的值。看这个人有多少业务键存在多个版本
+SELECT item_code, item_time, COUNT(*) AS 版本数
+  FROM zing_icu_db_prod.patient_observe_module_item_history
+ WHERE patient_id = '<PID>'
+ GROUP BY item_code, item_time
+HAVING COUNT(*) > 1
+ ORDER BY 版本数 DESC
+ LIMIT 20;
+```
+
+- **返回若干行** → 说明该患者确有改数，修订层会有数据可装，映射方向正确。
+- **返回 0 行** → 该患者没被改过数，换一个再试；不代表全库没有旧值。
+- 若连换 5 个患者都是 0 行，请**先不要跑修订层**，把患者 ID 与结果反馈给开发侧——
+  那说明这批数据里确实没有被改过的记录，跑下去只会得到一张空表；
+  也可能意味着取数口径需要复核，不应靠试跑来确认。
 
 ---
 
@@ -304,6 +363,7 @@ KDIGO **不需要**重跑：它依赖 `fact_lab` + `fact_output`，不读观测�
 | 2 | 对账平衡 | `obs-only-A.txt` 有 `对账通过` |
 | 3 | APACHE II 体征填充率上升 | §7.2 |
 | 4 | 结果文件已留档 | `obs-only-A.txt`、`apache2-only-A.txt`、`sofa-only-A.txt` |
+| 5 | **修订层已装完（第二段）** | `rev-only-A.txt` 有 `✅`，见 §8 |
 
 ### 7.2 体征填充率的核对 SQL（只读，走索引）
 
@@ -323,7 +383,98 @@ SELECT COUNT(DISTINCT stay_id) AS 总例数
 
 ---
 
-## 8. 失败排查对照表
+## 8. 第二段：修订层装载（主作业完成后再跑）
+
+前置：§7 的派生层重跑已完成，或者至少确认主作业 `obs-only-A.txt` 已是 `✅`。
+修订层与派生层互不依赖，但请放在同一个夜间窗口内做完——
+它要读源 history 约 1,629 万行，是百万行级批量读，白天跑同样影响科室。
+
+### 8.1 正式执行
+
+```powershell
+cd d:\work\ResearchDataBase\tools\dm-probe
+
+$depCp = (Get-Content runtime-cp.txt -Raw).Trim()
+$cp = "out;d:/work/ResearchDataBase/target/classes;$depCp"
+
+& 'D:\work\app\JDK\bin\java.exe' -Dallow.prod=true '-Dfile.encoding=UTF-8' `
+  -cp $cp RevOnly A full-20261101 --yes
+```
+
+预计 **1–3 小时**（读源 history 约 1,629 万行、写约 146 万行）。
+同样建议用 `Start-Process` 放后台，避免 RDP 断线带走进程：
+
+```powershell
+Start-Process -FilePath 'D:\work\app\JDK\bin\java.exe' `
+  -ArgumentList '-Dallow.prod=true','-Dfile.encoding=UTF-8','-cp',$cp,
+                'RevOnly','A','full-20261101','--yes' `
+  -WorkingDirectory 'd:\work\ResearchDataBase\tools\dm-probe' `
+  -RedirectStandardOutput 'rev-run.log' -RedirectStandardError 'rev-run.err' `
+  -WindowStyle Hidden
+```
+
+### 8.2 它会做什么
+
+```
+1. 校验 dim_stay 与 dim_item 已就绪（缺失直接抛错，不写任何数据）
+2. 按 load_batch 清空 fact_observation_revision（幂等前提）
+3. 对 observe、io 两个模块，依次：
+   a. 用主键游标取患者清单（不做 DISTINCT，那会撞服务端语句时限）
+   b. 逐患者读源 history（按 item_code, item_time, create_time DESC, id DESC 排序）
+   c. 同一业务键的第一行是最新版本 = 当前值 → 跳过
+      其余版本 = 旧值 → 映射后写入
+   d. 一个患者一次事务提交
+4. 对账：源 = 入仓 + 过滤 + 隔离，写 rev-only-A.txt
+```
+
+**进度怎么看**：`rev-run.log` 里每 500 个患者打一行
+`模块 observe 进度：500/6623 患者（本层累计入仓 N 行）`。
+中途也可以在库里数一次当前已入仓行数（走 `load_batch` 索引，不扫全表）：
+
+```sql
+SELECT COUNT(*) FROM zing_ccr_db_prod.fact_observation_revision
+ WHERE load_batch = 'full-20261101';
+```
+
+### 8.3 中断怎么办 —— 与主作业不同
+
+**修订层不支持断点续跑。** 它按患者推进，没有 STG 那样严格递增的游标，
+硬做续跑很容易漏掉「中断时正在处理的那个患者」。
+
+中断后的正确做法：**原命令原样再跑一次**。它会先按 `load_batch` 清空本批、
+再从头装——这是幂等的，不会出现重复行，只是要重花那 1–3 小时。
+所以**不要为了省时间在窗口快结束时启动它**。
+
+### 8.4 判据
+
+```sql
+-- 1) 对账平衡：rev-only-A.txt 里有 ✅
+-- 2) 入仓行数量级核对（A 院预期约 146 万，量级对即可，精确值以结果文件为准）
+SELECT COUNT(*) FROM zing_ccr_db_prod.fact_observation_revision
+ WHERE load_batch = 'full-20261101';
+
+-- 3) 旧值确实早于当前值：随机看一条，record_time 应早于同业务键的最新版本
+SELECT stay_id, item_id, item_time, record_time, superseded_time, item_value
+  FROM zing_ccr_db_prod.fact_observation_revision
+ WHERE load_batch = 'full-20261101'
+ ORDER BY id DESC LIMIT 10;
+```
+
+`superseded_time` 是「这条旧值被哪一次改写取代」，应晚于 `record_time`。
+若出现 `superseded_time` 早于 `record_time`，说明排序口径出了问题，请立即停止并反馈。
+
+> **修订层为空也是一种结果**：如果 `rev-only-A.txt` 显示 `源=0`，
+> 先按 §4.1 的 SQL 抽查几个患者。确实是 0 就如实记录——不代表作业失败。
+
+### 8.5 这一层不要拿来做统计
+
+`fact_observation_revision` 只用于敏感度分析（例如「护士改数是否影响 SOFA 评分」）
+与审计追溯。**任何统计、任何队列、任何指标都必须基于 `fact_observation`**——
+两者主键不同，混用会让同一时点的数据被重复计数。
+
+---
+
+## 9. 失败排查对照表
 
 | 现象 | 原因 | 处理 |
 |---|---|---|
@@ -336,14 +487,20 @@ SELECT COUNT(DISTINCT stay_id) AS 总例数
 | `Duplicate entry ... for key 'PRIMARY'` | 用 `--limit` 样本模式时未从断点之后取样（旧版本缺陷） | 升级到含本作业单的版本 |
 | 装载中途 `Socket error` | 网络/服务端断连 | 原命令重跑，自动续跑 |
 | 装载中途 `Connection is closed` | 连接被回收（`maxLifetime` 失效） | 原命令重跑；若反复出现，把 `obs-run.err` 交开发侧 |
+| 修订层报 `Table 'fact_observation_revision' doesn't exist` | 未执行 014 脚本 | 补执行 `014_fact_revision.sql` 后重跑修订层，主作业无需重做 |
+| 修订层报 `dim_item 里没有对应项目，已跳过`（WARN） | 该模块字典未同步 | 先跑 `etl_dim_observe_items` / `etl_dim_io_items` 通道，再重跑修订层 |
+| 修订层报 `dim_stay 为空` | CORE 维表未建 | 先跑 `etl_core_dims` 通道 |
+| 修订层 `rev-only-A.txt` 显示 `源=0` | 该批数据没有被改过的记录，或字典缺失 | 按 §4.1 抽查患者确认；字典缺失会同时打 WARN |
+| 修订层跑到一半中断 | 连接中断 / 手工停止 | **不是续跑**：原命令重跑会先清空本批再从头装（§8.3） |
 
 > 本作业单中的 `Apache2Only` / `SofaOnly` 与 `ObsOnly` 编译方式相同，
 > 把 §3.3 命令里的文件名换成对应工具即可
 > （`javac -encoding UTF-8 -sourcepath . -cp $cp -d out Apache2Only.java`）。
+> `RevOnly` 已在 §3.3 里一并编译，不需要另外执行。
 
 ---
 
-## 9. 实测数据（供估算与核对）
+## 10. 实测数据（供估算与核对）
 
 **A 院观测装载实测**
 
@@ -364,9 +521,19 @@ SELECT COUNT(DISTINCT stay_id) AS 总例数
 
 **B 院同表对照**：8,886,460 行 / 26 分钟（DM 实例 IO 能力明显更好）。
 
+**修订层规模实测（2026-11-03，information_schema 估算）**
+
+| 项 | 值 |
+|---|---|
+| 源 history 行数（observe + io） | 15,146,547 + 1,139,317 = 16,285,864 |
+| 旧值上限（history − record） | 1,295,515 + 162,015 = 1,457,530 |
+| 预计入仓 | 约 146 万行（扣除白名单与停留窗口过滤后略少） |
+| 写入耗时预估 | 1–3 小时（按主作业同口径吞吐折算） |
+| 目标表体积 | 约 300 MB（数据+索引） |
+
 ---
 
-## 10. 作业记录（执行完请填写并回传）
+## 11. 作业记录（执行完请填写并回传）
 
 | 项 | 填写 |
 |---|---|
@@ -379,6 +546,9 @@ SELECT COUNT(DISTINCT stay_id) AS 总例数
 | `obs-only-A.txt` 的对账行（源/入仓/过滤/隔离） | |
 | 检查点是否已清空 | |
 | APACHE II 体征填充率（装载前 / 后） | / |
+| **修订层开始 / 结束时间** | / |
+| **`rev-only-A.txt` 的对账行（源/入仓/过滤/隔离）** | |
+| **修订层是否中断过、重跑几次** | |
 | 异常情况与处理 | |
 
 ---
@@ -387,10 +557,13 @@ SELECT COUNT(DISTINCT stay_id) AS 总例数
 
 | 路径 | 用途 |
 |---|---|
-| `tools/dm-probe/ObsOnly.java` | 观测装载入口 |
-| `tools/dm-probe/ProdGuard.java` | 业务时段闸门（白天拒绝全量、放行样本） |
+| `tools/dm-probe/ObsOnly.java` | 观测装载入口（第一段） |
+| `tools/dm-probe/RevOnly.java` | 修订层装载入口（第二段） |
+| `tools/dm-probe/ProdGuard.java` | 业务时段闸门（白天拒绝批量、放行 ObsOnly 样本） |
 | `tools/dm-probe/DmEnv.java` | 连接参数与生产库闸门 |
 | `tools/dm-probe/Apache2Only.java` / `SofaOnly.java` | 派生层重跑 |
 | `src/main/java/com/ccr/core/FactObservationLoader.java` | 装载逻辑（断点续跑、样本模式） |
+| `src/main/java/com/ccr/core/FactObservationRevisionLoader.java` | 修订层逻辑（按患者流式、幂等清批、对账） |
 | `deploy/sql/mysql/011_etl_checkpoint.sql` | 检查点表 DDL |
+| `deploy/sql/mysql/014_fact_revision.sql` | 修订层表 DDL |
 | `deploy/sql/mysql/005_p2_facts.sql` | `fact_observation` DDL（含分区与索引说明） |

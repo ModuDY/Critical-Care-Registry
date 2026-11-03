@@ -130,10 +130,20 @@ public final class ProdGuard {
         System.out.println(" 正确做法：安排在 20:00–08:00 之间，并加 --yes 确认：");
         System.out.println("   java " + tool + " ... --yes");
         System.out.println();
-        System.out.println(" 若确需在白天验证代码，用样本模式（不走全量、不写检查点）：");
-        System.out.println("   java " + tool + " <side> <batch> --limit 1 --yes");
-        System.out.println("   --limit N 表示只处理 N 块（每块 2 万行，约几十秒），");
-        System.out.println("   结果只用于验证映射与对账，不能当作该批次装载完成的依据。");
+        // 样本模式的提示只对白名单里的工具显示。
+        // 【为什么必须分开】RevOnly 这类工具<b>故意不实现</b> --limit：
+        // 它的幂等靠「按批先清空再插入」，只跑一部分会先删掉整批再补回一小块，
+        // 数据静默变少而对账照样平衡。对它们说「用 --limit」等于教人去踩那个坑。
+        if (SAMPLE_CAPABLE.contains(tool)) {
+            System.out.println(" 若确需在白天验证代码，用样本模式（不走全量、不写检查点）：");
+            System.out.println("   java " + tool + " <side> <batch> --limit 1 --yes");
+            System.out.println("   --limit N 表示只处理 N 块（每块 2 万行，约几十秒），");
+            System.out.println("   结果只用于验证映射与对账，不能当作该批次装载完成的依据。");
+        } else {
+            System.out.println(" 本工具没有样本模式（" + tool + " 不在白名单内）：");
+            System.out.println("   它的幂等依赖「按批先清空再插入」，只跑一部分会让数据静默变少，");
+            System.out.println("   而对账照样平衡。白天要验证，请改用只读 SQL 抽查。");
+        }
         System.out.println("========================================================");
         System.exit(2);
     }
