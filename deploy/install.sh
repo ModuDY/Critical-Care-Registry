@@ -414,8 +414,6 @@ else
   LIS_PLT="${LIS_PLT_CODE:-502227}"
   LIS_BIL="${LIS_BIL_CODE:-502330}"
   LIS_CRT="${LIS_CRT_CODE:-502338}"
-  # 观测取数口径必须显式：两院 _record/_history 语义相反，取错不报错只让数据静默变化
-  OBSERVE_SOURCE="${OBSERVE_SOURCE:-history-dedup}"
 
   # 混搭检测：只要有一项偏离 A 院默认值，三项就应当全部偏离。
   # 全部保持默认 = 确实是 A 院，正常；部分偏离 = 极可能漏传，必须提醒。
@@ -428,11 +426,11 @@ else
     warn "  三项必须一起换，否则会生成跨院混搭编码，抽到 0 行的项不报错。"
     warn "  B 院应为：LIS_PLT_CODE=200050 LIS_BIL_CODE=100010 LIS_CRT_CODE=100210"
   fi
-  # B 院必须 record，A 院必须 history-dedup。方向错了不报错，只让数据静默变化。
-  if [ "$DB_DIALECT" = "dm" ] && [ "$OBSERVE_SOURCE" != "record" ]; then
-    warn "B 院（达梦）的 OBSERVE_SOURCE 应为 record，当前为 ${OBSERVE_SOURCE}。"
-    warn "  取 history-dedup 会丢 item_unit 与 del_flag：血压 mmHg/kPa 混算、作废记录当有效"
-  fi
+  # 观测取数口径开关（datasources.icu.observe-source）已于 2026-11 删除：
+  # 两院逐表实测确认 5 张模块表的 _record 均带业务键唯一键、本身就是当前值，
+  # 而 _history 缺 item_unit / del_flag，去重键也无法执行。
+  # 故不再有「选 record 还是 history-dedup」这个决策，模块表统一取 _record。
+  # 此处不再生成该配置项 —— 留着会让现场以为还要填一个代码已不认的参数。
 
   # 直接用 heredoc 写入而非 sed 替换：占位符替换一旦漏一处，就是「跑起来但连错库」
   cat > "$APPCFG" <<EOF
@@ -477,9 +475,7 @@ datasources:
       - "${LIS_PLT}"
       - "${LIS_BIL}"
       - "${LIS_CRT}"
-    # A 院取 record 会丢护士改值前的原始记录（crrt 21,461 组 / ecmo 2,449 组），
-    # B 院取 history 会丢 item_unit 与 del_flag。判据：_record 是否带 item_unit 与 del_flag。
-    observe-source: "${OBSERVE_SOURCE}"
+    # 模块表统一取 _record（2026-11 实测后删除 observe-source 开关，见上方说明）
     pool:
       max-size: 4
       min-idle: 1
@@ -1065,7 +1061,7 @@ if wait_health; then
 else
   err "服务未能在 120 秒内通过健康检查。启动自检失败时进程会直接退出（那是对的）。"
   err "  常见原因：库连不通 / 方言判定失败 / mode 与实例指纹不符 / schema 不存在 /"
-  err "            LIS 编码未配 3 项 / observe-source 未配 / 脱敏密钥长度不足 32 字节。"
+  err "            LIS 编码未配 3 项 / 脱敏密钥长度不足 32 字节。"
   err ""
   err "  ⚠️ 注意区分两种失败形态，它们出现在日志的不同位置："
   err "    ① 【配置项为空】→ 报在 Spring 装配阶段，形如"
