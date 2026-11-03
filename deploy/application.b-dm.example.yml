@@ -32,12 +32,10 @@ datasources:
       - "100010"      # 总胆红素
       - "100210"      # 肌酐
 
-    # 【B 院必须是 record，不要填 A 院用的 history-dedup】
-    # B 院 _record 有 item_unit 与 del_flag，取 history 会丢这两列：
-    #   丢 item_unit → 血压 mmHg / kPa 混算
-    #   丢 del_flag  → 作废记录被当成有效数据
-    # A 院的情况相反（_record 没有这两列，且取 record 会丢改值前的原始记录）。
-    observe-source: "record"
+    # 观测取数：只用 _record，没有可配置的口径开关。
+    # B 院 _record 带 item_unit 与 del_flag，本就是当前值且有唯一键
+    # (patient_id, item_code, item_time)。原先的 observe-source 已删除——
+    # 五张模块表只有 record 一条可走的路，详见 StgMappings 类注释的实测结论。
 
   doctor:
     url: "jdbc:dm://<DOC_HOST>:<DOC_PORT>"   # 同机时与 icu 相同

@@ -60,28 +60,26 @@ public class DataSourceProperties {
         private java.util.List<String> lisSofaCodes = java.util.List.of();
 
         /**
-         * 观测类事实的「当前值」取数口径：{@code record} 或 {@code history-dedup}。
-         *
-         * <p><b>为什么必须按站点显式配置：</b>两院的 {@code _record} / {@code _history}
-         * 语义相反，取错都不会报错，只会让数据静默变化（详见 {@link com.ccr.etl.stg.ObserveSource}）：
+         * 观测类事实与 {@code _history} 的取舍，见 {@code StgMappings} 类注释里的实测结论。
+         * <p>
+         * <b>这里刻意没有「口径开关」。</b>曾经有一个 {@code observe-source}
+         * （record / history-dedup）配置项，理由是「两院 record 与 history 语义相反」。
+         * 2026-11-03 逐表实测后确认那个前提不成立：
          * <ul>
-         *   <li>A 院取 {@code _record}：丢掉改值前的原始记录（实测 crrt 21,461 组、ecmo 2,449 组）；</li>
-         *   <li>B 院取 {@code _history}：丢 {@code item_unit} 与 {@code del_flag}。</li>
+         *   <li>5 张模块表的 {@code _record} <b>全部</b>有唯一键
+         *       {@code (patient_id, item_code, item_time)}，本身就是当前值、不会重复；</li>
+         *   <li>{@code _history} 缺列：observe / measure 只有 10 列，
+         *       没有 {@code item_unit}、{@code del_flag}、{@code update_time}；
+         *       且 observe / measure / io 三张表<b>根本没有</b> {@code computer_record_id}，
+         *       原先写定的去重键在它们上面无法执行；</li>
+         *   <li>history 并非全量：它只覆盖被记录过的时点，不能当主取数源。</li>
          * </ul>
-         *
-         * <p>与 {@code lisSofaCodes} 同样<b>不给默认值</b>：默认值会把「没配」
-         * 变成「悄悄按某一院口径跑」，而排查时只会看到「数据好像少了点」。
+         * 因此不存在「按站点二选一」的空间——只有 record 一条路。
+         * 留着一个只能填一个值的开关，只会让运维误以为存在另一条可选路径。
          */
-        private String observeSource = "";
-
         public java.util.List<String> getLisSofaCodes() { return lisSofaCodes; }
         public void setLisSofaCodes(java.util.List<String> lisSofaCodes) {
             this.lisSofaCodes = lisSofaCodes == null ? java.util.List.of() : lisSofaCodes;
-        }
-
-        public String getObserveSource() { return observeSource; }
-        public void setObserveSource(String observeSource) {
-            this.observeSource = observeSource == null ? "" : observeSource;
         }
     }
 

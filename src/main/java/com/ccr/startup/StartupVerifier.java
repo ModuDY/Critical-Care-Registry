@@ -75,21 +75,21 @@ public class StartupVerifier implements ApplicationRunner {
 
         List<String> errors = new ArrayList<>();
 
-        // --- ETL 参数校验：纯配置项，与是否连库无关，所以两条路径都要做 ---
+        // 第 1 步：ETL 参数校验。纯配置项，与是否连库无关，两条路径都要做。
         errors.addAll(etl.validate());
 
-        // --- 脱敏密钥：只在真正连库（生产）路径强制。
+        // 脱敏密钥：只在真正连库（生产）路径强制。
         // 开发模式不生成 map_patient，允许无密钥启动；一旦连库就必须有密钥，
         // 否则 map_patient.src_hash 会用空密钥生成"看似脱敏、实际可反查"的假哈希。
         errors.addAll(deid.validate());
 
-        // --- DQ 参数与模板完整性：同样是纯配置/打包问题，与是否连库无关。
+        // DQ 参数与模板完整性：同样是纯配置/打包问题，与是否连库无关。
         // 模板缺失必须在启动期暴露：DQ 是夜间跑的，缺一条要到当天凌晨才发现，
         // 而"未执行"在报表上看起来只是"这项没数据"。
         errors.addAll(dq.validate());
         errors.addAll(dqGuard.validate());
 
-        // --- 第 4 步：只读标志校验（不依赖连接，先做，失败最快） ---
+        // 第 4 步：只读标志校验。不依赖连接，先做，失败最快。
         if (ds.getResearch().isReadonly()) {
             errors.add("research.readonly=true，目标库必须可写");
         }
@@ -100,7 +100,7 @@ public class StartupVerifier implements ApplicationRunner {
             errors.add("doctor.readonly=false，源库绝不可写");
         }
 
-        // --- 必填项校验：配置漏填要明确报错，而不是抛出空指针 ---
+        // 必填项校验：配置漏填要明确报错，而不是抛出空指针
         requireText(errors, ds.getIcu().getUrl(), "datasources.icu.url");
         requireText(errors, ds.getDoctor().getUrl(), "datasources.doctor.url");
         requireText(errors, ds.getResearch().getUrl(), "datasources.research.url");
@@ -128,19 +128,6 @@ public class StartupVerifier implements ApplicationRunner {
                     + "且对账仍显示通过，fact_lab 将永久为空");
         }
 
-        // 观测取数口径：不配就会按「某一院的口径」静默跑，取错不报错。
-        //
-        // 为什么必须在启动期拦：A 院取 _record 会丢改值前的原始记录
-        // （实测 crrt 同键多值 21,461 组、ecmo 2,449 组，这些旧值 del_flag 仍为 0，
-        // 不会被动过滤）；B 院取 _history 会丢 item_unit 与 del_flag，
-        // 前者让带单位的指标无法跨患者比较，后者把作废记录当成有效数据。
-        // 两种都不报错，只在研究时表现为「数字怪怪的」。
-        try {
-            com.ccr.etl.stg.ObserveSource.parse(ds.getIcu().getObserveSource());
-        } catch (IllegalArgumentException e) {
-            errors.add("datasources.icu.observe-source 配置有误：" + e.getMessage());
-        }
-
         // 目标 schema 命名约束：必须 ICU_* 且不得与源库同名（见 TargetSchemaGuard 类注释）
         errors.addAll(TargetSchemaGuard.violations(ds));
 
@@ -148,7 +135,7 @@ public class StartupVerifier implements ApplicationRunner {
             fail(errors);
         }
 
-        // --- 第 2、3 步：连通性 + 方言判定 ---
+        // 第 2、3 步：连通性 + 方言判定
         Map<String, InstanceFingerprint> fps = new LinkedHashMap<>();
         Map<String, Dialect> dialects = new LinkedHashMap<>();
 
@@ -170,7 +157,7 @@ public class StartupVerifier implements ApplicationRunner {
         // 写入运行期持有者，供 /api/settings/runtime 展示（否则设置页永远是 unknown）
         com.ccr.web.RuntimeDialect.set(researchDialect.templateDir());
 
-        // --- 第 5 步：mode 与指纹交叉校验 ---
+        // 第 5 步：mode 与指纹交叉校验
         boolean sameInstance = allSameInstance(fps);
         if (deploy.getMode() == DeploymentProperties.Mode.COLOCATED && !sameInstance) {
             errors.add("deployment.mode=colocated 但三个数据源指纹不一致，实际是分机部署；"

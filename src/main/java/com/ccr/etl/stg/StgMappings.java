@@ -36,6 +36,29 @@ import java.util.List;
  * <p><b>关于过滤：</b>{@code del_flag = 0} 必须加——源侧逻辑删除的行进了 STG，
  * CORE 每处查询都要记得再过滤一遍，漏一处就是统计错误。
  * 被过滤的行数作为「明确过滤数」进入对账，差额仍可解释。
+ *
+ * <p><b>为什么 5 张模块表一律取 {@code _record}，不给 {@code _history} 留开关：</b>
+ * 2026-11-03 对两院逐表实测（{@code information_schema} / {@code ALL_TAB_COLUMNS} /
+ * 索引清单），三条结论各自独立地否掉了 history：
+ * <ol>
+ *   <li><b>record 本身就是当前值。</b>observe / measure / io / crrt / ecmo 五张
+ *       {@code _record} <b>全部</b>有唯一键
+ *       {@code (patient_id, item_code, item_time)}（io 多带 {@code tenant_id}），
+ *       业务键在库层面已被约束成唯一，取它不会出现同键多行。
+ *       history 五张<b>一张都没有</b>唯一键。</li>
+ *   <li><b>history 缺关键列。</b>observe / measure 的 history 只有 10 列，
+ *       没有 {@code item_unit}、{@code del_flag}、{@code update_time}：
+ *       前者让带单位指标无法跨患者比较（血压 mmHg 与 kPa 混算），
+ *       中者把已作废记录当成有效数据取回，后者让「最新版本」无从判定。</li>
+ *   <li><b>history 不是全量。</b>实测 5 个患者的业务键差集，history 覆盖 record
+ *       达 100%，但行数只多 9%——它只覆盖被记录过的时点；而且
+ *       observe / measure / io 三张表<b>根本没有</b> {@code computer_record_id}，
+ *       曾被当作统一去重键的 {@code (computer_record_id, item_code, item_time)}
+ *       在这三张表上无法执行（该键只出自 crrt / ecmo 的勘查，被误推广了）。</li>
+ * </ol>
+ * 旧的 {@code datasources.icu.observe-source} 开关与 {@code ObserveSql} 去重生成器
+ * 因此一并删除：它们保护的是一个不可达的分支，留着的唯一效果是让人以为
+ * 「还有一条可选路径」。{@code ModuleTablesUseRecordTest} 钉住这条约束。
  */
 public final class StgMappings {
 

@@ -28,16 +28,15 @@ datasources:
       - "<PLATELET_CODE>"
       - "<TOTAL_BILIRUBIN_CODE>"
       - "<CREATININE_CODE>"
-    # 观测类事实的「当前值」取数口径：record 或 history-dedup。必须显式填，无默认值。
-    # 两院的 _record / _history 语义相反，取错不报错、只让数据静默变化：
-    #   record       → 取 _record 并过滤 del_flag，带 item_unit（B 院实测适用）
-    #   history-dedup→ 取 _history 按 (computer_record_id, item_code, item_time)
-    #                  保留最新版本（A 院实测适用）
-    # A 院取 record 会丢掉护士改值前的原始记录（crrt 21,461 组 / ecmo 2,449 组，
-    # 这些旧值 del_flag 仍为 0，不会被动过滤）；
-    # B 院取 history 会丢 item_unit 与 del_flag，前者让血压 mmHg/kPa 混算。
-    # 判据：看 _record 是否有 item_unit 与 del_flag。有 → record；没有 → history-dedup。
-    observe-source: "<record|history-dedup>"
+    # 观测取数：只用 _record，没有可配置的口径开关。
+    # 2026-11-03 两院逐表实测（information_schema / ALL_TAB_COLUMNS / 索引）：
+    #   · observe/measure/io/crrt/ecmo 五张 _record 全部有唯一键
+    #     (patient_id, item_code, item_time)，本身就是当前值，不会同键多行；
+    #   · _history 缺列：observe/measure 只有 10 列，没有 item_unit / del_flag /
+    #     update_time；且 observe/measure/io 根本没有 computer_record_id，
+    #     曾用的去重键在这三张表上无法执行；
+    #   · history 不是全量，只能覆盖被记录过的时点。
+    # 因此原先的 observe-source（record / history-dedup）配置项已删除。
 
   # ② 医生系统库（源，只读）
   doctor:
