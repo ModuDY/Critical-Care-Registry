@@ -29,10 +29,9 @@ import java.util.List;
  */
 public final class VentilationParams {
 
+    // 编码常量按实测填写，B 院达梦为准；括号属于编码本身，不可省略
     private VentilationParams() {
     }
-
-    // ---------- 编码常量（实测，B 院达梦） ----------
 
     /** FiO2 设定值（%），覆盖 1,020 患者，是四个参数里覆盖最好的 */
     public static final String FIO2_SET = "oi_FiO2(设定值)";

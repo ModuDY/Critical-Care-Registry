@@ -1,7 +1,7 @@
-/* ============================================================
+/*
    重症科研数据库 · 视觉规范落地（方案 B「临床白」）
    全部取自 docs/design/视觉设计规范.md，不做自由发挥。
-   ============================================================ */
+*/
 
 :root {
     /* 主色：医疗蓝 */
@@ -69,8 +69,7 @@ body {
 a { color: var(--primary); text-decoration: none; }
 a:hover { color: var(--primary-hover); }
 
-/* ==================== 登录页 ==================== */
-
+/* 登录页 */
 .login-wrap {
     min-height: 100%;
     display: flex;
@@ -187,8 +186,7 @@ a:hover { color: var(--primary-hover); }
     color: var(--sub-dark);   /* 免责文案必读，不能用 muted */
 }
 
-/* ==================== 应用骨架 ==================== */
-
+/* 应用骨架 */
 .shell { display: flex; min-height: 100vh; }
 
 .side {

@@ -56,7 +56,7 @@ public final class Apache2Score {
     public record Band(int points, String band) {
     }
 
-    // ---------- 12 项生理指标 ----------
+    // 12 项生理指标，每项独立分档；任一输入为 null 时该项返回 null 而非 0
 
     /**
      * 体温（直肠温度，°C）。分档按 Knaus 1985 原表（默沙东专业版转载已逐档核对）。
@@ -338,8 +338,7 @@ public final class Apache2Score {
         return new Band(15 - gcsTotal, "15-" + gcsTotal);
     }
 
-    // ---------- 年龄与慢性健康 ----------
-
+    // 年龄与慢性健康：原表 B 项与年龄分两段，均与 12 项生理分独立累加
     /**
      * 年龄分：≤44 为 0；45–54 为 2；55–64 为 3；65–74 为 5；≥75 为 6。
      *
@@ -378,8 +377,7 @@ public final class Apache2Score {
         return new Band(5, "有慢性不全 + 非择期/非手术");
     }
 
-    // ---------- 汇总 ----------
-
+    // 汇总：总分 = 生理 0–60 + 年龄 0–6 + 慢性健康 0–5，理论上限 71
     /**
      * 汇总一次 APACHE II 评分。
      *

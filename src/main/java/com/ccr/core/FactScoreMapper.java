@@ -180,7 +180,6 @@ public final class FactScoreMapper {
             return filtered("患者 " + patientId + " 无 ICU 停留记录，不属于 ICU 白名单");
         }
 
-        // 找出该时点落在其内的全部停留
         List<StayWindow> hits = new ArrayList<>();
         for (StayWindow s : stays) {
             if (s.contains(row.recordTime())) {

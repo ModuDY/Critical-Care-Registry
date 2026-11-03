@@ -205,8 +205,7 @@ public final class CoreDimPlanner {
         return new Plan(patients, encounters, stays, excluded);
     }
 
-    // ---------- 聚合器 ----------
-
+    // 三层聚合器：患者 / 住院 / 停留，逐层去重并保留源顺序
     /** 患者聚合：同一 his_no 下收集性别、生日、死亡标记与冲突 */
     private static final class PatientAcc {
         private final String key;

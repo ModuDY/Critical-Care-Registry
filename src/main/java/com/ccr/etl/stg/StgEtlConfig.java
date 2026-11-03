@@ -41,9 +41,8 @@ public class StgEtlConfig {
         return StgExtractor.from(props, registry, etlProps);
     }
 
-    // ---------- 十张 STG 表各一个通道 ----------
-    // taskCode 形如 etl_stg_observe_module_item_record，与表名一致，便于从任务表反查
-
+    // 以下十个通道各一个 Bean。taskCode 形如 etl_stg_observe_module_item_record，
+    // 与表名一致，便于从任务表反查。
     @Bean
     public EtlTaskHandler etlStgObserve(StgExtractor ex) {
         return StgTableHandler.forTable(StgMappings.observe(), ex);

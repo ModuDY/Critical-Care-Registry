@@ -53,7 +53,6 @@ public class AuthService {
      */
     private final Map<String, Account> accounts = new ConcurrentHashMap<>();
 
-    /** token -> 会话 */
     private final Map<String, Session> sessions = new ConcurrentHashMap<>();
 
     /** 连库模式下的数据源；为 null 表示单测/无库模式 */

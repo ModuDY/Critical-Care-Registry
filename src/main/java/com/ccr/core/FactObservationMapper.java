@@ -132,19 +132,19 @@ public class FactObservationMapper {
             return filtered("非观测白名单 item_code: " + code);
         }
 
-        // —— 时点：缺失即隔离，不伪造 ——
+        // 时点：缺失即隔离，不伪造
         if (row.itemTime() == null) {
             return quarantined("item_time 为空，不能伪造临床时点");
         }
 
-        // —— 来源：主键的一部分，缺失或越界都必须隔离而不是猜 ——
+        // 来源：主键的一部分，缺失或越界都必须隔离而不是猜
         String sourceType = sourceTypeOf(row.isAuto());
         if (sourceType == null) {
             return quarantined("is_auto 无法判定 source_type（实际=" + row.isAuto()
                     + "）；该列是事实表主键与 device/nurse 两条 DQ 的分组依据，不猜");
         }
 
-        // —— 患者：两种 ID 形态，UUID 与为空必须分开报 ——
+        // 患者：两种 ID 形态，UUID 与为空必须分开报
         String patientRaw = trim(row.patientId());
         if (patientRaw == null || patientRaw.isEmpty()) {
             return quarantined("patient_id 为空，源系统未写入患者标识");
@@ -155,7 +155,7 @@ public class FactObservationMapper {
                     + "），与 patient_info.id 的雪花形态不同域，无法关联住院");
         }
 
-        // —— 归属：与评分/血气同一套时间窗口径 ——
+        // 归属：与评分/血气同一套时间窗口径
         List<FactScoreMapper.StayWindow> stays = staysByPatientId.get(patientKey);
         if (stays == null || stays.isEmpty()) {
             return filtered("患者 " + patientKey + " 无 ICU 停留记录，不属于 ICU 白名单");
@@ -178,7 +178,7 @@ public class FactObservationMapper {
         }
         FactScoreMapper.StayWindow stay = hits.get(0);
 
-        // —— 值：数值列 + 文本列，两者互补而非互斥 ——
+        // 值：数值列 + 文本列，两者互补而非互斥
         String raw = row.itemValue();
         if (raw != null && raw.length() > MAX_RAW_VALUE_LENGTH) {
             return quarantined("item_value 超过 500 字符，禁止静默截断");
@@ -203,7 +203,6 @@ public class FactObservationMapper {
             return quarantined("item_json_value 超过 255 字符，禁止静默截断");
         }
         if (value == null && json == null) {
-            // 数值解析不出、也没有任何文本值：这行在事实层将无任何可读内容
             return quarantined("item_value 与 item_json_value 均为空，无任何可入仓的值");
         }
         String unit = trim(row.itemUnit());

@@ -56,8 +56,6 @@ public class FactMedicationLoader {
     /** 药品字典在 {@code dim_item} 的模块名 */
     static final String ITEM_SOURCE_MODULE = "drug";
 
-
-
     private static final int MAX_REASON_KINDS = 20;
 
     private static final Logger log = LoggerFactory.getLogger(FactMedicationLoader.class);

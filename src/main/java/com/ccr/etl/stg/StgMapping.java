@@ -238,8 +238,6 @@ public record StgMapping(
         return scopeFilter.isEmpty() ? shard : scopeFilter + " AND " + shard;
     }
 
-
-
     /**
      * INSERT 时必须额外排除的行的条件（不含 WHERE）。
      * <p>

@@ -228,7 +228,7 @@ public final class FactMedicationMapper {
         }
         FactScoreMapper.StayWindow stay = hits.get(0);
 
-        // —— 药品编码：命中字典就带 item_id，未命中如实留空 ——
+        // 药品编码：命中字典就带 item_id，未命中如实留空
         String code = trim(row.drugCode());
         if (code != null && code.length() > MAX_CODE_LENGTH) {
             return quarantined("drug_code 超过 " + MAX_CODE_LENGTH + " 字符，禁止静默截断");
@@ -242,7 +242,7 @@ public final class FactMedicationMapper {
         }
         Long itemId = code == null ? null : itemIdsByCode.get(code);
 
-        // —— 剂量：解析成数值；解析不出就保留原文，两种都要能追溯 ——
+        // 剂量：解析成数值；解析不出就保留原文，两种都要能追溯
         String doseUnit = trim(row.drugDoseUnit());
         if (doseUnit != null && doseUnit.length() > MAX_ITEM_UNIT_LENGTH) {
             return quarantined("drug_dose_unit 超过 " + MAX_ITEM_UNIT_LENGTH
@@ -255,7 +255,7 @@ public final class FactMedicationMapper {
             dose = dose.setScale(MAX_DOSE_SCALE, RoundingMode.HALF_UP);
         }
 
-        // —— 数值列三选一：剂量 / 泵速 / 原文 ——
+        // 数值列三选一：剂量 / 泵速 / 原文
         // 骨架的 item_value 是「这一行的主数值」。药品的主数值就是剂量，
         // 剂量缺失时用泵速，两者都缺失才落原文。
         BigDecimal speed = parseDecimal(execute.speedRaw());
@@ -278,7 +278,7 @@ public final class FactMedicationMapper {
                     + " 字符，禁止静默截断");
         }
 
-        // —— 能否折算剂量速率：只判条件，不做折算（见类注释） ——
+        // 能否折算剂量速率：只判条件，不做折算（见类注释）
         String derivable = derivable(dose, row.liquidAmount());
 
         FactRow factRow = new FactRow(stay.stayId(), stay.patientId(), stay.encounterId(),

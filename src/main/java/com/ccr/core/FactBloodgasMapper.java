@@ -120,13 +120,13 @@ public final class FactBloodgasMapper {
                     + "请先跑 etl_dim_abs_items，否则分值会挂到空维度上");
         }
 
-        // —— 时点：缺失即隔离，不用报告时间顶替（理由见类注释） ——
+        // 时点：缺失即隔离，不用报告时间顶替（理由见类注释）
         if (row.sampleTime() == null) {
             return quarantined("采样时间为空，且不能用报告时间替（实测最长滞后 13.7 小时，"
                     + "会让 PaO2 与 FiO2 配对错位）");
         }
 
-        // —— 跨患者共用单号：必须隔离，不能挑一个 ——
+        // 跨患者共用单号：必须隔离，不能挑一个
         // 实测 114 个重复 record_no 中 114 个（100%）患者不一致，影响 480 条面板明细。
         // STG 只能给出 MAX(patient_id)，若照它归属就是「把 A 的化验挂到 B 名下」，
         // 且行数完全对得上、不报任何错。这类错误只能靠隔离暴露。
@@ -135,7 +135,7 @@ public final class FactBloodgasMapper {
                     + row.absPatientCount() + " 个不同患者，明细归属歧义未裁决（源数据缺陷）");
         }
 
-        // —— 患者：两种 ID 形态，UUID 与为空必须分开报 ——
+        // 患者：两种 ID 形态，UUID 与为空必须分开报
         String patientRaw = trim(row.patientId());
         if (patientRaw == null || patientRaw.isEmpty()) {
             return quarantined("patient_id 为空，源系统未写入患者标识");
@@ -151,7 +151,7 @@ public final class FactBloodgasMapper {
             return filtered("患者 " + patientKey + " 无 ICU 停留记录，不属于 ICU 白名单");
         }
 
-        // —— 归属：与评分同一套口径，一个患者可能多次入 ICU ——
+        // 归属：与评分同一套口径，一个患者可能多次入 ICU
         List<FactScoreMapper.StayWindow> hits = new ArrayList<>();
         for (FactScoreMapper.StayWindow s : stays) {
             if (s.contains(row.sampleTime())) {
@@ -169,7 +169,6 @@ public final class FactBloodgasMapper {
         }
         FactScoreMapper.StayWindow stay = hits.get(0);
 
-        // —— 数值 ——
         BigDecimal value = parseNumber(row.itemValue());
         String unit = trim(row.itemUnit());
         if (unit != null && unit.length() > MAX_ITEM_UNIT_LENGTH) {
@@ -180,7 +179,7 @@ public final class FactBloodgasMapper {
             return quarantined("item_value 超过 500 字符，禁止静默截断");
         }
 
-        // —— 生理范围：打标不拦截（方案 §4.3 的两级拦截口径） ——
+        // 生理范围：打标不拦截（方案 §4.3 的两级拦截口径）
         FactRow factRow = new FactRow(stay.stayId(), stay.patientId(), stay.encounterId(),
                 itemId, row.sampleTime(), loadedAt, value, raw, unit,
                 SOURCE_TYPE, "0", row.srcRecordId(), loadBatch);

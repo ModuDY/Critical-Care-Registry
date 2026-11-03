@@ -195,7 +195,6 @@ public class FactLabLoader {
         if (loadBatch == null) {
             return null;
         }
-        // 逐个剥掉结尾的 @s<数字>，直到没有为止
         String s = loadBatch;
         while (true) {
             int at = s.lastIndexOf('@');

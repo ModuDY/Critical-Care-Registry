@@ -54,7 +54,8 @@ public enum ScoreValueKind {
             case "Z_ICU_SCORE_CPOT" -> NUMERIC_SIGNED;
             case "Z_ICU_SCORE_APACHE", "Z_ICU_SCORE_SOFA" -> NUMERIC;
             // CAM-ICU 存「无谵妄」「谵妄」中文结论
-            case "Z_ICU_ZWPF_CAM" -> TEXT;
+            // CAM-ICU 存「无谵妄」「谵妄」中文结论，不是数值
+        case "Z_ICU_ZWPF_CAM" -> TEXT;
             default -> null;
         };
     }

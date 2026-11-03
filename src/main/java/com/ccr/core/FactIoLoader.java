@@ -72,7 +72,6 @@ abstract class FactIoLoader {
     /** 本方向在 {@code dim_item.io_type} 的取值：入量 {@code i}，出量 {@code o}。 */
     abstract String ioType();
 
-    /** 构造本方向的映射器。 */
     abstract FactIoMapper newMapper(Map<Long, List<FactScoreMapper.StayWindow>> stays,
                                     Map<String, Long> items, String loadBatch);
 

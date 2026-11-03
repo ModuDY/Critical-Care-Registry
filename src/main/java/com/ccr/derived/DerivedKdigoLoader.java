@@ -200,7 +200,7 @@ public class DerivedKdigoLoader {
     private Row compute(StayWindow stay, Facts facts, Double weight, Instant to) {
         Instant from = stay.inDepart();
 
-        // —— 肌酐：窗口内最差值（KDIGO 用最差，不用均值）——
+        // 肌酐：窗口内最差值（KDIGO 用最差，不用均值）
         //
         // 【修正】旧实现把「最差」与「首次」在 readFacts 里就压成标量，
         // 取的是该停留**整段**的最大值与最早值，`to` 在肌酐这一路上完全没被使用。
@@ -222,7 +222,7 @@ public class DerivedKdigoLoader {
 
         Integer creatStage = KdigoStage.creatinineStage(current, baseline, Boolean.FALSE);
 
-        // —— 尿量：按 KDIGO 三档时长（6/12/24h）评估，取最重的一档 ——
+        // 尿量：按 KDIGO 三档时长（6/12/24h）评估，取最重的一档
         //
         // 【此前这里有一个静默失效】旧实现用 6h 作窗口长度，而 2 期要 ≥12h、
         // 3 期要 ≥24h，于是尿量这一路只能输出 0 或 1 期，数学上够不到 2/3 期。

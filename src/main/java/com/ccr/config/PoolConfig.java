@@ -17,7 +17,6 @@ package com.ccr.config;
  */
 public class PoolConfig {
 
-    /** 最大连接数 */
     private int maxSize = 4;
 
     /** 最小空闲连接数；源库只读，留 1 条常驻即可，避免空闲期反复建连 */

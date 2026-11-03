@@ -195,14 +195,14 @@ public class DerivedApache2Loader {
         // GCS：取窗口内最差（最低）总分
         Integer gcs = facts.worstGcs(stay.stayId(), from, to);
 
-        // —— 组装 12 项，顺序必须与 Apache2Score.PHYSIOLOGY_ITEMS 一致 ——
+        // 组装 12 项，顺序必须与 Apache2Score.PHYSIOLOGY_ITEMS 一致
         List<Apache2Score.Band> physiology = new ArrayList<>(12);
         physiology.add(Apache2Score.temperature(temp));                    // 0 temp
         physiology.add(Apache2Score.meanArterialPressure(map));            // 1 map
         physiology.add(Apache2Score.heartRate(hr));                        // 2 hr
         physiology.add(Apache2Score.respiratoryRate(rr));                  // 3 rr
         physiology.add(Apache2Score.oxygenation(pao2, fio2));              // 4 oxygenation
-        // —— 以下三项缺项的性质是「本层没装」，不是「源里没有」 ——
+        // 以下三项缺项的性质是「本层没装」，不是「源里没有」
         // pH、血钠、血钾：源库血气面板实测有这三项（{@link SofaItemCodes#BLOODGAS_PANEL}
         // 里的 502844=PH、502848=Na+、502847=K+，各约 10.48 万条，与 PaO2 同一次检测出全套）。
         // 但 {@code BloodgasItemResolver.Role} 只定义了 PAO2/FIO2/LACTATE 三个角色，

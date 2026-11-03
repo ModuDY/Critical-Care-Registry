@@ -138,8 +138,7 @@ public class CoreDimLoader {
         return out;
     }
 
-    // ---------- 三层写入 ----------
-
+    // 三层写入：患者 → 住院 → 停留，上层未落库前下层拿不到代理键
     private Map<String, Long> writePatients(Connection c, CoreDimPlanner.Plan plan)
             throws SQLException {
         Map<String, Long> existing = readExisting(c,
@@ -463,8 +462,6 @@ public class CoreDimLoader {
         log.info("map_stay 新增 {} 行（其中排除 {} 行，已留痕待人工核查）",
                 added, plan.excluded().size());
     }
-
-    // ---------- 辅助 ----------
 
     /**
      * 读「已存在」的键 → 代理键映射。

@@ -152,8 +152,7 @@ public class EtlScheduler {
         }
     }
 
-    // ---------- 生命周期 ----------
-
+    // 生命周期：启动即注册定时轮询，关闭时停调度
     @EventListener(ApplicationReadyEvent.class)
     public void start() {
         if (started) {
@@ -209,8 +208,7 @@ public class EtlScheduler {
         }
     }
 
-    // ---------- 单轮逻辑（可直接测试，不依赖线程与计时） ----------
-
+    /** 单轮逻辑，可直接测试，不依赖线程与计时 */
     public RunResult runOnce(Instant now) {
         if (deploy.isSkipDbChecks()) {
             return skip("skip-db-checks");

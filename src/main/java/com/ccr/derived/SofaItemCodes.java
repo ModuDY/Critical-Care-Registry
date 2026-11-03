@@ -18,8 +18,6 @@ import java.util.List;
  */
 public final class SofaItemCodes {
 
-    // ---------- 呼吸项：PaO2 ----------
-
     /**
      * 血气模块 PaO2（{@code PO2ct}），实测 104,879 条。
      * <p>
@@ -49,8 +47,6 @@ public final class SofaItemCodes {
      */
     public static final String OXYGENATION_INDEX = "5573054738863254638";
 
-    // ---------- 循环项 ----------
-
     /** 无创平均压 mmHg，A 院实测 633,985 条 */
     public static final String MAP_NONINVASIVE = "oi_pjy";
 
@@ -59,8 +55,6 @@ public final class SofaItemCodes {
 
     /** 升压药泵速单位实测为 ml/h，需按浓度与体重折算成 µg/kg/min */
     public static final String VASO_SPEED_UNIT = "ml/h";
-
-    // ---------- 肾项 ----------
 
     /**
      * 单次尿量（出入量模块），A 院实测 315,765 条，取值 0–5000 ml。
@@ -75,8 +69,6 @@ public final class SofaItemCodes {
 
     /** 观测模块的「24小时尿量」，A 院实测 0 条——字典有、数据无 */
     public static final String URINE_24H_OBSERVE = "oi_yll";
-
-    // ---------- 神经项 ----------
 
     /**
      * 观测模块的 GCS 编码。B 院（达梦）实测 50,978 条，A 院明细 0 条。
@@ -101,8 +93,6 @@ public final class SofaItemCodes {
      */
     public static final String GCS_DOC_CODE = "Z_ICU_GCS";
 
-    // ---------- 凝血 / 肝项 ----------
-
     /** 血小板与胆红素在 LIS，按 {@code lis_item_name} 中文名过滤（无稳定编码） */
     public static final String LIS_PLATELET_NAME_PATTERN = "%血小板%";
 
@@ -111,8 +101,6 @@ public final class SofaItemCodes {
 
     /** 肌酐，LIS 中文名过滤 */
     public static final String LIS_CREATININE_NAME_PATTERN = "%肌酐%";
-
-    // ---------- 体重 ----------
 
     /**
      * 实际体重，A 院实测 6,561 / 6,622（99.1%）有值。
