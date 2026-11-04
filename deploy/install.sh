@@ -2698,12 +2698,18 @@ else
       # MemoryMax 用 3.5G 而不是 4G：容器那个 4g 里还要装 JRE 自身开销，
       # 直连模式下 JVM 是宿主机进程，留出余量避免与 Rss 统计口径打架。
       #
-      # ⚠️ 同时写 MemoryMax 与 MemoryLimit：前者是 cgroup v2 的键，
-      #    后者是 cgroup v1 的键。医院服务器常见麒麟/CentOS 7 等较老内核，
-      #    那些机器跑的是 v1 —— 只写 MemoryMax 会被静默忽略，
-      #    于是「以为限了内存、其实没限」，正是本项目要防的那类假象。
-      #    两个都写：systemd 在对应版本上各认一个，多余的仅告警不报错，
-      #    服务照常启动，不会因键不被识别而起不来。
+      # ⚠️ 同时写 MemoryMax 与 MemoryLimit，是为了覆盖 systemd 版本差异：
+      #   MemoryMax   需要较新的 systemd（老版本不识别该键，会被忽略）
+      #   MemoryLimit 老版本唯一的写法，但自 systemd 252 起官方已废弃
+      # 两个都写，各自版本认自己那个。不被识别的那一个只会被忽略/告警，
+      # 不会让 unit 加载失败 —— 服务照常启动。
+      #
+      # 【真机实测 NWSC-ICU-04，2026-11-04】systemctl status 显示：
+      #     Tasks: 39 (limit: 512)
+      #     Memory: 191.9M (max: 3.5G limit: 3.5G)
+      # 即两个键都被识别并生效。此前这里写「只写 MemoryMax 会被静默忽略」
+      # 属于推测，与实测不符，已改掉 —— 保留推测性措辞会误导后续维护者。
+      # 该机 systemd 较新（status 能同时报出 max 与 limit）。
       printf 'MemoryMax=3584M\n'
       printf 'MemoryLimit=3584M\n'
       printf 'CPUQuota=200%%\n'
