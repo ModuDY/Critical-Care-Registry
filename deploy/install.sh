@@ -2430,13 +2430,25 @@ stop_old(){
     fi
     rm -f "$pidf"
   fi
-  # 兜底只杀「java -jar <本次的 jar>」同时出现的命令行。原来是 pkill -f "app.jar"，
-  # 两个方向都会误伤：写死 app.jar 杀不到带版本号的 jar（升级重跑起不来），
-  # 而只写 jar 名又会杀掉 tail / less / rsync 这些只是「在命令行里提到过它」的进程。
-  # 故要求 java 与 -jar 两个词都在。
-  pkill -f "java .*-jar .*$JAR_RE" 2>/dev/null && sleep 2 || true
-  # 兼容历史包布局（那时 jar 就叫 app.jar）
-  pkill -f "java .*-jar .*app\\.jar" 2>/dev/null && sleep 1 || true
+  # 兜底清理残留进程。
+  #
+  # 【绝不能按 jar 名盲杀】同机常有多个 Java 项目，而 app.jar 是 Spring Boot
+  # 的默认产物名（生成项目时 package 一敲就是这个），撞名极常见。
+  # 历史上这里有一条 pkill -f "java .*-jar .*app\.jar"，实测会匹配到：
+  #     java -Xmx512m -jar /opt/other-project/app.jar
+  #     /opt/jdk8/bin/java -jar /srv/legacy/app.jar
+  # 即把别人的 Java 8 项目一并杀掉 —— 装本系统导致院方系统宕机，
+  # 这是比装不上严重得多的事故，且发作时很难联想到是安装脚本干的。
+  #
+  # 故判据改为「jar 路径必须落在本次部署目录 $ROOT 下」：
+  #     java ... -jar $ROOT/app/<jar> ...
+  # 只有本系统自己的实例会满足。别的项目即使也叫 app.jar，路径不同，不受影响。
+  #
+  # ROOT 里可能含正则元字符（现场路径常见括号、点号），故先转义再拼进正则。
+  _root_re="$(printf '%s' "$ROOT" | sed 's/[.[\*^$()+?{}|]/\\&/g')"
+  pkill -f "java .*-jar ${_root_re}/app/.*\.jar" 2>/dev/null && sleep 2 || true
+  # 兼容「jar 就放在部署根下」的早期布局（同样限定在 $ROOT 内，不按文件名盲杀）
+  pkill -f "java .*-jar ${_root_re}/[^/]*\.jar" 2>/dev/null && sleep 1 || true
 }
 
 wait_health(){
