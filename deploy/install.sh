@@ -121,6 +121,149 @@ err(){  printf "  ${C_RED}[失败]${C_RESET} %s\n" "$*" >&2; }
 # 汇总行：标签固定 4 个汉字，等宽字体下占 8 列，对齐由标签宽度保证
 kv(){ printf '  %s  %s\n' "$1" "$2"; }
 
+# ---------------- 宿主发行版差异（Debian / 银河麒麟 / 统信）----------------
+# 同一个交付包在这几个系统上真正会出问题的只有四处：包管理器不同、
+# awk 实现不同（Debian 12 默认 mawk）、SELinux 是否 enforcing、cgroup 内存限制是否生效。
+# 一律就地探测「本机有什么」，不按发行版 ID 分支 —— 麒麟各版本的 ID 并不稳定，
+# 靠「有没有这个命令 / 这个内核开关」判断才可靠。
+pkg_mgr(){
+  if command -v apt-get >/dev/null 2>&1; then printf 'apt'
+  elif command -v dnf >/dev/null 2>&1; then printf 'dnf'
+  elif command -v yum >/dev/null 2>&1; then printf 'yum'
+  elif command -v apk >/dev/null 2>&1; then printf 'apk'
+  else printf 'none'; fi
+}
+
+# 按本机包管理器拼一条安装命令；参数是要装的包名
+pkg_hint(){
+  case "$(pkg_mgr)" in
+    apt) printf 'apt-get update && apt-get install -y %s' "$*" ;;
+    dnf) printf 'dnf install -y %s' "$*" ;;
+    yum) printf 'yum install -y %s' "$*" ;;
+    apk) printf 'apk add %s' "$*" ;;
+    *)   printf '（未识别包管理器）请手工安装：%s' "$*" ;;
+  esac
+}
+
+# 宿主机架构 → docker 镜像架构命名（x86_64→amd64，aarch64→arm64）
+host_arch(){
+  case "$(uname -m 2>/dev/null)" in
+    x86_64|amd64)  printf 'amd64' ;;
+    aarch64|arm64) printf 'arm64' ;;
+    *)             uname -m 2>/dev/null ;;
+  esac
+}
+
+# 镜像架构必须与宿主机一致。
+# ⚠️ docker load 不会因架构不符失败，docker run 才报 exec format error ——
+#    而那时库已经建好了（第 3 步建表在第 4 步启动之前），
+#    现场看到的是「装完了却起不来」，方向完全跑偏。
+check_image_arch(){
+  local img="$1" want got
+  want="$(host_arch)"
+  got="$(docker image inspect --format '{{.Architecture}}' "$img" 2>/dev/null || true)"
+  if [ -z "$got" ]; then
+    warn "无法读取镜像架构（$img），跳过架构校验"
+    return 0
+  fi
+  if [ "$got" = "$want" ]; then
+    ok "镜像架构匹配：$got（宿主机 $(uname -m)）"
+    return 0
+  fi
+  err "镜像架构不符：镜像 $got，宿主机 $want（$(uname -m)）"
+  err "  症状是 docker run 报 exec format error，而库此时已建好、只是服务起不来。"
+  err "  处理二选一："
+  err "    ① 换本机架构的包（推荐）：让打包方在 $want 机器上重新出包（版本号不变，镜像不同）"
+  err "    ② 换一台架构相同的部署机"
+  err "  ⚠️ 不要靠 qemu-user-static 硬跑：能起来，但 ETL 会慢几倍，夜间窗口跑不完。"
+  return 1
+}
+
+# Docker 的 --memory 是否真的会生效。
+# cgroup v1 的内核若没开 cgroup_enable=memory，--memory 只告警后静默忽略 ——
+# 于是 ETL 撑爆宿主机、拖慢同机院方数据库，正是方案 §3.5.3 要防的那一件事。
+cgroup_memory_ok(){
+  if [ -f /sys/fs/cgroup/cgroup.controllers ]; then
+    grep -qw 'memory' /sys/fs/cgroup/cgroup.controllers 2>/dev/null && return 0
+    return 1
+  fi
+  [ -f /sys/fs/cgroup/memory/memory.limit_in_bytes ] && return 0
+  return 1
+}
+
+# SELinux（麒麟 / RHEL 系）enforcing 时，未打标签的宿主机目录挂进容器会被拒。
+# 现象是 entrypoint 报「application.yml 未挂载」（它的判据是 [ -f ]），
+# 与真实原因（SELinux 标签不匹配）完全对不上，故挂载时自动加 :z。
+selinux_z(){
+  if [ -r /sys/fs/selinux/enforce ] && [ "$(cat /sys/fs/selinux/enforce 2>/dev/null)" = "1" ]; then
+    printf ',z'
+  fi
+}
+
+# 直连模式的 JVM 参数（Dockerfile 里那一串只对容器生效）。
+# 基线照方案 §16.1.5：容器 4g → 堆 60% = 2560m；宿主机内存不足 4g 时按实测下调。
+# 原来直连模式一个参数都不传，堆上限跟着物理内存自动算，ETL 大结果集会挤掉院方库。
+heap_default(){
+  local mem_mb=0 budget=4096 heap=0
+  if [ -r /proc/meminfo ]; then
+    mem_mb="$(sed -n 's/^MemTotal:[[:space:]]*\([0-9]*\).*/\1/p' /proc/meminfo | head -1)"
+  fi
+  case "$mem_mb" in
+    ''|*[!0-9]*) mem_mb=0 ;;
+    *) mem_mb=$((mem_mb / 1024)) ;;
+  esac
+  if [ "$mem_mb" -gt 0 ] && [ "$mem_mb" -lt "$budget" ]; then budget="$mem_mb"; fi
+  heap=$((budget * 3 / 5))
+  if [ "$heap" -lt 1024 ]; then heap=1024; fi
+  if [ "$heap" -gt 2560 ]; then heap=2560; fi
+  printf '%s' "-Xmx${heap}m -XX:MaxMetaspaceSize=512m -XX:+UseG1GC -Duser.timezone=Asia/Shanghai -Dfile.encoding=UTF-8"
+}
+
+# ---------- 外部依赖预检 ----------
+# 缺什么、缺了会怎样、怎么装，一次说清。
+# Debian 精简安装里 unzip 经常不在，而缺 unzip 的表现是「无可用数据库通道」——
+# 现场完全看不出是自己少装了一个解压工具，只会怀疑包坏了或账号错了。
+DEP_PKGS=""; DEP_NOTES=""
+dep_note(){ DEP_NOTES="$DEP_NOTES
+    - $1"; DEP_PKGS="$DEP_PKGS $2"; }
+
+dep_check(){
+  local hard=""
+  DEP_PKGS=""; DEP_NOTES=""
+  if ! command -v awk >/dev/null 2>&1; then
+    hard="awk"
+    dep_note "awk 缺失：配置的读取与补写全部依赖它，缺了每一步都会读不到值" "gawk"
+  elif ! awk 'BEGIN{sq=sprintf("%c",39); s="x" sq "y"; gsub(sq, sq sq, s); exit (s == "x" sq sq "y") ? 0 : 1}' 2>/dev/null; then
+    # awk 实现要能跑通本项目用到的写法（sprintf("%c") 与动态 gsub）。
+    # 版本嗅探不可靠（busybox/mawk/gawk 的输出格式各不相同），直接跑最小用例判定。
+    hard="awk"
+    dep_note "awk 实现不支持本项目用到的 sprintf/gsub 写法，补写配置会把口令写坏" "gawk"
+  fi
+  if ! command -v unzip >/dev/null 2>&1 && ! command -v jar >/dev/null 2>&1; then
+    dep_note "unzip 与 jar 都缺失：无法从 app.jar 解出 JDBC 驱动，本机无客户端时建不了库" "unzip"
+  fi
+  command -v timeout >/dev/null 2>&1 || \
+    dep_note "timeout 缺失：探测/建表没有超时上限，撞上元数据锁会一直挂住" "coreutils"
+  command -v curl >/dev/null 2>&1 || \
+    dep_note "curl 缺失：健康检查降级为端口探测（起了进程 ≠ 服务可用）" "curl"
+  command -v openssl >/dev/null 2>&1 || \
+    dep_note "openssl 缺失：脱敏密钥改由 /dev/urandom 生成（可用，少一道密码学保证）" "openssl"
+  command -v sha256sum >/dev/null 2>&1 || \
+    dep_note "sha256sum 缺失：无法校验交付包与 jar 的完整性" "coreutils"
+
+  if [ -n "$DEP_NOTES" ]; then
+    warn "本机缺少或不适配以下工具，部分安装通道会受影响：${DEP_NOTES}"
+    warn "  安装命令（按本机包管理器生成）："
+    warn "    $(pkg_hint $DEP_PKGS)"
+  else
+    ok "外部依赖齐全（awk / unzip / timeout / curl / openssl）"
+  fi
+  if [ -n "$hard" ]; then
+    err "缺少必需工具：$hard（安装命令见上），配置生成不可靠，在此停止。"
+    exit 1
+  fi
+}
+
 # 生成十六进制随机串（密钥用）。优先 openssl，退到 /dev/urandom，
 # 两者都没有就直接报错停手 —— 绝不回退到固定串，那等于又把默认密钥写回去了。
 rand_hex(){
@@ -323,18 +466,48 @@ if [ ! -f "$JAR" ]; then
 fi
 info "后端产物: $JAR（$(du -h "$JAR" 2>/dev/null | cut -f1)）"
 
+# 外部依赖预检：缺 awl/unzip 等工具的表现是「无可用通道」「配置读不到值」，
+# 与真实原因对不上，故在部署方式判定之前就报出来（见 dep_check）。
+dep_check
+
 # 部署方式自动探测：有 Docker 则用容器（限流更可控），否则 java -jar 直连。
 # ⚠️ 必须排在 Java 版本检查之前：容器模式下服务由镜像内的 JRE 21 运行，
 #    宿主机装的是 Java 8 也不影响启动。原先把 Java 检查放在前面，
 #    现场某台已装 Docker、但宿主 Java 只有 8 的机器会被直接拦死，
 #    而那台机器本来走容器就能装成 —— 拦错的代价比放行大。
+DOCKER_USABLE="no"
 if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+  DOCKER_USABLE="yes"
   MODE="docker"
   ok "Docker 可用，将使用容器部署（--memory 4g --cpus 2 限流）"
+  # 容器重启后不自愈的前提是 docker 服务本身随开机启动。
+  # 手工起过 dockerd、或用 podman 兼容层的机器很常见，这里只提示不改系统。
+  if command -v systemctl >/dev/null 2>&1; then
+    if ! systemctl is-enabled docker >/dev/null 2>&1; then
+      warn "docker 服务未设为开机启动：服务器重启后容器不会自动拉起"
+      warn "  处理：systemctl enable --now docker"
+    fi
+  fi
+  # cgroup 内存限制是否真的生效（麒麟 ARM / 手改内核参数的机器高发）
+  if cgroup_memory_ok; then
+    info "cgroup memory 子系统可用，--memory 4g 会真正生效"
+  else
+    warn "内核未启用 cgroup memory：--memory 4g 会被静默忽略（只告警不加限）"
+    warn "  ETL 可能撑爆宿主机并拖慢同机院方数据库（方案 §3.5.3）。"
+    warn "  cgroup v1：/etc/default/grub 加 cgroup_enable=memory swapaccount=1 后重启；"
+    warn "  cgroup v2：确认 systemd.unified_cgroup_hierarchy=1 且 docker 使用 v2。"
+  fi
 else
   MODE="direct"
   if command -v docker >/dev/null 2>&1; then
     warn "检测到 docker 命令但无法连接守护进程，改用内网直连部署（java -jar）"
+  elif command -v podman >/dev/null 2>&1 || command -v isula >/dev/null 2>&1; then
+    # 信创环境常只给 podman / iSulad（麒麟自带），它们不是 docker 的等价替代：
+    # 本项目的 run.sh / install.sh 用的是 docker CLI 语义（--memory --cpus --env-file）。
+    warn "检测到 podman / iSulad 但没有可用的 docker：本项目按 docker CLI 编写，不做自动转换"
+    warn "  （--memory/--cpus/--env-file 的语义与容器的重启策略在两者上并不一致，"
+    warn "   自动转换出的容器往往「起来了但限流没生效」，比装不上更难发现）"
+    warn "  二选一：① 装 docker-ce/docker.io，重跑本脚本；② 确认宿主机有 Java 21 后走直连"
   else
     warn "未安装 Docker，改用内网直连部署（java -jar）"
   fi
@@ -2100,13 +2273,21 @@ step "启动服务（$MODE 模式）"
 
 # 停止旧进程（重复部署）。PID 会被系统复用，必须确认命令行确实是我们的 jar，
 # 否则 kill 的是别人的进程。
+#
+# ⚠️ 判据必须用「本次实际要启动的那个 jar 文件名」，不能写死 app.jar：
+#    交付包里的 jar 叫 zing-ccr-platform-v1.0.1.jar（规范 §2.3），
+#    写死 app.jar 时升级重跑一条都匹配不到 —— 旧进程活着占住 2003，
+#    新进程秒退，26 秒后脚本报「健康检查失败」，看起来像库或自检出问题。
+JAR_BASE="$(basename "${JAR:-app.jar}")"
+# 把 jar 名转成可安全用于 grep -E / pkill -f 的正则（点号不该当通配符）
+JAR_RE="$(printf '%s' "$JAR_BASE" | sed 's/\./\\./g; s/\*/\\*/g; s/+/\\+/g')"
 stop_old(){
   local pidf="$ROOT/backend.pid"
   if [ -f "$pidf" ]; then
     local _pid
     _pid="$(cat "$pidf" 2>/dev/null || true)"
     if [ -n "$_pid" ] && kill -0 "$_pid" 2>/dev/null; then
-      if tr '\0' ' ' < "/proc/$_pid/cmdline" 2>/dev/null | grep -q 'app\.jar'; then
+      if tr '\0' ' ' < "/proc/$_pid/cmdline" 2>/dev/null | grep -Eq "java .*-jar .*$JAR_RE"; then
         info "停止旧服务进程 PID $_pid ..."
         kill "$_pid" 2>/dev/null || true
         sleep 3
@@ -2116,9 +2297,13 @@ stop_old(){
     fi
     rm -f "$pidf"
   fi
-  # 兜底只杀「java + app.jar」同时出现的命令行。原来是 pkill -f "app.jar"，
-  # 运维用 tail / less 看这个 jar、或 rsync 拷贝交付包时进程都会被误杀。
-  pkill -f "java .*app\.jar" 2>/dev/null && sleep 2 || true
+  # 兜底只杀「java -jar <本次的 jar>」同时出现的命令行。原来是 pkill -f "app.jar"，
+  # 两个方向都会误伤：写死 app.jar 杀不到带版本号的 jar（升级重跑起不来），
+  # 而只写 jar 名又会杀掉 tail / less / rsync 这些只是「在命令行里提到过它」的进程。
+  # 故要求 java 与 -jar 两个词都在。
+  pkill -f "java .*-jar .*$JAR_RE" 2>/dev/null && sleep 2 || true
+  # 兼容历史包布局（那时 jar 就叫 app.jar）
+  pkill -f "java .*-jar .*app\\.jar" 2>/dev/null && sleep 1 || true
 }
 
 wait_health(){
@@ -2193,11 +2378,24 @@ if [ "$MODE" = "docker" ]; then
         err ""
         # 只给真正能做到的事。不要把「换个参数就绕过」写成出路：
         # 部署方式由自动探测决定（有 docker 就走容器），本脚本没有强制 native 的开关。
-        err "  这是**包不完整**，现场无法自行补出镜像。要继续只能："
-        err "    a) 找打包方要「含 image/*.tar 的完整包」（推荐）。库已建好，"
+        err "  这个包没有预置镜像。三条出路，按推荐顺序："
+        err ""
+        err "    a) 在本机直接构建（最快，本机已有docker 且 jar 就在包里）："
+        err "         bash $ROOT/build-image.sh"
+        err "       构建完再重跑本脚本即可。前提是基础镜像 eclipse-temurin:21-jre-alpine"
+        err "       已在本地 —— 内网无外网时需先在有网机器 docker save 后拷过来 load。"
+        err "       检查：docker images | grep temurin"
+        err ""
+        err "    b) 找打包方要「含 image/*.tar 的完整包」。库已建好，"
         err "       换包后解压覆盖到同一目录再重跑即可，配置与密钥都会沿用，不会重建库。"
-        err "    b) 若这台机器另有 Java 21（容器内 JRE 是 21，宿主机是 Java 8 → 直连跑不起来），"
-        err "       把 docker 移出 PATH 可让脚本退回直连探测；宿主机只有 Java 8 时这条路不通。"
+        err ""
+        err "    c) 直连模式（需宿主机 Java 21；本机是 Java 8，此路不通）："
+        err "       把 docker 移出 PATH 可让脚本退回直连探测。"
+        if [ ! -f "$ROOT/build-image.sh" ]; then
+          # 老包没有这个脚本时不能让人去跑一个不存在的文件。
+          err ""
+          err "  ⚠️ 本包内没有 build-image.sh（打包时未生成），故 a) 不可用 —— 走 b)。"
+        fi
       else
         err "  包内有 tar 但导入后仍找不到 $IMAGE"
         err "    tar 可能是别的版本。现有镜像："
@@ -2209,9 +2407,20 @@ if [ "$MODE" = "docker" ]; then
     fi
   fi
 
+  # 架构校验必须在启动之前：docker load 不校验架构，
+  # docker run 才报 exec format error —— 而那时库已建好，现场只会觉得「装完了却起不来」。
+  check_image_arch "$IMAGE" || exit 1
+
   docker rm -f ccr >/dev/null 2>&1 || true
   chown -R 10001:10001 "$ROOT/data" "$LOG_DIR" 2>/dev/null || \
     warn "无法 chown 数据/日志目录（容器内以 uid 10001 运行，目录属主不对会导致启动失败）"
+
+  # SELinux enforcing（麒麟 / RHEL 系）时，未打标签的宿主机目录挂进容器会被拒，
+  # 而 entrypoint 的报错是「application.yml 未挂载」—— 判据 [ -f ] 看不出是标签问题。
+  # 故按实际状态自动加 :z（私有标签，重装/换目录都安全）。
+  SELINUX_Z="$(selinux_z)"
+  # 配置目录是只读：:ro 必须在前面，:z 追加在后面，写成 :ro,z
+  VOL_CONFIG="$CONFIG_DIR:/app/config:ro${SELINUX_Z}"
 
   if ! docker run -d \
       --name ccr \
@@ -2221,15 +2430,19 @@ if [ "$MODE" = "docker" ]; then
       -p "${APP_PORT}:2003" \
       -e TZ=Asia/Shanghai \
       --env-file "$ENV_FILE" \
-      -v "$CONFIG_DIR:/app/config:ro" \
-      -v "$ROOT/data:/app/data" \
-      -v "$LOG_DIR:/app/logs" \
+      -v "$VOL_CONFIG" \
+      -v "$ROOT/data:/app/data${SELINUX_Z}" \
+      -v "$LOG_DIR:/app/logs${SELINUX_Z}" \
       "$IMAGE" >/dev/null; then
     err "容器启动失败（最常见原因：$APP_PORT 端口被占用）"
     err "  查看占用：ss -tlnp | grep $APP_PORT"
     exit 1
   fi
-  ok "容器 ccr 已启动（镜像 $IMAGE，端口 $APP_PORT）"
+  if [ -n "$SELINUX_Z" ]; then
+    ok "容器 ccr 已启动（镜像 $IMAGE，端口 $APP_PORT；SELinux enforcing，卷已加 :z 标签）"
+  else
+    ok "容器 ccr 已启动（镜像 $IMAGE，端口 $APP_PORT）"
+  fi
 
   if ! docker ps --format '{{.Names}}' 2>/dev/null | grep -qx 'ccr'; then
     err "容器 ccr 未处于运行状态，请查看：docker logs ccr"
@@ -2240,19 +2453,81 @@ else
   # 直连模式：java -jar
   stop_old
   mkdir -p "$LOG_DIR"
-  info "启动服务：java -jar $JAR（端口 $APP_PORT）..."
+  # JVM 参数：Dockerfile 里那一串只对容器生效，直连模式原来一个都不传，
+  # 堆上限跟着物理内存自动算 —— 16G 的机器上堆能到 4G，ETL 与院方库互挤。
+  # 基线照方案 §16.1.5（容器 4g → 堆 2560m），宿主内存更小时按实测下调（见 heap_default）。
+  JAVA_OPTS="${JAVA_OPTS:-$(heap_default)}"
+  info "启动服务：java $JAVA_OPTS -jar $JAR（端口 $APP_PORT）..."
   # 密钥与口令走环境变量，不落配置文件（配置里是 ${CCR_DEID_KEY:} 占位）
   CCR_DEID_KEY="$CCR_DEID_KEY" \
   ICU_PWD="$ICU_PWD" \
   DOC_PWD="$DOC_PWD" \
   RESEARCH_PWD="$RESEARCH_PWD" \
   TZ="${TZ:-Asia/Shanghai}" \
-  nohup java -jar "$JAR" \
+  nohup java $JAVA_OPTS -jar "$JAR" \
     --spring.config.additional-location="file:$APPCFG" \
     > "$LOG_DIR/app-console.log" 2>&1 &
   echo $! > "$ROOT/backend.pid"
   ok "服务已启动 PID $(cat "$ROOT/backend.pid")（日志：$LOG_DIR/app-console.log）"
   LOG_HINT="tail -n 80 $LOG_DIR/app-console.log"
+
+  # ---- systemd 单元：让直连模式也有「开机自启 + 挂掉自愈」 ----
+  # 原来只有 nohup + backend.pid：服务器重启后服务不在了，且没有任何东西会拉起它，
+  # 而 ETL 只在夜间跑 —— 停机一天不会立刻被发现，要等到有人查数据。
+  # 装单元是「有 systemd 就能做、没有也不该阻断」的动作，故失败只告警。
+  # ⚠️ 不在单元里写口令：EnvironmentFile 指向 conf/ccr.env（600），
+  #    服务以 root 运行与容器部署的权限面保持一致，避免多出一套账号问题。
+  svc_unit(){
+    local unit="/etc/systemd/system/ccr-research.service" java_bin
+    [ -d /etc/systemd/system ] || return 0
+    if [ "$(id -u 2>/dev/null)" != "0" ]; then
+      warn "非 root 运行，跳过 systemd 单元安装（重启后需手工启动服务）"
+      return 0
+    fi
+    java_bin="$(command -v java 2>/dev/null || true)"
+    if [ -z "$java_bin" ]; then
+      warn "找不到 java 可执行文件，跳过 systemd 单元（重启后需手工启动）"
+      return 0
+    fi
+    # 口令文件必须是「key=value」形态；ccr.env 已是这个格式，直接复用。
+    # StartLimit* 必须写明：自检失败时进程会主动退出，Restart=always 会让它
+    # 每 10 秒重启一次、永远不停 —— 日志暴涨，而真正的原因（配置错）被淹没。
+    # 连续 5 次失败后停在 failed 状态，等人工介入，这是期望行为。
+    if ! {
+      printf '[Unit]\n'
+      printf 'Description=CCR 重症医学科研数据平台（直连 java -jar）\n'
+      printf 'After=network-online.target\n'
+      printf 'Wants=network-online.target\n'
+      printf 'StartLimitIntervalSec=300\n'
+      printf 'StartLimitBurst=5\n\n'
+      printf '[Service]\n'
+      printf 'Type=simple\n'
+      printf 'User=root\n'
+      printf 'WorkingDirectory=%s\n' "$ROOT"
+      printf 'EnvironmentFile=-%s\n' "$ENV_FILE"
+      printf 'Environment=TZ=Asia/Shanghai\n'
+      printf 'ExecStart=%s %s -jar %s --spring.config.additional-location=file:%s\n' \
+        "$java_bin" "$JAVA_OPTS" "$JAR" "$APPCFG"
+      printf 'SuccessExitStatus=143\n'
+      printf 'Restart=always\n'
+      printf 'RestartSec=10\n'
+      printf 'StandardOutput=append:%s/app-console.log\n' "$LOG_DIR"
+      printf 'StandardError=append:%s/app-console.log\n\n' "$LOG_DIR"
+      printf '[Install]\n'
+      printf 'WantedBy=multi-user.target\n'
+    } > "$unit" 2>/dev/null; then
+      warn "写入 $unit 失败，跳过开机自启（不影响本次启动）"
+      return 0
+    fi
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    if systemctl enable ccr-research >/dev/null 2>&1; then
+      ok "已安装开机自启单元 ccr-research.service（挂掉自动重启）"
+      info "  管理命令：systemctl status|restart|stop ccr-research"
+    else
+      warn "systemctl enable 失败：本次已启动，但重启服务器后不会自愈"
+    fi
+  }
+  svc_unit
 fi
 
 # ---------- 5. 等健康检查 ----------

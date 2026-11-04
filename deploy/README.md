@@ -205,8 +205,10 @@ unzip -o zing-ccr-platform-v1.0.1.zip
 
 # 2. 镜像不需要手工导入：tar 就在包内 image/ 下，
 #    install.sh 发现本地没有镜像时会自动 docker load。
-#    若包内没有 image/（只在显式 --no-image 出包时才会这样，
-#    VERSION.txt 的 notes 会写明），该包只能用于宿主机直连部署。
+#    若包内没有 image/，在本机直接构建（用包内 jar，不需要 src/ 或 pom.xml）：
+#      bash build-image.sh
+#    前置是基础镜像已在本地：docker images | grep temurin
+#    离线内网需先在有外网的机器 docker save eclipse-temurin:21-jre-alpine 后拷过来 load。
 #
 #    确实要手工导入时：
 #    docker load -i zing-ccr/image/zing-ccr-platform-v1.0.1-image.tar

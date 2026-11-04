@@ -398,34 +398,26 @@ const IMG_TAG = `v${baseVer}`;
 const IMG_TAR = `${IMG_REPO}-${IMG_TAG}-image.tar`;
 const optNoImage = argv.includes('--no-image');
 let imageSha = 'not-included';
+// 镜像架构必须如实记录：x86 机器出包、ARM 麒麟（飞腾/鲲鹏）上部署时，
+// docker load 不校验架构，docker run 才报 exec format error ——
+// 而那时库已经建好了，现场只看到「装完了却起不来」。
+// 现场的 install.sh 会用 uname -m 与镜像 Architecture 比对，这里的记录是给人看的证据。
+let imageArch = 'not-included';
+let DOCKER = '';
 if (optNoImage) {
   warn('已指定 --no-image：包内**不含镜像**，此包不能用于容器模式安装');
   warn('  仅当确认现场走「宿主机 java -jar 直连」时才可这样出包。');
 } else {
-  const DOCKER = findTool('docker');
+  DOCKER = findTool('docker');
   if (!DOCKER) {
     die('本机没有 docker，无法构建镜像 —— 出包会缺 image/*.tar，容器模式必然装不上',
         '二选一：① 在装有 Docker 的机器上出包（推荐）；② 确认只做直连部署时显式加 --no-image。');
   }
-  // 基础镜像来自 ARG JRE_IMAGE（默认 eclipse-temurin:21-jre-alpine）。
-  // 离线内网拉不到时，需在构建机上先 docker load 基础镜像，否则 build 会卡在 pull。
-  info(`构建镜像 ${IMG_REPO}:${IMG_TAG}（Dockerfile 在 deploy/，基础镜像需本地已有）`);
-  const rBuild = trySh(`"${DOCKER}" build -f deploy/Dockerfile -t ${IMG_REPO}:${IMG_TAG} --build-arg APP_VERSION=${baseVer} .`);
-  if (!rBuild.ok) {
-    console.error(rBuild.out.split('\n').slice(-30).join('\n'));
-    die('docker build 失败',
-        '常见原因：连不上 registry 拉不到基础镜像（离线内网需先 docker load 基础镜像）。');
-  }
-  ok('镜像构建完成');
-  fs.mkdirSync(path.join(stageDir, 'image'), { recursive: true });
-  const tarPath = path.join(stageDir, 'image', IMG_TAR);
-  info(`导出镜像为 image/${IMG_TAR}（体积通常数百 MB，需要一些时间）`);
-  const rSave = trySh(`"${DOCKER}" save -o "${tarPath}" ${IMG_REPO}:${IMG_TAG}`);
-  if (!rSave.ok || !fs.existsSync(tarPath) || fs.statSync(tarPath).size === 0) {
-    die('docker save 失败（或导出的 tar 为空）');
-  }
-  imageSha = sha256(tarPath);
-  ok(`image/${IMG_TAR} = ${sizeMB(tarPath)}，sha256=${imageSha.slice(0, 16)}...`);
+  // 实际 build/save 放到 5.9（包内容全部就位之后）：
+  // 用 stage 目录自身作为构建上下文，APP_JAR 指向包内那份带版本号的 jar，
+  // 这样「镜像里的 jar」与「包里的 jar」是同一份字节，不会出现两者不一致
+  // （若用仓库 target/app.jar 构建，包内 jar 一旦重命名或替换就悄悄对不上了）。
+  info(`准备构建镜像 ${IMG_REPO}:${IMG_TAG}（待包内容就位后执行，基础镜像需本地已有）`);
 }
 
 // 5.1 jar 只放一份，用规范 §2.3 要求的带版本号命名。
@@ -657,6 +649,89 @@ exec bash ./install.sh "$@"
 fs.writeFileSync(path.join(stageDir, 'setup.sh'), setupSh, 'utf8');
 ok('已生成 setup.sh 与 ccr-install.conf.example');
 
+// 5.9 构建镜像并放进包（必须在包内容就位后、逐文件摘要之前）
+//
+// 用 stageDir（zing-ccr/）当构建上下文，APP_JAR 指到包内那份带版本号的 jar：
+//   - 镜像里的 jar 与包里的 jar 是同一份字节，不可能对不上
+//   - 不依赖仓库的 target/app.jar，也避开 .dockerignore 的各种坑
+// 交付包里同时附 build-image.sh，现场有 Docker 时也能自行构建（见 5.10）。
+if (!optNoImage) {
+  fs.mkdirSync(path.join(stageDir, 'image'), { recursive: true });
+  const ctxDockerfile = path.join(stageDir, 'deploy', 'Dockerfile');
+  if (!fs.existsSync(ctxDockerfile)) {
+    die('包内缺少 deploy/Dockerfile，无法构建镜像');
+  }
+  info(`docker build（上下文=包内容，APP_JAR=app/${jarVersioned}）`);
+  const rBuild = trySh(
+    `"${DOCKER}" build -f "${ctxDockerfile}" -t ${IMG_REPO}:${IMG_TAG} ` +
+    `--build-arg APP_VERSION=${baseVer} ` +
+    `--build-arg APP_JAR=app/${jarVersioned} ` +
+    `"${stageDir}"`);
+  if (!rBuild.ok) {
+    console.error(rBuild.out.split('\n').slice(-30).join('\n'));
+    die('docker build 失败',
+        '常见原因：连不上 registry 拉不到基础镜像（离线内网需先 docker load eclipse-temurin:21-jre-alpine）。');
+  }
+  ok('镜像构建完成');
+  // 读实际架构，而不是猜宿主架构：buildx --platform 构建的镜像可能与宿主不同。
+  // 读不到只告警不阻断 —— 架构判定的权威位置是现场的 install.sh（它比宿主 uname -m）。
+  imageArch = (trySh(`"${DOCKER}" image inspect --format "{{.Architecture}}" ${IMG_REPO}:${IMG_TAG}`).out || '').trim();
+  if (!imageArch) {
+    imageArch = 'unknown';
+    warn('无法读取镜像架构，VERSION.txt 记为 unknown（现场仍按 uname -m 校验）');
+  } else {
+    ok(`镜像架构：${imageArch}`);
+    if (/arm|aarch/i.test(imageArch)) {
+      info('  目标为 ARM 机型（飞腾/鲲鹏 · 麒麟 ARM 版）：这个包只能在 ARM 部署机上用。');
+    }
+  }
+  const tarPath = path.join(stageDir, 'image', IMG_TAR);
+  info(`导出镜像为 image/${IMG_TAR}（体积通常数百 MB，需要一些时间）`);
+  const rSave = trySh(`"${DOCKER}" save -o "${tarPath}" ${IMG_REPO}:${IMG_TAG}`);
+  if (!rSave.ok || !fs.existsSync(tarPath) || fs.statSync(tarPath).size === 0) {
+    die('docker save 失败（或导出的 tar 为空）');
+  }
+  imageSha = sha256(tarPath);
+  ok(`image/${IMG_TAR} = ${sizeMB(tarPath)}，sha256=${imageSha.slice(0, 16)}...`);
+}
+
+// 5.10 现场自建镜像的脚本：包里没带 tar 时的第二条路
+//
+// 为什么需要：离线内网的构建机常常与院方服务器是两台机器，
+// 而「把 500 MB 的 tar 传过去」不如「在院方服务器上直接构建」。
+// 这个脚本让现场自己 build + load，不必等打包方重新出包。
+// ⚠️ 它构建用的上下文就是本包目录（app/ 下的 jar + deploy/Dockerfile），
+//    因此不依赖 src/ 或 pom.xml —— 那两样交付包里本来就没有。
+const buildImgSh = `#!/usr/bin/env bash
+# 在院方服务器上直接构建镜像（无需等待含 tar 的交付包）。
+#
+# 前置：本机有 Docker，且已有基础镜像 eclipse-temurin:21-jre-alpine
+#       （离线内网需先在有外网的机器 docker save 后拷过来 docker load）
+#
+# 用法（在 zing-ccr 目录执行）：
+#   bash build-image.sh
+set -eu
+cd "$(dirname "\${BASH_SOURCE[0]}")"
+
+VER="$(sed -n 's/^version[[:space:]]*=[[:space:]]*//p' VERSION.txt 2>/dev/null | head -1)"
+[ -n "$VER" ] || { echo "读不到 VERSION.txt 的 version 行" >&2; exit 1; }
+
+JAR=""
+for c in app/zing-ccr-platform-v"$VER".jar app/zing-ccr-platform-*.jar app/app.jar; do
+  [ -f "$c" ] && { JAR="$c"; break; }
+done
+[ -n "$JAR" ] || { echo "app/ 下找不到 jar" >&2; exit 1; }
+
+echo "版本=\$VER  jar=\$JAR"
+docker build -f deploy/Dockerfile -t "zing-ccr-platform:v\$VER" \\
+  --build-arg APP_VERSION="\$VER" --build-arg APP_JAR="\$JAR" .
+
+echo "镜像已就位：zing-ccr-platform:v\$VER"
+echo "接着执行：bash setup.sh --env=ccr-install.conf"
+`;
+fs.writeFileSync(path.join(stageDir, 'build-image.sh'), buildImgSh, 'utf8');
+info('build-image.sh 已生成（现场无 tar 时可自行构建镜像）');
+
 // ---------- 6) 包内自检 ----------
 step('6/9 包内自检（缺任何一项都会让现场装不上）');
 const required = [
@@ -664,6 +739,10 @@ const required = [
   `app/${jarVersioned}`,
   'sql/mysql/001_schemas.sql', 'sql/dm/001_schemas.sql',
   'tools/db-init/DbInit.class',
+  // 现场自建镜像的入口。没有它，包一旦缺 tar 就只能回退到「找打包方」，
+  // 而内网传 500 MB tar 往往比就地构建慢得多。
+  'build-image.sh',
+  'deploy/Dockerfile', 'deploy/entrypoint.sh',
 ];
 let missing = [];
 for (const r of required) {
@@ -752,6 +831,9 @@ const versionTxt = [
   // 原来两个分支都写 'not-included'（三元两边一模一样），等于把「镜像从未进包」
   // 这个事实伪装成「本次恰好没带」。现在如实反映真实状态。
   `image_sha256 = ${imageSha}`,
+  // 架构必须与部署机一致。docker load 不校验，docker run 才报 exec format error。
+  `image_arch   = ${imageArch}`,
+  `host_arch    = ${(require('os').arch() || 'unknown')}（打包机 uname 口径，仅供对照）`,
   `git_commit   = ${gitCommit}`,
   // 显式 --no-image 出包时必须写进 notes：否则现场只看到 image_sha256=not-included，
   // 分不清是「本次故意不带」还是「打包器漏了」，而这个区别决定该找谁解决。

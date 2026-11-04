@@ -47,11 +47,21 @@ RUN addgroup -g 10001 -S app \
 
 WORKDIR /app
 
+# jar 位置随出包场景不同：源码仓库是 target/app.jar，
+# 交付包里是 app/zing-ccr-platform-v<版本>.jar —— 故必须由构建方传进来。
 ARG APP_JAR=target/app.jar
-ARG WEB_DIST=src/main/resources/static
 
 COPY --chown=10001:10001 ${APP_JAR} /app/lib/app.jar
-COPY --chown=10001:10001 ${WEB_DIST} /app/lib/web/
+
+# ⚠️ 不再 COPY src/main/resources/static 到 /app/lib/web。
+#    原因：前端资源（login.html / js / css / app，共 0.05 MB）在 mvn package 时
+#    就会进 jar 的 BOOT-INF/classes/static/，由内嵌 Spring 容器直接提供；
+#    全代码库没有任何一处引用 /app/lib/web（已逐文件核对）。
+#    而交付包内**没有 src/**（只带 Dockerfile 与 entrypoint.sh），
+#    于是这条 COPY 会让「现场/PACK 机构建镜像」因缺 src/ 而直接失败 —— 
+#    镜像都构建不出来，容器模式就无从谈起。
+#    /app/lib/web 仍由 adduser 那段的 mkdir 建出来（留给将来真需要外挂静态时用），
+#    但 entrypoint 不再检查它，改为检查 jar 内是否含 BOOT-INF/classes/static/。
 
 COPY --chown=10001:10001 deploy/entrypoint.sh /app/entrypoint.sh
 RUN chmod 0755 /app/entrypoint.sh

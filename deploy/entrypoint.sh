@@ -21,9 +21,19 @@ for d in /app/data /app/logs; do
     [ -w "$d" ] || fail "$d 不可写（检查卷挂载与目录属主是否为 uid 10001）"
 done
 
-# ---------- 4. 前端静态资源存在性 ----------
-[ -d /app/lib/web ] && [ -n "$(ls -A /app/lib/web 2>/dev/null)" ] \
-    || fail "/app/lib/web 为空，前端资源未打进镜像"
+# ---------- 4. 后端产物 + 前端静态资源存在性 ----------
+# ⚠️ 前端资源不再单独放在 /app/lib/web：它们在 mvn package 时就进了 jar 的
+#    BOOT-INF/classes/static/，由内嵌容器直接从 classpath 提供。
+#    原来检查 /app/lib/web 非空，在「镜像里只有 jar」之后必然误判为失败，
+#    于是容器明明可用却被 entrypoint 挡下 —— 这类检查要跟着制品的真实形态走。
+#    判据改为：jar 存在、非空、且确实含 static 条目（jar 是 zip，中央目录里有该路径）。
+[ -f /app/lib/app.jar ] || fail "/app/lib/app.jar 不存在，后端产物未打进镜像"
+[ -s /app/lib/app.jar ] || fail "/app/lib/app.jar 为空（构建产物损坏）"
+# grep -c 在 busybox 也支持；-a 让二进制 jar 按文本扫描。
+# 只用固定字符串 'BOOT-INF/classes/static/'：不打日志、不解析 zip，避免额外依赖。
+if ! grep -aq 'BOOT-INF/classes/static/' /app/lib/app.jar; then
+    fail "jar 内不含 BOOT-INF/classes/static/，前端资源未打进 jar"
+fi
 
 log "pre-flight OK"
 log "DB 连通性 / 方言判定 / mode 指纹校验 / schema 存在性 由应用启动阶段执行（失败即 exit 非 0）"
