@@ -10,7 +10,12 @@
  *   node tools/pack.js --dev              # 开发期试打包（允许 -SNAPSHOT，产物名带 -dev）
  *   node tools/pack.js --skip-tests       # 跳过单测（仅用于反复调试打包流程）
  *   node tools/pack.js --no-build         # 复用已有的 target/app.jar
+ *   node tools/pack.js --no-image         # 不出镜像（仅当确认只做宿主机直连部署）
  *   node tools/pack.js --out=<目录>       # 指定输出目录（默认 dist/）
+ *
+ * ⚠️ 默认会 docker build + docker save 把镜像打进包（规范 §3.3）。
+ *    容器模式是默认部署方式，缺 image/*.tar 的包到现场必然卡住。
+ *    打包机没有 docker 时**拒绝出包**，不做静默降级。
  *
  * 关于「一键执行」：包根的 install.sh 被复制为 setup.sh，
  * 现场只要 `bash setup.sh --env=ccr-install.conf` 一条命令。
@@ -93,10 +98,16 @@ function writeZip(zipPath, baseDir, topName) {
       else if (e.isFile()) {
         const data = fs.readFileSync(abs);
         const crc = crc32(data);
-        const comp = zlib.deflateRawSync(data, { level: 9 });
+        // 大文件（镜像 tar）走 STORE 不压缩，两个原因：
+        //   ① docker save 的 tar 里是已压缩的 layer，deflate 几乎压不动，
+        //      level 9 只是白烧几分钟 CPU；实测 500MB 级别的 tar 甚至可能压后更大。
+        //   ② writeZip 在内存里同时持有「原文 + 压缩结果」，一个大镜像会直接吃掉数 GB。
+        // 阈值取 32MB：普通文档/脚本都远小于它，仍走 deflate 保持包体积。
+        const big = data.length >= 32 * 1024 * 1024;
+        const comp = big ? data : zlib.deflateRawSync(data, { level: 9 });
         entries.push({
           name: rel, isDir: false, data,
-          comp, method: 8,       // 8 = deflate
+          comp, method: big ? 0 : 8,   // 0 = store, 8 = deflate
           crc, mtime: fs.statSync(abs).mtime,
         });
       }
@@ -370,6 +381,53 @@ const stageDir = path.join(stageRoot, ZIP_TOP);
 fs.rmSync(stageRoot, { recursive: true, force: true });
 fs.mkdirSync(stageDir, { recursive: true });
 
+// 5.0 镜像：规范 §2.3 要求包内含 image/zing-ccr-platform-v<版本>-image.tar
+//
+// 【为什么这一步必须存在】
+// 容器模式是默认部署方式（install.sh 探测到 docker 就走容器），因此
+// 「包里没有镜像」等于「包装不上」。此前本打包器从不构建镜像，
+// VERSION.txt 里 image_sha256 两个分支都硬写 'not-included'（连 --no-build
+// 与常规分支都写同一句，本身就该看出异常），于是问题一直没被发现：
+// 出包一路绿灯，现场解压后在第 4 步停住「本地不存在镜像」——
+// 而库已经建好了，看起来离成功只差一步，实际少的是几百 MB 的镜像本体。
+//
+// 没有 docker 时**必须显式传 --no-image**才能出包。静默出一个装不上的包，
+// 正是本项目「宁可拒绝出包，也不出一份装不上的包」要避免的情况。
+const IMG_REPO = 'zing-ccr-platform';
+const IMG_TAG = `v${baseVer}`;
+const IMG_TAR = `${IMG_REPO}-${IMG_TAG}-image.tar`;
+const optNoImage = argv.includes('--no-image');
+let imageSha = 'not-included';
+if (optNoImage) {
+  warn('已指定 --no-image：包内**不含镜像**，此包不能用于容器模式安装');
+  warn('  仅当确认现场走「宿主机 java -jar 直连」时才可这样出包。');
+} else {
+  const DOCKER = findTool('docker');
+  if (!DOCKER) {
+    die('本机没有 docker，无法构建镜像 —— 出包会缺 image/*.tar，容器模式必然装不上',
+        '二选一：① 在装有 Docker 的机器上出包（推荐）；② 确认只做直连部署时显式加 --no-image。');
+  }
+  // 基础镜像来自 ARG JRE_IMAGE（默认 eclipse-temurin:21-jre-alpine）。
+  // 离线内网拉不到时，需在构建机上先 docker load 基础镜像，否则 build 会卡在 pull。
+  info(`构建镜像 ${IMG_REPO}:${IMG_TAG}（Dockerfile 在 deploy/，基础镜像需本地已有）`);
+  const rBuild = trySh(`"${DOCKER}" build -f deploy/Dockerfile -t ${IMG_REPO}:${IMG_TAG} --build-arg APP_VERSION=${baseVer} .`);
+  if (!rBuild.ok) {
+    console.error(rBuild.out.split('\n').slice(-30).join('\n'));
+    die('docker build 失败',
+        '常见原因：连不上 registry 拉不到基础镜像（离线内网需先 docker load 基础镜像）。');
+  }
+  ok('镜像构建完成');
+  fs.mkdirSync(path.join(stageDir, 'image'), { recursive: true });
+  const tarPath = path.join(stageDir, 'image', IMG_TAR);
+  info(`导出镜像为 image/${IMG_TAR}（体积通常数百 MB，需要一些时间）`);
+  const rSave = trySh(`"${DOCKER}" save -o "${tarPath}" ${IMG_REPO}:${IMG_TAG}`);
+  if (!rSave.ok || !fs.existsSync(tarPath) || fs.statSync(tarPath).size === 0) {
+    die('docker save 失败（或导出的 tar 为空）');
+  }
+  imageSha = sha256(tarPath);
+  ok(`image/${IMG_TAR} = ${sizeMB(tarPath)}，sha256=${imageSha.slice(0, 16)}...`);
+}
+
 // 5.1 jar 只放一份，用规范 §2.3 要求的带版本号命名。
 //     原来同时复制 app.jar + 带版本号 jar，实测把包从 26 MB 撑到 52.5 MB ——
 //     同一份 29 MB jar 存两遍，对现场毫无用处。
@@ -613,6 +671,17 @@ for (const r of required) {
 }
 if (missing.length) die(`包内缺少必需文件: ${missing.join(', ')}`);
 
+// 镜像必须有：容器模式是默认部署方式，缺了现场就卡在第 4 步。
+// 只在显式 --no-image 时豁免，且给出明确警告（见第 5.0 步）。
+if (!optNoImage) {
+  const imgInPkg = path.join(stageDir, 'image', IMG_TAR);
+  if (!fs.existsSync(imgInPkg)) {
+    die(`包内缺少镜像 image/${IMG_TAR}`,
+        '容器模式安装必需。若确实只做直连部署，请显式加 --no-image 出包。');
+  }
+  ok(`image/${IMG_TAR} 已在包内（${sizeMB(imgInPkg)}）`);
+}
+
 // DbInit 的 class 必须「一个不少」地进包，两个查找目录都要齐。
 // 只查 DbInit.class 是不够的：内部类缺失时装机能跑到一半才崩（见第 4 步注释），
 // 那种残缺包此前已经流到现场一次，故在这里硬性拦住。
@@ -680,9 +749,15 @@ const versionTxt = [
   `java_version = ${(trySh('java -version').out.split('\n')[0] || '').replace(/"/g, '').trim()}`,
   `pom_version  = ${pomVer}`,
   `jar_sha256   = ${jarSha}`,
-  `image_sha256 = ${opt.noBuild ? 'not-included' : 'not-included'}`,
+  // 原来两个分支都写 'not-included'（三元两边一模一样），等于把「镜像从未进包」
+  // 这个事实伪装成「本次恰好没带」。现在如实反映真实状态。
+  `image_sha256 = ${imageSha}`,
   `git_commit   = ${gitCommit}`,
-  `notes        = ${opt.dev ? '开发期试打包，不可交付' : '含 sql/mysql 与 sql/dm 两套方言初始化脚本；安装用 setup.sh'}`,
+  // 显式 --no-image 出包时必须写进 notes：否则现场只看到 image_sha256=not-included，
+  // 分不清是「本次故意不带」还是「打包器漏了」，而这个区别决定该找谁解决。
+  `notes        = ${opt.dev ? '开发期试打包，不可交付；' : ''}`
+                + `含 sql/mysql 与 sql/dm 两套方言初始化脚本；安装用 setup.sh`
+                + `${optNoImage ? '；⚠️ 本包不含镜像（--no-image），只能用于宿主机直连部署，不能用于容器模式' : ''}`,
   '',
 ].join('\n');
 fs.writeFileSync(path.join(stageDir, 'VERSION.txt'), versionTxt, 'utf8');
@@ -776,6 +851,22 @@ const mustExist = [
 ];
 const lostInZip = mustExist.filter((r) => !fs.existsSync(path.join(restored, r)));
 if (lostInZip.length) die(`解压后缺少文件: ${lostInZip.join(', ')}`);
+
+// 镜像单独核对：几百 MB 的条目最容易在压缩/解压这一层出问题，
+// 而它恰恰是「装不上」的那一项。体积也要对得上，不能只看文件存在。
+if (!optNoImage) {
+  const imgBack = path.join(restored, 'image', IMG_TAR);
+  if (!fs.existsSync(imgBack)) {
+    die(`解压后缺少 image/${IMG_TAR}`, 'zip 环节丢了镜像，现场容器模式一定装不上。');
+  }
+  const srcSize = fs.statSync(path.join(stageDir, 'image', IMG_TAR)).size;
+  const bakSize = fs.statSync(imgBack).size;
+  if (srcSize !== bakSize) {
+    die(`解压后镜像大小不符（原 ${srcSize} → 解出 ${bakSize}）`,
+        '镜像 tar 被截断，docker load 会失败。');
+  }
+  ok(`解压后 image/${IMG_TAR} 完整（${sizeMB(imgBack)}，字节数一致）`);
+}
 // zip 压缩/解压这一层单独再核对一遍全部 class：
 // 上面的 stageDir 检查只证明「放进了暂存目录」，而现场拿到的是 zip。
 for (const c of dbInitClasses) {

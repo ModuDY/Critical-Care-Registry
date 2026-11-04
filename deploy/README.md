@@ -200,15 +200,22 @@ DB_DIALECT=dm ... bash deploy/install.sh
 ## 部署步骤
 
 ```bash
-# 1. 导入镜像（内网离线交付）
-#    tar 名与 tag 均随版本变化，取交付包内 VERSION.txt 的值
-docker load -i zing-ccr-platform-v1.0.0-image.tar
+# 1. 解压交付包（顶层目录固定为 zing-ccr，升级覆盖同一目录）
+unzip -o zing-ccr-platform-v1.0.1.zip
 
-# 2. 一键安装（推荐；生配置、建库建表、起服务、等健康检查，见上节）
-DB_DIALECT=mysql ICU_URL=... RESEARCH_URL=... bash deploy/install.sh
+# 2. 镜像不需要手工导入：tar 就在包内 image/ 下，
+#    install.sh 发现本地没有镜像时会自动 docker load。
+#    若包内没有 image/（只在显式 --no-image 出包时才会这样，
+#    VERSION.txt 的 notes 会写明），该包只能用于宿主机直连部署。
+#
+#    确实要手工导入时：
+#    docker load -i zing-ccr/image/zing-ccr-platform-v1.0.1-image.tar
+
+# 3. 一键安装（推荐；生配置、建库建表、起服务、等健康检查，见上节）
+cd zing-ccr && bash setup.sh --env=ccr-install.conf
 
 # —— 或手工分步 ——
-# 2a. 准备配置与口令
+# 3a. 准备配置与口令
 mkdir -p /opt/ccr/{config,data,logs}
 cp application.example.yml /opt/ccr/config/application.yml
 vi /opt/ccr/config/application.yml      # 替换所有 <占位符>

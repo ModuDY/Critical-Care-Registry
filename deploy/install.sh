@@ -2154,10 +2154,59 @@ if [ "$MODE" = "docker" ]; then
   fi
   IMAGE="zing-ccr-platform:v$IMAGE_TAG"
   if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
-    err "本地不存在镜像 $IMAGE"
-    err "  先导入：docker load -i image/zing-ccr-platform-v${IMAGE_TAG}-image.tar"
-    err "  查看已有镜像：docker images | grep zing-ccr-platform"
-    exit 1
+    # 本地没有镜像时，先看包内有没有 tar，有就自动导入 ——
+    # 「包里有镜像却让人手工 docker load」是把一步机械操作推给现场，
+    # 而现场最常见的做法是照抄提示、把路径写错，然后又多一轮往返。
+    local_img_load(){
+      local cand="" t
+      [ -d "$ROOT/image" ] || return 1
+      # 先按约定的确切文件名找，再退化为「image/ 下任意 tar」：
+      # 版本号来自 VERSION.txt，一旦 tar 是别的版本（比如中途换过包），
+      # 只认精确名会把明明存在的镜像判成缺失。
+      for t in \
+          "$ROOT/image/zing-ccr-platform-v${IMAGE_TAG}-image.tar" \
+          "$ROOT"/image/*image*.tar \
+          "$ROOT"/image/*.tar; do
+        [ -f "$t" ] && { cand="$t"; break; }
+      done
+      [ -n "$cand" ] || return 1
+      info "包内有镜像文件，正在导入（首次约需数分钟）：$(basename "$cand")"
+      if docker load -i "$cand" >/dev/null 2>&1; then
+        ok "镜像已导入：$cand"
+        return 0
+      fi
+      warn "docker load 失败：$cand（文件可能不完整，校验：sha256sum -c sha256.txt）"
+      return 1
+    }
+    if local_img_load && docker image inspect "$IMAGE" >/dev/null 2>&1; then
+      :   # 导入后镜像已就位，继续往下启动
+    else
+      err "本地不存在镜像 $IMAGE"
+      # 分清两种情形，提示完全不同 —— 混在一起会让人做无用功：
+      #   ① 包里本来就没带镜像：这是交付包的结构缺口（规范 §2.3 要求 image/），
+      #      现场无论怎么操作都补不出来，必须回构建机出包含镜像的包。
+      #   ② 包里有 tar 但导入失败/版本不符：现场有办法处理。
+      if [ ! -d "$ROOT/image" ] || [ -z "$(ls -1 "$ROOT/image"/*.tar 2>/dev/null)" ]; then
+        err "  这个交付包里没有镜像文件（缺 image/*.tar）—— 不是操作问题，是包不完整。"
+        err "    《打包与版本管理规范》§2.3 要求总包内含 image/zing-ccr-platform-v<版本>-image.tar，"
+        err "    本包生成时没有执行 docker build / docker save，故无法在此补出镜像。"
+        err ""
+        # 只给真正能做到的事。不要把「换个参数就绕过」写成出路：
+        # 部署方式由自动探测决定（有 docker 就走容器），本脚本没有强制 native 的开关。
+        err "  这是**包不完整**，现场无法自行补出镜像。要继续只能："
+        err "    a) 找打包方要「含 image/*.tar 的完整包」（推荐）。库已建好，"
+        err "       换包后解压覆盖到同一目录再重跑即可，配置与密钥都会沿用，不会重建库。"
+        err "    b) 若这台机器另有 Java 21（容器内 JRE 是 21，宿主机是 Java 8 → 直连跑不起来），"
+        err "       把 docker 移出 PATH 可让脚本退回直连探测；宿主机只有 Java 8 时这条路不通。"
+      else
+        err "  包内有 tar 但导入后仍找不到 $IMAGE"
+        err "    tar 可能是别的版本。现有镜像："
+        docker images --format '      {{.Repository}}:{{.Tag}}' 2>/dev/null | grep zing-ccr-platform || printf '      （无）\n'
+        err "  按实际 tag 重跑：IMAGE_TAG=<上面对应的版本> bash $0"
+      fi
+      err "  查看已有镜像：docker images | grep zing-ccr-platform"
+      exit 1
+    fi
   fi
 
   docker rm -f ccr >/dev/null 2>&1 || true
