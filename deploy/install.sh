@@ -2653,6 +2653,25 @@ else
       printf 'RestartSec=10\n'
       printf 'StandardOutput=append:%s/app-console.log\n' "$LOG_DIR"
       printf 'StandardError=append:%s/app-console.log\n\n' "$LOG_DIR"
+      # ---- 资源限额（与容器模式的 --memory 4g --cpus 2 对齐）----
+      # 直连模式原来没有任何 cgroup 限制：堆上限只是 JVM 参数，
+      # 一旦 ETL 大结果集把堆撑满，压的是整台宿主机 —— 而同机可能还跑着
+      # 院方的其他业务系统。容器模式有 --memory 兜底，直连没有，这个差异
+      # 在「不影响别的项目」这件事上是真实存在的，必须补上。
+      #
+      # MemoryMax 用 3.5G 而不是 4G：容器那个 4g 里还要装 JRE 自身开销，
+      # 直连模式下 JVM 是宿主机进程，留出余量避免与 Rss 统计口径打架。
+      #
+      # ⚠️ 同时写 MemoryMax 与 MemoryLimit：前者是 cgroup v2 的键，
+      #    后者是 cgroup v1 的键。医院服务器常见麒麟/CentOS 7 等较老内核，
+      #    那些机器跑的是 v1 —— 只写 MemoryMax 会被静默忽略，
+      #    于是「以为限了内存、其实没限」，正是本项目要防的那类假象。
+      #    两个都写：systemd 在对应版本上各认一个，多余的仅告警不报错，
+      #    服务照常启动，不会因键不被识别而起不来。
+      printf 'MemoryMax=3584M\n'
+      printf 'MemoryLimit=3584M\n'
+      printf 'CPUQuota=200%%\n'
+      printf 'TasksMax=512\n\n'
       printf '[Install]\n'
       printf 'WantedBy=multi-user.target\n'
     } > "$UNIT_FILE" 2>/dev/null; then
