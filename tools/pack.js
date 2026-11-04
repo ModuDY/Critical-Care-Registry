@@ -406,7 +406,17 @@ let imageArch = 'not-included';
 let DOCKER = '';
 if (optNoImage) {
   warn('已指定 --no-image：包内**不含镜像**，此包不能用于容器模式安装');
-  warn('  仅当确认现场走「宿主机 java -jar 直连」时才可这样出包。');
+  // 这条提示要跟着「包里到底有没有 JRE」变化：
+  // 有 JRE 时直连模式自己能起来，与「什么运行时都没有」是两回事，
+  // 一律说「只能走直连」会让人以为这包没法用。
+  // ⚠️ 此处必须直接检查文件路径，不能引用下方的 JRE_TGZ 常量：
+  //    它在 5.4b 才定义，提前引用会因 const 的暂时性死区直接抛错。
+  if (fs.existsSync(path.join(ROOT, 'vendor', 'jre',
+      'OpenJDK21U-jre_x64_linux_hotspot_21.0.13_9.tar.gz'))) {
+    warn('  但包内自带 JRE 21（jre/），现场可用直连模式装起来：bash install.sh --direct');
+  } else {
+    warn('  且包内没有自带 JRE：现场必须已有 Java 21 走直连，否则这个包装不上。');
+  }
 } else {
   DOCKER = findTool('docker');
   if (!DOCKER) {
@@ -506,6 +516,42 @@ copyFile(path.join(ROOT, 'deploy', 'install.sh'), path.join(stageDir, 'install.s
 // 有 21 就不必做镜像（直连即可），比让现场去找/传 500 MB tar 省事得多。
 // build-image.sh 也按相对路径 ./find-java21.sh 调它，故必须与它同目录。
 copyFile(path.join(ROOT, 'deploy', 'find-java21.sh'), path.join(stageDir, 'find-java21.sh'));
+
+// 5.4b 运行时（Linux JRE 21）打进包内
+//
+// 【为什么必须带这一份】
+// 现场实测：NWSC-ICU-04 上 9 个含 Java 的镜像全是 1.8.0_202，无外网、无 21，
+// 于是两条常规路同时堵死 —— 容器模式建不出镜像，直连模式又没有 Java 21。
+// 而交付机（打包这台）能连外网，把官方 Temurin JRE 打进包只需 +50 MB，
+// 现场 `tar -xzf` 解压即得一个可用的 21 —— 不依赖 Docker、不依赖外网、
+// 不必动系统默认 java，也不影响机器上已有服务。
+// 这是唯一能同时满足「无外网 + 无 21 + 无可用镜像」的选择。
+const JRE_TGZ = path.join(ROOT, 'vendor', 'jre',
+  'OpenJDK21U-jre_x64_linux_hotspot_21.0.13_9.tar.gz');
+let jrePacked = false;
+if (fs.existsSync(JRE_TGZ)) {
+  const jreDst = path.join(stageDir, 'jre');
+  fs.mkdirSync(jreDst, { recursive: true });
+  const jreName = path.basename(JRE_TGZ);
+  copyFile(JRE_TGZ, path.join(jreDst, jreName));
+  // 包内 JRE 的枚举手写一份：现场解压后 install.sh 按这个名字找 bin/java，
+  // 版本升级换了文件名时，靠它而不是靠猜路径。
+  fs.writeFileSync(path.join(jreDst, 'JRE.txt'),
+    `file=${jreName}\n` +
+    `version=21.0.13\n` +
+    `vendor=Eclipse Temurin\n` +
+    `arch=x86_64\n` +
+    `sha256=${crypto.createHash('sha256').update(fs.readFileSync(JRE_TGZ)).digest('hex')}\n`,
+    'utf8');
+  info(`jre/${jreName}（${(fs.statSync(JRE_TGZ).size / 1048576).toFixed(1)} MB，自带 Java 21，现场无需联网/Docker）`);
+  jrePacked = true;
+} else {
+  // 不阻断出包：有 Docker 的现场照样能装。但必须明确告警 ——
+  // 少了它，「无外网 + 无 21」的机器就装不上，这是已知会发生的场景。
+  warn(`未找到 ${path.relative(ROOT, JRE_TGZ)}，本包不带内置 JDK 21`);
+  warn('  后果：内网且主机无 Java 21 的机器将无法部署（容器建不出镜像、直连缺 JVM）');
+  warn('  补法：从镜像站下载 Temurin 21 JRE 放到 vendor/jre/ 后重跑打包');
+}
 
 // 5.5 tools/db-init：java 源码 + 全部预编译 class + 两个离线校验脚本
 const toolsDst = path.join(stageDir, 'tools', 'db-init');

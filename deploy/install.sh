@@ -574,31 +574,129 @@ java_major(){
   printf '%s' "$major"
 }
 
+# ---------- 包内自带的 JDK 21（离线现场的兜底） ----------
+# 【为什么要带一份 JRE 进交付包】
+# 现场可能是这样的：没有外网、本机所有镜像里的 Java 都是 1.8、
+# 宿主机也没装 JDK 21。此时容器模式（要拉基础镜像）与直连模式（要 Java 21）
+# 会同时堵死，而这不是操作问题，是环境里根本没有可用的 21。
+# 包里带一份官方 Temurin 21 JRE 只需 +50 MB，解压即可用 ——
+# 不装进系统路径、不改默认 java、不影响机器上其他服务。
+#
+# 只在「确实没有 21」时才解压并使用；本机已有 21 就完全不碰它，
+# 避免在正常环境里白白多展开 200 MB。
+bundle_java(){
+  local d name f bin cur
+  for d in "$ROOT/jre"; do
+    [ -d "$d" ] || continue
+    # 优先按 JRE.txt 的登记名，避免升级换文件名后找不到
+    name=""
+    if [ -f "$d/JRE.txt" ]; then
+      name="$(sed -n 's/^file=//p' "$d/JRE.txt" 2>/dev/null | head -1)"
+    fi
+    if [ -n "$name" ] && [ -f "$d/$name" ]; then
+      f="$d/$name"
+    else
+      f="$(ls -1 "$d"/*.tar.gz 2>/dev/null | head -1)"
+    fi
+    [ -n "${f:-}" ] || continue
+
+    # 解压到包内 .jre/（与包同卷，避免 /tmp 空间不足 —— JRE 展开约 160 MB）
+    # 判「是否已解压」用 -f 而不是 -x：某些解压工具（含从 Windows 拷来的 tar）
+    # 不保留权限位，用 -x 判断会把「已解压但没执行位」当成没解压，反复重解；
+    # 更糟的是解压后仍无执行位，后续直接跑会报 Permission denied。
+    if [ ! -f "$d/.jre/bin/java" ]; then
+      info "本机无 Java 21，正在解压包内自带的 JDK 21（约 160 MB，仅首次）..."
+      mkdir -p "$d/.jre"
+      if ! tar -xzf "$f" -C "$d/.jre" --strip-components=1 2>/dev/null; then
+        warn "包内 JRE 解压失败：$f（文件可能不完整，校验：sha256sum -c sha256.txt）"
+        return 1
+      fi
+    fi
+
+    bin="$d/.jre/bin/java"
+    [ -f "$bin" ] || { warn "包内 JRE 解压后找不到 bin/java"; return 1; }
+    # 无条件补执行位：即使 tar 保住了权限，这一步也无害；
+    # 权限丢失时（U 盘拷贝、Windows 中转）则正好把问题修掉。
+    chmod +x "$bin" 2>/dev/null || true
+
+    # 版本判定优先读 release 文件，而不是执行 java -version。
+    # 理由：release 是 JDK 自带的权威元数据（内容形如 JAVA_VERSION="21.0.13"），
+    # 读它不受「能否执行」影响 —— noexec 挂载、跨平台拷包、误改权限等情况下，
+    # 执行会失败但 release 仍读得到，据此能给出准确判断而不是误报「不是 21」。
+    # 执行式探测仍保留为兜底：release 缺失（被裁剪过的 JRE）时才用它。
+    cur=""
+    if [ -f "$d/.jre/release" ]; then
+      cur="$(sed -n 's/^JAVA_VERSION="\([0-9]*\).*/\1/p' "$d/.jre/release" 2>/dev/null | head -1)"
+    fi
+    if [ -z "$cur" ]; then
+      cur="$(java_major "$bin" 2>/dev/null || true)"
+    fi
+
+    if [ -n "$cur" ] && [ "$cur" -ge 21 ] 2>/dev/null; then
+      ok "使用包内自带的 JDK $cur（$bin）"
+      # 把已确认的版本回传给调用方：调用方不必再用 java -version 复判。
+      # 复判会在 noexec / 跨平台等情况下失败，从而把刚确认好的 21 又判成「没有」。
+      BUNDLE_JAVA_VER="$cur"
+      return 0
+    fi
+    warn "包内 JRE 实测版本为 ${cur:-未知}，不是 21，忽略它"
+    return 1
+  done
+  return 1
+}
+
 JAVA_VER=""
-if ! command -v java >/dev/null 2>&1; then
+# 先看显式指定的 JAVA_CMD，再看 PATH 上的 java。
+# 注意：容器模式下也要探测 —— DbInit 的 JDBC 通道靠它，且若宿主机有 21，
+# 就能在「镜像建不出来」时给出直连这条真实可用的路。
+if [ -n "${JAVA_CMD:-}" ] && [ -x "${JAVA_CMD}" ]; then
+  if JAVA_VER="$(java_major)"; then
+    ok "使用指定的 JDK：$JAVA_CMD（Java $JAVA_VER）"
+  else
+    warn "无法从 $JAVA_CMD 解析出版本，继续"
+  fi
+elif command -v java >/dev/null 2>&1; then
+  if ! JAVA_VER="$(java_major)"; then
+    warn "无法解析 Java 版本，继续（若启动报 UnsupportedClassVersionError 请升级到 21）"
+  fi
+fi
+
+# 宿主机没有 21（或压根没有 java）时，用包内自带的那份。
+# 这一步是把「没 21 就装不上」变成「没 21 也能装」的关键。
+if [ -z "$JAVA_VER" ] || [ "$JAVA_VER" -lt 21 ] 2>/dev/null; then
+  if bundle_java; then
+    JAVA_CMD="$ROOT/jre/.jre/bin/java"
+    # 采用 bundle_java 已确认的版本号，不再复判：
+    # 复判要执行 java -version，在 noexec 挂载或跨平台解压后会失败，
+    # 于是刚确认好的 21 又被判成「没有」，后面直接报「装不上」。
+    JAVA_VER="${BUNDLE_JAVA_VER:-21}"
+    ok "包内 JDK 已就绪：Java $JAVA_VER（$JAVA_CMD）"
+  fi
+fi
+
+if [ -z "$JAVA_VER" ]; then
+  # 走到这里 = 本机无 java、且包里也没带 JRE。
   if [ "$MODE" = "direct" ]; then
-    err "未找到 java。直连模式要求 JDK/JRE 21（jar 以 Java 21 编译，低版本会报"
-    err "  UnsupportedClassVersionError）。"
-    err "  若机器上装了 JDK 21 但不在默认 PATH（很常见：多个 JDK 时 java 仍指向 8），"
-    err "  用绝对路径指过去即可，不必改系统默认 java："
-    err "    bash $0 --direct JAVA_CMD=/opt/jdk-21/bin/java"
-    err "  先找找本机有没有 21："
-    err "    for j in /usr/lib/jvm/*/bin/java /opt/*/bin/java; do [ -x \"\$j\" ] && \$j -version 2>&1 | head -1; done"
+    err "未找到可用的 Java。直连模式要求 JDK/JRE 21（jar 以 Java 21 编译）。"
+    err "  本包内也没有自带 JRE（image/ 与 jre/ 都空）—— 这份包不完整。"
+    err "  二选一："
+    err "    ① 装一个 JDK 21（只需解压，不必动系统默认 java）："
+    err "         tar -xzf <jdk21.tar.gz> -C /opt && bash $0 --direct JAVA_CMD=/opt/<解出的目录>/bin/java"
+    err "    ② 找打包方要带 jre/ 的完整包"
     exit 1
   fi
-  warn "宿主机未安装 java。容器模式不影响服务启动（镜像内已含 JRE 21），"
+  warn "宿主机未安装 java，包内也没带 JRE。容器模式不影响服务启动（镜像内已含 JRE 21），"
   warn "  但数据库初始化的 JDBC 兜底通道（tools/db-init）不可用，需靠本机 mysql/disql 客户端。"
-elif ! JAVA_VER="$(java_major)"; then
-  warn "无法解析 Java 版本，继续（若启动报 UnsupportedClassVersionError 请升级到 21）"
 elif [ "$JAVA_VER" -lt 21 ]; then
+  # 容器模式：服务由镜像内的 JRE 21 运行，宿主机版本不影响。
   if [ "$MODE" = "direct" ]; then
-    err "Java 版本为 $JAVA_VER，直连模式要求 21。低版本会报 UnsupportedClassVersionError"
-    err "  处理二选一：① 装 OpenJDK 21；② 装 Docker 改走容器模式（镜像内已含 JRE 21，"
-    err "  宿主机 Java 版本不再影响服务启动）。"
+    err "Java 版本为 $JAVA_VER，直连模式要求 21（低版本会报 UnsupportedClassVersionError）。"
+    err "  本包内也没有自带 JRE 可用。处理二选一："
+    err "    ① 装 OpenJDK 21 后用 --direct JAVA_CMD=<路径>/bin/java 指定它"
+    err "    ② 装 Docker 改走容器模式（镜像内已含 JRE 21）"
+    err "  若机器上其实装了 21 但不在 PATH，先跑：sh $ROOT/find-java21.sh"
     exit 1
   fi
-  # 容器模式：服务能跑。DbInit 已改为按 Java 8 编译（--release 8），
-  # 低版本宿主机也能跑 JDBC 通道——除非 Java 低于 8。
   warn "宿主机 Java 版本为 $JAVA_VER（低于 21）。容器模式服务不受影响（镜像内已含 JRE 21）。"
   if [ "$JAVA_VER" -lt 8 ]; then
     warn "  Java 低于 8，数据库初始化的 JDBC 兜底通道不可用（DbInit 以 Java 8 目标编译）。"
