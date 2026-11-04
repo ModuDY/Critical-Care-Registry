@@ -502,6 +502,10 @@ for (const f of ['install.sh', 'run.sh', 'entrypoint.sh', 'healthcheck.sh', 'Doc
   copyFile(src, path.join(stageDir, 'deploy', f));
 }
 copyFile(path.join(ROOT, 'deploy', 'install.sh'), path.join(stageDir, 'install.sh'));
+// 扫宿主 JDK 的探测器放包根：现场第一件该做的事就是「机器上到底有没有 21」。
+// 有 21 就不必做镜像（直连即可），比让现场去找/传 500 MB tar 省事得多。
+// build-image.sh 也按相对路径 ./find-java21.sh 调它，故必须与它同目录。
+copyFile(path.join(ROOT, 'deploy', 'find-java21.sh'), path.join(stageDir, 'find-java21.sh'));
 
 // 5.5 tools/db-init：java 源码 + 全部预编译 class + 两个离线校验脚本
 const toolsDst = path.join(stageDir, 'tools', 'db-init');
@@ -768,16 +772,37 @@ pick_base() {
 
 BASE="$(pick_base || true)"
 if [ -z "$BASE" ]; then
+  # 先查一件比「找镜像」更省事的事：宿主上是不是本来就装了 JDK 21。
+  # 多数医院服务器装了多个 JDK（或系统升级时带了新版），但默认 PATH 里的
+  # java 仍指向 8 —— 于是 java -version 显示 8，看起来像「没有 21」。
+  # 真有 21 的话根本不用做镜像：直连 java -jar 就能跑，一步到位。
+  HOSTJAVA=""
+  if [ -f find-java21.sh ]; then
+    HOSTJAVA="$(sh find-java21.sh --path 2>/dev/null || true)"
+  fi
+
   cat >&2 <<'EOF'
 FATAL: 本机没有可用的 Java 21 基础镜像，且当前网络拉不到官方镜像。
-       通过本脚本在你机器上实测了所有已有镜像，没有一个里面是 Java 21。
+       已实测本机所有已有镜像，没有一个里面是 Java 21。
+EOF
+  if [ -n "$HOSTJAVA" ]; then
+    cat >&2 <<EOF
 
-   核实一下：
-     docker images                                  # 看现有镜像
-     docker run --rm --entrypoint java <镜像> -version    # 看某个镜像的 Java 版本
+   ✅ 但本机装了 Java 21：$HOSTJAVA
+      那就不必做镜像了 —— 直接以 java -jar 运行（不需要任何 Docker 镜像）：
+        bash install.sh --direct JAVA_CMD=$HOSTJAVA
+      （配置与密钥会沿用，已建好的库不会重建，只换启动方式。）
+EOF
+  else
+    cat >&2 <<'EOF'
 
-   出路二选一：
-     a) 从有外网的机器导出基础镜像，拷过来导入（推荐，一次即可复用）：
+   本机也没装 Java 21（find-java21.sh 已扫过 /usr/lib/jvm、/opt、JAVA_HOME 等位置）。
+EOF
+  fi
+  cat >&2 <<'EOF'
+
+   其他出路：
+     a) 从有外网的机器导出基础镜像，拷过来导入（一次即可永久复用）：
           有网机器:  docker pull eclipse-temurin:21-jre-alpine
                      docker save eclipse-temurin:21-jre-alpine -o temurin21.tar
           本机:      docker load -i temurin21.tar
@@ -785,6 +810,10 @@ FATAL: 本机没有可用的 Java 21 基础镜像，且当前网络拉不到官�
 
      b) 若本机已有某个含 Java 21 的镜像（名字随意），直接指定它：
           BASE_IMAGE=<那个镜像名:tag> bash build-image.sh
+
+     c) 本机装个 JDK 21（只需解压，不必动系统默认 java）：
+          tar -xzf jdk-21*.tar.gz -C /opt
+          bash install.sh --direct JAVA_CMD=/opt/jdk-21*/bin/java
 EOF
   exit 1
 fi
@@ -816,6 +845,9 @@ const required = [
   // 现场自建镜像的入口。没有它，包一旦缺 tar 就只能回退到「找打包方」，
   // 而内网传 500 MB tar 往往比就地构建慢得多。
   'build-image.sh',
+  // 扫宿主 JDK：能否「不做镜像、直接 java -jar」的先决判据，
+  // build-image.sh 找不到镜像时也会调它给出现成可用路径。
+  'find-java21.sh',
   'deploy/Dockerfile', 'deploy/entrypoint.sh', 'deploy/healthcheck.sh',
 ];
 let missing = [];

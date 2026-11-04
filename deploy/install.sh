@@ -9,6 +9,8 @@
 #     bash install.sh --init-db                    # 兼容保留：建表已幂等，此参数不再有实际作用
 #     bash install.sh --no-start                   # 只备好库与配置，不启动服务
 #     bash install.sh --no-prompt                  # 不提问：缺必填项就直接报错退出（供 CI/批量）
+#     bash install.sh --direct                     # 强制直连 java -jar（宿主有 Java 21、但镜像建不出来时用）
+#     bash install.sh --docker                     # 强制容器模式（不做直连回退）
 #
 # 部署路径 = 脚本所在目录（当前解压路径），不写死任何绝对路径。
 #
@@ -292,6 +294,7 @@ rand_hex(){
 # ---------------- 命令行参数 ----------------
 # 参数可任意顺序，不再是「只能放第一个」
 SKIP_DB="no"; FORCE_FULL_INIT="no"; DO_START="yes"; ALLOW_PROMPT="yes"
+FORCE_MODE=""
 ENVFILE_ARG=""
 for _arg in "$@"; do
   case "$_arg" in
@@ -299,11 +302,16 @@ for _arg in "$@"; do
     --init-db)   FORCE_FULL_INIT="yes" ;;
     --no-start)  DO_START="no" ;;
     --no-prompt) ALLOW_PROMPT="no" ;;
+    # 强制部署方式。原来没有这个开关，注释里也承认「部署方式由自动探测决定」——
+    # 后果是：机器上有 Docker 但拉不到/建不出镜像、而宿主又恰好装了 JDK 21 时，
+    # 明明有一条能跑通的直连路，却被自动探测判成 docker 后堵死。
+    --direct|--native) FORCE_MODE="direct" ;;
+    --docker)          FORCE_MODE="docker" ;;
     # 帮助文本取「第 2 行到 set -e 之前」：写死行号的话，头部注释一加内容就会截断或多印出 set -e。
     -h|--help)   sed -n '2,/^set -e$/p' "$0" | sed '$d'; exit 0 ;;
     --env=*)     ENVFILE_ARG="${_arg#--env=}" ;;
     --env)       ENVFILE_ARG="__NEXT__" ;;
-    *) warn "忽略未知参数：$_arg（可用：--skip-db / --init-db / --no-start / --no-prompt / --env=<文件> / -h）" ;;
+    *) warn "忽略未知参数：$_arg（可用：--skip-db / --init-db / --no-start / --no-prompt / --env=<文件> / --direct / --docker / -h）" ;;
   esac
 done
 # 支持 `--env <文件>` 的空格写法：上一轮标记为 __NEXT__，这里取参数串里紧跟的那个
@@ -484,7 +492,17 @@ dep_check
 #    现场某台已装 Docker、但宿主 Java 只有 8 的机器会被直接拦死，
 #    而那台机器本来走容器就能装成 —— 拦错的代价比放行大。
 DOCKER_USABLE="no"
+DOCKER_OK="no"
 if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+  DOCKER_OK="yes"
+fi
+if [ "$FORCE_MODE" = "direct" ]; then
+  MODE="direct"
+  warn "已按 --direct 强制直连部署（java -jar），不使用 Docker"
+  if [ "$DOCKER_OK" = "yes" ]; then
+    warn "  本机 Docker 可用，但被显式跳过；容器化的限流（--memory 4g --cpus 2）不会生效"
+  fi
+elif [ "$DOCKER_OK" = "yes" ]; then
   DOCKER_USABLE="yes"
   MODE="docker"
   ok "Docker 可用，将使用容器部署（--memory 4g --cpus 2 限流）"
@@ -507,7 +525,9 @@ if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
   fi
 else
   MODE="direct"
-  if command -v docker >/dev/null 2>&1; then
+  if [ "$FORCE_MODE" = "direct" ]; then
+    :   # 已在上面提示过，此处不重复
+  elif command -v docker >/dev/null 2>&1; then
     warn "检测到 docker 命令但无法连接守护进程，改用内网直连部署（java -jar）"
   elif command -v podman >/dev/null 2>&1 || command -v isula >/dev/null 2>&1; then
     # 信创环境常只给 podman / iSulad（麒麟自带），它们不是 docker 的等价替代：
@@ -528,7 +548,10 @@ fi
 #   "1.8.0_402" -> 8    "11.0.20" -> 11    "21.0.2" -> 21
 java_major(){
   local raw ver first rest major
-  raw="$(java -version 2>&1 | head -1)"
+  # JAVA_CMD 可显式指定 java 可执行文件：现场常有多个 JDK，
+  # 默认 PATH 里的 java 是 8，而 21 装在 /opt 或 /usr/lib/jvm 下没进 PATH。
+  # 不改系统切换（update-alternatives 会影响机器上其他服务），只让本脚本用 21。
+  raw="$("${JAVA_CMD:-java}" -version 2>&1 | head -1)"
   # 先取出引号内的整串（可能带 -ea / -LTS 后缀），再按 . 切分。
   # 不在这一步用字符类限制：字符类写 [0-9._-] 时 - 会被当成范围，
   # 且 "1.8.0_402-ea" 里的字母会直接被排除导致匹配不到。
@@ -555,8 +578,12 @@ JAVA_VER=""
 if ! command -v java >/dev/null 2>&1; then
   if [ "$MODE" = "direct" ]; then
     err "未找到 java。直连模式要求 JDK/JRE 21（jar 以 Java 21 编译，低版本会报"
-    err "  UnsupportedClassVersionError）。请安装 OpenJDK 21 后重试；"
-    err "  若本机可用 Docker，也可直接装 Docker 改走容器模式（镜像内已含 JRE 21）。"
+    err "  UnsupportedClassVersionError）。"
+    err "  若机器上装了 JDK 21 但不在默认 PATH（很常见：多个 JDK 时 java 仍指向 8），"
+    err "  用绝对路径指过去即可，不必改系统默认 java："
+    err "    bash $0 --direct JAVA_CMD=/opt/jdk-21/bin/java"
+    err "  先找找本机有没有 21："
+    err "    for j in /usr/lib/jvm/*/bin/java /opt/*/bin/java; do [ -x \"\$j\" ] && \$j -version 2>&1 | head -1; done"
     exit 1
   fi
   warn "宿主机未安装 java。容器模式不影响服务启动（镜像内已含 JRE 21），"
@@ -1883,7 +1910,7 @@ JDBC → 不可用（从 app.jar 解不出驱动）"
     #   sun.stdout.encoding  Java 8 显式指定 stdout 编码
     #   sun.stderr.encoding  同上，stderr
     # 新版本 JDK 忽略不认识的属性，无害；JDK19+ 另有 stdout.encoding，一并给出。
-    jout="$(with_timeout "$DB_TIMEOUT" java \
+    jout="$(with_timeout "$DB_TIMEOUT" "${JAVA_CMD:-java}" \
               -Dfile.encoding=UTF-8 -Dsun.stdout.encoding=UTF-8 \
               -Dsun.stderr.encoding=UTF-8 -Dstdout.encoding=UTF-8 \
               -cp "$cp:$DBINIT_CP" DbInit --probe \
@@ -2397,8 +2424,16 @@ if [ "$MODE" = "docker" ]; then
         err "    b) 找打包方要「含 image/*.tar 的完整包」。库已建好，"
         err "       换包后解压覆盖到同一目录再重跑即可，配置与密钥都会沿用，不会重建库。"
         err ""
-        err "    c) 直连模式（需宿主机 Java 21；本机是 Java 8，此路不通）："
-        err "       把 docker 移出 PATH 可让脚本退回直连探测。"
+        # 直连这条不能写死「本机是 Java 8」：现场若已补装 21，这条就变成误导，
+        # 而人会照着「此路不通」直接放弃一条本来可用的路。
+        if [ -n "${JAVA_VER:-}" ] && [ "${JAVA_VER:-0}" -ge 21 ] 2>/dev/null; then
+          err "    c) 直连模式（本机 Java ${JAVA_VER}，满足 21，此路可行）："
+          err "         PATH=\$(echo \$PATH | tr ':' '\\n' | grep -v docker | paste -sd:) bash $0 --direct"
+        else
+          err "    c) 直连模式（需宿主机 Java 21；本机 Java ${JAVA_VER:-未知}，此路不通）"
+          err "       若之后补装了 JDK 21（未进默认 PATH 时用绝对路径调 java 亦可），"
+          err "       用 --direct 强制走直连：bash $0 --direct"
+        fi
         if [ ! -f "$ROOT/build-image.sh" ]; then
           # 老包没有这个脚本时不能让人去跑一个不存在的文件。
           err ""
@@ -2476,7 +2511,12 @@ else
     local java_bin
     [ -d /etc/systemd/system ] || return 1
     [ "$(id -u 2>/dev/null)" = "0" ] || return 1
-    java_bin="$(command -v java 2>/dev/null || true)"
+    # 优先用显式指定的 JAVA_CMD（多个 JDK 时 PATH 里的 java 未必是要用的那个）
+    if [ -n "${JAVA_CMD:-}" ] && [ -x "${JAVA_CMD}" ]; then
+      java_bin="$JAVA_CMD"
+    else
+      java_bin="$(command -v java 2>/dev/null || true)"
+    fi
     [ -n "$java_bin" ] || return 1
     # 密钥与口令走 EnvironmentFile（ccr.env 已是 key=value 形态，权限 600），
     # 绝不把口令展开进单元文件 —— 单元文件是 644，等于把口令变成全局可读。
@@ -2548,7 +2588,7 @@ else
     DOC_PWD="$DOC_PWD" \
     RESEARCH_PWD="$RESEARCH_PWD" \
     TZ="${TZ:-Asia/Shanghai}" \
-    nohup java $JAVA_OPTS -jar "$JAR" \
+    nohup "${JAVA_CMD:-java}" $JAVA_OPTS -jar "$JAR" \
       --spring.config.additional-location="file:$APPCFG" \
       > "$LOG_DIR/app-console.log" 2>&1 &
     echo $! > "$ROOT/backend.pid"
