@@ -35,15 +35,46 @@ ENV TZ=Asia/Shanghai \
 
 # tzdata 让容器内 date / 日志时间戳与 JVM 时区一致；curl 供 HEALTHCHECK 使用
 # 时区不设对，所有时序指标的入库时间会偏移 8 小时，属于静默数据错误
-RUN apk add --no-cache tzdata curl \
- && cp /usr/share/zoneinfo/Asia/Shanghai /etc/localtime \
- && echo "Asia/Shanghai" > /etc/timezone
+#
+# ⚠️ 内网离线构建时 apk 源同样不可达 —— 这里必须容忍失败。
+#    否则即使把基础镜像 docker load 进来（FROM 那步过了），
+#    本条 RUN 仍会因拉不到 tzdata 而让整个 build 失败，
+#    现场看到的又是一次「明明有镜像了还是构建不出来」。
+#    装了就有 tzdata/curl；没装时：
+#      · 时区由 entrypoint 用 TZ=CST-8 兜底（中国无夏令时，固定 +8 等价于 Asia/Shanghai）
+#      · HEALTHCHECK 用 healthcheck.sh，自动在 curl / busybox wget 之间选
+# apk / apt-get 两家都要认：默认是 alpine，但现场若从本机已有镜像里挑到
+# debian 系的 JRE（build-image.sh 会实测 java 版本、不看名字），
+# 这里若写死 apk 就会在「基础镜像换成 debian」时整体失败。
+RUN if command -v apk >/dev/null 2>&1; then \
+        apk add --no-cache tzdata curl >/dev/null 2>&1 || true; \
+    elif command -v apt-get >/dev/null 2>&1; then \
+        apt-get update >/dev/null 2>&1 && \
+        apt-get install -y --no-install-recommends tzdata curl >/dev/null 2>&1 || true; \
+    fi; \
+    if [ -f /usr/share/zoneinfo/Asia/Shanghai ]; then \
+        cp /usr/share/zoneinfo/Asia/Shanghai /etc/localtime; \
+        echo "Asia/Shanghai" > /etc/timezone; \
+    else \
+        echo "WARN 未安装 tzdata（离线构建），时区由 entrypoint 以 TZ=CST-8 兜底"; \
+    fi
 
 # 非 root 运行（uid 10001），禁止 privileged
-RUN addgroup -g 10001 -S app \
- && adduser  -u 10001 -S -G app -h /app app \
- && mkdir -p /app/config /app/data /app/logs /app/lib/web \
- && chown -R 10001:10001 /app
+# ⚠️ addgroup -S / adduser -S 是 alpine(busybox) 专有参数，debian 系传入 -S 会报错。
+#    故按发行版分支；两条分支产出的 uid/gid 都是 10001，与 run.sh 的 chown 对齐。
+RUN if command -v addgroup >/dev/null 2>&1 && addgroup --help 2>&1 | grep -q '^\s*-S'; then \
+        # alpine / busybox
+        addgroup -g 10001 -S app; \
+        adduser  -u 10001 -S -G app -h /app -s /sbin/nologin app; \
+    elif command -v groupadd >/dev/null 2>&1; then \
+        # debian / ubuntu / rhel
+        groupadd -g 10001 app; \
+        useradd -u 10001 -g app -d /app -s /usr/sbin/nologin app; \
+    else \
+        echo "FATAL 无法创建 uid 10001 用户（非 alpine 也非 debian 系？）" >&2; exit 1; \
+    fi; \
+    mkdir -p /app/config /app/data /app/logs /app/lib/web; \
+    chown -R 10001:10001 /app
 
 WORKDIR /app
 
@@ -64,7 +95,8 @@ COPY --chown=10001:10001 ${APP_JAR} /app/lib/app.jar
 #    但 entrypoint 不再检查它，改为检查 jar 内是否含 BOOT-INF/classes/static/。
 
 COPY --chown=10001:10001 deploy/entrypoint.sh /app/entrypoint.sh
-RUN chmod 0755 /app/entrypoint.sh
+COPY --chown=10001:10001 deploy/healthcheck.sh /app/healthcheck.sh
+RUN chmod 0755 /app/entrypoint.sh /app/healthcheck.sh
 
 USER 10001
 
@@ -80,9 +112,12 @@ EXPOSE 2003
 # 调度线程死掉后容器仍显示健康，数据停更几天都没人知道。
 # 注意：不能匹配字面量 '"status":"UP"'——JSON 常见 '"status": "UP"'（带空格），
 # 严格匹配会永远判定不健康，导致容器被反复重启。这里按正则容忍空白。
+# ⚠️ 走外部脚本而不是内联 curl：离线构建时 apk 装不上 curl（见上文 RUN 的容错），
+#    内联 curl 会让健康状态永远为 unhealthy，容器被编排层反复重启 ——
+#    服务明明是好的，却因为缺个下载工具被判死。
+#    healthcheck.sh 在 curl / wget / busybox wget 之间自动选择，判定逻辑仍在这一处。
 HEALTHCHECK --interval=30s --timeout=5s --start-period=120s --retries=3 \
-  CMD curl -fsS http://127.0.0.1:2003/actuator/health \
-      | grep -Eq '"status"[[:space:]]*:[[:space:]]*"UP"' || exit 1
+  CMD /app/healthcheck.sh
 
 ENTRYPOINT ["/app/entrypoint.sh"]
 CMD ["--spring.config.additional-location=file:/app/config/application.yml"]

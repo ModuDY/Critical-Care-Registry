@@ -13,8 +13,20 @@ fail() { log "FATAL: $*"; exit 1; }
 [ -r /app/config/application.yml ] || fail "/app/config/application.yml 不可读（检查是否以 :ro 挂载、属主是否 10001）"
 
 # ---------- 2. 时区一致性 ----------
+# 离线构建时 apk 装不上 tzdata（/etc/localtime 不存在），此时 date +%Z 不是 CST，
+# 而时序指标一旦偏移 8 小时就是静默数据错误 —— 不能只 WARN 了事。
+# 兜底：用 TZ=CST-8 显式设置（中国自 1991 年起无夏令时，固定 +8 与 Asia/Shanghai 等价，
+# busybox date 与 JVM 都认这个 POSIX 形式），再复查一次。
 TZ_NAME="$(date +%Z 2>/dev/null || echo unknown)"
-[ "$TZ_NAME" = "CST" ] || log "WARN 时区非 Asia/Shanghai（date +%Z=${TZ_NAME}），时序指标可能偏移"
+if [ "$TZ_NAME" != "CST" ]; then
+    export TZ=CST-8
+    TZ_NAME="$(date +%Z 2>/dev/null || echo unknown)"
+    if [ "$TZ_NAME" = "CST" ]; then
+        log "WARN 镜像内缺 tzdata（离线构建），已用 TZ=CST-8 兜底时区"
+    else
+        log "WARN 时区非 Asia/Shanghai（date +%Z=${TZ_NAME}），时序指标可能偏移"
+    fi
+fi
 
 # ---------- 3. 状态目录必须可写（状态一律外挂，容器无状态） ----------
 for d in /app/data /app/logs; do

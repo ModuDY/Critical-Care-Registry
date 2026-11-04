@@ -496,7 +496,7 @@ for (const f of ['application.example.yml', 'application.b-dm.example.yml']) {
 // 5.4 部署脚本：install.sh 放包根（规范 §2.3 未列，但「一键执行」必需）
 //     ⚠️ 绝不复制 config/application.yml 与 conf/ccr.env：
 //     本机这两个文件含真实院内库地址与口令、以及真实脱敏密钥，是凭据。
-for (const f of ['install.sh', 'run.sh', 'entrypoint.sh', 'Dockerfile']) {
+for (const f of ['install.sh', 'run.sh', 'entrypoint.sh', 'healthcheck.sh', 'Dockerfile']) {
   const src = path.join(ROOT, 'deploy', f);
   if (!fs.existsSync(src)) { warn(`缺少 deploy/${f}`); continue; }
   copyFile(src, path.join(stageDir, 'deploy', f));
@@ -705,11 +705,16 @@ if (!optNoImage) {
 const buildImgSh = `#!/usr/bin/env bash
 # 在院方服务器上直接构建镜像（无需等待含 tar 的交付包）。
 #
-# 前置：本机有 Docker，且已有基础镜像 eclipse-temurin:21-jre-alpine
-#       （离线内网需先在有外网的机器 docker save 后拷过来 docker load）
-#
 # 用法（在 zing-ccr 目录执行）：
 #   bash build-image.sh
+#
+# 【为什么默认不联网】
+# 医院内网几乎都出不去。docker build 的 FROM 一行会去
+# registry-1.docker.io 拉基础镜像，结果是
+#   lookup registry-1.docker.io on [::1]:53: connection refused
+# 而 apk add tzdata curl、以及任何 pip/npm 类的 RUN 同样会失败。
+# 所以本脚本先在本机已有镜像里找 Java 21，找到就 --network=none 纯离线构建；
+# 找不到才明确告诉你缺的到底是什么，而不是抛一段 registry 报错让人猜。
 set -eu
 cd "$(dirname "\${BASH_SOURCE[0]}")"
 
@@ -722,11 +727,80 @@ for c in app/zing-ccr-platform-v"$VER".jar app/zing-ccr-platform-*.jar app/app.j
 done
 [ -n "$JAR" ] || { echo "app/ 下找不到 jar" >&2; exit 1; }
 
-echo "版本=\$VER  jar=\$JAR"
-docker build -f deploy/Dockerfile -t "zing-ccr-platform:v\$VER" \\
-  --build-arg APP_VERSION="\$VER" --build-arg APP_JAR="\$JAR" .
+echo "版本=$VER  jar=$JAR"
 
-echo "镜像已就位：zing-ccr-platform:v\$VER"
+# ---------- 1. 找可用的基础镜像（Java 21 运行时） ----------
+# 默认值是 alpine 版（体积小）。但现场若已有别的 21 JRE（比如 debian slim，
+# 或某个中间件自带 JRE），用它同样正确 —— 本镜像只需要「能跑 Java 21 的 JRE」，
+# 不关心发行版。所以候选按「越接近默认越好」的顺序排列。
+has_java21() {
+  # 用镜像里的 java -version 实测，而不是看 tag 名。
+  # tag 写 jre21 但里面是 8 的情况真实存在（有人把镜像 retag 后复用）。
+  local img="$1" out
+  out="$(docker run --rm --network=none --entrypoint java "$img" -version 2>&1 || true)"
+  printf '%s' "$out" | grep -qE '(version|openjdk) "?21[."]' 
+}
+
+pick_base() {
+  # 用户显式指定优先（支持已经 docker load 进任意名字的镜像）
+  if [ -n "\${BASE_IMAGE:-}" ]; then
+    echo "$BASE_IMAGE"; return 0
+  fi
+  local c
+  for c in eclipse-temurin:21-jre-alpine eclipse-temurin:21-jre \\
+           openjdk:21-jre-slim openjdk:21-jre openjdk:21 \\
+           eclipse-temurin:21-jdk-alpine eclipse-temurin:21-jdk; do
+    if docker image inspect "$c" >/dev/null 2>&1 && has_java21 "$c"; then
+      echo "$c"; return 0
+    fi
+  done
+  # 兜底：扫描本机全部镜像，挑第一个 java -version 是 21 的。
+  # 现场机器上已跑着十几个容器（nginx/minio/redis/自研服务），
+  # 其中很可能就有带 JRE 21 的 —— 逐个实测比列一堆「请先 docker load」有用。
+  local id
+  for id in $(docker images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | grep -v '<none>'); do
+    if has_java21 "$id"; then
+      echo "$id"; return 0
+    fi
+  done
+  return 1
+}
+
+BASE="$(pick_base || true)"
+if [ -z "$BASE" ]; then
+  cat >&2 <<'EOF'
+FATAL: 本机没有可用的 Java 21 基础镜像，且当前网络拉不到官方镜像。
+       通过本脚本在你机器上实测了所有已有镜像，没有一个里面是 Java 21。
+
+   核实一下：
+     docker images                                  # 看现有镜像
+     docker run --rm --entrypoint java <镜像> -version    # 看某个镜像的 Java 版本
+
+   出路二选一：
+     a) 从有外网的机器导出基础镜像，拷过来导入（推荐，一次即可复用）：
+          有网机器:  docker pull eclipse-temurin:21-jre-alpine
+                     docker save eclipse-temurin:21-jre-alpine -o temurin21.tar
+          本机:      docker load -i temurin21.tar
+          然后重跑:  bash build-image.sh
+
+     b) 若本机已有某个含 Java 21 的镜像（名字随意），直接指定它：
+          BASE_IMAGE=<那个镜像名:tag> bash build-image.sh
+EOF
+  exit 1
+fi
+echo "基础镜像：$BASE"
+
+# ---------- 2. 离线构建 ----------
+# --network=none：构建期不允许联网。
+# 这样「能不能构建成功」只取决于本机已有之物，不会出现
+# 「前半段卡在拉基础镜像、后半段卡在 apk，报错还每次都不同」。
+# Dockerfile 里的 apk add 已能容忍失败（装不上就用 busybox 兜底）。
+docker build --network=none -f deploy/Dockerfile -t "zing-ccr-platform:v$VER" \\
+  --build-arg JRE_IMAGE="$BASE" \\
+  --build-arg APP_VERSION="$VER" --build-arg APP_JAR="$JAR" .
+
+echo
+echo "镜像已就位：zing-ccr-platform:v$VER"
 echo "接着执行：bash setup.sh --env=ccr-install.conf"
 `;
 fs.writeFileSync(path.join(stageDir, 'build-image.sh'), buildImgSh, 'utf8');
@@ -742,7 +816,7 @@ const required = [
   // 现场自建镜像的入口。没有它，包一旦缺 tar 就只能回退到「找打包方」，
   // 而内网传 500 MB tar 往往比就地构建慢得多。
   'build-image.sh',
-  'deploy/Dockerfile', 'deploy/entrypoint.sh',
+  'deploy/Dockerfile', 'deploy/entrypoint.sh', 'deploy/healthcheck.sh',
 ];
 let missing = [];
 for (const r of required) {

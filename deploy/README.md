@@ -207,8 +207,13 @@ unzip -o zing-ccr-platform-v1.0.1.zip
 #    install.sh 发现本地没有镜像时会自动 docker load。
 #    若包内没有 image/，在本机直接构建（用包内 jar，不需要 src/ 或 pom.xml）：
 #      bash build-image.sh
-#    前置是基础镜像已在本地：docker images | grep temurin
-#    离线内网需先在有外网的机器 docker save eclipse-temurin:21-jre-alpine 后拷过来 load。
+#    它会实测本机已有镜像里哪个是 Java 21，找到就 --network=none 纯离线构建；
+#    一个都没有时才提示你去 docker load 基础镜像：
+#      docker pull eclipse-temurin:21-jre-alpine   # 在有外网的机器
+#      docker save eclipse-temurin:21-jre-alpine -o temurin21.tar
+#      docker load -i temurin21.tar                # 在现场机器
+#    已有某个含 Java 21 的镜像（名字随意）时也可直接指定：
+#      BASE_IMAGE=<镜像名:tag> bash build-image.sh
 #
 #    确实要手工导入时：
 #    docker load -i zing-ccr/image/zing-ccr-platform-v1.0.1-image.tar
@@ -368,11 +373,32 @@ etl_core_dims
 | 现象 | 原因 | 处理 |
 |---|---|---|
 | `application.yml 未挂载` | 卷未挂载或路径错 | 检查 `-v /opt/ccr/config:/app/config:ro` |
+| `application.yml 未挂载` 但文件确实存在 | **SELinux enforcing**（麒麟 / RHEL 系）拒挂载，容器内看不到该文件 | 挂载改 `:ro,z`；install.sh 与 run.sh 已按 `/sys/fs/selinux/enforce` 自动追加 `:z` |
 | `application.yml 不可读` | 宿主机文件权限 600 | `chmod 0644` 或属主改 10001 |
 | `/app/data 不可写` | 宿主机目录属主不对 | `chown -R 10001:10001 /opt/ccr/data` |
 | `deid.hmac-key 未配置` 或长度不足 | `ccr.env` 缺少有效 `CCR_DEID_KEY` | 注入至少 32 字节随机密钥并永久保管，不要在建库后更换 |
+| `exec format error` | 镜像架构与宿主机不符（x86 出包 → ARM 麒麟） | `docker load` 不报错、`docker run` 才报。按 `VERSION.txt` 的 `image_arch` 换同架构的包；不要用 qemu 硬跑（ETL 跑不完）。install.sh 已按 `uname -m` 前置校验 |
 | 反复重启、日志无自检输出 | 内存不足被 OOM kill | 查 `docker inspect ccr --format '{{.State.OOMKilled}}'` |
+| 容器内存远超 4g、未被告警限制 | 内核未启用 cgroup memory，`--memory` 被静默忽略 | 安装时会检测并告警；cgroup v1 加 `cgroup_enable=memory swapaccount=1` 后重启 |
 | 时区 WARN | 未传 `TZ` | 补 `-e TZ=Asia/Shanghai` |
+
+## 发行版差异（Debian 12 / 银河麒麟 V10 / 统信 UOS）
+
+镜像与 jar 都是同一份，差异只在宿主机环境。install.sh 会就地探测，不按发行版 ID 分支。
+
+| 项 | Debian 12 | 银河麒麟 V10 | 处置 |
+|---|---|---|---|
+| Docker | `docker.io` | `docker-ce`，或只给 podman / iSulad | 本项目按 docker CLI 语义编写（`--memory`/`--cpus`/`--env-file`/restart 策略）。检测到 podman/iSulad 而无 docker 时只告警并给出两条路，不自动转换 |
+| 安全模块 | AppArmor（不影响挂载） | **SELinux / KySec** 可能拦挂载或拦执行 | 卷自动加 `:z`；KySec 执行控制可能拦 `java -cp` 的 DbInit 通道，需加白名单 |
+| `awk` | 默认 **mawk** | gawk | install.sh 用最小用例判定 awk 能力（`sprintf("%c")` + 动态 `gsub`），不满足则要求装 gawk |
+| `unzip` | 精简安装常缺 | 常缺 | 缺失且无 `jar` 时 JDBC 兜底通道失效，安装时明确告警并给出本机包管理器的安装命令 |
+| Java | 默认 17 | 默认 8/11 或自带毕昇 JDK | 直连模式要求 21；否则走容器（镜像内已含 JRE 21） |
+| `sh` | dash | bash 链为 sh | run.sh / entrypoint.sh 全 POSIX，无 bashism |
+| 防火墙 | 默认无规则 | `firewalld` 默认拦 | 放行 2003 |
+| 中文 zip 解压 | Info-ZIP 对 UTF-8 标志位支持不全 | 同上 | 包里中文文档名可能乱码，改用 `bsdtar -xf` 或 `python3 -m zipfile -e` |
+
+**架构**：`VERSION.txt` 的 `image_arch` 记录了镜像架构（`pack.js` 从 `docker image inspect` 读）。
+ARM 机型（飞腾 / 鲲鹏）必须在同架构机器上出包，或 `docker buildx --platform linux/arm64`（需 QEMU，且构建慢）。
 
 ## 尚未验证
 

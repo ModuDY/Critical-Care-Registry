@@ -213,7 +213,10 @@ heap_default(){
     *) mem_mb=$((mem_mb / 1024)) ;;
   esac
   if [ "$mem_mb" -gt 0 ] && [ "$mem_mb" -lt "$budget" ]; then budget="$mem_mb"; fi
-  heap=$((budget * 3 / 5))
+  # 取 5/8（62.5%）与 Dockerfile 的 -Xmx2560m（4g 的 62.5%）一致：
+  # 两处取值不同时，同一台机器上「容器模式」与「直连模式」的堆上限不一样，
+  # 出问题时很难解释为什么换种部署方式内存行为就变了。
+  heap=$((budget * 5 / 8))
   if [ "$heap" -lt 1024 ]; then heap=1024; fi
   if [ "$heap" -gt 2560 ]; then heap=2560; fi
   printf '%s' "-Xmx${heap}m -XX:MaxMetaspaceSize=512m -XX:+UseG1GC -Duser.timezone=Asia/Shanghai -Dfile.encoding=UTF-8"
@@ -254,7 +257,12 @@ dep_check(){
   if [ -n "$DEP_NOTES" ]; then
     warn "本机缺少或不适配以下工具，部分安装通道会受影响：${DEP_NOTES}"
     warn "  安装命令（按本机包管理器生成）："
-    warn "    $(pkg_hint $DEP_PKGS)"
+    # 去重：coreutils / unzip 等会被多条检查重复记入，直接拼会得到 coreutils coreutils
+    _pkgs=""
+    for _p in $DEP_PKGS; do
+      case " $_pkgs " in *" $_p "*) ;; *) _pkgs="$_pkgs $_p" ;; esac
+    done
+    warn "    $(pkg_hint $_pkgs)"
   else
     ok "外部依赖齐全（awk / unzip / timeout / curl / openssl）"
   fi
@@ -2380,11 +2388,11 @@ if [ "$MODE" = "docker" ]; then
         # 部署方式由自动探测决定（有 docker 就走容器），本脚本没有强制 native 的开关。
         err "  这个包没有预置镜像。三条出路，按推荐顺序："
         err ""
-        err "    a) 在本机直接构建（最快，本机已有docker 且 jar 就在包里）："
+        err "    a) 在本机直接构建（最快，jar 就在包里，不需要 src/ 或 pom.xml）："
         err "         bash $ROOT/build-image.sh"
-        err "       构建完再重跑本脚本即可。前提是基础镜像 eclipse-temurin:21-jre-alpine"
-        err "       已在本地 —— 内网无外网时需先在有网机器 docker save 后拷过来 load。"
-        err "       检查：docker images | grep temurin"
+        err "       它会先在本机已有镜像里**实测**哪个是 Java 21，找到就纯离线构建"
+        err "       （--network=none，不会去联网，也就不必等 registry 超时）。"
+        err "       一个都没有时，它会直接告诉你要 docker load 哪个基础镜像。"
         err ""
         err "    b) 找打包方要「含 image/*.tar 的完整包」。库已建好，"
         err "       换包后解压覆盖到同一目录再重跑即可，配置与密钥都会沿用，不会重建库。"
@@ -2451,48 +2459,30 @@ if [ "$MODE" = "docker" ]; then
   LOG_HINT="docker logs --tail 80 ccr"
 else
   # 直连模式：java -jar
-  stop_old
-  mkdir -p "$LOG_DIR"
   # JVM 参数：Dockerfile 里那一串只对容器生效，直连模式原来一个都不传，
   # 堆上限跟着物理内存自动算 —— 16G 的机器上堆能到 4G，ETL 与院方库互挤。
   # 基线照方案 §16.1.5（容器 4g → 堆 2560m），宿主内存更小时按实测下调（见 heap_default）。
   JAVA_OPTS="${JAVA_OPTS:-$(heap_default)}"
-  info "启动服务：java $JAVA_OPTS -jar $JAR（端口 $APP_PORT）..."
-  # 密钥与口令走环境变量，不落配置文件（配置里是 ${CCR_DEID_KEY:} 占位）
-  CCR_DEID_KEY="$CCR_DEID_KEY" \
-  ICU_PWD="$ICU_PWD" \
-  DOC_PWD="$DOC_PWD" \
-  RESEARCH_PWD="$RESEARCH_PWD" \
-  TZ="${TZ:-Asia/Shanghai}" \
-  nohup java $JAVA_OPTS -jar "$JAR" \
-    --spring.config.additional-location="file:$APPCFG" \
-    > "$LOG_DIR/app-console.log" 2>&1 &
-  echo $! > "$ROOT/backend.pid"
-  ok "服务已启动 PID $(cat "$ROOT/backend.pid")（日志：$LOG_DIR/app-console.log）"
-  LOG_HINT="tail -n 80 $LOG_DIR/app-console.log"
+  mkdir -p "$LOG_DIR"
 
-  # ---- systemd 单元：让直连模式也有「开机自启 + 挂掉自愈」 ----
+  # ---- 优先用 systemd 托管（开机自启 + 挂掉自愈），装不上再退回 nohup ----
   # 原来只有 nohup + backend.pid：服务器重启后服务不在了，且没有任何东西会拉起它，
   # 而 ETL 只在夜间跑 —— 停机一天不会立刻被发现，要等到有人查数据。
-  # 装单元是「有 systemd 就能做、没有也不该阻断」的动作，故失败只告警。
-  # ⚠️ 不在单元里写口令：EnvironmentFile 指向 conf/ccr.env（600），
-  #    服务以 root 运行与容器部署的权限面保持一致，避免多出一套账号问题。
+  # ⚠️ 两种启动方式不能并存：nohup 起的进程 systemd 不认识，会与单元里的实例
+  #    抢 2003（后启的那个报端口占用），看起来像「重启后又起不来了」。
+  #    故这里先试 systemd，成功就只走 systemd；失败才用 nohup。
+  UNIT_FILE="/etc/systemd/system/ccr-research.service"
   svc_unit(){
-    local unit="/etc/systemd/system/ccr-research.service" java_bin
-    [ -d /etc/systemd/system ] || return 0
-    if [ "$(id -u 2>/dev/null)" != "0" ]; then
-      warn "非 root 运行，跳过 systemd 单元安装（重启后需手工启动服务）"
-      return 0
-    fi
+    local java_bin
+    [ -d /etc/systemd/system ] || return 1
+    [ "$(id -u 2>/dev/null)" = "0" ] || return 1
     java_bin="$(command -v java 2>/dev/null || true)"
-    if [ -z "$java_bin" ]; then
-      warn "找不到 java 可执行文件，跳过 systemd 单元（重启后需手工启动）"
-      return 0
-    fi
-    # 口令文件必须是「key=value」形态；ccr.env 已是这个格式，直接复用。
+    [ -n "$java_bin" ] || return 1
+    # 密钥与口令走 EnvironmentFile（ccr.env 已是 key=value 形态，权限 600），
+    # 绝不把口令展开进单元文件 —— 单元文件是 644，等于把口令变成全局可读。
     # StartLimit* 必须写明：自检失败时进程会主动退出，Restart=always 会让它
     # 每 10 秒重启一次、永远不停 —— 日志暴涨，而真正的原因（配置错）被淹没。
-    # 连续 5 次失败后停在 failed 状态，等人工介入，这是期望行为。
+    # 连续 5 次失败后停在 failed 状态等人工介入，这是期望行为。
     if ! {
       printf '[Unit]\n'
       printf 'Description=CCR 重症医学科研数据平台（直连 java -jar）\n'
@@ -2515,19 +2505,56 @@ else
       printf 'StandardError=append:%s/app-console.log\n\n' "$LOG_DIR"
       printf '[Install]\n'
       printf 'WantedBy=multi-user.target\n'
-    } > "$unit" 2>/dev/null; then
-      warn "写入 $unit 失败，跳过开机自启（不影响本次启动）"
-      return 0
+    } > "$UNIT_FILE" 2>/dev/null; then
+      return 1
     fi
     systemctl daemon-reload >/dev/null 2>&1 || true
-    if systemctl enable ccr-research >/dev/null 2>&1; then
-      ok "已安装开机自启单元 ccr-research.service（挂掉自动重启）"
-      info "  管理命令：systemctl status|restart|stop ccr-research"
-    else
-      warn "systemctl enable 失败：本次已启动，但重启服务器后不会自愈"
-    fi
+    systemctl enable ccr-research >/dev/null 2>&1 || return 1
+    return 0
   }
-  svc_unit
+
+  if svc_unit; then
+    # 先让 systemd 停掉自己那份（否则 stop_old 杀掉它后 Restart=always 又会拉起
+    # 一次，紧接着 restart 再来一次 —— 多两次无谓重启，日志里看得出但很难解释）。
+    systemctl stop ccr-research >/dev/null 2>&1 || true
+    # 再清掉可能残留的 nohup 实例（旧版本装过时的进程，systemd 不认识）
+    stop_old
+    info "启动服务：systemctl restart ccr-research（java $JAVA_OPTS）..."
+    if systemctl restart ccr-research >/dev/null 2>&1; then
+      ok "服务已由 systemd 托管（单元 ccr-research.service，开机自启 + 挂掉自动重启）"
+      info "  管理命令：systemctl status|restart|stop ccr-research"
+      LOG_HINT="tail -n 80 $LOG_DIR/app-console.log（或 journalctl -u ccr-research）"
+    else
+      warn "systemctl restart 失败，退回 nohup 启动；日志：$LOG_DIR/app-console.log"
+      systemctl disable ccr-research >/dev/null 2>&1 || true
+      rm -f "$UNIT_FILE" 2>/dev/null || true
+      systemctl daemon-reload >/dev/null 2>&1 || true
+      SVC_FALLBACK="yes"
+    fi
+  else
+    if [ "$(id -u 2>/dev/null)" = "0" ]; then
+      warn "systemd 单元安装失败（无 systemd 或写入被拒），改用 nohup：重启服务器后需手工启动"
+    else
+      warn "非 root 运行，跳过 systemd 单元（重启服务器后需手工启动），改用 nohup"
+    fi
+    SVC_FALLBACK="yes"
+  fi
+
+  if [ "${SVC_FALLBACK:-no}" = "yes" ]; then
+    stop_old
+    # 密钥与口令走环境变量，不落配置文件（配置里是 ${CCR_DEID_KEY:} 占位）
+    CCR_DEID_KEY="$CCR_DEID_KEY" \
+    ICU_PWD="$ICU_PWD" \
+    DOC_PWD="$DOC_PWD" \
+    RESEARCH_PWD="$RESEARCH_PWD" \
+    TZ="${TZ:-Asia/Shanghai}" \
+    nohup java $JAVA_OPTS -jar "$JAR" \
+      --spring.config.additional-location="file:$APPCFG" \
+      > "$LOG_DIR/app-console.log" 2>&1 &
+    echo $! > "$ROOT/backend.pid"
+    ok "服务已启动 PID $(cat "$ROOT/backend.pid")（日志：$LOG_DIR/app-console.log）"
+    LOG_HINT="tail -n 80 $LOG_DIR/app-console.log"
+  fi
 fi
 
 # ---------- 5. 等健康检查 ----------
