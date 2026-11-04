@@ -72,6 +72,8 @@ public class ResearchQueryService {
     public Map<String, Object> kpis() {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("placeholder", false);
+        // 每次查询把配色序号归零：否则同一页刷新两次 KPI 颜色会跳变
+        KPI_SEQ.set(0);
         List<Map<String, Object>> items = new ArrayList<>();
 
         try (Connection c = registry.getResearch().getConnection()) {
@@ -639,6 +641,20 @@ public class ResearchQueryService {
         return m;
     }
 
+    /**
+     * 配色轮转序号。Atomic 是因为将来可能多线程并发查询（缓存预热、定时任务）。
+     * <p>每次 {@link #kpis()} 开头重置为 0，保证同一批 KPI 配色稳定 ——
+     * 否则两次刷新同一页，卡片颜色会变，看起来像数据变了。
+     */
+    private static final java.util.concurrent.atomic.AtomicInteger KPI_SEQ =
+            new java.util.concurrent.atomic.AtomicInteger();
+
+    /**
+     * KPI 卡片组装。
+     *
+     * <p>{@code iconClass} 按插入顺序轮转 i1..i4：调用点有 8 处以上，
+     * 每处手写配色必漏（漏了就全变同色，卡片区分度消失）。
+     */
     private static Map<String, Object> item(String label, String value, String delta,
                                             String icon) {
         Map<String, Object> m = new LinkedHashMap<>();
@@ -646,6 +662,7 @@ public class ResearchQueryService {
         m.put("value", value);
         m.put("delta", delta);
         m.put("icon", icon);
+        m.put("iconClass", "i" + (KPI_SEQ.getAndIncrement() % 4 + 1));
         return m;
     }
 

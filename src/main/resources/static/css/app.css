@@ -10,6 +10,16 @@
     --primary-active: #0B4497;
     --primary-light: #E8F1FE;
 
+    /* 暗色侧栏（2026-11 改版）：专业后台风格。
+       白底侧栏在长时间读表时会与内容区分不开，深色能稳定地把导航与工作区分离。
+       这里刻意用偏蓝的深灰而非纯黑：纯黑与医疗蓝主色的对比过强，长时间看会累。 */
+    --side-bg: #16202E;
+    --side-bg-2: #1D2A3A;
+    --side-line: #2A3A4D;
+    --side-text: #C2CEDD;
+    --side-text-dim: #8A9BB0;
+    --side-active: #1668DC;
+
     /* 辅助色：青（配额受限，一屏不超过 4 处） */
     --teal: #13A8A8;
     --teal-dark: #0B7575;
@@ -190,13 +200,13 @@ a:hover { color: var(--primary-hover); }
 .shell { display: flex; min-height: 100vh; }
 
 .side {
-    width: 208px;
+    width: 220px;
     /* flex-grow:0 + flex-shrink:0 + flex-basis:208px：侧栏绝不被主内容挤压。
        只写 width 不够——.main 的 flex:1（即 flex:1 1 0%）会按比例压缩它，
        实测会导致侧栏文字与 KPI 卡片重叠。 */
-    flex: 0 0 208px;
-    min-width: 208px;
-    background: var(--card);
+    flex: 0 0 220px;
+    min-width: 220px;
+    background: var(--side-bg);
     border-right: 1px solid var(--line);
     display: flex;
     flex-direction: column;
@@ -209,14 +219,14 @@ a:hover { color: var(--primary-hover); }
     display: flex;
     align-items: center;
     padding: 0 18px;
-    font-size: 16px;
+    font-size: 15px;
     font-weight: 600;
-    color: var(--text);
-    border-bottom: 1px solid var(--line-2);
+    color: #FFFFFF;
+    border-bottom: 1px solid var(--side-line);
     letter-spacing: -0.2px;
 }
 
-.side-nav { padding: 10px 10px; flex: 1; }
+.side-nav { padding: 10px 10px; flex: 1; overflow-y: auto; }
 
 .side-nav a {
     display: flex;
@@ -226,17 +236,20 @@ a:hover { color: var(--primary-hover); }
     padding: 0 12px;
     margin-bottom: 2px;
     font-size: 13px;
-    color: var(--text-2);
+    color: var(--side-text);
     border-radius: var(--radius-sm);
-    transition: background-color .12s;
+    transition: background-color .12s, color .12s;
 }
 
-.side-nav a:hover { background: var(--line-2); color: var(--text); }
+.side-nav a:hover { background: var(--side-bg-2); color: #FFFFFF; }
 
+/* 激活态：左侧 3px 主色竖条 + 略亮的底色。
+   白底侧栏时用的是浅蓝背景，深色下浅蓝会刺眼，故改为竖条强调。 */
 .side-nav a.active {
-    background: var(--primary-light);
-    color: var(--primary);
+    background: var(--side-bg-2);
+    color: #FFFFFF;
     font-weight: 500;
+    box-shadow: inset 3px 0 0 var(--side-active);
 }
 
 .side-nav .dot {
@@ -248,19 +261,19 @@ a:hover { color: var(--primary-hover); }
     flex: 0 0 6px;
 }
 
-.side-nav a.active .dot { opacity: 1; }
+.side-nav a.active .dot { opacity: 1; background: var(--primary); }
 
 .side-user {
     padding: 14px 18px;
-    border-top: 1px solid var(--line-2);
+    border-top: 1px solid var(--side-line);
     font-size: 12px;
-    color: var(--sub-dark);
+    color: var(--side-text-dim);
 }
 
 .side-user .who {
     display: block;
     font-size: 13px;
-    color: var(--text);
+    color: var(--side-text);
     margin-bottom: 8px;
 }
 
@@ -275,6 +288,11 @@ a:hover { color: var(--primary-hover); }
 }
 
 .link-btn:hover { color: var(--primary-hover); text-decoration: underline; }
+
+/* 深色侧栏里的退出按钮：主色蓝(#1668DC)在 #16202E 上对比度不足，
+   换成更亮的蓝才读得清。只覆写侧栏内这一处，不动页面正文里的 .link-btn。 */
+.side-user .link-btn { color: #4D9AFF; }
+.side-user .link-btn:hover { color: #7DB6FF; }
 
 /* min-width:0 是关键：flex 子项默认 min-width:auto，内容过宽时会撑破父容器，
    进而把兄弟节点（侧栏）挤成重叠。 */

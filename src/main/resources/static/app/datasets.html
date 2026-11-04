@@ -13,19 +13,22 @@
         <div class="page-head">
             <div>
                 <h1 class="page-title">数据集</h1>
-                <p class="page-desc">已构建的科研数据集与四层数据资产</p>
+                <p class="page-desc">分层数据资产的实时统计与已登记数据集</p>
             </div>
         </div>
 
         <div id="noticeSlot"></div>
 
+        <div class="kpis" id="kpis"></div>
+
         <div class="card">
-            <h2 class="card-title">分层数据资产</h2>
+            <h2 class="card-title">分层资产</h2>
             <div id="layerSlot"></div>
         </div>
 
         <div class="card">
-            <h2 class="card-title">可用数据集</h2>
+            <h2 class="card-title">已登记数据集 <span class="num" id="dsTotal"
+                style="font-weight:400;color:var(--sub-dark)"></span></h2>
             <div id="dsSlot"></div>
         </div>
     </main>
@@ -34,38 +37,152 @@
 <script src="/js/app.js"></script>
 <script>
     (function () {
+        'use strict';
+
+        /** 行数格式化：小于 1 万显示原值，否则用万/亿，避免表格被长数字撑歪 */
+        function fmtRows(n) {
+            if (n === null || n === undefined) {
+                return '<span style="color:var(--muted)">未知</span>';
+            }
+            var v = Number(n);
+            if (v >= 100000000) {
+                return '<span class="num">' + (v / 100000000).toFixed(2) + ' 亿</span>';
+            }
+            if (v >= 10000) {
+                return '<span class="num">' + (v / 10000).toFixed(1) + ' 万</span>';
+            }
+            return '<span class="num">' + v.toLocaleString() + '</span>';
+        }
+
+        var STATUS_LABEL = {
+            pending: ['待构建', 'tag-gray'],
+            building: ['构建中', 'tag-blue'],
+            ready: ['可用', 'tag-green'],
+            failed: ['失败', 'tag-red']
+        };
+
+        function statusTag(s) {
+            var hit = STATUS_LABEL[s] || [s || '未知', 'tag-gray'];
+            return '<span class="tag ' + hit[1] + '">' + CCR.escape(hit[0]) + '</span>';
+        }
+
         (async function () {
             await CCR.shell('datasets');
-            document.getElementById('noticeSlot').appendChild(
-                CCR.placeholderNotice('数据集清单为占位数据，尚未接入真实统计。')
-            );
+            var slot = document.getElementById('noticeSlot');
 
-            // 四层资产：单库方案下四层同库，靠表名前缀区分（数字为占位）
-            var layers = [
-                ['stg_*', '落地层', '源表原样落地，保留全部字段', '1,642 行'],
-                ['map_ / dim_ / fact_*', '核心层', '规范化事实与维表，统一口径', '6,609 停留'],
-                ['derived_*', '派生层', 'SOFA / APACHE II / KDIGO 等评分', '12 项指标'],
-                ['research_*', '研究层', '按课题构建的分析宽表', '38 个数据集']
-            ];
+            var data;
+            try {
+                data = await CCR.api('/api/datasets');
+            } catch (e) {
+                slot.appendChild(CCR.errorNotice('数据集信息加载失败：' + (e.detail || e.message)));
+                return;
+            }
 
-            var html = '<table><thead><tr><th>表前缀</th><th>层级</th><th>说明</th>' +
-                '<th>规模</th><th>状态</th></tr></thead><tbody>';
+            if (data.error) {
+                slot.appendChild(CCR.errorNotice('数据集信息加载失败：' + data.error));
+                return;
+            }
+
+            // 行数是估算值这件事必须写在页面上，不能只写在代码注释里。
+            // 把估算值当精确值展示，与不展示是同一类错误。
+            if (data.note) {
+                slot.appendChild(CCR.warnNotice(data.note));
+            }
+
+            var layers = data.layers || [];
+
+            // 顶部 KPI：总表数、总行数、有数据的层数
+            var totalTables = 0, totalRows = 0, nonEmptyLayers = 0;
             layers.forEach(function (l) {
+                totalTables += (l.tableCount || 0);
+                totalRows += (l.estimatedRows || 0);
+                if ((l.estimatedRows || 0) > 0) {
+                    nonEmptyLayers++;
+                }
+            });
+
+            document.getElementById('kpis').innerHTML =
+                '<div class="kpi"><div class="ico i1">表</div><div>' +
+                '<div class="t">库内表总数</div>' +
+                '<div class="v num">' + totalTables + '</div>' +
+                '<div class="d">按 7 个合法前缀分组</div></div></div>' +
+                '<div class="kpi"><div class="ico i2">行</div><div>' +
+                '<div class="t">估算总行数</div>' +
+                '<div class="v">' + fmtRows(totalRows) + '</div>' +
+                '<div class="d">information_schema 统计值</div></div></div>' +
+                '<div class="kpi"><div class="ico i3">层</div><div>' +
+                '<div class="t">有数据的层</div>' +
+                '<div class="v num">' + nonEmptyLayers + ' / ' + layers.length + '</div>' +
+                '<div class="d">空层需先跑 ETL</div></div></div>';
+
+            // 分层表：没表的层标灰，有表的层标状态与更新时间
+            var html = '<table><thead><tr><th style="width:110px">前缀</th><th>层级</th>' +
+                '<th style="width:90px">表数</th><th style="width:130px">估算行数</th>' +
+                '<th style="width:170px">最近更新</th><th style="width:100px">状态</th>' +
+                '</tr></thead><tbody>';
+
+            layers.forEach(function (l) {
+                var has = (l.tableCount || 0) > 0;
+                var tag = has
+                    ? '<span class="tag tag-green">已建立</span>'
+                    : '<span class="tag tag-gray">无表</span>';
                 html += '<tr>' +
-                    '<td><span class="num">' + l[0] + '</span></td>' +
-                    '<td>' + l[1] + '</td>' +
-                    '<td>' + l[2] + '</td>' +
-                    '<td><span class="num">' + l[3] + '</span></td>' +
-                    '<td><span class="tag tag-gray">表未建立</span></td>' +
+                    '<td><span class="num">' + CCR.escape(l.prefix) + '</span></td>' +
+                    '<td>' + CCR.escape(l.layerName) + '</td>' +
+                    '<td><span class="num">' + (l.tableCount || 0) + '</span></td>' +
+                    '<td>' + (has ? fmtRows(l.estimatedRows) : '<span style="color:var(--muted)">—</span>') + '</td>' +
+                    '<td>' + (l.lastUpdate
+                        ? '<span class="num" style="font-size:12px">' + CCR.escape(l.lastUpdate.replace('T', ' ').substring(0, 16)) + '</span>'
+                        : '<span style="color:var(--muted)">—</span>') + '</td>' +
+                    '<td>' + tag + '</td>' +
                     '</tr>';
             });
             html += '</tbody></table>';
             document.getElementById('layerSlot').innerHTML = html;
 
-            document.getElementById('dsSlot').innerHTML =
-                '<div class="empty"><div class="icon">据</div>' +
-                '<div class="t">暂无已构建的数据集</div>' +
-                '<div class="d">目标库 zing_ccr_db_prod 已创建，表结构待 002~006 脚本执行</div></div>';
+            // 已登记数据集
+            var reg = data.datasets || {};
+            if (!reg.available) {
+                document.getElementById('dsSlot').innerHTML =
+                    '<div class="empty"><div class="icon">未</div>' +
+                    '<div class="t">数据集登记功能尚未启用</div>' +
+                    '<div class="d">' + CCR.escape(reg.note || '') + '</div></div>';
+                return;
+            }
+
+            var rows = reg.rows || [];
+            document.getElementById('dsTotal').textContent = rows.length ? '共 ' + rows.length + ' 个' : '';
+            if (!rows.length) {
+                document.getElementById('dsSlot').innerHTML =
+                    '<div class="empty"><div class="icon">据</div>' +
+                    '<div class="t">还没有构建过数据集</div>' +
+                    '<div class="d">在「队列检索」确定研究队列后，可保存为数据集供后续分析</div></div>';
+                return;
+            }
+
+            var h2 = '<table><thead><tr><th>数据集</th><th>所属课题</th>' +
+                '<th style="width:140px">物理表</th><th style="width:90px">行数</th>' +
+                '<th style="width:70px">列数</th><th style="width:100px">状态</th>' +
+                '<th style="width:170px">最近构建</th></tr></thead><tbody>';
+            rows.forEach(function (r) {
+                h2 += '<tr>' +
+                    '<td>' + CCR.escape(r.datasetName) +
+                    (r.description ? '<div style="font-size:12px;color:var(--sub-dark)">'
+                        + CCR.escape(r.description) + '</div>' : '') + '</td>' +
+                    '<td>' + (r.projectCode
+                        ? '<span class="num">' + CCR.escape(r.projectCode) + '</span>'
+                        : '<span style="color:var(--muted)">独立</span>') + '</td>' +
+                    '<td><span class="num" style="font-size:12px">' + CCR.escape(r.tableName || '—') + '</span></td>' +
+                    '<td><span class="num">' + (r.rowCount != null ? r.rowCount.toLocaleString() : '—') + '</span></td>' +
+                    '<td><span class="num">' + (r.columnCount != null ? r.columnCount : '—') + '</span></td>' +
+                    '<td>' + statusTag(r.buildStatus) + '</td>' +
+                    '<td>' + (r.lastBuildTime
+                        ? '<span class="num" style="font-size:12px">' + CCR.escape(r.lastBuildTime.replace('T', ' ').substring(0, 16)) + '</span>'
+                        : '<span style="color:var(--muted)">—</span>') + '</td>' +
+                    '</tr>';
+            });
+            h2 += '</tbody></table>';
+            document.getElementById('dsSlot').innerHTML = h2;
         })();
     })();
 </script>

@@ -266,8 +266,18 @@ class DeployScriptTest {
         String dockerfile = read(Path.of("deploy/Dockerfile"));
         assertTrue(dockerfile.contains("ARG APP_JAR=target/app.jar"),
                 "默认 jar 路径应对应 pom.xml 的 target/app.jar");
-        assertTrue(dockerfile.contains("ARG WEB_DIST=src/main/resources/static"),
-                "前端应直接来自仓库现有静态资源，不依赖未生成的 build/dist");
+        // 【断言已随设计变更修正，2026-11】
+        // 原先要求有 ARG WEB_DIST=src/main/resources/static，即把静态资源单独 COPY。
+        // 但 Dockerfile 已改为「静态资源由 mvn package 打进 jar 的
+        // BOOT-INF/classes/static/，不再单独 COPY」—— 因为交付包里没有 src/，
+        // 那条 COPY 会让现场构建镜像直接失败（镜像都出不来，容器模式无从谈起）。
+        // 断言应与当前设计同向：这里改成「不得出现 WEB_DIST 的 COPY」，
+        // 否则测试会把一个已被删除的、会导致构建失败的写法当成必须项。
+        assertFalse(dockerfile.contains("ARG WEB_DIST="),
+                "不应再要求 WEB_DIST：静态资源已随 mvn package 进 jar 的 "
+                        + "BOOT-INF/classes/static/，交付包内无 src/ 时单独 COPY 会失败");
+        assertTrue(dockerfile.contains("COPY --chown=10001:10001 ${APP_JAR}"),
+                "jar 必须从构建上下文复制进镜像");
         assertTrue(dockerfile.contains("COPY --chown=10001:10001 deploy/entrypoint.sh"),
                 "根目录构建上下文下，入口脚本必须带 deploy/ 前缀");
         assertTrue(dockerfile.contains("docker build -f deploy/Dockerfile"),

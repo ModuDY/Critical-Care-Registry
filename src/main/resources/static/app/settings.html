@@ -13,7 +13,7 @@
         <div class="page-head">
             <div>
                 <h1 class="page-title">系统设置</h1>
-                <p class="page-desc">当前运行态与部署信息（真实值，非占位）</p>
+                <p class="page-desc">当前运行态为实时真实值；「部署约束」为架构约定，非本实例实际值</p>
             </div>
         </div>
 
@@ -26,14 +26,18 @@
 
         <div class="card">
             <h2 class="card-title">部署约束</h2>
+            <p class="page-desc" style="margin:0 0 12px">
+                以下是<b>架构约定</b>，不是当前实例的实际值。实际运行状态请看上方「运行态」。
+            </p>
             <div>
                 <table>
                     <thead><tr><th>项</th><th>约定</th></tr></thead>
                     <tbody>
-                    <tr><td>部署形态</td><td>Docker 单容器，端口 2003</td></tr>
+                    <tr><td>部署形态</td><td>支持容器（单容器）与直连（java -jar）两种；实际形态见上方运行态</td></tr>
+                    <tr><td>端口</td><td><span class="num">2003</span></td></tr>
                     <tr><td>方言判定</td><td>仅用 <span class="num">getDatabaseProductName()</span>，禁用探测 SQL</td></tr>
-                    <tr><td>配置来源</td><td>外挂 <span class="num">/app/config/application.yml</span>（只读）</td></tr>
-                    <tr><td>源库权限</td><td><span class="tag tag-green">只读</span>　所有写入只落 <span class="num">ICU_*</span></td></tr>
+                    <tr><td>配置来源</td><td>外挂 <span class="num">application.yml</span>（容器内为 <span class="num">/app/config/</span>，直连为部署目录下 <span class="num">config/</span>）</td></tr>
+                    <tr><td>源库权限</td><td><span class="tag tag-green">只读</span>　所有写入只落科研库（单库方案为 <span class="num">zing_ccr_db_prod</span>，靠表名前缀分层）</td></tr>
                     <tr><td>启动自检</td><td>任一失败即拒绝启动，不进入半可用状态</td></tr>
                     </tbody>
                 </table>

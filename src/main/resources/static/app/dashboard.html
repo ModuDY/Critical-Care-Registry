@@ -15,6 +15,7 @@
             <h1 class="page-title">数据概览</h1>
             <p class="page-desc" id="greet">临床科研数据总览</p>
         </div>
+        <div id="rangeSlot"></div>
     </div>
 
     <div id="noticeSlot"></div>
@@ -23,15 +24,111 @@
 
     <div class="card">
         <h2 class="card-title" id="trendTitle">入 ICU 人次趋势</h2>
-        <div class="chart" id="chart"></div>
-        <div class="chart-axis" id="axis"></div>
+        <div class="chart-wrap"><canvas id="trendChart"></canvas></div>
     </div>
 </main>
 </div>
 
+<style>
+    /* Chart.js 需要一个有确定高度的容器，否则高度为 0 画不出来。
+       同时给它 position:relative 让图表能正确响应容器尺寸变化。 */
+    .chart-wrap { position: relative; height: 320px; }
+</style>
+
+<script src="/js/vendor/chart.umd.js"></script>
 <script src="/js/app.js"></script>
 <script>
     (function () {
+        'use strict';
+
+        var chart = null;
+
+        function fmtNum(n) {
+            return Number(n).toLocaleString();
+        }
+
+        /** 渲染趋势图。切换月份范围时复用同一个 Chart 实例并更新数据，避免重复创建泄漏。 */
+        function renderChart(labels, values, months) {
+            var ctx = document.getElementById('trendChart').getContext('2d');
+
+            if (chart) {
+                chart.data.labels = labels;
+                chart.data.datasets[0].data = values;
+                chart.update();
+                return;
+            }
+
+            chart = new Chart(ctx, {
+                type: 'line',
+                data: {
+                    labels: labels,
+                    datasets: [{
+                        label: '入 ICU 人次',
+                        data: values,
+                        borderColor: '#1668DC',
+                        backgroundColor: 'rgba(22, 104, 220, .12)',
+                        borderWidth: 2,
+                        pointRadius: 3,
+                        pointHoverRadius: 5,
+                        pointBackgroundColor: '#1668DC',
+                        fill: true,
+                        tension: .28
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    // 医院用 IE/低配机器多，关掉动画能显著降低首屏卡顿
+                    animation: { duration: 0 },
+                    interaction: { mode: 'index', intersect: false },
+                    plugins: {
+                        legend: { display: false },
+                        tooltip: {
+                            padding: 10,
+                            callbacks: {
+                                label: function (c) {
+                                    return ' ' + fmtNum(c.parsed.y) + ' 人次';
+                                }
+                            }
+                        }
+                    },
+                    scales: {
+                        x: {
+                            grid: { display: false },
+                            ticks: { color: '#6B7C8F', font: { size: 11 }, maxRotation: 0 }
+                        },
+                        y: {
+                            beginAtZero: true,
+                            grid: { color: '#EDF1F6' },
+                            ticks: {
+                                color: '#6B7C8F',
+                                font: { size: 11 },
+                                callback: function (v) { return fmtNum(v); }
+                            }
+                        }
+                    }
+                }
+            });
+        }
+
+        async function loadTrend() {
+            var t = await CCR.api('/api/dashboard/trend');
+            if (t.error) {
+                document.getElementById('noticeSlot').appendChild(
+                    CCR.errorNotice('趋势数据加载失败：' + t.error));
+                return;
+            }
+            if (t.months) {
+                document.getElementById('trendTitle').textContent =
+                    '近 ' + t.months + ' 个月入 ICU 人次';
+            }
+            if (!t.values || !t.values.length) {
+                document.getElementById('trendTitle').textContent = '入 ICU 人次趋势（暂无数据）';
+                return;
+            }
+            renderChart(t.labels || [], t.values, t.months);
+        }
+
         (async function () {
             var session = await CCR.shell('dashboard');
             document.getElementById('greet').textContent =
@@ -39,52 +136,30 @@
 
             var slot = document.getElementById('noticeSlot');
 
-            // KPI
             var k = await CCR.api('/api/dashboard/kpis');
-            var box = document.getElementById('kpis');
             if (k.error) {
                 slot.appendChild(CCR.errorNotice('KPI 数据加载失败：' + k.error));
             } else {
+                // dataNote 说明的是「哪张事实表还空着」——这是真实运行状态，不是缺陷提示，
+                // 故用 warnNotice（说明）而不是 errorNotice（失败）
                 if (k.degraded && k.note) {
                     slot.appendChild(CCR.warnNotice(k.note));
                 }
-                k.items.forEach(function (it) {
-                    var d = CCR.el('div', 'kpi',
-                        '<div class="ico">' + CCR.escape(it.icon) + '</div>' +
+                var box = document.getElementById('kpis');
+                (k.items || []).forEach(function (it) {
+                    box.appendChild(CCR.el('div', 'kpi',
+                        '<div class="ico ' + CCR.escape(it.iconClass || 'i1') + '">' +
+                        CCR.escape(it.icon) + '</div>' +
                         '<div><div class="t">' + CCR.escape(it.label) + '</div>' +
                         '<div class="v num">' + CCR.escape(it.value) + '</div>' +
-                        '<div class="d">' + CCR.escape(it.delta) + '</div></div>');
-                    box.appendChild(d);
+                        '<div class="d">' + CCR.escape(it.delta) + '</div></div>'));
                 });
                 if (k.dataNote) {
                     slot.appendChild(CCR.warnNotice(k.dataNote));
                 }
             }
 
-            // 趋势
-            var t = await CCR.api('/api/dashboard/trend');
-            if (t.error) {
-                slot.appendChild(CCR.errorNotice('趋势数据加载失败：' + t.error));
-            } else {
-                if (t.months) {
-                    document.getElementById('trendTitle').textContent =
-                        '近 ' + t.months + ' 个月入 ICU 人次';
-                }
-                if (t.degraded && t.note) {
-                    slot.appendChild(CCR.warnNotice(t.note));
-                }
-                var max = Math.max.apply(null, t.values);
-                var chart = document.getElementById('chart');
-                var axis = document.getElementById('axis');
-                t.values.forEach(function (v, i) {
-                    var h = Math.max(6, Math.round(v / max * 100));
-                    var col = CCR.el('div', 'col' + (i % 2 ? ' n2' : ''));
-                    col.innerHTML = '<b style="height:' + h + '%"></b>';
-                    col.title = t.labels[i] + '：' + v + ' 人次';
-                    chart.appendChild(col);
-                    axis.appendChild(CCR.el('span', null, CCR.escape(t.labels[i])));
-                });
-            }
+            await loadTrend();
         })();
     })();
 </script>

@@ -13,48 +13,319 @@
         <div class="page-head">
             <div>
                 <h1 class="page-title">科研课题</h1>
-                <p class="page-desc">在研与已结题课题的进度跟踪</p>
+                <p class="page-desc">课题从方案设计到结题的进度跟踪</p>
+            </div>
+            <div>
+                <button class="btn btn-primary" id="newBtn" type="button">新建课题</button>
             </div>
         </div>
 
         <div id="noticeSlot"></div>
 
+        <div class="kpis" id="kpis"></div>
+
+        <div class="card" id="formCard" hidden>
+            <h2 class="card-title" id="formTitle">新建课题</h2>
+            <form id="projectForm" class="pf-grid">
+                <div class="field">
+                    <label for="pName">课题名称 <span class="req">*</span></label>
+                    <input id="pName" type="text" maxlength="255" placeholder="如：脓毒症早期乳酸清除率与预后">
+                </div>
+                <div class="field">
+                    <label for="pOwner">负责人</label>
+                    <input id="pOwner" type="text" maxlength="64" placeholder="姓名">
+                </div>
+                <div class="field">
+                    <label for="pStage">当前阶段</label>
+                    <select id="pStage">
+                        <option value="draft">方案设计</option>
+                        <option value="data_prep">数据准备</option>
+                        <option value="analysis">统计分析</option>
+                        <option value="writing">论文撰写</option>
+                        <option value="closed">已结题</option>
+                    </select>
+                </div>
+                <div class="field">
+                    <label for="pProgress">进度（%）</label>
+                    <input id="pProgress" type="number" min="0" max="100" step="1" value="0">
+                </div>
+                <div class="field">
+                    <label for="pEthic">伦理批件号</label>
+                    <input id="pEthic" type="text" maxlength="128" placeholder="医院伦理办核发">
+                </div>
+                <div class="field pf-wide">
+                    <label for="pDesc">课题说明</label>
+                    <input id="pDesc" type="text" maxlength="2000" placeholder="研究目的、入排标准要点">
+                </div>
+                <div class="field pf-wide pf-actions">
+                    <button class="btn btn-primary" type="submit" id="saveBtn">保 存</button>
+                    <button class="btn" type="button" id="cancelBtn">取 消</button>
+                </div>
+            </form>
+            <div id="formError" class="filter-error" hidden></div>
+        </div>
+
         <div class="card">
-            <h2 class="card-title">课题列表</h2>
+            <h2 class="card-title">课题列表 <span class="num" id="total"
+                style="font-weight:400;color:var(--sub-dark)"></span></h2>
             <div id="tableSlot"></div>
         </div>
     </main>
 </div>
 
+<style>
+    /* 只放本页需要的排版 */
+    .pf-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+        gap: 14px 18px;
+        align-items: end;
+    }
+    .pf-grid .field { margin: 0; }
+    .pf-wide { grid-column: 1 / -1; }
+    .pf-actions { display: flex; gap: 10px; }
+    .req { color: var(--danger); font-weight: 400; }
+    .filter-error {
+        margin-top: 10px; padding: 8px 12px; border-radius: 6px;
+        background: #fff1f0; color: #a8071a; font-size: 13px;
+    }
+    /* 阶段选择器嵌在表格里，比每行弹窗更快 */
+    .stage-sel {
+        font-size: 12px; padding: 2px 6px; border: 1px solid var(--line);
+        border-radius: 4px; background: var(--input-bg); font-family: inherit;
+    }
+</style>
+
 <script src="/js/app.js"></script>
 <script>
     (function () {
-        (async function () {
-            await CCR.shell('projects');
-            document.getElementById('noticeSlot').appendChild(
-                CCR.placeholderNotice('课题信息为占位数据，尚未接入课题管理模块。')
-            );
+        'use strict';
 
-            var data = await CCR.api('/api/projects');
+        var STAGE_LABEL = {
+            draft: ['方案设计', 'tag-gray'],
+            data_prep: ['数据准备', 'tag-blue'],
+            analysis: ['统计分析', 'tag-teal'],
+            writing: ['论文撰写', 'tag-blue'],
+            closed: ['已结题', 'tag-green']
+        };
+        var STATUS_LABEL = {
+            active: ['在研', 'tag-blue'],
+            paused: ['暂停', 'tag-amber'],
+            closed: ['已结题', 'tag-green']
+        };
 
-            var html = '<table><thead><tr><th>课题名称</th><th>负责人</th><th>当前阶段</th>' +
-                '<th style="width:160px">进度</th><th>状态</th></tr></thead><tbody>';
+        function showError(msg) {
+            var box = document.getElementById('formError');
+            if (!msg) {
+                box.hidden = true;
+                box.textContent = '';
+                return;
+            }
+            box.hidden = false;
+            box.textContent = msg;
+        }
 
-            data.rows.forEach(function (p) {
-                var cls = p.status === '已结题' ? 'tag-green' : 'tag-blue';
+        function resetForm() {
+            document.getElementById('projectForm').reset();
+            document.getElementById('pProgress').value = 0;
+            showError('');
+        }
+
+        function openForm() {
+            resetForm();
+            document.getElementById('formTitle').textContent = '新建课题';
+            document.getElementById('formCard').hidden = false;
+            document.getElementById('pName').focus();
+        }
+
+        function closeForm() {
+            document.getElementById('formCard').hidden = true;
+            resetForm();
+        }
+
+        /** 阶段/状态标签。未识别的取值原样显示，不猜也不吞掉 */
+        function tagOf(map, key) {
+            var hit = map[key];
+            if (!hit) {
+                return '<span class="tag tag-gray">' + CCR.escape(key || '—') + '</span>';
+            }
+            return '<span class="tag ' + hit[1] + '">' + CCR.escape(hit[0]) + '</span>';
+        }
+
+        async function load() {
+            var data;
+            try {
+                data = await CCR.api('/api/projects');
+            } catch (e) {
+                document.getElementById('noticeSlot').innerHTML = '';
+                document.getElementById('noticeSlot').appendChild(
+                    CCR.errorNotice('课题列表加载失败：' + (e.detail || e.message)));
+                return;
+            }
+
+            var slot = document.getElementById('noticeSlot');
+            slot.innerHTML = '';
+
+            // 表未创建时给出可执行提示，而不是让用户面对一个空列表
+            if (data.degraded && data.note) {
+                slot.appendChild(CCR.warnNotice(data.note));
+            }
+            if (data.error) {
+                slot.appendChild(CCR.errorNotice('课题列表加载失败：' + data.error));
+                return;
+            }
+
+            var rows = data.rows || [];
+
+            document.getElementById('kpis').innerHTML =
+                '<div class="kpi"><div class="ico i1">题</div><div>' +
+                '<div class="t">课题总数</div>' +
+                '<div class="v num">' + (data.total || 0) + '</div>' +
+                '<div class="d">含已结题</div></div></div>' +
+                '<div class="kpi"><div class="ico i2">研</div><div>' +
+                '<div class="t">在研</div>' +
+                '<div class="v num">' + ((data.byStatus && data.byStatus.active) || 0) + '</div>' +
+                '<div class="d">进行中</div></div></div>' +
+                '<div class="kpi"><div class="ico i3">结</div><div>' +
+                '<div class="t">已结题</div>' +
+                '<div class="v num">' + ((data.byStatus && data.byStatus.closed) || 0) + '</div>' +
+                '<div class="d">含手动结题</div></div></div>';
+
+            document.getElementById('total').textContent = rows.length ? '共 ' + rows.length + ' 个' : '';
+
+            if (!rows.length) {
+                document.getElementById('tableSlot').innerHTML =
+                    '<div class="empty"><div class="icon">题</div>' +
+                    '<div class="t">还没有课题</div>' +
+                    '<div class="d">点右上角「新建课题」开始</div></div>';
+                return;
+            }
+
+            var html = '<table><thead><tr><th>课题名称</th><th style="width:96px">负责人</th>' +
+                '<th style="width:120px">阶段</th><th style="width:180px">进度</th>' +
+                '<th style="width:96px">状态</th><th style="width:100px">队列规模</th>' +
+                '<th style="width:110px">伦理批件</th><th style="width:150px">创建时间</th>' +
+                '<th style="width:70px">操作</th></tr></thead><tbody>';
+
+            rows.forEach(function (p) {
+                var code = p.projectCode;
+                // 阶段可原地改：科研进度天天变，每次都要点进详情太慢
+                var sel = '<select class="stage-sel" data-code="' + CCR.escape(code) + '">' +
+                    Object.keys(STAGE_LABEL).map(function (k) {
+                        return '<option value="' + k + '"' +
+                            (k === p.stage ? ' selected' : '') + '>' +
+                            STAGE_LABEL[k][0] + '</option>';
+                    }).join('') + '</select>';
+
                 html += '<tr>' +
-                    '<td>' + CCR.escape(p.name) + '</td>' +
-                    '<td>' + CCR.escape(p.owner) + '</td>' +
-                    '<td>' + CCR.escape(p.stage) + '</td>' +
-                    '<td><div class="bar"><i style="width:' + p.progress + '%"></i></div>' +
+                    '<td>' + CCR.escape(p.projectName) +
+                    (p.description ? '<div style="font-size:12px;color:var(--sub-dark)">'
+                        + CCR.escape(p.description) + '</div>' : '') + '</td>' +
+                    '<td>' + (p.ownerName ? CCR.escape(p.ownerName)
+                        : '<span style="color:var(--muted)">—</span>') + '</td>' +
+                    '<td>' + sel + '</td>' +
+                    '<td><div class="bar"><i style="width:' + (p.progress || 0) + '%"></i></div>' +
                     '<span class="num" style="font-size:11px;color:var(--sub-dark)">' +
-                    p.progress + '%</span></td>' +
-                    '<td><span class="tag ' + cls + '">' + CCR.escape(p.status) + '</span></td>' +
+                    (p.progress || 0) + '%</span></td>' +
+                    '<td>' + tagOf(STATUS_LABEL, p.projectStatus) + '</td>' +
+                    '<td>' + (p.cohortSize != null
+                        ? '<span class="num">' + Number(p.cohortSize).toLocaleString() + '</span>'
+                        : '<span style="color:var(--muted)">未绑定</span>') + '</td>' +
+                    '<td>' + (p.ethicNo ? CCR.escape(p.ethicNo)
+                        : '<span style="color:var(--muted)">—</span>') + '</td>' +
+                    '<td>' + (p.createTime
+                        ? '<span class="num" style="font-size:12px">'
+                            + CCR.escape(String(p.createTime).replace('T', ' ').substring(0, 16)) + '</span>'
+                        : '—') + '</td>' +
+                    '<td><button class="link-btn" data-del="' + CCR.escape(code) + '">删除</button></td>' +
                     '</tr>';
             });
-
             html += '</tbody></table>';
             document.getElementById('tableSlot').innerHTML = html;
+
+            // 原地改阶段：change 即提交，失败则回滚下拉到原值
+            document.querySelectorAll('.stage-sel').forEach(function (el) {
+                el.addEventListener('change', async function () {
+                    var code = el.getAttribute('data-code');
+                    try {
+                        var r = await CCR.api('/api/projects/' + encodeURIComponent(code), {
+                            method: 'PUT',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ stage: el.value })
+                        });
+                        if (r.error) {
+                            throw new Error(r.error);
+                        }
+                        await load();
+                    } catch (e) {
+                        showError('阶段更新失败：' + (e.detail || e.message));
+                        await load();
+                    }
+                });
+            });
+
+            // 删除：必须二次确认。软删之后仍可从库里恢复，但页面上看不到了
+            document.querySelectorAll('[data-del]').forEach(function (el) {
+                el.addEventListener('click', async function () {
+                    var code = el.getAttribute('data-del');
+                    if (!confirm('确认删除课题 ' + code + '？\n（软删除，数据库中保留记录）')) {
+                        return;
+                    }
+                    try {
+                        var r = await CCR.api('/api/projects/' + encodeURIComponent(code),
+                            { method: 'DELETE' });
+                        if (r.error) {
+                            throw new Error(r.error);
+                        }
+                        await load();
+                    } catch (e) {
+                        alert('删除失败：' + (e.detail || e.message));
+                    }
+                });
+            });
+        }
+
+        (async function () {
+            await CCR.shell('projects');
+            await load();
+
+            document.getElementById('newBtn').addEventListener('click', openForm);
+            document.getElementById('cancelBtn').addEventListener('click', closeForm);
+
+            document.getElementById('projectForm').addEventListener('submit', async function (e) {
+                e.preventDefault();
+                var name = document.getElementById('pName').value.trim();
+                if (!name) {
+                    showError('课题名称不能为空');
+                    return;
+                }
+                var payload = {
+                    projectName: name,
+                    ownerName: document.getElementById('pOwner').value.trim(),
+                    stage: document.getElementById('pStage').value,
+                    progress: document.getElementById('pProgress').value,
+                    ethicNo: document.getElementById('pEthic').value.trim(),
+                    description: document.getElementById('pDesc').value.trim()
+                };
+                var btn = document.getElementById('saveBtn');
+                btn.disabled = true;
+                try {
+                    var r = await CCR.api('/api/projects', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(payload)
+                    });
+                    if (r.error) {
+                        throw new Error(r.error);
+                    }
+                    closeForm();
+                    await load();
+                } catch (err) {
+                    showError('保存失败：' + (err.detail || err.message));
+                } finally {
+                    btn.disabled = false;
+                }
+            });
         })();
     })();
 </script>

@@ -22,12 +22,17 @@ public class ApiController {
     private final AuthService auth;
     private final DeploymentProperties deploy;
     private final ResearchQueryService query;
+    private final ProjectService projects;
+    private final DatasetService datasets;
 
     public ApiController(AuthService auth, DeploymentProperties deploy,
-                         ResearchQueryService query) {
+                         ResearchQueryService query,
+                         ProjectService projects, DatasetService datasets) {
         this.auth = auth;
         this.deploy = deploy;
         this.query = query;
+        this.projects = projects;
+        this.datasets = datasets;
     }
 
     @GetMapping("/dashboard/kpis")
@@ -86,9 +91,50 @@ public class ApiController {
         return query.variables();
     }
 
+    /**
+     * 科研课题列表。
+     * <p><b>原先返回 {@code PlaceholderData.projects()} 的 4 条写死数据</b>
+     * （张医生 / 李医生 / 60% 等），看起来像真实在研课题，实际一个都不能创建。
+     * 现改为读 {@code research_project} 表。
+     */
     @GetMapping("/projects")
     public Map<String, Object> projects() {
-        return PlaceholderData.projects();
+        return projects.list();
+    }
+
+    /** 新建课题。body: projectName / ownerName / stage / progress / ethicNo / description */
+    @PostMapping("/projects")
+    public Map<String, Object> createProject(@RequestBody Map<String, String> body) {
+        return projects.create(body);
+    }
+
+    /** 更新课题阶段与进度。body: stage / progress / projectStatus，只改给出的字段 */
+    @PutMapping("/projects/{code}")
+    public Map<String, Object> updateProject(@PathVariable String code,
+                                             @RequestBody Map<String, String> body) {
+        return projects.update(code, body);
+    }
+
+    /** 软删课题（del_flag=1），不物理删除以免破坏论文可复现性 */
+    @DeleteMapping("/projects/{code}")
+    public Map<String, Object> deleteProject(@PathVariable String code) {
+        return projects.delete(code);
+    }
+
+    /**
+     * 数据集总览：分层资产真实表数/行数 + 已登记数据集。
+     * <p><b>原先 {@code datasets.html} 把「1,642 行」「38 个数据集」直接写在 HTML 里</b>，
+     * 与实测（dim_stay 6,623 / fact_score 1,130,878）不符。
+     */
+    @GetMapping("/datasets")
+    public Map<String, Object> datasets() {
+        return datasets.overview();
+    }
+
+    /** 单表精确行数。大表上是全表扫描，仅供「点开某张表想看确切值」时使用 */
+    @GetMapping("/datasets/{table}/count")
+    public Map<String, Object> exactCount(@PathVariable String table) {
+        return datasets.exactRowCount(table);
     }
 
     @GetMapping("/quality")

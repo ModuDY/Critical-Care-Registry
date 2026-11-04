@@ -1,37 +1,34 @@
 package com.ccr.web;
 
-import java.util.List;
 import java.util.Map;
 
 /**
- * 页面占位数据。
- * <p>
- * <b>这不是真实数据，也不是伪装成真实的假数据</b>——每个响应都带
- * {@code "placeholder": true}，前端界面必须显示「演示数据」标识。
- * <p>
- * 存在的唯一目的：让「登录 → 各页面」的流程能被完整测试。
- * 接入真实数据时逐个替换本类方法实现即可，接口签名保持稳定。
+ * 设置页运行态数据的组装。
+ *
+ * <p><b>类名保留 {@code PlaceholderData} 是历史原因，本类目前已不含任何占位数据。</b>
+ * 原先这里还有个 {@code projects()} 返回 4 条写死的课题（张医生 60%、李医生 85%），
+ * 危害在于它们看起来像真实在研课题 —— 评审的人会以为平台已被使用，
+ * 而实际上一个课题都建不了。该方法已于 2026-11 随课题表落地删除，
+ * 现由 {@link ProjectService} 读 {@code research_project} 提供。
+ *
+ * <p>若将来再无其他用途，本类可并入 {@code ApiController}；
+ * 现在留着是因为它是「运行态四项」的唯一组装点，单独成类便于测试。
  */
 final class PlaceholderData {
 
     private PlaceholderData() {
     }
 
-    static Map<String, Object> projects() {
-        return Map.of(
-                "placeholder", true,
-                "rows", List.of(
-                        Map.of("name", "脓毒症早期乳酸清除率与预后", "owner", "张医生",
-                                "stage", "数据准备", "progress", 60, "status", "进行中"),
-                        Map.of("name", "ARDS 俯卧位通气时长效应", "owner", "李医生",
-                                "stage", "统计分析", "progress", 85, "status", "进行中"),
-                        Map.of("name", "AKI 早期预测模型构建", "owner", "王医生",
-                                "stage", "方案设计", "progress", 30, "status", "进行中"),
-                        Map.of("name", "机械通气脱机失败因素分析", "owner", "赵医生",
-                                "stage", "已完成", "progress", 100, "status", "已结题")));
-    }
-
-    /** 供设置页展示部署形态（这些是真实运行值，不是占位） */
+    /**
+     * 供设置页展示部署形态。
+     *
+     * <p>这四项<b>全是真实运行值</b>：{@code mode} 来自配置文件、
+     * {@code dialect} 来自启动自检的指纹判定、{@code uptime} 来自 JVM MXBean、
+     * {@code sessions} 来自会话表。故 {@code placeholder=false}。
+     * 页面必须能区分「真实运行态」与「静态约定表」—— 后者在
+     * {@code settings.html} 的「部署约束」区块，那是写死的架构约定，
+     * 不代表当前实例的实际值（直连模式下「Docker 单容器」等描述并不成立）。
+     */
     static Map<String, Object> runtime(String mode, String dialect, long uptimeSec, int sessions) {
         return Map.of(
                 "placeholder", false,

@@ -937,7 +937,7 @@ for (const dialect of ['mysql', 'dm']) {
     '005_p2_facts.sql', '006_p3_derived.sql', '007_stg_events.sql',
     '008_stg_pipeline_lab.sql', '009_stg_advice_tube_patient.sql',
     '010_stg_score.sql', '011_etl_checkpoint.sql', '012_table_stat.sql',
-    '013_sys_user.sql', '014_fact_revision.sql',
+    '013_sys_user.sql', '014_fact_revision.sql', '015_research_project.sql',
   ];
   const miss = expected.filter((f) => !files.includes(f));
   if (miss.length) die(`sql/${dialect} 缺脚本: ${miss.join(', ')}`);

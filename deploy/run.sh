@@ -26,6 +26,43 @@ ENV_FILE="${ENV_FILE:-/opt/ccr/ccr.env}"
     exit 1
 }
 
+# ---------- 架构校验 ----------
+# docker load 不校验镜像架构，docker run 才报 exec format error。
+# 交付包若在 x86 机器上出、装到麒麟 ARM（飞腾/鲲鹏）上，会在这一瞬间失败，
+# 而库此时已经建好了 —— 现场只会觉得「装完了却起不来」。
+host_arch(){
+  case "$(uname -m 2>/dev/null)" in
+    x86_64|amd64)  printf 'amd64' ;;
+    aarch64|arm64) printf 'arm64' ;;
+    *)             uname -m 2>/dev/null ;;
+  esac
+}
+_img_arch="$(docker image inspect --format '{{.Architecture}}' "$IMAGE" 2>/dev/null || true)"
+if [ -n "$_img_arch" ] && [ "$_img_arch" != "$(host_arch)" ]; then
+    echo "FATAL: 镜像架构不符：镜像 $_img_arch，宿主机 $(uname -m)" >&2
+    echo "       换本机架构的包，或换一台同架构的部署机（不要用 qemu 硬跑，ETL 跑不完）" >&2
+    exit 1
+fi
+
+# ---------- SELinux 卷标签 ----------
+# 麒麟 / RHEL 系 enforcing 时，未打标签的宿主机目录挂进容器会被拒，
+# 而容器内报的是「application.yml 未挂载」，与真实原因对不上。
+SELINUX_Z=""
+if [ -r /sys/fs/selinux/enforce ] && [ "$(cat /sys/fs/selinux/enforce 2>/dev/null)" = "1" ]; then
+    SELINUX_Z=",z"
+    echo "检测到 SELinux enforcing，卷将以 :z 私有标签挂载"
+fi
+
+# ---------- cgroup memory 探测 ----------
+# --memory 只在 cgroup memory 子系统可用时才生效，否则静默不限。
+# 同机部署下不限流 = ETL 拖慢院方数据库，必须提前告知。
+if [ -f /sys/fs/cgroup/cgroup.controllers ]; then
+    grep -qw memory /sys/fs/cgroup/cgroup.controllers 2>/dev/null || \
+        echo "WARN: cgroup v2 未启用 memory 控制器，--memory 4g 不会生效" >&2
+elif [ ! -f /sys/fs/cgroup/memory/memory.limit_in_bytes ]; then
+    echo "WARN: cgroup memory 不可用，--memory 4g 不会生效（ETL 可能拖慢同机数据库）" >&2
+fi
+
 mkdir -p "$DATA_DIR" "$LOG_DIR"
 # 容器以 uid 10001 运行，宿主机目录需同步属主，否则 /app/data、/app/logs 不可写
 chown -R 10001:10001 "$DATA_DIR" "$LOG_DIR" 2>/dev/null || \
@@ -53,9 +90,9 @@ docker run -d \
   -p "${PORT}:2003" \
   -e TZ=Asia/Shanghai \
   --env-file "$ENV_FILE" \
-  -v "${CONFIG_DIR}:/app/config:ro" \
-  -v "${DATA_DIR}:/app/data" \
-  -v "${LOG_DIR}:/app/logs" \
+  -v "${CONFIG_DIR}:/app/config:ro${SELINUX_Z}" \
+  -v "${DATA_DIR}:/app/data${SELINUX_Z}" \
+  -v "${LOG_DIR}:/app/logs${SELINUX_Z}" \
   "$IMAGE"
 
 echo "已启动容器 $NAME，端口 $PORT"
