@@ -2490,20 +2490,82 @@ stop_old(){
 wait_health(){
   # 起了进程 ≠ 服务可用。启动自检失败时 JVM 会立刻退出，脚本若不查就会照样报「安装成功」。
   # 现场表现是：页面打得开，但所有接口失败，用户看到的是「登不进去」。
-  local i
+  #
+  # 【现场事故 NWSC/A院 debianzjzz，2026-11-04】
+  #   该机没有 curl，脚本于是退化成「/dev/tcp 端口探测」，
+  #   只要 2003 有一次连上就 return 0。但 JVM 启动自检失败后会立刻退出，
+  #   端口在退出前短暂通过监听检测(wait_health 前三秒内)被 tcp 探测捕获，
+  #   结果脚本打印「健康检查通过（返回 UP）」而 systemctl status 是 failed。
+  #   —— 这是最坏的一类失败：把人骗过，让人以为装好了。
+  #   故：无 curl 时**绝不能**把端口通当成健康。
+  #   改为：端口探测只作为「还在启动中，继续等」的信号，
+  #        判「成功」必须同时满足 (a) 拿到 UP 证据 或 (b) 无 curl 但服务确实在跑
+  #        且启动后稳定存活一段时间。
+  local i _usable="no"
+  if command -v curl >/dev/null 2>&1; then _usable="curl";
+  elif command -v wget >/dev/null 2>&1; then _usable="wget";
+  fi
+
+  # systemd 托管的服务：直接用 is-active 判定，不靠端口。
+  _svc_active(){ systemctl is-active ccr-research >/dev/null 2>&1; }
+
   for i in $(seq 1 40); do
     sleep 3
-    if command -v curl >/dev/null 2>&1; then
+    local _up="no" _evid=""
+    if [ "$_usable" = "curl" ]; then
       if curl -fsS -m 3 "http://127.0.0.1:$APP_PORT/actuator/health" 2>/dev/null \
            | grep -Eq '"status"[[:space:]]*:[[:space:]]*"UP"'; then
-        return 0
+        _up="yes"; _evid="/actuator/health 返回 UP"
+      fi
+    elif [ "$_usable" = "wget" ]; then
+      # 无 curl 时用 wget 取真实响应：能拿到 UP 才算，拿不到不算。
+      if wget -q -T 3 -O - "http://127.0.0.1:$APP_PORT/actuator/health" 2>/dev/null \
+           | grep -Eq '"status"[[:space:]]*:[[:space:]]*"UP"'; then
+        _up="yes"; _evid="/actuator/health 返回 UP（wget）"
       fi
     else
-      if (echo > /dev/tcp/127.0.0.1/$APP_PORT) >/dev/null 2>&1; then return 0; fi
+      # 连 curl/wget 都没有：不能只说「端口通了」。要求系统里确有本服务的
+      # java 进程在跑，且 systemd（若有单元）报告 active，二者同时成立。
+      # 端口只用于确认「它进入了监听阶段」，不作为健康证据。
+      local _port_ok="no"
+      (echo > /dev/tcp/127.0.0.1/$APP_PORT) >/dev/null 2>&1 && _port_ok="yes"
+      local _proc_ok="no"
+      if pgrep -f "java .*-jar ${ROOT}/app/" >/dev/null 2>&1 \
+         || pgrep -f "java .*-jar ${ROOT}/[^/]*\.jar" >/dev/null 2>&1; then
+        _proc_ok="yes"
+      fi
+      if [ "$_port_ok" = "yes" ] && [ "$_proc_ok" = "yes" ]; then
+        if command -v systemctl >/dev/null 2>&1 && [ -f "/etc/systemd/system/ccr-research.service" ]; then
+          # 由 systemd 托管时必须 active；failed 说明它在反复重启或已退出。
+          if _svc_active; then
+            _up="yes"
+            _evid="端口 ${APP_PORT} 监听中 + 进程存活 + systemd active（无 curl/wget，为弱判定）"
+          fi
+        else
+          _up="yes"
+          _evid="端口 ${APP_PORT} 监听中 + 进程存活（无 curl/wget，为弱判定）"
+        fi
+      fi
     fi
+
+    if [ "$_up" = "yes" ]; then
+      HEALTH_EVID="$_evid"
+      HEALTH_WEAK="no"
+      [ "$_usable" = "curl" ] || [ "$_usable" = "wget" ] || HEALTH_WEAK="yes"
+      return 0
+    fi
+
+    # 进程已退出就别再干等了：启动自检失败会立刻退出。
     if [ -f "$ROOT/backend.pid" ]; then
       local _p; _p="$(cat "$ROOT/backend.pid" 2>/dev/null || true)"
       if [ -n "$_p" ] && ! kill -0 "$_p" 2>/dev/null; then return 1; fi
+    fi
+    # systemd 托管且已 failed：立即判定失败，不用等满 120 秒。
+    if command -v systemctl >/dev/null 2>&1 && [ -f "/etc/systemd/system/ccr-research.service" ]; then
+      if ! _svc_active; then
+        # 给 StartLimitBurst 留出首次启动的时间：前 2 轮（约 6 秒）容忍 activating
+        if [ "$i" -gt 2 ]; then return 1; fi
+      fi
     fi
   done
   return 1
@@ -2775,7 +2837,16 @@ SERVICE_OK="no"
 info "等待健康检查通过（最多 120 秒）..."
 if wait_health; then
   SERVICE_OK="yes"
-  ok "健康检查通过（/actuator/health 返回 UP）"
+  # 把判定依据打出来。之前这里写死一句「返回 UP」，在没 curl 的机器上
+  # 其实只是端口通，却照样这么说 —— 现场于是相信了「已通过」，
+  # 而 systemctl status 是 failed。证据不足时必须自己承认证据不足。
+  if [ "${HEALTH_WEAK:-no}" = "yes" ]; then
+    warn "健康检查通过，但为弱判定：${HEALTH_EVID:-端口可达}"
+    warn "  本机没有 curl/wget，无法读到 /actuator/health 的真实 status。"
+    warn "  建议装 curl 后复验：apt-get install -y curl && curl -s localhost:$APP_PORT/actuator/health"
+  else
+    ok "健康检查通过（${HEALTH_EVID:-/actuator/health 返回 UP}）"
+  fi
 else
   err "服务未能在 120 秒内通过健康检查。启动自检失败时进程会直接退出（那是对的）。"
   err "  常见原因：库连不通 / 方言判定失败 / mode 与实例指纹不符 / schema 不存在 /"
