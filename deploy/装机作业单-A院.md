@@ -93,7 +93,7 @@ SHOW VARIABLES LIKE 'lower_case_table_names';
 
 这两点是本机核对脚本时发现的真实情况，不是理论风险：
 
-### 3.1 `config/application.yml` 已存在但全为空
+### 3.1 `config/application.yml` 已存在但 url 为空
 
 脚本的规则是 **配置已存在就沿用、绝不覆盖**（避免重装冲掉现场配好的地址）：
 
@@ -101,10 +101,17 @@ SHOW VARIABLES LIKE 'lower_case_table_names';
 沿用已有配置 ...（本次不覆盖；如需重配请先备份再删除该文件）
 ```
 
-所以如果机器上已经躺着一份**空配置**，脚本会一直用它，后面启动必然失败（报
-「源库与目标库名不能为空」，这属于 Bean 构造期校验，**早于**启动自检，日志里看不到自检横幅）。
+所以如果机器上已经躺着一份**url 为空的配置**，它就一直被沿用，第 3 步直接停手：
 
-**处理**（首次装机）：
+```
+[失败] 无法确定 research 连接串（配置里 datasources.research.url 为空）
+```
+
+**处理**：把库地址补进参数文件后**直接重跑**即可。脚本现在会只补那几行 url，
+其余手改内容（`deployment.mode`、pool、logging）原样保留，并自动备份一份
+`application.yml.bak-<时间戳>`。
+
+想彻底重来时才手工删：
 
 ```bash
 cd /path/to/zing-ccr

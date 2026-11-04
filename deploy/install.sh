@@ -3,12 +3,12 @@
 # 重症科研数据库（CCR）· 一键安装部署脚本
 #
 # 用法：将交付包解压后，在 zing-ccr 根目录执行：
-#     bash install.sh                              # 全自动：探测 + 建库 + 建表 + 起服务
-#     bash install.sh --env=ccr-install.conf       # 从参数文件读库地址/账号（一键执行推荐）
+#     bash install.sh                              # 全自动：缺库地址会当场逐项询问，然后建库+建表+起服务
+#     bash install.sh --env=ccr-install.conf       # 从参数文件读库地址/账号（无人值守推荐）
 #     bash install.sh --skip-db                    # 跳过数据库初始化（已手工执行过 SQL）
-#     bash install.sh --init-db                    # 探测不到业务表时强制按全新库初始化
+#     bash install.sh --init-db                    # 兼容保留：建表已幂等，此参数不再有实际作用
 #     bash install.sh --no-start                   # 只备好库与配置，不启动服务
-#     bash install.sh -h                           # 打印本说明
+#     bash install.sh --no-prompt                  # 不提问：缺必填项就直接报错退出（供 CI/批量）
 #
 # 部署路径 = 脚本所在目录（当前解压路径），不写死任何绝对路径。
 #
@@ -24,10 +24,12 @@
 #   5) 启动服务（Docker 可用则容器，否则 java -jar 直连）
 #   6) 等健康检查真正返回 UP 才算成功
 #
-# ⚠️ 与医生决策系统 install.sh 的**关键差异**：
-#   本项目 deploy/sql 下 13 份脚本全部是裸 CREATE TABLE，**不带 IF NOT EXISTS**，
-#   因此**不可重复执行**。那边靠「增量脚本 + 幂等」支持老库升级；
-#   这里没有增量脚本，也就没有「自动补表」这条路——失败必须停手，不许自动重试。
+# ⚠️ 建库可重复执行（幂等），这是本脚本所有「失败就重跑」提示的前提：
+#   本项目 deploy/sql 下 14 份脚本是裸 CREATE TABLE，**不带 IF NOT EXISTS**
+#   （达梦 8.x 不支持该子句，且同一份脚本要兼容两种方言，方言特性不能进 SQL）。
+#   幂等不在 SQL 里，而在 tools/db-init 的 DbInit：建表/建索引/建序列/加列/列注释
+#   执行前先查元数据，对象已存在则跳过。故中途失败或中断后直接重跑即可，不需要 DROP 库。
+#   判据是建完后的逐表复核（KEY_TABLES），缺表一律非 0 —— 「跳过」与「没建成」可分。
 # =====================================================================
 set -e
 
@@ -138,17 +140,19 @@ rand_hex(){
 
 # ---------------- 命令行参数 ----------------
 # 参数可任意顺序，不再是「只能放第一个」
-SKIP_DB="no"; FORCE_FULL_INIT="no"; DO_START="yes"
+SKIP_DB="no"; FORCE_FULL_INIT="no"; DO_START="yes"; ALLOW_PROMPT="yes"
 ENVFILE_ARG=""
 for _arg in "$@"; do
   case "$_arg" in
     --skip-db)   SKIP_DB="yes" ;;
     --init-db)   FORCE_FULL_INIT="yes" ;;
     --no-start)  DO_START="no" ;;
-    -h|--help)   sed -n '2,32p' "$0"; exit 0 ;;
+    --no-prompt) ALLOW_PROMPT="no" ;;
+    # 帮助文本取「第 2 行到 set -e 之前」：写死行号的话，头部注释一加内容就会截断或多印出 set -e。
+    -h|--help)   sed -n '2,/^set -e$/p' "$0" | sed '$d'; exit 0 ;;
     --env=*)     ENVFILE_ARG="${_arg#--env=}" ;;
     --env)       ENVFILE_ARG="__NEXT__" ;;
-    *) warn "忽略未知参数：$_arg（可用：--skip-db / --init-db / --no-start / --env=<文件> / -h）" ;;
+    *) warn "忽略未知参数：$_arg（可用：--skip-db / --init-db / --no-start / --no-prompt / --env=<文件> / -h）" ;;
   esac
 done
 # 支持 `--env <文件>` 的空格写法：上一轮标记为 __NEXT__，这里取参数串里紧跟的那个
@@ -180,12 +184,74 @@ if [ -n "$ENVFILE_ARG" ]; then
     *..*|*/proc/*|*/sys/*) err "参数文件路径不可信: $ENVFILE_ARG"; exit 1 ;;
   esac
   _perm="$(stat -c '%a' "$ENVFILE_ARG" 2>/dev/null || echo '')"
+  # 判据是「组或其他人有任何权限」= 末两位不全是 0。原写法 6*|7*|*6|*7 把 600
+  # （最严：仅属主可读写）也判成「较宽」——现场照着提示 chmod 600 之后仍被警告，
+  # 于是这条提示彻底失去意义。
   case "$_perm" in
-    6*|7*|*6|*7) warn "参数文件权限较宽（$_perm），内含口令，建议：chmod 600 $ENVFILE_ARG" ;;
+    ''|*00) : ;;
+    *) warn "参数文件权限较宽（$_perm，组或其他人可访问），内含口令，建议：chmod 600 $ENVFILE_ARG" ;;
   esac
   # shellcheck disable=SC1090
-  . "$ENVFILE_ARG"
+  if ! . "$ENVFILE_ARG" 2>"$TMP_WORK/envfile.err"; then
+    err "参数文件 $ENVFILE_ARG 解析失败（它必须只含 KEY=VALUE，不能有未闭合的引号）："
+    sed -n '1,5p' "$TMP_WORK/envfile.err" 2>/dev/null | while IFS= read -r _l; do err "    $_l"; done || true
+    # 最常见的一种，且 bash 的报错完全指不到它：值里有未加引号的 < 或 >
+    # （模板里的 <HOST> / <PORT> 就是）。裸写的 `<` 会被当成重定向，
+    # 报的是 syntax error near unexpected token，看起来像引号没配平。
+    _bad="$(grep -nE '^[A-Za-z_][A-Za-z0-9_]*=.*[<>]' "$ENVFILE_ARG" 2>/dev/null | head -3 || true)"
+    if [ -n "$_bad" ]; then
+      err "  可疑行（值里的 < > 未加引号，bash 会把 < 当成重定向）："
+      printf '%s\n' "$_bad" | while IFS= read -r _l; do err "    $_l"; done || true
+      err "  改法：整个值用单引号包住，如 ICU_URL='jdbc:dm://<DM_HOST>:<DM_PORT>'"
+      err "        或直接填真实地址（填了真实值也就没有尖括号了）"
+    fi
+    exit 1
+  fi
   info "已加载参数文件 $ENVFILE_ARG"
+  # 回显「到底读到了什么」。没有这行，缺一个 RESEARCH_URL 要等第 2 步生成出一份
+  # 空配置、第 3 步才报「连接串为空」——中间隔着一整段输出，人容易以为参数是对的。
+  # 口令只说「已填」，不打印任何内容。
+  # ⚠️ 不看 DB_DIALECT：它允许不填（脚本会从已有配置反推），列进「未填」只会制造噪音。
+  _set=""; _empty=""; _ph=""
+  # ⚠️ 不用 `[ -n "$x" ] && cmd` 收尾：set -e 下 AND-list 整体返回非 0 会让脚本直接退出。
+  # 取值用 bash 的间接展开 ${!k}，不用 eval：口令里带 `"` 或 `$` 时 eval 会把字符串拆坏。
+  for _k in ICU_URL DOC_URL RESEARCH_URL RESEARCH_USER RESEARCH_PWD \
+            ICU_USER ICU_PWD DOC_USER DOC_PWD PERSIST_DIR; do
+    _v="${!_k:-}"
+    if [ -z "$_v" ]; then
+      _empty="$_empty $_k"
+    else
+      # 非空但仍是 <HOST> 占位符：既不能算「已填」（那样人看到「已填」就不再管了），
+      # 也不能算「未填」（值确实在文件里，只是没替换）。单列一类，指向具体行。
+      case "$_v" in
+        *'<'*|*'>'*) _ph="$_ph $_k"; continue ;;
+      esac
+      case "$_k" in
+        *_PWD) _set="$_set $_k=***" ;;
+        *)     _set="$_set $_k=$_v" ;;
+      esac
+    fi
+  done
+  if [ -n "$_set" ]; then info "  已填:${_set}"; fi
+  if [ -n "$_ph" ]; then
+    warn "  仍是占位符（尖括号没替换）:${_ph}"
+    warn "    这些行有值但等于是没填，第 2 步会按空地址写进配置。改成真实地址即可。"
+  fi
+  if [ -n "$_empty" ]; then
+    warn "  未填:${_empty}"
+  fi
+  # 只有库地址缺失才算「必然失败」；账号/口令/PERSIST_DIR 缺失是常见且可接受的
+  # （口令可以走环境变量，PERSIST_DIR 不设就跟着包目录走），不在这里制造噪音。
+  # 占位符已经在上面的 _ph 里单独报过，这里只补「后果」这一句，不重复列名字。
+  _urlmiss=""
+  for _k in ICU_URL DOC_URL RESEARCH_URL; do
+    _v="${!_k:-}"
+    if [ -z "$_v" ]; then _urlmiss="$_urlmiss $_k"; fi
+  done
+  if [ -n "$_urlmiss" ] || [ -n "$_ph" ]; then
+    warn "  第 3 步要 research，服务启动要 icu/doc —— 库地址缺任一项必然失败。"
+    warn "  对照模板补齐：ccr-install.conf.example（形如 RESEARCH_URL='jdbc:mariadb://HOST:PORT/zing_ccr_db_prod'）"
+  fi
 fi
 
 if [ "$(id -u 2>/dev/null)" != "0" ]; then
@@ -323,10 +389,15 @@ elif [ "$JAVA_VER" -lt 21 ]; then
     err "  宿主机 Java 版本不再影响服务启动）。"
     exit 1
   fi
-  # 容器模式：服务能跑，但 DbInit 通道跑不了（DbInit.class 以 Java 21 编译、源码用了 record）。
+  # 容器模式：服务能跑。DbInit 已改为按 Java 8 编译（--release 8），
+  # 低版本宿主机也能跑 JDBC 通道——除非 Java 低于 8。
   warn "宿主机 Java 版本为 $JAVA_VER（低于 21）。容器模式服务不受影响（镜像内已含 JRE 21）。"
-  warn "  但数据库初始化的 JDBC 兜底通道不可用（DbInit 以 Java 21 编译，$JAVA_VER 跑不了），"
-  warn "  建表只能靠本机 mysql 客户端 / 达梦 disql；两者都没有时脚本会停在第 3 步并给出手工指引。"
+  if [ "$JAVA_VER" -lt 8 ]; then
+    warn "  Java 低于 8，数据库初始化的 JDBC 兜底通道不可用（DbInit 以 Java 8 目标编译）。"
+    warn "  建表只能靠本机 mysql 客户端 / 达梦 disql；两者都没有时第 3 步会停手并给手工指引。"
+  else
+    info "  JDBC 兜底通道可用（DbInit 已按 Java 8 目标编译，$JAVA_VER 可运行）。"
+  fi
 else
   ok "Java 版本 $JAVA_VER"
 fi
@@ -334,10 +405,442 @@ fi
 # ---------- 2. 生成外挂配置与密钥 ----------
 step "生成外挂配置与脱敏密钥"
 
-CONFIG_DIR="$ROOT/config"
-CONF_DIR="$ROOT/conf"
+# ---------- 包内参数文件：问一次就够 ----------
+# 交互式答过的项写回 $ROOT/ccr-install.conf，重跑自动读取，不必再敲一遍。
+# 能放在包内是因为交付包的顶层目录固定叫 zing-ccr（规范 §2.4）：升级时
+# `unzip -o` 覆盖到同一个目录，这个文件不会被丢；而带版本号的旧目录会。
+# 文件名与 setup.sh、ccr-install.conf.example 保持一致，现场只需认一个名字。
+# 只读本脚本自己写的这一个文件，不去扫描目录里任意 .env：脚本常以 root 跑，
+# 不能因为同目录存在某个可疑文件就把它 source 进来。
+ANSWER_FILE="$ROOT/ccr-install.conf"
+# 兼容历史位置，避免「已经从包里填过、升级后又要重填一遍」：
+#   ① 上一版写在包内：<ROOT>/install.conf
+#   ② 上一版写在包外上一级：<父目录>/ccr-install.conf
+#   ③ 带版本号旧目录：与 zing-ccr 平级（也在 <ROOT>/ 下面，取决于解压方式）
+#      ⚠️ 旧目录是 zing-ccr 的**兄弟**（都是解压到同一父目录得到的），
+#         所以必须同时找 <父目录>/zing-ccr-platform-v*，只找 <ROOT>/ 下的会漏。
+_ans_files="$ANSWER_FILE"
+_ans_files="$_ans_files $ROOT/install.conf $(dirname "$ROOT")/ccr-install.conf"
+for _f in "$ROOT"/zing-ccr-platform-v*/install.conf \
+          "$ROOT"/zing-ccr-platform-v*/ccr-install.conf \
+          "$(dirname "$ROOT")"/zing-ccr-platform-v*/install.conf \
+          "$(dirname "$ROOT")"/zing-ccr-platform-v*/ccr-install.conf; do
+  [ -f "$_f" ] && _ans_files="$_ans_files $_f"
+done
+for _f in $_ans_files; do
+  [ -f "$_f" ] || continue
+  [ -z "$ENVFILE_ARG" ] || break
+  # shellcheck disable=SC1090
+  if . "$_f"; then
+    info "已读取保存的安装参数 $_f（要改用别的文件请传 --env=<文件>）"
+    # 从旧位置读到就搬回固定位置，下次不用再找；失败不阻断（能读就够了）
+    if [ "$_f" != "$ANSWER_FILE" ]; then
+      cp "$_f" "$ANSWER_FILE" 2>/dev/null && chmod 600 "$ANSWER_FILE" 2>/dev/null || true
+    fi
+    break
+  fi
+  warn "保存的参数文件 $_f 无法解析，忽略它"
+done
+
+# ---------- 写配置之前，先把必填项问清楚 ----------
+# 库地址 / 账号 / 口令只存在于院方环境，交付包里不可能预填，这点无法回避。
+# 但「先写一份空配置、走到第 3 步才报连接串为空」是完全可以避免的：
+# 现场那时已经等了几十秒，看到的只有一个「失败」；更糟的是那份空配置会被
+# 下一次运行判成「沿用已有配置」，于是补什么参数都卡在同一处 —— 连跑两次
+# 都停在这里就是这个原因。故改为在生成配置之前当场问，答完写回 ANSWER_FILE。
+prompt_on(){ [ "$ALLOW_PROMPT" = "yes" ] && [ -t 0 ]; }
+
+ask_line(){   # ask_line 提示 默认值 → 结果写 stdout，提示写 stderr（避免被 $( ) 吃进去）
+  local _ans=""
+  if [ -n "${2:-}" ]; then printf '    %s [%s]: ' "$1" "$2" >&2
+  else printf '    %s: ' "$1" >&2; fi
+  IFS= read -r _ans || _ans=""
+  _ans="${_ans%$'\r'}"          # 从 Windows 终端粘贴过来会带 CR
+  if [ -n "$_ans" ]; then printf '%s' "$_ans"; else printf '%s' "${2:-}"; fi
+}
+
+ask_yn(){     # ask_yn 提示 [默认值] → 输出 y 或 n
+  case "$(ask_line "$1" "${2:-Y}")" in
+    y|Y|yes|YES|是|好) printf 'y' ;;
+    *) printf 'n' ;;
+  esac
+}
+
+ask_pwd(){    # ask_pwd 提示 → 静默读，不回显
+  local _ans=""
+  printf '    %s: ' "$1" >&2
+  IFS= read -rs _ans || _ans=""
+  printf '\n' >&2
+  _ans="${_ans%$'\r'}"
+  printf '%s' "$_ans"
+}
+
+scheme_of(){  # 依 DB_DIALECT 设 JDBC_SCHEME / URL_DB_SUFFIX
+  case "$1" in
+    mysql) JDBC_SCHEME="jdbc:mariadb://"; URL_DB_SUFFIX="/$TARGET_DB" ;;
+    dm)    JDBC_SCHEME="jdbc:dm://";      URL_DB_SUFFIX="" ;;
+  esac
+}
+
+# 达梦 URL 的必需查询参数（见 config/application.b-dm.yml 的逐项取舍说明）。
+# ⚠️ 这些**不是可选项**，缺一项就是「能连上但跑不对」甚至「连不上」：
+#   schema=<库>                 达梦用 schema 代替库名，缺了会落到账号默认 schema，
+#                               建表建到别处，或直接报「模式不存在」
+#   compatibleMode=mysql        库已开 MySQL 兼容模式；不声明驱动按 Oracle 语法走，
+#                               本项目 SQL 是按 MySQL 风格写的，会大面积语法错
+#   clobAsString=1              CLOB 按字符串读，否则 getString 拿到定位器，写不进目标表
+#   ignoreCase=true             达梦标识符默认大小写敏感，缺了会报「无效列名」
+#   zeroDateTimeBehavior=convertToNull  达梦零日期(0000-00-00)转 null，否则驱动抛异常
+#   keyWords=model              院方把 model 注册为保留字（本项目 SQL 不用它，保留无副作用）
+# 原先脚本的达梦分支只拼到 host:port，这些参数一个都没带 —— 等于生成的配置
+# 必然是错的，而现场只会看到「连不上」或「跑起来抽 0 行」，很难定位到这里。
+DM_URL_PARAMS=""
+
+# 给达梦 URL 补齐必需参数（缺失才补，已有值不覆盖）。
+# 只在 DB_DIALECT=dm 时调用；输入形如 jdbc:dm://h:p 或已带部分参数的串。
+dm_url_with_params(){
+  local u="$1" schema="$2" sep="?" add="" k v cur
+  [ "$DB_DIALECT" = "dm" ] || { printf '%s' "$u"; return 0; }
+  [ -n "$u" ] || { printf '%s' "$u"; return 0; }
+  case "$u" in jdbc:dm://*) ;; *) printf '%s' "$u"; return 0 ;; esac
+  # 去掉尾部续行符（参数文件从 Windows 粘贴过来常带 CR）
+  u="${u%$'\r'}"
+  case "$u" in *\?*) sep="&" ;; esac
+  # schema 优先用连接串里已经写好的，其次用传入的 schema 名
+  [ -n "$schema" ] || schema="$TARGET_DB"
+  # 逐个检查：只在「该参数不存在」时补，现场已手填的值一律不覆盖
+  if printf '%s' "$u" | grep -q 'schema='; then :; else
+    [ -n "$schema" ] && add="$add${add:+&}schema=$schema"
+  fi
+  for k in compatibleMode=mysql clobAsString=1 ignoreCase=true \
+           zeroDateTimeBehavior=convertToNull keyWords=model; do
+    if printf '%s' "$u" | grep -q "${k%%=*}="; then continue; fi
+    add="$add${add:+&}$k"
+  done
+  [ -n "$add" ] && u="$u$sep$add"
+  printf '%s' "$u"
+}
+
+unset_url(){  # 空值或尖括号占位符都算「没填」
+  case "${1:-}" in
+    ''|*'<'*|*'>'*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+url_norm(){   # url_norm 原始值 库名后缀 → 规范化后的连接串；非法返回 1
+  local u="$1" sfx="${2:-}" rest
+  u="${u%$'\r'}"
+  case "$u" in
+    *'<'*|*'>'*|'') return 1 ;;
+    jdbc:*) ;;
+    # 只给 host:port 也接受 —— 现场最常给的就是这个形态，硬要写全反而容易敲错
+    *) u="$JDBC_SCHEME$u" ;;
+  esac
+  case "$u" in
+    jdbc:mariadb://*|jdbc:mysql://*)
+      if [ "$DB_DIALECT" != "mysql" ]; then return 1; fi
+      u="jdbc:mariadb://${u#jdbc:*://}" ;;
+    jdbc:dm://*)
+      if [ "$DB_DIALECT" != "dm" ]; then return 1; fi ;;
+    *) return 1 ;;
+  esac
+  # MySQL 的连接串必须带库名：漏了会连到服务器默认库上，建表建错地方。
+  if [ "$DB_DIALECT" = "mysql" ]; then
+    rest="${u#jdbc:*://}"
+    case "$rest" in
+      */*) ;;
+      '')  return 1 ;;
+      *)   u="$u$sfx" ;;
+    esac
+  fi
+  printf '%s' "$u"
+}
+
+_need_ask="no"
+case "${DB_DIALECT:-}" in
+  mysql|dm) ;;
+  *) _need_ask="yes" ;;
+esac
+for _k in ICU_URL DOC_URL RESEARCH_URL; do
+  if unset_url "${!_k:-}"; then _need_ask="yes"; fi
+done
+# --skip-db 且不启动时并不需要连库，不拦人
+if [ "$SKIP_DB" = "yes" ] && [ "$DO_START" = "no" ]; then _need_ask="no"; fi
+
+if [ "$_need_ask" = "yes" ]; then
+  if prompt_on; then
+    info "以下必填项无法预填，请按院方环境确认（直接回车取方括号里的默认值）"
+
+    while :; do
+      case "${DB_DIALECT:-}" in
+        mysql|dm) break ;;
+      esac
+      _d="$(ask_line '源库类型（mysql = MySQL/MariaDB，dm = 达梦）' 'mysql')"
+      case "$_d" in
+        mysql|dm) DB_DIALECT="$_d" ;;
+        *) warn "只能填 mysql 或 dm" ;;
+      esac
+    done
+
+    ICU_SCHEMA="${ICU_SCHEMA:-zing_icu_db_prod}"
+    DOC_SCHEMA="${DOC_SCHEMA:-zing_doctor_db_prod}"
+    scheme_of "$DB_DIALECT"
+    if [ "$DB_DIALECT" = "mysql" ]; then
+      _sfx_icu="/$ICU_SCHEMA"; _sfx_doc="/$DOC_SCHEMA"; _sfx_res="$URL_DB_SUFFIX"
+    else
+      _sfx_icu=""; _sfx_doc=""; _sfx_res=""
+    fi
+
+    # 三库同实例是最常见形态：只问一次 host:port，三个连接串自动拼出来。
+    if unset_url "${ICU_URL:-}" || unset_url "${DOC_URL:-}" || unset_url "${RESEARCH_URL:-}"; then
+      _hp="$(ask_line '数据库服务器地址 host:port（三库同实例只填这个；分机部署直接回车）' '')"
+      if [ -n "$_hp" ]; then
+        _hp="${_hp#jdbc:*://}"      # 有人会把整串粘进来，这里容错
+        if [ "$DB_DIALECT" = "mysql" ]; then
+          _r_icu="$JDBC_SCHEME$_hp$_sfx_icu"
+          _r_doc="$JDBC_SCHEME$_hp$_sfx_doc"
+          _r_res="$JDBC_SCHEME$_hp$_sfx_res"
+        else
+          _r_icu="$JDBC_SCHEME$_hp"
+          _r_doc="$JDBC_SCHEME$_hp"
+          _r_res="$JDBC_SCHEME$_hp"
+        fi
+        if unset_url "${ICU_URL:-}";      then ICU_URL="$_r_icu"; fi
+        if unset_url "${DOC_URL:-}";      then DOC_URL="$_r_doc"; fi
+        if unset_url "${RESEARCH_URL:-}"; then RESEARCH_URL="$_r_res"; fi
+      fi
+    fi
+
+    while unset_url "${ICU_URL:-}"; do
+      _u="$(ask_line "ICU 源库连接串（ICU_SCHEMA=$ICU_SCHEMA；可只填 host:port）" '')"
+      if _x="$(url_norm "$_u" "$_sfx_icu")"; then ICU_URL="$_x"; else
+        warn "格式不对，应形如 ${JDBC_SCHEME}<HOST>:<PORT>${_sfx_icu}"
+      fi
+    done
+    while unset_url "${DOC_URL:-}"; do
+      _u="$(ask_line "医生决策库连接串（DOC_SCHEMA=$DOC_SCHEMA；可只填 host:port）" '')"
+      if _x="$(url_norm "$_u" "$_sfx_doc")"; then DOC_URL="$_x"; else
+        warn "格式不对，应形如 ${JDBC_SCHEME}<HOST>:<PORT>${_sfx_doc}"
+      fi
+    done
+    while unset_url "${RESEARCH_URL:-}"; do
+      _u="$(ask_line "科研库 $TARGET_DB 连接串（可只填 host:port）" '')"
+      if _x="$(url_norm "$_u" "$_sfx_res")"; then RESEARCH_URL="$_x"; else
+        warn "格式不对，应形如 ${JDBC_SCHEME}<HOST>:<PORT>${_sfx_res}"
+      fi
+    done
+
+    # 达梦的连接串必须带 schema= 等参数，缺了就是「能连上但跑不对」。
+    # 交互时人通常只填 host:port，故在这里统一补齐（已有值不覆盖）。
+    if [ "$DB_DIALECT" = "dm" ]; then
+      ICU_URL="$(dm_url_with_params "$ICU_URL" "$ICU_SCHEMA")"
+      DOC_URL="$(dm_url_with_params "$DOC_URL" "$DOC_SCHEMA")"
+      RESEARCH_URL="$(dm_url_with_params "$RESEARCH_URL" "$TARGET_DB")"
+      info "已在达梦连接串上补齐必需参数（schema/compatibleMode/clobAsString/ignoreCase 等）"
+    fi
+
+    if [ -z "${ICU_USER:-}" ]; then
+      ICU_USER="$(ask_line 'ICU 源库只读账号' '')"
+    fi
+    if [ -z "${ICU_PWD:-}" ]; then
+      ICU_PWD="$(ask_pwd 'ICU 源库口令（不回显）')"
+    fi
+    if [ -z "${DOC_USER:-}" ] || [ -z "${DOC_PWD:-}" ]; then
+      if [ "$(ask_yn '医生决策库沿用上面同一只读账号？')" = "y" ]; then
+        DOC_USER="${DOC_USER:-$ICU_USER}"
+        DOC_PWD="${DOC_PWD:-$ICU_PWD}"
+      else
+        [ -n "${DOC_USER:-}" ] || DOC_USER="$(ask_line '医生决策库只读账号' '')"
+        [ -n "${DOC_PWD:-}"  ] || DOC_PWD="$(ask_pwd '医生决策库口令（不回显）')"
+      fi
+    fi
+    if [ -z "${RESEARCH_USER:-}" ]; then
+      RESEARCH_USER="$(ask_line "科研库 $TARGET_DB 读写账号" 'ccr_rw')"
+    fi
+    if [ -z "${RESEARCH_PWD:-}" ]; then
+      RESEARCH_PWD="$(ask_pwd '科研库读写账号口令（不回显）')"
+    fi
+    if [ -z "${DEPLOY_MODE:-}" ]; then
+      if [ "$(ask_yn '三库在同一台数据库服务器上？')" = "y" ]; then
+        DEPLOY_MODE="colocated"
+      else
+        DEPLOY_MODE="separated"
+      fi
+    fi
+
+    # ---------- LIS 三项编码：必须现场实测给出 ----------
+    # ⚠️ 这里刻意**不给默认值**，与代码层保持一致：
+    #    datasources.icu.lis-sofa-codes 默认空列表，空着会被 StartupVerifier 拒绝启动。
+    #    原先脚本在这里塞了 A 院的 502227/502330/502338，结果是：
+    #    B 院部署时只要漏传，配置就不是空的 —— 启动自检看到「有 3 个值」直接放行，
+    #    服务正常起来，而 LIS 一行都抽不到（8125 万行表按 scope 过滤后为 0）。
+    #    更糟的是对账会报「通过 0 = 0」，等式闭合、全绿灯，直到有人发现
+    #    fact_lab 为空、SOFA 凝血/肝/肾三项全缺。
+    #    「默认值能跑起来」比「缺配置起不来」危险得多，所以宁可让它在生成配置前停下。
+    if [ -z "${LIS_PLT_CODE:-}" ] || [ -z "${LIS_BIL_CODE:-}" ] || [ -z "${LIS_CRT_CODE:-}" ]; then
+      info "LIS 三项编码必须按本院实测填写（两院编码体系完全不同，且没有推导规律）"
+      info "  参考：A 院 血小板 502227 / 总胆红素 502330 / 肌酐 502338"
+      info "        B 院 血小板 200050 / 总胆红素 100010 / 肌酐 100210"
+      info "  注意易混的邻近编码：502227 血小板计数 ≠ 502228 血小板比容；"
+      info "                    502330 总胆红素 ≠ 502331 直接胆红素 / 502332 间接胆红素"
+      info "  选错不会报错，只会静默取到另一个指标的值。请在源库 config_lis_item 里核对名称。"
+    fi
+    while [ -z "${LIS_PLT_CODE:-}" ]; do
+      LIS_PLT_CODE="$(ask_line 'LIS 血小板计数项目编码' '')"
+      [ -n "$LIS_PLT_CODE" ] || warn "不能留空：留空会导致检验数据一行都抽不到"
+    done
+    while [ -z "${LIS_BIL_CODE:-}" ]; do
+      LIS_BIL_CODE="$(ask_line 'LIS 总胆红素项目编码' '')"
+      [ -n "$LIS_BIL_CODE" ] || warn "不能留空：留空会导致检验数据一行都抽不到"
+    done
+    while [ -z "${LIS_CRT_CODE:-}" ]; do
+      LIS_CRT_CODE="$(ask_line 'LIS 肌酐项目编码（KDIGO 与 APACHE II 都用它）' '')"
+      [ -n "$LIS_CRT_CODE" ] || warn "不能留空：留空会导致检验数据一行都抽不到"
+    done
+
+    if [ -z "${PERSIST_DIR:-}" ]; then
+      # 默认就放在包目录里：交付包的顶层目录固定为 zing-ccr（规范 §2.4），
+      # 升级时 unzip -o 覆盖到同一目录，配置与密钥自然延续，不需要额外目录。
+      # 想放别处（比如集中到 /data/zing-ccr/persist）仍可在这里填绝对路径。
+      _def_pd="$ROOT"
+      if [ -f "$ROOT/conf/ccr.env" ]; then
+        info "检测到已有密钥 $ROOT/conf/ccr.env，将直接沿用（不重新生成）"
+      fi
+      PERSIST_DIR="$(ask_line '配置与密钥目录（回车 = 包目录，升级覆盖不动）' "$_def_pd")"
+    fi
+
+    # 把答案落盘：下次重跑直接读，不用再敲一遍。
+    # 显式传了 --env 就写回那个文件（现场通常已经把它交给院方保管，另起一份会分叉）；
+    # 否则写到默认位置。
+    _ans_out="${ENVFILE_ARG:-$ANSWER_FILE}"
+    ( umask 077
+      {
+        printf '# 由 install.sh 交互式生成（%s）\n' "$(date '+%F %T')"
+        printf '# 含数据库口令；重跑本脚本会自动读取，也可 --env=<文件> 指定别的文件。\n'
+        printf 'DB_DIALECT=%s\n'    "$(printf '%q' "$DB_DIALECT")"
+        printf 'DEPLOY_MODE=%s\n'   "$(printf '%q' "${DEPLOY_MODE:-colocated}")"
+        printf 'PERSIST_DIR=%s\n'   "$(printf '%q' "$PERSIST_DIR")"
+        printf 'ICU_URL=%s\n'       "$(printf '%q' "$ICU_URL")"
+        printf 'DOC_URL=%s\n'       "$(printf '%q' "$DOC_URL")"
+        printf 'RESEARCH_URL=%s\n'  "$(printf '%q' "$RESEARCH_URL")"
+        printf 'ICU_SCHEMA=%s\n'    "$(printf '%q' "$ICU_SCHEMA")"
+        printf 'DOC_SCHEMA=%s\n'    "$(printf '%q' "$DOC_SCHEMA")"
+        printf 'ICU_USER=%s\n'      "$(printf '%q' "${ICU_USER:-}")"
+        printf 'ICU_PWD=%s\n'       "$(printf '%q' "${ICU_PWD:-}")"
+        printf 'DOC_USER=%s\n'      "$(printf '%q' "${DOC_USER:-}")"
+        printf 'DOC_PWD=%s\n'       "$(printf '%q' "${DOC_PWD:-}")"
+        printf 'RESEARCH_USER=%s\n' "$(printf '%q' "${RESEARCH_USER:-}")"
+        printf 'RESEARCH_PWD=%s\n'  "$(printf '%q' "${RESEARCH_PWD:-}")"
+        # 三项此处必然非空（上面 while 循环保证），故直接写实值，不再兜默认号码
+        printf 'LIS_PLT_CODE=%s\n'  "$(printf '%q' "${LIS_PLT_CODE:-}")"
+        printf 'LIS_BIL_CODE=%s\n'  "$(printf '%q' "${LIS_BIL_CODE:-}")"
+        printf 'LIS_CRT_CODE=%s\n'  "$(printf '%q' "${LIS_CRT_CODE:-}")"
+      } > "$_ans_out"
+    )
+    chmod 600 "$_ans_out" 2>/dev/null || true
+    ok "参数已保存到 $_ans_out（权限 600，含口令），下次重跑无需再填"
+  else
+    # 没有终端可问（cron / CI / ssh 跑命令但无 tty / --no-prompt）：
+    # 在写配置之前就停下。绝不再写一份空配置再等第 3 步失败。
+    _m=""
+    case "${DB_DIALECT:-}" in
+      mysql|dm) ;;
+      *) _m="$_m DB_DIALECT" ;;
+    esac
+    for _k in ICU_URL DOC_URL RESEARCH_URL; do
+      if unset_url "${!_k:-}"; then _m="$_m $_k"; fi
+    done
+    # LIS 三项编码同样是必填：原先给 A 院默认值，导致 B 院漏传也能"成功"装出一个
+    # 抽不到任何检验数据的库（详见生成配置那段的长注释）。一并纳入必填检查。
+    for _k in LIS_PLT_CODE LIS_BIL_CODE LIS_CRT_CODE; do
+      if unset_url "${!_k:-}"; then _m="$_m $_k"; fi
+    done
+    err "缺少必填项:${_m}"
+    err "  当前无法交互提问（stdin 不是终端，或指定了 --no-prompt），配置未生成。"
+    err "  两种补法任选其一："
+    err "    ① 直接在终端里执行本脚本，会逐项询问并记住答案：bash $0"
+    err "    ② 写一个参数文件再用 --env 指定，内容形如："
+    err "         DB_DIALECT=mysql          # 达梦填 dm"
+    # ⚠️ 示例里用 <HOST> 占位，不要写具体内网地址：仓库门禁的内网 IP 规则会
+    #    把提示文案里的示例 IP 判成阻断项（本该拦真实地址，却拦住了说明文字）。
+    err "         ICU_URL='jdbc:mariadb://<HOST>:<PORT>/zing_icu_db_prod'"
+    err "         DOC_URL='jdbc:mariadb://<HOST>:<PORT>/zing_doctor_db_prod'"
+    err "         RESEARCH_URL='jdbc:mariadb://<HOST>:<PORT>/zing_ccr_db_prod'"
+    err "         ICU_USER='<只读账号>'    ICU_PWD='<口令>'"
+    err "         DOC_USER='<只读账号>'    DOC_PWD='<口令>'"
+    err "         RESEARCH_USER='<读写账号>' RESEARCH_PWD='<口令>'"
+    err "         LIS_PLT_CODE='<血小板>' LIS_BIL_CODE='<总胆红素>' LIS_CRT_CODE='<肌酐>'"
+    err "       LIS 三项必须在源库 config_lis_item 里核对名称后填，选错不会报错、只会取错指标"
+    err "       然后：chmod 600 <文件>; bash $0 --env=<文件>"
+    exit 1
+  fi
+fi
+
+# ⚠️ 配置与密钥的落点。默认跟着包目录走（$ROOT），因为交付包顶层目录固定为
+#    zing-ccr（规范 §2.4），升级时 unzip -o 覆盖到同一目录，配置与密钥自然延续。
+#    但老现场可能已经解压到带版本号的目录（zing-ccr-platform-v1.0.0），
+#    那里的 config/ 与 conf/ 才是「已建库时用的密钥」—— 不把它接过来，
+#    新目录会重新生成一把密钥，已入库的患者标识全部对不上，而这种错
+#    只在查历史数据时才暴露。故下面按「新→旧」顺序找，找到就整份沿用。
+#    PERSIST_DIR 仍可指定绝对路径（如 /data/zing-ccr/persist），行为不变。
+if [ -n "${PERSIST_DIR:-}" ]; then
+  CONFIG_DIR="$PERSIST_DIR/config"
+  CONF_DIR="$PERSIST_DIR/conf"
+  info "配置与密钥目录改为指定路径：$PERSIST_DIR"
+else
+  CONFIG_DIR="$ROOT/config"
+  CONF_DIR="$ROOT/conf"
+fi
 ENV_FILE="$CONF_DIR/ccr.env"
 mkdir -p "$CONFIG_DIR" "$CONF_DIR" "$ROOT/data"
+
+# 旧位置接管：把带版本号目录里的密钥/配置搬到当前位置，只在新位置还没有时搬。
+# 顺序很重要 —— 先看父目录里的 persist/ 与同级的旧版本目录，都是「先建库那一次」的产物。
+if [ ! -f "$ENV_FILE" ] || [ ! -f "$CONFIG_DIR/application.yml" ]; then
+  for _old_root in "$(dirname "$ROOT")"/persist \
+                   "$(dirname "$ROOT")"/zing-ccr-platform-v* \
+                   "$ROOT"/zing-ccr-platform-v*; do
+    [ -d "$_old_root" ] || continue
+    [ "$_old_root" = "$ROOT" ] && continue
+    _old_env="$_old_root/conf/ccr.env"
+    if [ ! -f "$ENV_FILE" ] && [ -f "$_old_env" ]; then
+      if cp "$_old_env" "$ENV_FILE" 2>/dev/null; then
+        chmod 600 "$ENV_FILE" 2>/dev/null || true
+        ok "已从旧目录沿用脱敏密钥：$_old_env"
+        info "  （密钥建库后不可更换，这一份才是历史患者标识能继续关联的依据）"
+      fi
+    fi
+    _old_cfg="$_old_root/config/application.yml"
+    if [ ! -f "$CONFIG_DIR/application.yml" ] && [ -f "$_old_cfg" ]; then
+      if cp "$_old_cfg" "$CONFIG_DIR/application.yml" 2>/dev/null; then
+        ok "已从旧目录沿用配置：$_old_cfg"
+        # 旧配置里 logging.file.name 是旧目录的绝对路径。照搬后新目录的日志
+        # 会继续往旧目录写，而旧目录可能已被删除 —— 表现为「日志没了」，
+        # 排查时第一反应是「程序没起来」，方向完全跑偏。就地改成当前目录。
+        if grep -q "name: $_old_root/logs/app.log" "$CONFIG_DIR/application.yml" 2>/dev/null; then
+          sed -i "s|name: $_old_root/logs/app.log|name: $ROOT/logs/app.log|" \
+            "$CONFIG_DIR/application.yml" 2>/dev/null || true
+          info "  日志路径已改为当前目录：$ROOT/logs/app.log"
+        fi
+      fi
+    fi
+  done
+fi
+
+# 包内 conf/ccr.env 里的旧密钥要「搬」到当前位置，不能让它重新生成。
+# 指定了 PERSIST_DIR 之后，新位置必然没有密钥，若不搬就会新生成一把 ——
+# 库里已按旧密钥算过的患者标识从此对不上，而这一步当时完全看不出问题。
+# 只在目标位置还没有密钥时才搬：已有就以目标那份为准，避免两份互相覆盖。
+if [ -f "$ROOT/conf/ccr.env" ] && [ "$ENV_FILE" != "$ROOT/conf/ccr.env" ] && [ ! -f "$ENV_FILE" ]; then
+  if cp "$ROOT/conf/ccr.env" "$ENV_FILE" 2>/dev/null; then
+    chmod 600 "$ENV_FILE" 2>/dev/null || true
+    ok "已把包内旧密钥迁移到 $ENV_FILE（沿用原密钥，未重新生成）"
+    info "  包内原文件保留未动：$ROOT/conf/ccr.env"
+  else
+    warn "迁移包内旧密钥失败，将从零生成新密钥（若库已建过，患者标识会无法关联）"
+  fi
+fi
 
 # 密钥：一旦建库就不可更换（换掉会让 map_patient 里已生成的哈希全部对不上，
 # 等于历史数据的患者标识失去关联能力）。故写入文件后永久复用。
@@ -389,43 +892,329 @@ if [ -z "$DB_DIALECT" ]; then
   DB_DIALECT="mysql"
 fi
 case "$DB_DIALECT" in
-  mysql) JDBC_SCHEME="jdbc:mariadb://" ;;
-  dm)    JDBC_SCHEME="jdbc:dm://" ;;
+  mysql) JDBC_SCHEME="jdbc:mariadb://"; URL_DB_SUFFIX="/$TARGET_DB" ;;
+  # 达梦的连接串不带库名：DM8 的库就是实例/schema，URL 只到 host:port
+  # （见 config/application.b-dm.yml）。照 MariaDB 的样子补 /zing_ccr_db_prod 会连不上。
+  dm)    JDBC_SCHEME="jdbc:dm://";      URL_DB_SUFFIX="" ;;
   *) err "DB_DIALECT=$DB_DIALECT 非法，只能是 mysql 或 dm"; exit 1 ;;
 esac
+
+# ---------- 方言与已有配置的一致性 ----------
+# ⚠️ 这是本脚本最容易「改对了也不生效」的一处：
+#    已有 application.yml 若写着另一种方言（例如达梦现场之前误按 mysql 装过，
+#    配置里全是 jdbc:mariadb://），而本次 DB_DIALECT 已改成 dm，
+#    下面的「沿用已有配置」分支会原样保留那份 mysql 配置 —— 第 3 步却按 dm 去连，
+#    于是连的根本不是同一套地址；更糟的是启动后按 mysql 语法访问达梦，报一堆语法错。
+#    故这里显式比对：不一致就把旧配置改名留证并重建，绝不静默沿用。
+if [ -f "$CONFIG_DIR/application.yml" ]; then
+  _cfg_dialect=""
+  if grep -q 'jdbc:dm://' "$CONFIG_DIR/application.yml" 2>/dev/null; then
+    _cfg_dialect="dm"
+  elif grep -q 'jdbc:mariadb://\|jdbc:mysql://' "$CONFIG_DIR/application.yml" 2>/dev/null; then
+    _cfg_dialect="mysql"
+  fi
+  if [ -n "$_cfg_dialect" ] && [ "$_cfg_dialect" != "$DB_DIALECT" ]; then
+    _dd_bak="$CONFIG_DIR/application.yml.dialect-$_cfg_dialect-$(date +%Y%m%d%H%M%S)"
+    if mv "$CONFIG_DIR/application.yml" "$_dd_bak" 2>/dev/null; then
+      warn "已有配置的方言是 $_cfg_dialect，与本次 DB_DIALECT=$DB_DIALECT 不一致，已整份重建"
+      warn "  原文件留证：$_dd_bak"
+      warn "  旧配置里的库地址/账号/口令不会自动搬过来，本次需要重新填"
+    else
+      err "已有配置方言为 $_cfg_dialect，与 DB_DIALECT=$DB_DIALECT 不一致，且无法备份移走"
+      err "  请手工处理后重跑：mv $CONFIG_DIR/application.yml $CONFIG_DIR/application.yml.old"
+      exit 1
+    fi
+  fi
+fi
+
+# ---------- 已有配置里的空地址 ----------
+# 「配置已存在就沿用」保护的是现场配好的地址。但如果那份配置里 url 是空的，
+# 它保护的就是一个永远连不上库的空壳：第 3 步读不出连接串直接停手。
+# 处理方式刻意不是「整份重建」——重建会把现场手改过的东西一起冲掉：
+# deployment.mode（B 院 separated）、pool 大小、logging、手写的 hmac-key。
+# 那种数据丢失比连不上库更难发现。故只补空着的那几行 url，其余原样保留。
+cfg_url(){
+  [ -f "$APPCFG" ] || return 0
+  awk -v want="$1" '
+    /^[[:space:]]*(icu|doctor|research):[[:space:]]*$/ {
+      cur = $1; sub(/:.*/, "", cur); next
+    }
+    /^[[:space:]]*url:[[:space:]]*/ {
+      if (cur != want) next
+      v = $0
+      sub(/^[[:space:]]*url:[[:space:]]*/, "", v)
+      sub(/[[:space:]]*#.*$/, "", v)
+      gsub(/"/, "", v)
+      gsub(/[[:space:]]/, "", v)
+      # 模板占位符（<HOST> / <PORT>）不算已填：否则第 3 步会拿着 <HOST> 去连，
+      # 报错方向变成「连不上 <HOST>」，人就去查 DNS / 防火墙了。
+      if (v ~ /[<>]/) v = ""
+      print v; exit
+    }' "$APPCFG"
+}
+
+# 只改指定 datasource 段里的 url 行；该段没有 url 行时补在段头下一行。
+# 其余行（注释、顺序、其它键）一律不动。
+# 补在段头而不是段末：段末插入要判断「段在哪里结束」，一旦判断偏了，地址就会被
+# 挂到下一个顶格键下面（如 deid:），YAML 解析错位而输出里看起来是「补成功了」。
+# 写死「段头下一行」没有这个问题。
+patch_url(){
+  local ds="$1" val="$2" tmp
+  tmp="$APPCFG.patch.$$"
+  awk -v want="$ds" -v val="$val" '
+    /^[[:space:]]*(icu|doctor|research):[[:space:]]*$/ {
+      inblk = 0
+      hdr = $1; sub(/:.*/, "", hdr); sub(/^[[:space:]]*/, "", hdr)
+      print
+      if (hdr == want) { print "    url: \"" val "\""; inblk = 1 }
+      next
+    }
+    # 目标段里原有的 url 行丢掉（已被上面新写的那行取代），避免出现两个 url。
+    inblk && /^[[:space:]]*url:[[:space:]]*/ { next }
+    # 顶格键或下一个 datasource 段 = 目标段结束。
+    /^[^[:space:]#]/ { inblk = 0 }
+    { print }
+  ' "$APPCFG" > "$tmp" || { rm -f "$tmp"; return 1; }
+  mv "$tmp" "$APPCFG"
+}
+
+# 读指定 datasource 段里的某个键（username / password）。取不到就输出空。
+cfg_kv(){
+  [ -f "$APPCFG" ] || return 0
+  awk -v want="$1" -v key="$2" '
+    # 单引号一律用字符码拼出来：awk 脚本整体被 shell 单引号包住，
+    # 正文里直接写单引号会提前结束引号，报出的语法错落在几十行之后，难查根源。
+    BEGIN { sq = sprintf("%c", 39); dq = sprintf("%c", 34) }
+    /^[[:space:]]*(icu|doctor|research):[[:space:]]*$/ {
+      cur = $1; sub(/:.*/, "", cur); sub(/^[[:space:]]*/, "", cur); next
+    }
+    cur == want && $0 ~ ("^[[:space:]]*" key ":[[:space:]]*") {
+      v = $0
+      sub(("^[[:space:]]*" key ":[[:space:]]*"), "", v)
+      # 单引号标量：唯一的转义是 两个单引号 表示一个单引号，反斜杠等按字面量。
+      # 先还原它，才能和参数文件里的原值逐字比较（否则每次都判成不一致而反复重写）。
+      if (substr(v, 1, 1) == sq && substr(v, length(v), 1) == sq) {
+        v = substr(v, 2, length(v) - 2)
+        gsub(sq sq, sq, v)
+        print v; exit
+      }
+      # 兼容历史配置的双引号写法
+      if (substr(v, 1, 1) == dq && substr(v, length(v), 1) == dq) {
+        v = substr(v, 2, length(v) - 2)
+        gsub(/\\\\/, "\001", v); gsub(/\\"/, "\"", v); gsub(/\001/, "\\", v)
+        print v; exit
+      }
+      sub(/[[:space:]]*#.*$/, "", v)
+      gsub(dq, "", v)
+      print v; exit
+    }
+  ' "$APPCFG"
+}
+
+# 只改指定 datasource 段里的 username / password 行（传空表示该项不动）。
+#
+# 【为什么必须有这个函数】现场最常见的抱怨是「我在参数文件里改了口令，重跑却没生效」。
+# 原因是配置已存在时脚本走「沿用已有配置」分支，那条分支原先只补 url ——
+# 账号与口令留在旧值。于是：
+#   · docker 模式读的是 application.yml 里的口令（容器只挂 --env-file 里的密钥）→ 用旧口令连库
+#   · java -jar 直连模式走环境变量 → 用新口令
+# 同一份参数文件，两种部署方式行为不一致，排查时几乎想不到是这里。
+# 所以：参数文件里给了值、且与配置里的不同，就把配置里那两行同步过来。
+patch_auth(){
+  local ds="$1" u="$2" p="$3" tmp
+  tmp="$APPCFG.patchauth.$$"
+  # 用环境变量传值而不是 awk -v：-v 会把口令里的 \n \t 等转义序列解释掉，
+  # 口令含反斜杠时会被悄悄改写成一个不同的口令（改完还是连不上）。
+  PATCH_U="$u" PATCH_P="$p" awk -v want="$ds" '
+    # 用 YAML 单引号标量，不用双引号：
+    # 双引号里反斜杠是转义符，口令含反斜杠时必须精确转义，写错就是「YAML 语法错
+    # → Spring 起不来」或「口令被悄悄改写 → 仍认证失败」，两种都极难看出来。
+    # 单引号里唯一规则是连写两个单引号代表一个，反斜杠与美元符全按字面量，
+    # 正好适合存口令。
+    # 单引号用 \047 拼，不写字面量：awk 脚本被 shell 单引号包着，
+    # 正文里出现单引号会提前结束引号，报出的语法错落在几十行之后，难查。
+    function yq(s) { sq = sprintf("%c", 39); gsub(sq, sq sq, s); return sq s sq }
+    BEGIN { u = ENVIRON["PATCH_U"]; p = ENVIRON["PATCH_P"] }
+    /^[[:space:]]*(icu|doctor|research):[[:space:]]*$/ {
+      inblk = 0
+      hdr = $1; sub(/:.*/, "", hdr); sub(/^[[:space:]]*/, "", hdr)
+      print
+      if (hdr == want) inblk = 1
+      next
+    }
+    inblk && /^[[:space:]]*username:[[:space:]]*/ {
+      if (u == "") { print; next }
+      if (!wu) { print "    username: " yq(u); wu = 1 }
+      next
+    }
+    inblk && /^[[:space:]]*password:[[:space:]]*/ {
+      if (p == "") { print; next }
+      if (!wp) { print "    password: " yq(p); wp = 1 }
+      next
+    }
+    /^[^[:space:]#]/ { inblk = 0 }
+    { print }
+  ' "$APPCFG" > "$tmp" || { rm -f "$tmp"; return 1; }
+  mv "$tmp" "$APPCFG"
+}
+
+CONFIG_EMPTY=""
+if [ -f "$APPCFG" ]; then
+  for _ds in icu doctor research; do
+    [ -n "$(cfg_url "$_ds")" ] || CONFIG_EMPTY="$CONFIG_EMPTY $_ds"
+  done
+fi
+
+# 三个地址全空 = 这份配置是上一轮「参数缺失」时生成的空壳，里面不可能有
+# 任何现场手改内容（连库都连不上，改不动）。沿用它有两个真问题：
+#   ① 它的 LIS 编码是生成时那次的默认值（A 院），B 院沿用会整片抽到 0 行而不报错；
+#   ② 每次重跑都走「沿用」分支，补什么参数都只往下补 url，其它字段永远是旧的。
+# 故空壳一律整份重建（原文件先备份留证）；只要有一个地址是真的，就仍然沿用。
+CONFIG_HOLLOW="no"
+if [ -f "$APPCFG" ]; then
+  [ -z "$(cfg_url icu)" ] && [ -z "$(cfg_url doctor)" ] && [ -z "$(cfg_url research)" ] && CONFIG_HOLLOW="yes"
+fi
+if [ "$CONFIG_HOLLOW" = "yes" ]; then
+  _hollow_bak="$APPCFG.hollow-$(date +%Y%m%d%H%M%S)"
+  if mv "$APPCFG" "$_hollow_bak" 2>/dev/null; then
+    warn "已有配置的三个库地址全为空（上一轮参数缺失留下的空壳），已整份重建"
+    info "  原文件留证：$_hollow_bak"
+  else
+    warn "无法移走空壳配置 $APPCFG，将就地补写 url（其余字段可能仍是旧值）"
+    CONFIG_HOLLOW="no"
+  fi
+  CONFIG_EMPTY=""
+fi
 
 # 配置文件：已存在则不覆盖（避免重装把现场配好的地址清掉）
 if [ -f "$APPCFG" ]; then
   info "沿用已有配置 $APPCFG（本次不覆盖；如需重配请先备份再删除该文件）"
+  # 空着的 url 若本次参数里有值，就只补那几行 —— 让「补了参数重跑」真的生效。
+  # 备份只做一次（多次 cp 到同一时间戳会互相覆盖，等于没有保底）。
+  _bak=""
+  for _ds in ${CONFIG_EMPTY:-}; do
+    _want=""
+    case "$_ds" in
+      icu)      _want="$ICU_URL" ;;
+      doctor)   _want="$DOC_URL" ;;
+      research) _want="$RESEARCH_URL" ;;
+    esac
+    case "$_want" in
+      ''|*'<'*|*'>'*) continue ;;
+    esac
+    if [ -z "$_bak" ]; then
+      _bak="$APPCFG.bak-$(date +%Y%m%d%H%M%S)"
+      cp "$APPCFG" "$_bak" 2>/dev/null || _bak=""
+    fi
+    if patch_url "$_ds" "$_want"; then
+      ok "已把本次参数里的 $_ds 地址补进配置"
+    else
+      warn "补写 $_ds 地址失败，请手工编辑 $APPCFG"
+    fi
+  done
+  # ---------- 账号与口令同步：让「在参数文件里改口令」真的生效 ----------
+  # 只补 url 是不够的。现场改口令走的正是参数文件（RESEARCH_PWD 就在里面），
+  # 而配置已存在时那些 username/password 行仍是旧值 —— docker 模式读配置里的旧口令，
+  # 表现为「改了、重跑了、还是认证失败」，而脚本一路打印成功。
+  # 这里只同步「参数文件里给了值且与配置不同」的那几项，不给值的一律不动。
+  for _ds in icu doctor research; do
+    case "$_ds" in
+      icu)      _u="${ICU_USER:-}";  _p="${ICU_PWD:-}" ;;
+      doctor)   _u="${DOC_USER:-}";  _p="${DOC_PWD:-}" ;;
+      research) _u="${RESEARCH_USER:-}"; _p="${RESEARCH_PWD:-}" ;;
+    esac
+    _changed=""
+    if [ -n "$_u" ] && [ "$_u" != "$(cfg_kv "$_ds" username)" ]; then _changed="$_changed 账号"; fi
+    if [ -n "$_p" ] && [ "$_p" != "$(cfg_kv "$_ds" password)" ]; then _changed="$_changed 口令"; fi
+    [ -n "$_changed" ] || continue
+    if [ -z "$_bak" ]; then
+      _bak="$APPCFG.bak-$(date +%Y%m%d%H%M%S)"
+      cp "$APPCFG" "$_bak" 2>/dev/null || _bak=""
+    fi
+    if patch_auth "$_ds" "$_u" "$_p"; then
+      ok "已用本次参数更新配置里的 $_ds${_changed}（参数文件优先于配置，重跑才算真生效）"
+    else
+      warn "更新 $_ds${_changed} 失败，请手工编辑 $APPCFG"
+    fi
+  done
+  if [ -n "$_bak" ]; then
+    info "  补写前的原文件已备份为 $_bak"
+  fi
+  if [ -n "$CONFIG_EMPTY" ]; then
+    _still=""
+    for _ds in ${CONFIG_EMPTY:-}; do
+      [ -n "$(cfg_url "$_ds")" ] || _still="$_still $_ds"
+    done
+    if [ -n "$_still" ]; then
+      warn "配置里这些库地址仍为空：${_still# }（文件：$APPCFG）"
+    fi
+  fi
 else
   ICU_URL="${ICU_URL:-}"
   DOC_URL="${DOC_URL:-}"
   RESEARCH_URL="${RESEARCH_URL:-}"
+  # 达梦连接串补齐必需参数：无论 URL 来自参数文件还是命令行，都要过这一道。
+  # 少了 schema= / compatibleMode=mysql 等参数，达梦侧会落到默认 schema 并按 Oracle
+  # 语法解析本项目（按 MySQL 风格写的）SQL，表现是「能连上但抽 0 行」或语法报错。
+  if [ "$DB_DIALECT" = "dm" ] && ! unset_url "${ICU_URL:-}"; then
+    ICU_URL="$(dm_url_with_params "$ICU_URL" "${ICU_SCHEMA:-zing_icu_db_prod}")"
+    DOC_URL="$(dm_url_with_params "$DOC_URL" "${DOC_SCHEMA:-zing_doctor_db_prod}")"
+    RESEARCH_URL="$(dm_url_with_params "$RESEARCH_URL" "$TARGET_DB")"
+    info "已在达梦连接串上补齐必需参数（schema/compatibleMode/clobAsString/ignoreCase 等）"
+  fi
+  # 参数文件模板里留着 <HOST> / <PORT> 占位符时，不能当「已填」用：
+  # 那样脚本会拿着 jdbc:mariadb://<HOST>:<PORT>/... 去连，报的是「连不上 <HOST>」，
+  # 方向完全跑偏（人会去查 DNS / 防火墙）。一律按空处理，落到下面的空址告警。
+  case "$ICU_URL" in
+    *'<'*|*'>'*) warn "ICU_URL 仍是模板占位符（含 < >），按未填处理"; ICU_URL="" ;;
+  esac
+  case "$DOC_URL" in
+    *'<'*|*'>'*) warn "DOC_URL 仍是模板占位符（含 < >），按未填处理"; DOC_URL="" ;;
+  esac
+  case "$RESEARCH_URL" in
+    *'<'*|*'>'*) warn "RESEARCH_URL 仍是模板占位符（含 < >），按未填处理"; RESEARCH_URL="" ;;
+  esac
   ICU_SCHEMA="${ICU_SCHEMA:-}"
   DOC_SCHEMA="${DOC_SCHEMA:-}"
-  # LIS 三项编码必须按院方实测填写。两院编码体系完全不同（A 院 502227/502330/502338，
-  # B 院 200050/100010/100210）。填错不报错，只会抽到 0 行且对账仍显示「通过 0=0」。
+  # ---------- LIS 三项编码：缺一不可，绝不兜默认值 ----------
+  # 两院编码体系完全不同（A 院 502227/502330/502338，B 院 200050/100010/100210），
+  # 既无交集也无规律可推。
   #
-  # 【默认值是 A 院的，且这三项必须一起换】
-  # 实测踩到：只传了 LIS_PLT_CODE / LIS_BIL_CODE、漏传 LIS_CRT_CODE 时，
-  # 配置里会生成「B 院血小板 + B 院胆红素 + A 院肌酐」这种跨院混搭，
-  # 脚本不报任何错。后果是 B 院肌酐整片抽不到，而 KDIGO 的肌酐标准与
-  # APACHE II 的肾功能项会静默变成缺项——看起来像「临床没测」。
-  # 因此这里检测「三项里有的改了、有的还是默认值」这一混搭状态并告警。
-  LIS_PLT="${LIS_PLT_CODE:-502227}"
-  LIS_BIL="${LIS_BIL_CODE:-502330}"
-  LIS_CRT="${LIS_CRT_CODE:-502338}"
-
-  # 混搭检测：只要有一项偏离 A 院默认值，三项就应当全部偏离。
-  # 全部保持默认 = 确实是 A 院，正常；部分偏离 = 极可能漏传，必须提醒。
-  _lis_custom=0
-  [ "$LIS_PLT" != "502227" ] && _lis_custom=$((_lis_custom + 1))
-  [ "$LIS_BIL" != "502330" ] && _lis_custom=$((_lis_custom + 1))
-  [ "$LIS_CRT" != "502338" ] && _lis_custom=$((_lis_custom + 1))
-  if [ "$_lis_custom" -gt 0 ] && [ "$_lis_custom" -lt 3 ]; then
-    warn "LIS 三项编码只改了 $_lis_custom 项（${LIS_PLT}/${LIS_BIL}/${LIS_CRT}），疑似漏传。"
-    warn "  三项必须一起换，否则会生成跨院混搭编码，抽到 0 行的项不报错。"
-    warn "  B 院应为：LIS_PLT_CODE=200050 LIS_BIL_CODE=100010 LIS_CRT_CODE=100210"
+  # 【原先这里塞的是 A 院默认值，是个真缺陷，2026-11 已移除】
+  # 旧写法 `LIS_PLT="${LIS_PLT_CODE:-502227}"` 的后果：
+  #   B 院部署时漏传这三项 → 配置里被填成 A 院编码 → 配置「不是空的」→
+  #   StartupVerifier 只校验「有没有 3 个值」，于是启动自检放行 →
+  #   服务正常起来，但 LIS 按 502227 在 B 院库里过滤，一行都取不到。
+  # 而失败是静默的：scope 机制让对账报「通过 0 = 0」（范围外 2282 万行如实报告，
+  # 等式确实闭合），看板一路绿灯，直到有人发现 fact_lab 为空、
+  # SOFA 的凝血/肝/肾三项全缺、KDIGO 与 APACHE II 的肌酐项变成缺项。
+  # 「有个默认值所以能跑起来」远比「缺配置起不来」危险 —— 后者一眼可见。
+  #
+  # 故此处改为：三项必须由现场给出，缺任何一项就拒绝生成配置。
+  # 这与代码层 DataSourceProperties#lisSofaCodes 默认空列表、
+  # StartupVerifier 强制 3 个值的设计保持一致（脚本不再私自替现场做主）。
+  LIS_PLT="${LIS_PLT_CODE:-}"
+  LIS_BIL="${LIS_BIL_CODE:-}"
+  LIS_CRT="${LIS_CRT_CODE:-}"
+  _lis_missing=""
+  [ -n "$LIS_PLT" ] || _lis_missing="$_lis_missing LIS_PLT_CODE"
+  [ -n "$LIS_BIL" ] || _lis_missing="$_lis_missing LIS_BIL_CODE"
+  [ -n "$LIS_CRT" ] || _lis_missing="$_lis_missing LIS_CRT_CODE"
+  if [ -n "$_lis_missing" ]; then
+    err "缺少 LIS 项目编码:${_lis_missing}，配置未生成"
+    err "  这三项决定从 8125 万行的检验表中取哪三项指标，无法由脚本代为设定："
+    err "    血小板计数 / 总胆红素 / 肌酐 —— 两院编码体系完全不同，且无推导规律。"
+    err "  参考实测值："
+    err "    A 院  LIS_PLT_CODE=502227  LIS_BIL_CODE=502330  LIS_CRT_CODE=502338"
+    err "    B 院  LIS_PLT_CODE=200050  LIS_BIL_CODE=100010  LIS_CRT_CODE=100210"
+    err "  ⚠️ 易混的邻近编码（选错不报错，只会静默取到另一个指标的值）："
+    err "      502227 血小板计数 ≠ 502228 血小板比容"
+    err "      502330 总胆红素   ≠ 502331 直接胆红素 / 502332 间接胆红素"
+    err "  核对方法：在源库执行 SELECT item_code,item_name FROM config_lis_item，"
+    err "           确认名称与上面三项一致后再填。"
+    err "  两种补法：① 直接跑 bash $0 让脚本逐项询问；"
+    err "           ② 在参数文件里补上这三行后 --env=<文件> 重跑。"
+    exit 1
   fi
   # 观测取数口径开关（datasources.icu.observe-source）已于 2026-11 删除：
   # 两院逐表实测确认 5 张模块表的 _record 均带业务键唯一键、本身就是当前值，
@@ -513,8 +1302,37 @@ etl:
 EOF
   chmod 0644 "$APPCFG" 2>/dev/null || true
   ok "已生成配置 $APPCFG（${DB_DIALECT} 方言；请核对库地址与账号后再启动）"
-  if [ -z "$ICU_URL" ] || [ -z "$RESEARCH_URL" ]; then
-    warn "库地址为空：请编辑 $APPCFG 填入真实地址，或重跑时传 ICU_URL / RESEARCH_URL 等变量"
+  # 判据看「刚写出来的文件」而不是环境变量：这样与第 3 步 read_research_url 读的是
+  # 同一份东西，不会出现「这里说填好了、那里读不到」的自相矛盾。
+  _miss=""
+  for _ds in icu doctor research; do
+    [ -n "$(cfg_url "$_ds")" ] || _miss="$_miss $_ds"
+  done
+  if [ -n "$_miss" ]; then
+    # 说清「填在哪」而不是「去改 application.yml」：配置是本脚本的产物，
+    # 让人去改产物，下次重跑就会被参数改写或被判成空壳，来回反复。
+    warn "生成的配置里这些库地址为空：${_miss# }"
+    warn "  请补在这些位置（当前生效的参数文件：${ENVFILE_ARG:-未使用参数文件，走环境变量}）："
+    # 库名后缀各取各的：ICU / DOC 不是 TARGET_DB，照抄会把地址指到科研库。
+    # 达梦的 URL 不带库名（DM8 库即 schema），后缀为空。
+    if [ "$DB_DIALECT" = "dm" ]; then
+      _sfx_icu=""; _sfx_doc=""; _sfx_res=""
+    else
+      _sfx_icu="/${ICU_SCHEMA:-<ICU_SCHEMA>}"
+      _sfx_doc="/${DOC_SCHEMA:-<DOC_SCHEMA>}"
+      _sfx_res="$URL_DB_SUFFIX"
+    fi
+    case "$_miss" in
+      *icu*)      warn "    ICU_URL=${JDBC_SCHEME}<HOST>:<PORT>$_sfx_icu" ;;
+    esac
+    case "$_miss" in
+      *doctor*)   warn "    DOC_URL=${JDBC_SCHEME}<HOST>:<PORT>$_sfx_doc" ;;
+    esac
+    case "$_miss" in
+      *research*) warn "    RESEARCH_URL=${JDBC_SCHEME}<HOST>:<PORT>$_sfx_res" ;;
+    esac
+    warn "  三项都要填（不是只填 RESEARCH_URL）：第 3 步只要 research，但缺 icu/doc 时服务启动会自检失败。"
+    warn "  补好后重跑本脚本即可：它只会把这些空着的 url 行补上，配置里其它手改内容保持不动。"
   fi
 fi
 
@@ -544,6 +1362,9 @@ check_sql_manifest(){
   for f in "$SQL_DIR"/*.sql; do
     base="$(basename "$f")"
     case " ${SQL_FILES[*]} " in *" $base "*) continue ;; esac
+    # install-all.sql 是打包时由 001~014 合成的「DBA 一次性脚本」，不是独立的一份，
+    # 不该也不会被本脚本执行（列进未登记清单只会制造噪音）。
+    [ "$base" = "install-all.sql" ] && continue
     unlisted="$unlisted $base"
   done
   if [ -n "$missing" ]; then
@@ -560,24 +1381,52 @@ check_sql_manifest(){
 # tools/db-init/DbInit.class 是预编译产物；若 .java 比 .class 新（改了源码没重编译就打包），
 # 现场重编译，否则跑的还是旧逻辑。产物不全就回退用自带 class。
 DBINIT_CP=""
+# DbInit 的 class 是否成组齐全。
+# ⚠️ 只判 DbInit.class 存在是不够的：内部类（DbInit$Failure 等）是 javac 单独产出的，
+#    运行时才加载。缺一个时表现是「探测正常、建表跑到一半抛 NoClassDefFoundError」——
+#    那一轮已经建好了若干张表，日志里还有「表已存在，跳过」，看起来离成功很近，
+#    实际崩在错误处理路径上，极难定位。故这里按「有主 class 就要有同名前缀的全部 class」判。
+dbinit_classes_ok(){
+  local d="$1" main="$1/DbInit.class" n
+  [ -f "$main" ] || return 1
+  # 统计同前缀的内部类个数：`ls` 的 glob 只匹配文件名，不受目录里其它文件影响
+  n=$(ls -1 "$d" 2>/dev/null | grep -c '^DbInit[$.]' || true)
+  case "${n:-0}" in
+    *[!0-9]*) n=0 ;;
+  esac
+  # 主 class 本身算一个；内部类至少应有 Failure 一个（当前源码固定如此）。
+  # 这里不写死具体名字：以后新增内部类，只要随包带全，判据自动成立。
+  [ "$n" -ge 2 ]
+}
+
 resolve_dbinit_cp(){
   DBINIT_CP=""
   local dir="$ROOT/tools/db-init"
   [ -d "$dir" ] || return 0
+  # 优先自己在现场重编译（当 .java 比 .class 新，或 class 明显不全时）。
+  # 现场有 javac 时这是最可靠的路径：一次编译必然把所有内部类一起产出。
   if command -v javac >/dev/null 2>&1 && [ -f "$dir/DbInit.java" ] \
-     && { [ ! -f "$dir/DbInit.class" ] || [ "$dir/DbInit.java" -nt "$dir/DbInit.class" ]; }; then
-    info "编译 JDBC 工具（DbInit.java 比 class 新）..."
+     && { [ ! -f "$dir/DbInit.class" ] || ! dbinit_classes_ok "$dir" \
+          || [ "$dir/DbInit.java" -nt "$dir/DbInit.class" ]; }; then
+    info "编译 JDBC 工具（源码较新或 class 不完整）..."
     mkdir -p "$ROOT/tools/db-init-classes"
     if javac -encoding UTF-8 -d "$ROOT/tools/db-init-classes" "$dir/DbInit.java" >/dev/null 2>&1 \
-       && [ -f "$ROOT/tools/db-init-classes/DbInit.class" ]; then
+       && dbinit_classes_ok "$ROOT/tools/db-init-classes"; then
       DBINIT_CP="$ROOT/tools/db-init-classes"
       return 0
     fi
     warn "javac 编译失败，回退使用交付包自带的 class"
   fi
-  if [ -f "$dir/DbInit.class" ]; then DBINIT_CP="$dir"; return 0; fi
-  if [ -f "$ROOT/tools/db-init-classes/DbInit.class" ]; then
+  # 回退：必须是「成组齐全」的目录，否则宁可判为「无此通道」，
+  # 让脚本在探测阶段就报「包不完整」，而不是等建表跑到一半才崩。
+  if dbinit_classes_ok "$dir"; then DBINIT_CP="$dir"; return 0; fi
+  if dbinit_classes_ok "$ROOT/tools/db-init-classes"; then
     DBINIT_CP="$ROOT/tools/db-init-classes"; return 0
+  fi
+  if [ -f "$dir/DbInit.class" ] || [ -f "$ROOT/tools/db-init-classes/DbInit.class" ]; then
+    warn "DbInit 的 class 不完整（缺内部类，如 DbInit\$Failure.class）"
+    warn "  缺内部类会在建表执行到一半抛 NoClassDefFoundError，故不启用 JDBC 通道。"
+    warn "  有 javac 的话删掉这些 class 后重跑本脚本会自动重编译。"
   fi
   return 0
 }
@@ -641,10 +1490,126 @@ cat_sql_files_dm(){
 
 # 探测库内是否已有业务表。结果写入全局 EXIST_COUNT（"0"/正整数/空）。
 # 空 = 探测没跑成，与「确实没有」必须区分：混为一谈会把老库当空库重建。
-# 双通道探测（客户端 / JDBC）：只靠客户端的话，没有客户端的现场每次都走全量初始化。
+# 三通道探测（mysql 客户端 / 达梦 disql / JDBC）：只靠客户端的话，没有客户端的现场每次都走全量初始化。
+#
+# 失败时额外写两个全局变量，供失败提示说清「到底试过哪条、为什么没成」：
+#   PROBE_REASON  最近一条通道给不出结果的原因（一句人话）
+#   PROBE_TRIED   实际尝试过的通道与结论，逐条累积
+# 数据库与业务系统不在同一台机器时，探测失败几乎全是网络/认证/库名问题，
+# 只说「JDBC 探测失败」等于什么都没说 —— 现场无法判断该找网络还是找 DBA。
+# 「通道不可用」与「通道试了但连不上」是两种信息，价值不同：
+#   后者含对端给的错（Access denied / Unknown database / Connection refused），
+#   是根因；前者只说本机缺东西，是环境限制。
+# 若都用 PROBE_REASON=... 覆盖，最后写的那条（往往是 JDBC 不可用）
+# 会盖掉前面真正连过库那条的报错，现场看到的仍是环境限制而非根因。
+# 故不可用只占空槽。
+_probe_keep_reason(){ [ -n "${PROBE_REASON:-}" ] || PROBE_REASON="$1"; }
+
+# TCP 端口可达性预检：返回 0=通 1=不通 2=无法判断（没有 bash /dev/tcp 能力）
+# 为什么要单独做：数据库与本机不同机时，探测失败的两种原因性质完全不同 ——
+#   ① 端口不通  → 网络/防火墙/服务未开，找网络管理员
+#   ② 端口通但认证失败 → 账号/口令/库名，找 DBA
+# 原先两者都压缩成「JDBC 探测失败」，现场无法判断该找谁，来回问几轮才定。
+# 这里用 bash 内建的 /dev/tcp，不依赖 telnet/nc（现场常没装）。
+tcp_reachable(){
+  local host="$1" port="$2" to="${3:-5}"
+  [ -n "$host" ] && [ -n "$port" ] || return 2
+  case "$host" in *[!0-9a-zA-Z.-]*) return 2 ;; esac   # 域名/IP 之外的形态不猜
+  if [ -n "${TIMEOUT_BIN:-}" ]; then
+    "$TIMEOUT_BIN" "$to" bash -c "exec 3<>/dev/tcp/$host/$port" >/dev/null 2>&1
+    return $?
+  fi
+  ( exec 3<>"/dev/tcp/$host/$port" ) >/dev/null 2>&1
+}
+
+# 连上之后对端会不会「主动说话」，用于把「TCP 通」再细分成三种情况。
+# 为什么必须分开：MySQL/MariaDB 在 TCP 建连成功后立刻下发握手包（协议版本 0x0a）。
+#   · 收到握手包        → 真的是数据库，问题在认证/库名/权限
+#   · 收不到（超时）    → 端口通了但后端没接上：端口映射/转发/负载均衡只做了 TCP 握手，
+#                         或数据库实例卡死（崩溃恢复、连接数打满、磁盘满）
+#   · 收到别的东西      → 这个端口跑着别的服务（有人把 SSH/HTTP 端口当成了库端口）
+# 这三种情况的处置办法完全不同，混成一句「认证问题」会让人去改口令，全是白费。
+# 输出：MYSQL / NOREPLY / OTHER（OTHER 时把前几个字节写进 GREETING_HEX 备查）
+tcp_greeting(){
+  local host="$1" port="$2" to="${3:-6}" hex
+  GREETING_HEX=""
+  [ -n "$host" ] && [ -n "$port" ] || { printf 'SKIP'; return 0; }
+  case "$host" in *[!0-9a-zA-Z.-]*) printf 'SKIP'; return 0 ;; esac
+  # dd 只读 8 字节就退出：握手包足够长，读够即可判定，不必等整包
+  local inner="exec 3<>/dev/tcp/$host/$port && dd bs=1 count=8 <&3 2>/dev/null | od -An -tx1 | tr -d ' \\n'"
+  if [ -n "${TIMEOUT_BIN:-}" ]; then
+    hex="$("$TIMEOUT_BIN" "$to" bash -c "$inner" 2>/dev/null || true)"
+  else
+    hex="$(bash -c "$inner" 2>/dev/null || true)"
+  fi
+  hex="$(printf '%s' "$hex" | tr -d ' \r\n')"
+  GREETING_HEX="$hex"
+  [ -n "$hex" ] || { printf 'NOREPLY'; return 0; }
+  # MySQL 握手包前 3 字节：负载长度(1) + 序号(固定 00) + 协议版本(固定 0a)。
+  # 故 hex 的第 3~4 位是 00、第 5~6 位是 0a。
+  if [ "$(printf '%s' "$hex" | cut -c3-4)" = "00" ] \
+     && [ "$(printf '%s' "$hex" | cut -c5-6)" = "0a" ]; then
+    printf 'MYSQL'; return 0
+  fi
+  printf 'OTHER'
+}
+
 probe_tables(){
   EXIST_COUNT=""
+  PROBE_REASON=""
+  PROBE_TRIED=""
   local url="$1" user="$2" pwd="$3" schema="$4" tables="$5"
+  local _host _port
+  _host="$(printf '%s' "$url" | sed -n 's|.*://\([^:/]*\).*|\1|p')"
+  _port="$(printf '%s' "$url" | sed -n 's|.*://[^:]*:\([0-9]*\).*|\1|p')"
+  [ -n "$_host" ] || _host="(连接串里解析不出主机，检查格式)"
+  # ⚠️ 端口缺失时不能留空：
+  #   留空会让下面的提示打成「本机连不上 <HOST>:，」（冒号后什么都没有），
+  #   而实际客户端走的是默认端口 —— 显示与实际不一致，人照着实测命令去试，
+  #   试的端口和脚本连的端口根本不是同一个，排查方向直接跑偏。
+  #   故这里补上默认端口，并由 INIT_PORT_DEFAULTED 在提示里标明「是默认值」。
+  local _port_src=""
+  if [ -z "$_port" ]; then
+    if [ "$DB_DIALECT" = "dm" ]; then _port=5236; else _port=3306; fi
+    _port_src="（连接串未写端口，按默认 $_port）"
+  fi
+  PROBE_DESC="$_host:$_port"
+  # ⚠️ PROBE_HOST 必须单独存：提示里的手工验证命令（mysql -h / disql user@host）
+  #    要用它。曾经只在 PROBE_DESC 里拼了 host，PROBE_HOST 一直是空 ——
+  #    现场看到的命令是「mysql -h  -P 14236」（-h 后面什么都没有），
+  #    照着敲当然连不上，反而让人以为是脚本读错了地址。
+  PROBE_HOST="$_host"
+  PROBE_PORT="$_port"
+  PROBE_PORT_SRC="$_port_src"
+
+  # 达梦客户端通道：原先这一支根本没有（只有 mysql 那支），
+  # 于是只装了 disql 的现场 probe_tables 必然返回空 → fail-closed 停手。
+  # 而报错文案还在提示「装 mysql / disql」，误导人以为是没装 disql。
+  # 注意 db_exec 一直有 disql 分支：建表能走、探测不能走，两条路径行为不一致，这是缺陷。
+  if [ "$DB_DIALECT" = "dm" ] && [ -n "$DB_DISQL" ]; then
+    # IN 列表按大写构造：达梦标识符大小写敏感（本项目 ignoreCase=true），
+    # 统一转大写配合 UPPER() 比较，避免因大小写差异数出 0 张。
+    local inlist_dm
+    inlist_dm="$(printf '%s' "$tables" | tr 'a-z' 'A-Z' | sed "s/,/','/g")"
+    inlist_dm="'$inlist_dm'"
+    # 输出会混 disql 的提示行（如「已连接」），故取最后一行且必须是纯数字，
+    # 与 JDBC 通道同一判据：非数字一律视为「没探成」，绝不猜成 0。
+    local dmout
+    dmout="$(with_timeout "$DB_TIMEOUT" "$DB_DISQL" "$user/$pwd@$DM_HOST_PORT" \
+        -e "SELECT COUNT(*) FROM ALL_TABLES WHERE UPPER(OWNER)=UPPER('$schema') AND UPPER(TABLE_NAME) IN ($inlist_dm)" \
+        2>/dev/null < /dev/null | tr -d '\r' | tail -1 || true)"
+    case "$dmout" in
+      ''|*[!0-9]*)
+        PROBE_TRIED="$PROBE_TRIED
+disql $DM_HOST_PORT → 未取到数字（连接或查询失败）"
+        PROBE_REASON="disql 探测失败（$DM_HOST_PORT）：账号/口令/端口不可用，详见下方手工验证命令"
+        ;;
+      *) EXIST_COUNT="$dmout"; return 0 ;;
+    esac
+  else
+    PROBE_TRIED="$PROBE_TRIED
+disql → 未找到（本机未安装达梦客户端或不在常见路径）"
+  fi
 
   if command -v mysql >/dev/null 2>&1 && [ "$DB_DIALECT" = "mysql" ]; then
     local host port db
@@ -662,22 +1627,64 @@ probe_tables(){
     #    而全新库上 -D 会让客户端在连接阶段就报 1049 Unknown database，
     #    探测因此被判成「没探成」，进而触发 fail-closed 停手 —— 全新库永远装不上。
     #    查询走 information_schema，本来就不依赖当前库。
-    local n
-    n="$(with_timeout "$DB_TIMEOUT" env MYSQL_PWD="$pwd" mysql \
+    local n mout
+    # ⚠️ stderr 必须留下来：mysql 客户端的错误消息就在 stderr
+    #    （Access denied / Can't connect to MySQL server / Unknown database）。
+    #    原来写 2>/dev/null，等于把「为什么没连上」直接扔掉，
+    #    现场只剩一句「无可用客户端且 JDBC 探测失败」。
+    mout="$(with_timeout "$DB_TIMEOUT" env MYSQL_PWD="$pwd" mysql \
           --connect-timeout="$DB_TIMEOUT" -h "$host" -P "$port" -u "$user" -N -B -e \
-        "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='$schema' AND TABLE_NAME IN ($inlist);" 2>/dev/null | tail -1 || true)"
+        "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='$schema' AND TABLE_NAME IN ($inlist);" 2>&1 || true)"
+    n="$(printf '%s' "$mout" | grep -E '^[0-9]+$' | tail -1)"
     case "$n" in
-      ''|*[!0-9]*) : ;;
+      ''|*[!0-9]*)
+        local mline
+        # ⚠️ 不能只取「第一行非空」：mysql 在 -N -B 下成功时只输出数字，
+        #    失败时 stderr 混进来。必须先剔掉纯数字行，否则会把结果行当错误。
+        mline="$(printf '%s' "$mout" | tr -d '\r' | grep -a -v '^[[:space:]]*$' \
+                 | grep -a -vE '^[0-9]+$' | head -1 | sed 's/^mysql: *//; s/^\[ERROR\] *//')"
+        if [ -n "$mline" ]; then
+          PROBE_TRIED="$PROBE_TRIED
+mysql ${host}:${port} → $mline"
+          # 真正连过库的通道，其报错（Access denied / Can't connect / Unknown database）
+          # 比后面「通道不可用」有价值得多，故只在这个槽还空着时才写。
+          [ -n "$PROBE_REASON" ] || PROBE_REASON="$mline"
+        else
+          # ⚠️ 「无输出」不等于「端口不通」：端口已由 tcp_reachable 单独测过。
+          #    原文案写「端口不通或被防火墙丢弃」，与上面刚打印的「端口可达」
+          #    直接冲突，现场看到两句话打架，只会去怀疑哪一条是真的。
+          #    真正含义是「连上了但服务端没应答（或应答被中途拦下）」。
+          PROBE_TRIED="$PROBE_TRIED
+mysql ${host}:${port} → 连上后无输出（服务端未应答，不是端口不通）"
+          [ -n "$PROBE_REASON" ] || PROBE_REASON="mysql 客户端连上 ${host}:${port} 后收不到应答（服务端未下发握手包）"
+        fi
+        ;;
       *) EXIST_COUNT="$n"; return 0 ;;
     esac
+  elif [ "$DB_DIALECT" = "mysql" ]; then
+    PROBE_TRIED="$PROBE_TRIED
+mysql → 未找到（本机未安装 mysql/mariadb 客户端）"
   fi
 
   if command -v java >/dev/null 2>&1; then
     resolve_dbinit_cp
-    [ -n "$DBINIT_CP" ] || return 0
+    if [ -z "$DBINIT_CP" ]; then
+      PROBE_TRIED="$PROBE_TRIED
+JDBC → 不可用（包内缺 tools/db-init/DbInit.class）"
+      _probe_keep_reason "JDBC 通道不可用：包内缺 tools/db-init/DbInit.class（交付包不完整）"
+      return 0
+    fi
     local cp
     cp="$(extract_drivers || true)"
-    [ -n "$cp" ] || return 0
+    if [ -n "$cp" ]; then
+      PROBE_DETAIL="JDBC"
+      JDBC_DRIVER_OK="yes"
+    else
+      PROBE_TRIED="$PROBE_TRIED
+JDBC → 不可用（从 app.jar 解不出驱动）"
+      _probe_keep_reason "JDBC 通道不可用：从 app.jar 解不出驱动（jar 缺失或本机无 unzip/jar）"
+      return 0
+    fi
     local n jout
     # ⚠️ 必须套 with_timeout。原先是裸跑 java，JDBC 侧没有任何超时：
     #    目标库地址写错或网络不通时，驱动会一直重试而不返回，
@@ -687,23 +1694,74 @@ probe_tables(){
     # 同时把 java 自身输出收进变量：JRE 21 以下跑 DbInit 会立刻报
     #    UnsupportedClassVersionError（class 是 65），那是「不可用」
     #    而不是「探测结果为 0」，不能静默当成「库是空的」继续建表。
-    jout="$(with_timeout "$DB_TIMEOUT" java -cp "$cp:$DBINIT_CP" DbInit --probe \
+    # 编码三件套不可省：DbInit 的提示是中文，而 JVM 的 stdout 编码默认跟随 locale。
+    # LANG=C / POSIX（root 的 cron、部分 ssh 会话、sudo 保留环境）下 Java 8 会按
+    # ANSI_X3.4-1968(ASCII) 输出，中文变成 `?`；而「失败原因」恰恰是日志里唯一
+    # 能自证根因的一句，编码错位等于把它毁掉，现场只能看到一串问号。
+    #   file.encoding        Java 8 用它决定 System.out 的默认编码（主力）
+    #   sun.stdout.encoding  Java 8 显式指定 stdout 编码
+    #   sun.stderr.encoding  同上，stderr
+    # 新版本 JDK 忽略不认识的属性，无害；JDK19+ 另有 stdout.encoding，一并给出。
+    jout="$(with_timeout "$DB_TIMEOUT" java \
+              -Dfile.encoding=UTF-8 -Dsun.stdout.encoding=UTF-8 \
+              -Dsun.stderr.encoding=UTF-8 -Dstdout.encoding=UTF-8 \
+              -cp "$cp:$DBINIT_CP" DbInit --probe \
               "$url" "$user" "$pwd" "$schema" "$tables" 2>&1 || true)"
     n="$(printf '%s' "$jout" | tail -1)"
     case "$jout" in
       *UnsupportedClassVersionError*)
-        warn "JDBC 探测通道不可用：当前 java 版本低于 21（DbInit.class 以 21 编译）"
-        warn "  探测改由本机 mysql / disql 客户端完成；若两者都没有，第 3 步会停手并给手工指引"
+        PROBE_TRIED="$PROBE_TRIED
+JDBC → 不可用（本机 java 版本过低）"
+        _probe_keep_reason "JDBC 通道不可用：本机 java 版本低于 DbInit 编译目标"
         return 0
         ;;
     esac
-    # 只有纯数字才算探测成功；空串或任何日志都视为「没探成」
+    # 只有纯数字才算探测成功；空串或任何日志都视为「没探成」。
+    # ⚠️ 失败时必须把 DbInit 的原始输出留下来：它首行就是
+    #    「[db-init] 失败: 网络通信异常」「Access denied」「Unknown database」
+    #    这类直指根因的消息。原来这个变量被算完就丢掉，现场只看到
+    #    「JDBC 探测失败」五个字 —— 数据库与业务系统不同机时，
+    #    这句话恰恰把「端口不通 / 账号不对 / 库名不对 / 防火墙」全盖住了，
+    #    人只能盲猜。留下来不是为了好看，是唯一能自证根因的东西。
     case "$n" in
-      ''|*[!0-9]*) : ;;
+      ''|*[!0-9]*)
+        local jreason
+        jreason="$(probe_failure_reason "$jout")"
+        PROBE_TRIED="$PROBE_TRIED
+JDBC（java -cp app.jar 内驱动）→ $jreason"
+        # JDBC 是真正去连库的通道，它的报错最有价值，无条件写到槽里；
+        # 若前面 mysql 通道已经拿到更具体的错，这里也不该盖掉它。
+        [ -n "$PROBE_REASON" ] || PROBE_REASON="$jreason"
+        ;;
       *) EXIST_COUNT="$n" ;;
     esac
+  else
+    PROBE_TRIED="$PROBE_TRIED
+JDBC → 未尝试（本机没有 java）"
+    _probe_keep_reason "本机没有 java，JDBC 兜底通道不存在"
   fi
   return 0
+}
+
+# 从 DbInit 的输出里提炼一句可读的失败原因。取第一条非空、且不是明细行的内容：
+# 明细行形如「  map_patient = 缺失」，而失败消息是「[db-init] 失败: ...」。
+probe_failure_reason(){
+  local out="$1" line
+  # ⚠️ grep 必须带 -a：DbInit 的输出若混进一个非文本字节（驱动偶尔会写出二进制片段），
+  #    grep 会把整个输入判成 binary 并只回一句「Binary file (standard input) matches」——
+  #    那句话会被当成「失败原因」显示给现场，比不显示更糟。
+  line="$(printf '%s' "$out" | tr -d '\r' | grep -a -v '^[[:space:]]*$' \
+        | grep -a -v ' = 存在$' | grep -a -v ' = 缺失$' | grep -a -v '^dialect=' | head -1)"
+  if [ -z "$line" ]; then
+    # 一个字都没输出：多半是被 with_timeout 杀掉（连接挂起不返回）
+    if [ -n "${TIMEOUT_BIN:-}" ]; then
+      printf 'JDBC 探测无任何输出（%s 秒超时或进程异常退出），通常是对端端口不通/被防火墙丢弃' "$DB_TIMEOUT"
+    else
+      printf 'JDBC 探测无任何输出（进程异常退出）'
+    fi
+    return 0
+  fi
+  printf '%s' "$line" | sed 's/^\[db-init\]\s*//'
 }
 
 # 给命令套一个超时上限。
@@ -768,7 +1826,13 @@ db_exec(){
         exec_files=("$vf")
         info "达梦占位符已替换（$DM_SQL_DIR_MARK -> $INIT_USER）"
       fi
-      with_timeout "$SQL_TIMEOUT" java -cp "$cp:$DBINIT_CP" DbInit --exec \
+      # 同样带编码三件套：这里写的是建表日志，
+      # 而「[db-init] 失败: 用户名或密码错误」正是日志里唯一能自证根因的一句，
+      # 编码错位后它变成问号，现场无从判断。
+      with_timeout "$SQL_TIMEOUT" java \
+          -Dfile.encoding=UTF-8 -Dsun.stdout.encoding=UTF-8 \
+          -Dsun.stderr.encoding=UTF-8 -Dstdout.encoding=UTF-8 \
+          -cp "$cp:$DBINIT_CP" DbInit --exec \
           "$INIT_URL" "$INIT_USER" "$INIT_PWD" "${exec_files[@]}" >"$logfile" 2>&1
       return $?
     fi
@@ -797,10 +1861,15 @@ detect_disql(){
 detect_disql
 
 # 从配置里读出 research 连接串（避免要求用户重复输入）
+# 复用 cfg_url 的解析：原实现 grep -A6 '^  research:'，一旦 research 段里
+# 先出现别的键（如 pool）或间距变化就取不到 —— 与上面判空壳用的是同一份解析，
+# 避免「判空壳时能读到、这里读不到」这种自相矛盾。
 read_research_url(){
   [ -f "$APPCFG" ] || return 1
-  grep -A6 '^  research:' "$APPCFG" 2>/dev/null | grep -m1 'url:' \
-    | sed -n 's/.*url:\s*"\(.*\)".*/\1/p'
+  local v
+  v="$(cfg_url research)"
+  [ -n "$v" ] || return 1
+  printf '%s' "$v"
 }
 RESEARCH_URL_RESOLVED="${RESEARCH_URL:-$(read_research_url || true)}"
 
@@ -820,48 +1889,101 @@ init_db(){
   INIT_PORT="$(printf '%s' "$INIT_URL" | sed -n 's|.*://[^:]*:\([0-9]*\).*|\1|p')"
   # 达梦 disql 的连接串要 host:port 形式（不带 jdbc:dm:// 前缀，也不带 ?参数）
   DM_HOST_PORT="$(printf '%s' "$INIT_URL" | sed 's|jdbc:dm://||; s|?.*||')"
-  [ -n "$INIT_PORT" ] || INIT_PORT=3306
-
-  if [ -z "$INIT_URL" ]; then
-    err "无法确定 research 连接串（配置里 datasources.research.url 为空）"
-    err "  请编辑 $APPCFG 填入真实地址，或重跑时传 RESEARCH_URL=jdbc:... bash $0"
-    exit 1
+  INIT_PORT_DEFAULTED=""
+  if [ -z "$INIT_PORT" ]; then
+    if [ "$DB_DIALECT" = "dm" ]; then INIT_PORT=5236; else INIT_PORT=3306; fi
+    INIT_PORT_DEFAULTED="yes"
   fi
 
-  # 探测：表已存在则跳过（重复部署场景），探测失败则 fail-closed
-  probe_tables "$INIT_URL" "$INIT_USER" "$INIT_PWD" "$TARGET_DB" "$KEY_TABLES"
-  if [ -z "$EXIST_COUNT" ]; then
-    # 探测不到 = 无法区分「全新库」和「已在使用的老库」。默认 fail-closed 直接停：
-    # 猜错的代价不对称 —— 猜成全新库会重复执行全部不幂等的 CREATE TABLE，
-    # 第一条就报「已存在」然后停下，库处于半成品状态；停在原地只是重跑一次。
-    if [ "$FORCE_FULL_INIT" = "yes" ]; then
-      warn "无法探测 $TARGET_DB 是否已有业务表（无客户端且 JDBC 探测失败）"
-      warn "已显式指定 --init-db，按全新库执行全量初始化 —— 若这其实是已有的库，建表会大面积报「已存在」"
-    else
-      err "无法探测 $TARGET_DB 是否已有业务表（无可用客户端且 JDBC 探测失败），已停止（不做任何写入）"
-      err "  这只是「探测没跑成」，不代表库是空的 —— 所以脚本不做任何写入。"
-      err "  先查连通性（九成是连不上库，不是没有客户端）："
-      err "    telnet <HOST> <PORT>        # 端口通不通"
-      err "    核对配置里的库地址与账号    # $APPCFG"
-      err "  想让它自动探测：本机装 mysql 客户端 / disql（包内已带 JDBC 兜底工具）"
-      err "  确定是全新库：        bash $0 --init-db"
-      err "  确定是已有库：        先手工执行 sql/ 下的脚本补表，再 bash $0 --skip-db"
-      exit 1
+  # ⚠️ 连接串有两个来源，且**参数文件优先**：RESEARCH_URL（来自 ccr-install.conf 或命令行）
+  #    压过配置文件里的 datasources.research.url。这是刻意的（参数文件用来覆盖现场配置），
+  #    但现场极易踩坑：手改 application.yml 里改成 :14236，脚本却仍连 3306 ——
+  #    因为 ccr-install.conf 里存着一条没有端口的旧串，而它优先，且缺失端口时
+  #    脚本按默认 3306 兜底，于是「改了个寂寞」，而且看不出为什么。
+  #    故这里显式比对两处取值，不一致就当场报出来，让人知道该改哪一边。
+  _cfg_url="$(read_research_url || true)"
+  if [ -n "$_cfg_url" ] && [ "$_cfg_url" != "$INIT_URL" ]; then
+    local _cfg_port
+    _cfg_port="$(printf '%s' "$_cfg_url" | sed -n 's|.*://[^:]*:\([0-9]*\).*|\1|p')"
+    warn "连接串来源不一致，本次使用的是参数文件里的那一条："
+    warn "  实际使用（优先级高）: $INIT_URL"
+    warn "  配置文件里写着        : $_cfg_url   ($APPCFG)"
+    warn "  参数文件里的值永远压过配置文件。若配置里那条才是对的，请改这两处之一："
+    warn "    ① 改参数文件：$ANSWER_FILE 里的 RESEARCH_URL（推荐，一处改完即生效）"
+    warn "    ② 或删掉参数文件里那一行 RESEARCH_URL，让脚本回退去读配置文件"
+    if [ -n "$_cfg_port" ] && [ -n "$INIT_PORT_DEFAULTED" ]; then
+      warn "  ⚠️ 参数文件那条没写端口，脚本按默认 $INIT_PORT 去连；"
+      warn "     而配置文件里写的是端口 $_cfg_port —— 这两个端口很可能不是同一个库。"
     fi
   fi
 
-  if [ -n "$EXIST_COUNT" ] && [ "$EXIST_COUNT" -gt 0 ] 2>/dev/null; then
-    ok "检测到 $TARGET_DB 已有业务表（$EXIST_COUNT/$KEY_TOTAL 张关键表命中），跳过建表"
-    warn "本项目没有增量脚本：若本次交付包新增了表，需由 DBA 手工执行缺失的那几份 sql/"
-    return 0
+  if [ -z "$INIT_URL" ]; then
+    err "无法确定 research 连接串（配置里 datasources.research.url 为空）"
+    err "  取值顺序是：命令行/参数文件里的 RESEARCH_URL → $APPCFG 的 research.url，两处都空。"
+    if [ -n "$ENVFILE_ARG" ]; then
+      err "  参数文件 $ENVFILE_ARG 里请确认这一行存在且已填真实地址："
+      err "    RESEARCH_URL=${JDBC_SCHEME}<HOST>:<PORT>$URL_DB_SUFFIX"
+      err "  形如 RESEARCH_URL= 的空赋值、或仍是 <HOST> 占位符，都算没填。"
+    fi
+    err "  填好后重跑本脚本（带同一个 --env 参数文件）：bash $0 ${ENVFILE_ARG:+--env=$ENVFILE_ARG}"
+    exit 1
   fi
 
-  info "目标库内暂无业务表，按全新库执行 ${#SQL_FILES[@]} 份建表脚本..."
+  # 端口可达性只用于「提前给出人话级提示」，不参与任何判断：
+  # 建表成不成，由后面真正连库的结果说了算。
+  PROBE_TCP=""
+  PROBE_GREETING=""
+  if [ -n "$INIT_HOST" ] && [ -n "$INIT_PORT" ]; then
+    if tcp_reachable "$INIT_HOST" "$INIT_PORT" 5; then
+      PROBE_TCP="通"
+      PROBE_GREETING="$(tcp_greeting "$INIT_HOST" "$INIT_PORT" 6 || true)"
+      if [ "$PROBE_GREETING" = "MYSQL" ]; then
+        info "端口可达：$INIT_HOST:$INIT_PORT 连通，已收到数据库握手包"
+      else
+        info "端口可达：$INIT_HOST:$INIT_PORT 连通（握手特征未判定，继续尝试连接）"
+      fi
+    else
+      PROBE_TCP="不通"
+      info "端口不可达：$INIT_HOST:$INIT_PORT 连不上（查防火墙/安全组/服务监听）"
+    fi
+  fi
+
+
+  # ⚠️ 探测只是「先看看要不要跑」的优化，不再是「跑不跑得成」的前提。
+  #    建表由 DbInit 幂等执行（对象存在就跳过），所以探测没结果也能安全往下跑：
+  #    全新库 → 全部创建；已有库 → 全部跳过；半成品库 → 缺什么补什么。
+  #    这正是不用写一大段诊断文案的原因 —— 早先 SQL 不可重跑，探测失败就必须停手，
+  #    停手就得解释为什么、怎么办，于是提示越写越长。
+  probe_tables "$INIT_URL" "$INIT_USER" "$INIT_PWD" "$TARGET_DB" "$KEY_TABLES"
+  if [ -n "$EXIST_COUNT" ] && [ "$EXIST_COUNT" -gt 0 ] 2>/dev/null; then
+    info "检测到 $TARGET_DB 已有业务表（$EXIST_COUNT/$KEY_TOTAL 张关键表命中）"
+    info "  仍会执行建表脚本：已存在的对象自动跳过，缺的表/索引/列会补上（幂等，可重复执行）"
+  elif [ -z "$EXIST_COUNT" ]; then
+    # 探测已经拿到了具体原因（如「用户名或密码错误」）时，直接把账号摆出来。
+    # 早先只写「探测没跑成，但建表幂等，继续执行」，语气是「没关系，往下走」；
+    # 而真实情况是必然失败 —— 浪费一轮建表等待，最后还是停在同一处。
+    case "${PROBE_REASON:-}" in
+      *用户名或密码错误*|*认证*|*1045*|*Access*denied*|*password*)
+        warn "探测已明确失败：${PROBE_REASON}（账号 ${INIT_USER:-<空>}）"
+        warn "  这不是「探测的小毛病」，建表也一定会失败在同一个账号上。"
+        warn "  先改 $ANSWER_FILE 里的 RESEARCH_USER / RESEARCH_PWD，再重跑。"
+        if [ "${INIT_USER}" = "SYADBA" ]; then
+          warn "  ⚠️ 账号名疑似笔误：达梦超级管理员是 SYSDBA（D 在前），不是 SYADBA。"
+        fi
+        ;;
+      *)
+        warn "探测没跑成${PROBE_REASON:+（$PROBE_REASON）}，但建表是幂等的，继续执行不会有副作用"
+        ;;
+    esac
+  else
+    info "目标库内暂无业务表，按全新库执行 ${#SQL_FILES[@]} 份建表脚本..."
+  fi
+
   local rc=0
   db_exec "$logfile" "${files[@]}" || rc=$?
   if [ "$rc" = "2" ]; then
     err "无任何可用的数据库通道（既无 mysql 客户端 / disql，也无 DbInit 工具）"
-    err "  手动执行方式（在能连库的机器上，按 001~012 顺序逐份执行）："
+    err "  手动执行方式（在能连库的机器上，按 001~014 顺序逐份执行）："
     err "    mysql -h <HOST> -P <PORT> -u <USER> < sql/mysql/001_schemas.sql"
     err "  注意不要加 -D $TARGET_DB：001 的职责是建这个库，加上会报 1049 Unknown database。"
     err "  执行完再跑：bash $0 --skip-db"
@@ -871,15 +1993,48 @@ init_db(){
     err "建表执行超时（${SQL_TIMEOUT} 秒未返回），已中止（详见 $logfile）"
     err "  多半是数据库端在等元数据锁。另开窗口查谁在等锁："
     err "    SHOW FULL PROCESSLIST;   -- 关注 State 含 Waiting 的行"
-    err "  ⚠️ 超时同样是「执行到一半」，不能直接重跑（脚本不幂等）。"
-    err "  处理：确认已建成的表 → DROP DATABASE $TARGET_DB → 重跑 install.sh"
+    err "  超时只意味着「这一轮没跑完」，库不会因此变成半成品 —— 建表是幂等的，"
+    err "  锁放掉之后直接重跑本脚本即可，已建成的对象会被跳过。"
     exit 1
   fi
   if [ "$rc" != "0" ]; then
+    # ⚠️ 失败分两种，提示必须分开 —— 混在一起会把人引到错误的方向：
+    #   ① 连不上库（账号/口令/网络）：日志里只有一句「[db-init] 失败: ...」，
+    #      一条 SQL 都没执行，**没有 FAILED 行**。此时让人去 grep FAILED，
+    #      只会得到"什么都没有"，反而以为是日志没写出来。
+    #   ② 连上了但某些语句失败：日志里有「共执行 N 条语句」「FAILED ...」。
+    # 判据是「共执行」那一行：只有真正跑过语句才会打印它。
     err "建表执行失败（rc=$rc，详见 $logfile）"
-    err "  ⚠️ 本项目脚本不幂等（裸 CREATE TABLE，无 IF NOT EXISTS），失败后不能直接重跑。"
-    err "  处理：按日志确认已建成的表 → DROP DATABASE $TARGET_DB → 重跑 install.sh"
-    err "  或：逐份核对 sql/ 下已执行到哪一份，手工执行剩余部分"
+    if grep -q '共执行' "$logfile" 2>/dev/null; then
+      err "  已连上库，但有语句执行失败。日志里的 FAILED 行给出了具体是哪一条、什么错："
+      err "    grep -n 'FAILED' $logfile"
+      err "  改掉对应问题后直接重跑本脚本 —— 建表是幂等的，已建成的表/索引/列会被跳过，"
+      err "  不会重复创建，也不需要 DROP 库。"
+    else
+      # 连库就失败：把账号名直接摆出来。现场最常见的是账号拼错（如把 SYSDBA 写成
+      # SYADBA），而日志只说「用户名或密码错误」，不说用哪个账号、该改哪个文件。
+      err "  没连上库，一条 SQL 都没执行 —— 问题在账号/口令/网络，不在建表语句。"
+      err "    使用账号: ${INIT_USER:-<空>}"
+      err "    目标实例: ${INIT_HOST:-?}:${INIT_PORT:-?}"
+      err "    错误原文: $(tail -3 "$logfile" 2>/dev/null | tr -d '\r' | grep -a -v '^[[:space:]]*$' | tail -1)"
+      err ""
+      err "  改这里（参数文件优先于配置，改完重跑即生效）："
+      err "    $ANSWER_FILE  里的 RESEARCH_USER / RESEARCH_PWD"
+      if [ "${INIT_USER}" = "SYADBA" ]; then
+        # 这不是猜测：本项目 tools/dm-probe/README.md 里记录过同一个笔误。
+        err ""
+        err "  ⚠️ 检测到账号名是 SYADBA —— 达梦的超级管理员是 **SYSDBA**（D 在前）。"
+        err "     SYADBA 是常见笔误，报错恰好就是「用户名或密码错误」。"
+      fi
+      err ""
+      err "  先确认账号口令本身对不对（在**数据库所在**的机器上执行）："
+      if [ "$DB_DIALECT" = "dm" ]; then
+        err "    ${DB_DISQL:-disql} ${INIT_USER:-<user>}/<口令>@127.0.0.1:${INIT_PORT:-5236}"
+      else
+        err "    mysql -h 127.0.0.1 -P ${INIT_PORT:-3306} -u ${INIT_USER:-<user>} -p -e 'SELECT 1'"
+      fi
+      err "  本机能连、这台连不上 → 账号来源 IP 限制或网络；本机也连不上 → 口令或账号名不对。"
+    fi
     exit 1
   fi
   ok "建表脚本执行完成（$logfile）"
@@ -899,7 +2054,7 @@ init_db(){
     err "建表后复核不通过：以下表不存在（详见 $logfile）"
     for t in $missing_list; do err "    缺表: $t"; done
     err "  缺表时应用启动会在「schema 校验」或首次 ETL 时才失败，届时更难定位。"
-    err "  处理：DROP DATABASE $TARGET_DB 后重跑，或手工补齐对应脚本"
+    err "  处理：查日志里这几张表对应的建表语句为何失败，修好后重跑本脚本（幂等）"
     exit 1
   fi
   ok "建表后复核通过（$KEY_TOTAL 张代表性表均存在，${#SQL_FILES[@]} 份脚本都已生效）"

@@ -45,14 +45,14 @@ node tools/pack.js --dev        # 开发期试打包（允许 -SNAPSHOT，包名
 | 8 | 打包 | 自写 ZIP 写入器（UTF-8 标志位），`jar` 命令会把中文名压成乱码 |
 | 9 | 解压回验 | 真解一次，确认关键文件与中文文件名在 zip 里没丢没坏 |
 
-包内结构（严格按《打包与版本管理规范》§2.3）：
+包内结构（严格按《打包与版本管理规范》§2.3）：**顶层目录固定为 `zing-ccr`，不带版本号**（§2.4）。
 
 ```
-zing-ccr-platform-v1.0.0/
+zing-ccr/                       ← 固定名：升级 unzip -o 覆盖到同一个目录
 ├── setup.sh                    ← 一键入口（= install.sh + 自动带参数文件）
 ├── install.sh                  ← 实际安装逻辑
-├── ccr-install.conf.example    ← 参数模板，现场填这一个文件即可
-├── VERSION.txt / sha256.txt
+├── ccr-install.conf.example    ← 参数模板（也可不填，直接跑让脚本提问）
+├── VERSION.txt / sha256.txt    ← 版本信息在这里，不在目录名里
 ├── app/zing-ccr-platform-v1.0.0.jar
 ├── config/application.example.yml  application.b-dm.example.yml
 ├── sql/{mysql,dm}/001~014.sql  ← 14 份脚本、34 张表
@@ -62,6 +62,7 @@ zing-ccr-platform-v1.0.0/
 
 > 包里**绝不含** `config/application.yml` 与 `conf/ccr.env`（真实库地址、口令、脱敏密钥）。
 > 出包脚本会显式检查这两项，出现即中止。
+> 这两个文件在**首次安装后**生成在包内，升级时随 `unzip -o` 原样保留。
 
 ## 现场一键安装（推荐）
 
@@ -69,20 +70,37 @@ zing-ccr-platform-v1.0.0/
 # 1) 校验完整性
 sha256sum -c zing-ccr-platform-v1.0.0.zip.sha256
 
-# 2) 解压
-unzip zing-ccr-platform-v1.0.0.zip
-cd zing-ccr-platform-v1.0.0
+# 2) 解压（-o 覆盖到已有的 zing-ccr/，不产生新目录）
+unzip -o zing-ccr-platform-v1.0.0.zip
+cd zing-ccr
 
-# 3) 填参数（只改这一个文件）
+# 3) 一键安装
+bash setup.sh
+```
+
+`bash setup.sh` 会逐项询问库地址、账号、口令（**不用先手改任何文件**），
+答完自动存到 `ccr-install.conf`，**下次重跑不再问**。
+
+### 有参数文件时（无人值守）
+
+```bash
 cp ccr-install.conf.example ccr-install.conf
 chmod 600 ccr-install.conf
 vi ccr-install.conf          # 填库地址、账号、口令；A 院 DB_DIALECT=mysql
-
-# 4) 一键安装
 bash setup.sh --env=ccr-install.conf
 ```
 
-`setup.sh` 会自动带参数文件；同目录有 `ccr-install.conf` 时连 `--env` 都可省略。
+同目录有 `ccr-install.conf` 时连 `--env` 都可省略。
+
+### 升级（不产生新目录）
+
+```bash
+unzip -o zing-ccr-platform-v1.0.1.zip   # 覆盖到现有 zing-ccr/
+cd zing-ccr && bash setup.sh --skip-db  # 库已建好，只换 jar 与配置
+```
+
+`config/`、`conf/`（含脱敏密钥）、`ccr-install.conf` 全部原样保留。
+**`conf/ccr.env` 必须保留**：里面的 `CCR_DEID_KEY` 建库后不可更换。
 
 常用变体：
 
@@ -96,26 +114,36 @@ bash setup.sh --env=ccr-install.conf --init-db    # 确认是全新库，强制�
 
 ```bash
 DB_DIALECT=mysql
-ICU_URL=jdbc:mariadb://<HOST>:<PORT>/zing_icu_db_prod?useSsl=false
-DOC_URL=jdbc:mariadb://<HOST>:<PORT>/zing_doctor_db_prod?useSsl=false
-RESEARCH_URL=jdbc:mariadb://<HOST>:<PORT>/zing_ccr_db_prod?useSsl=false
+# ⚠️ 值里有 < > 必须用单引号包住：本文件由 bash 解析，裸写的 < 会被当成重定向，
+#    整个文件直接语法报错（而那时还没读到任何变量，报错看起来像"引号没配平"）。
+ICU_URL='jdbc:mariadb://<HOST>:<PORT>/zing_icu_db_prod?useSsl=false'
+DOC_URL='jdbc:mariadb://<HOST>:<PORT>/zing_doctor_db_prod?useSsl=false'
+RESEARCH_URL='jdbc:mariadb://<HOST>:<PORT>/zing_ccr_db_prod?useSsl=false'
 ICU_SCHEMA=zing_icu_db_prod
 DOC_SCHEMA=zing_doctor_db_prod
-ICU_USER=<只读账号>
+ICU_USER='<只读账号>'
 ICU_PWD='<口令>'
-DOC_USER=<只读账号>
+DOC_USER='<只读账号>'
 DOC_PWD='<口令>'
-RESEARCH_USER=<读写账号>
+RESEARCH_USER='<读写账号>'
 RESEARCH_PWD='<口令>'
 DEPLOY_MODE=colocated
-LIS_PLT_CODE=502227
-LIS_BIL_CODE=502330
-LIS_CRT_CODE=502338
+# LIS 三项编码：必填，无默认值。缺失时脚本拒绝生成配置（不是警告，是停手）。
+# A 院 502227/502330/502338；B 院 200050/100010/100210
+LIS_PLT_CODE=
+LIS_BIL_CODE=
+LIS_CRT_CODE=
 ```
 
 > ⚠️ **填错不报错、只让数据静默变化**的是 `LIS_*_CODE` 三项：
 > 必须一起换（A 院 502227/502330/502338，B 院 200050/100010/100210）。
 > 只改其中一两项会生成跨院混搭编码，抽到 0 行的项不报警。
+>
+> **自 2026-11 起这三项没有默认值了。** 原先缺省填 A 院编码，导致 B 院漏传时
+> 配置"不是空的"、启动自检放行、服务照常起来，但 LIS 一行都抽不到，
+> 对账还报「通过 0 = 0」。现在缺任何一项都会直接拒绝生成配置并列出缺哪项。
+> 核对方法：`SELECT item_code,item_name FROM config_lis_item`，
+> 确认名称后再填（易混编码见下方「LIS 项目编码为什么必须在部署时给定」）。
 >
 > `OBSERVE_SOURCE` 已随代码删除（2026-11）：5 张模块表统一取 `_record`，
 > 不存在「按站点选 record 还是 history」这个决策，详见 T3.1。早期版本的
@@ -144,20 +172,30 @@ DB_DIALECT=dm ... bash deploy/install.sh
 | `--init-db` | 探测不到业务表时强制按全新库初始化 |
 | `--no-start` | 只备好库与配置，不启动服务 |
 | `DB_DIALECT` | `mysql`（A 院）/ `dm`（B 院）。不填时从已有配置的 JDBC 前缀反推 |
-| `LIS_PLT_CODE` 等 | LIS 三项编码，默认 A 院值 502227/502330/502338；B 院须改 |
+| `LIS_PLT_CODE` 等 | LIS 三项编码，**必填且无默认值**；缺失时拒绝生成配置 |
 
 脚本会在 `config/application.yml` 与 `conf/ccr.env` 生成外挂配置与脱敏密钥
 （两者均已 `.gitignore`，**绝不入库**）。密钥建库后不可更换——
 换掉会让 `map_patient` 里已生成的哈希全部对不上，历史患者标识失去关联能力。
 
-### ⚠️ 本项目建表脚本不幂等
+### 建表可重复执行（幂等）
 
-`sql/` 下 14 份脚本全部是**裸 `CREATE TABLE`，不带 `IF NOT EXISTS`**，因此**不可重复执行**。
-`install.sh` 的探测逻辑是 **fail-closed**：无法判断「新库还是老库」时直接停手，不做任何写入。
+`sql/` 下 14 份脚本全是**裸 `CREATE TABLE`，不带 `IF NOT EXISTS`**
+（达梦 8.x 不支持该子句，且同一份脚本要兼容两种方言，方言特性不能进 SQL）。
+**幂等不在 SQL 里，而在 `tools/db-init` 的 `DbInit`**：建表/建索引/建序列/加列/列注释
+在执行前先查元数据，对象已存在则跳过并打印「[DB] 表已存在，跳过: xxx」。
+唯一的数据语句（013 的初始管理员）写成 `INSERT ... SELECT ... WHERE NOT EXISTS`。
 
-失败后的正确处理是 `DROP DATABASE zing_ccr_db_prod` 后重跑，**不是**直接再跑一遍——
-重跑会在第一条 CREATE 上报「已存在」然后停下，库停在半成品状态，
-表现为应用启动时只报「某张表不存在」，看不出是装了一半。
+**所以：中途失败或中断后，直接重跑 `install.sh` 即可，不需要 DROP 库。**
+全新库 → 全部创建；已有库 → 全部跳过；半成品库 → 缺什么补什么。
+
+判据不是「有没有报错」，而是**建完之后的逐表复核**：`install.sh` 会按 `KEY_TABLES`
+单独查每一张关键表，缺表一律以非 0 退出。因此「跳过」与「没建成」在输出上完全可分，
+不会出现「看起来成功、实际只建了一半」。
+
+> 历史说明：早期版本刻意不做幂等，理由是「已存在就跳过会让失败后的重跑看起来成功」。
+> 该担心成立的前提是「跳过之后分辨不出来」，而逐表复核恰好解决了这一点。
+> 不做幂等的代价则全由现场承担：中断一次就只能人工 DROP 整个库。
 
 ## 部署步骤
 
@@ -184,12 +222,15 @@ CCR_DEID_KEY=<至少32字节随机密钥>
 EOF
 chmod 600 /opt/ccr/ccr.env
 
-# 2b. DBA 按目标库方言执行初始化（仅首次；脚本不会由应用自动执行）
+# 2b. DBA 按目标库方言执行初始化
+#    最省事的方式是执行打包时合成的那一份（14 份已合并，一条命令）：
+#      mysql -h <HOST> -P <PORT> -u <USER> -p < sql/mysql/install-all.sql
+#      disql <USER>/<PWD>@<HOST>:<PORT> `start sql/dm/install-all.sql`
+#    也可在 sql/<dm|mysql>/ 下按编号逐份执行 001 到 014，一个都不能少。
 #    DM8 先替换 001_schemas.sql 中的 <RESEARCH_RW_USER>（仅此一处，全量替换即可）
-#    在 sql/<dm|mysql>/ 下按编号执行 001 到 014，一个都不能少。
-#    ⚠️ 001–014 共 14 份脚本、34 条 CREATE TABLE；其中 002–014 这 13 份全是裸
-#       CREATE TABLE（不带 IF NOT EXISTS），**不可重复执行**；
-#       中途失败必须 DROP DATABASE zing_ccr_db_prod 后重来，不能直接重跑。
+#    ⚠️ 这些脚本本身是裸 CREATE TABLE，但由 DbInit 执行时会「已存在就跳过」，
+#       因此可重复执行；若用 mysql/disql 客户端直接跑 install-all.sql，
+#       对象已存在会报错（那是客户端没有幂等分派，不是脚本坏了）。
 #    只执行 001/002 会让 ETL 因任务队列表或 STG 表缺失而失败。
 #    漏执行以下脚本不会让启动失败，但会静默失去对应能力：
 #      011_etl_checkpoint  断点续跑（长装载中断后必须从头再来）

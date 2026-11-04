@@ -55,9 +55,20 @@ COMMENT ON COLUMN zing_ccr_db_prod.job_sys_user.role IS 'ADMIN / RESEARCHER / VI
 -- 初始管理员：admin / zing@123
 -- 摘要 = SHA-256('zing@123')，与 AuthService 的比对方式一致。
 -- ⚠️ 上线前必须改：这个口令写在交付包内。
+--
+-- 【为什么写成 INSERT ... SELECT ... WHERE NOT EXISTS，而不是裸 INSERT】
+-- 裸 INSERT 在「表已存在、admin 已存在」的重跑下必然撞 uq_job_sys_user_username，
+-- 建库整轮以 rc=1 失败。而其余 218 条语句都已幂等（对象存在即跳过），
+-- 只有这一条会让「断了就重跑」在最后一步前功尽弃 —— 现场看到的是
+-- 「13/14 张表都建好了、只报一个唯一键冲突」，很难相信是这一行造成的。
+--
+-- 为什么不用 MERGE：§17.7 实测 DM8 的 MERGE 会对 IDENTITY 列报 -2723，
+-- 而本表 id 是 IDENTITY。WHERE NOT EXISTS 全方言通用，两版脚本可保持同构。
 INSERT INTO zing_ccr_db_prod.job_sys_user
     (username, pwd_hash, display_name, role, del_flag, status, create_by, create_time)
-VALUES
-    ('admin',
-     '6fc14b5e05efbe1c8c1c5a63be84150ff395b65f9b84952486fca96f1845fce6',
-     '系统管理员', 'ADMIN', '0', 'ACTIVE', 'install', CURRENT_TIMESTAMP);
+SELECT 'admin',
+       '6fc14b5e05efbe1c8c1c5a63be84150ff395b65f9b84952486fca96f1845fce6',
+       '系统管理员', 'ADMIN', '0', 'ACTIVE', 'install', CURRENT_TIMESTAMP
+  FROM DUAL
+ WHERE NOT EXISTS (SELECT 1 FROM zing_ccr_db_prod.job_sys_user
+                    WHERE username = 'admin');

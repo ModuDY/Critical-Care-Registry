@@ -14,8 +14,10 @@
     <groupId>com.ccr</groupId>
     <artifactId>critical-care-research</artifactId>
     <!-- 软件版本，独立于《工程方案》的文档版本。规则见《打包与版本管理规范》§1。
-         开发期为 -SNAPSHOT；出包前去掉后缀并升号，见规范 §3.2。 -->
-    <version>1.0.0</version>
+         开发期为 -SNAPSHOT；出包前去掉后缀并升号，见规范 §3.2。
+         v1.0.1：v1.0.0 包内 install.sh 仍是旧版（600 权限误报、补参数重跑不生效），
+         属现场缺陷热修，只升 PATCH、不动数据结构（规范 §1.4）。 -->
+    <version>1.0.1</version>
     <name>zing-ccr-platform</name>
     <description>重症医学临床科研数据平台（CCR）· 单容器应用（配置驱动多库）</description>
 

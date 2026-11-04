@@ -53,6 +53,12 @@ const CHECKS = [
         args: [],
         why: '阻断项必须清零才能推送，确认项需人工判断',
     },
+    {
+        name: '建库可重复执行（幂等）',
+        cmd: 'check-dbinit.js',
+        args: [],
+        why: 'install.sh「探测失败仍继续、重跑即修复」的全套简化都以此为前提',
+    },
 ];
 
 function runOne(item) {

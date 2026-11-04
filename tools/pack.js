@@ -329,21 +329,44 @@ if (!JAVAC) {
   die('找不到 javac，无法编译 DbInit',
       '本机需要 JDK（javac），只装 JRE 无法出包；也可设 JAVA_HOME 指向 JDK。');
 }
-const javac = trySh(`"${JAVAC}" -encoding UTF-8 -d "${dbInitOut}" "${dbInitSrc}"`);
+// ⚠️ 必须 --release 8：现场宿主机常常是 Java 8（实测 B 院 NWSC-ICU-04 就是），
+//    而 DbInit 是「现场无 mysql/disql 客户端时的唯一自动通道」。
+//    若按 21 编译，class 主版本 65，Java 8 上直接 UnsupportedClassVersionError，
+//    于是三通道只剩「手工指引」——装机会卡在建表那步。
+//    源码已同步改写为 Java 8 兼容（不用 record / Path.of / Files.readString / isBlank）。
+const javac = trySh(`"${JAVAC}" --release 8 -encoding UTF-8 -d "${dbInitOut}" "${dbInitSrc}"`);
 if (!javac.ok) {
   console.error(javac.out);
-  die('DbInit.java 编译失败');
+  die('DbInit.java 编译失败（目标 Java 8）',
+      '源码必须保持 Java 8 兼容：不要用 record / var / Path.of / Files.readString / isBlank。');
 }
 if (!fs.existsSync(path.join(dbInitOut, 'DbInit.class'))) die('编译后找不到 DbInit.class');
-ok('DbInit.class 已编译（将随包分发，现场无 javac 也能用）');
+// ⚠️ 必须把「全部」编译产物带走，不能只挑 DbInit.class。
+//    javac 会把内部类单独产出为 DbInit$Failure.class，运行时才加载 ——
+//    只带主 class 时，装机能正常探测、正常建表，却在中途抛
+//    NoClassDefFoundError: DbInit$Failure，且那一轮已经建好了若干表。
+//    现场表现最容易误导：日志里有「表已存在，跳过」，看起来离成功很近，
+//    实际是「跑了一半才崩」，而崩溃点在错误处理路径上，光看主流程完全想不到。
+//    故这里按「目录里实际有哪些 class」全量收集，以后再加内部类也不会漏。
+const dbInitClasses = fs.readdirSync(dbInitOut).filter((f) => f.endsWith('.class')).sort();
+if (!dbInitClasses.includes('DbInit.class')) {
+  die('编译产物里没有 DbInit.class', '打包机 javac 输出目录异常，需人工确认。');
+}
+ok(`DbInit 已编译：${dbInitClasses.join(', ')}（目标 Java 8，现场无 javac 且 Java 8 也能用）`);
 
 // ---------- 5) 组织包内容 ----------
 step('5/9 组织包内容（规范 §2.3 结构）');
 const PKG_NAME = opt.dev
   ? `zing-ccr-platform-v${baseVer}-dev`
   : `zing-ccr-platform-v${baseVer}`;
+// zip 文件名带版本号（可追溯），但**解压出来的顶层目录固定叫 zing-ccr**。
+// 原因：顶层目录名带版本号时，每装一次就多一个 zing-ccr-platform-v1.0.x/，
+// 现场目录越堆越多，且配置与密钥落在各自目录里 —— 升级一次等于换一套环境。
+// 固定顶层目录后，`unzip -o 包.zip` 始终覆盖到同一个 zing-ccr/，
+// 配置与密钥自然延续（见《打包与版本管理规范》§2.4）。
+const ZIP_TOP = 'zing-ccr';
 const stageRoot = path.join(ROOT, 'target', 'stage');
-const stageDir = path.join(stageRoot, PKG_NAME);
+const stageDir = path.join(stageRoot, ZIP_TOP);
 fs.rmSync(stageRoot, { recursive: true, force: true });
 fs.mkdirSync(stageDir, { recursive: true });
 
@@ -364,6 +387,51 @@ for (const dialect of ['mysql', 'dm']) {
     e.isFile() && p.endsWith('.sql'));
   const n = fs.readdirSync(path.join(stageDir, 'sql', dialect)).length;
   info(`sql/${dialect}/  ${n} 份（含 013_sys_user 初始管理员）`);
+
+  // 5.2b 合成一份 install-all.sql：给「DBA 在另一台机器上建库」用。
+  //     现场常常是「应用机不能连库、或库侧只允许 DBA 操作」，此时让人照着
+  //     001~014 逐份敲 14 条命令，既容易漏也容易顺序错。拼成一份，一条命令搞定。
+  //     每份都带来源标题，出问题能直接看出是哪一份脚本的语句。
+  const files = fs.readdirSync(src).filter(f => f.endsWith('.sql')).sort();
+  const parts = [
+    '-- ============================================================',
+    `-- 重症科研数据库（CCR）一次性初始化脚本（${dialect}）`,
+    '-- 本文件由 tools/pack.js 打包时自动合成，请勿手工编辑。',
+    '--',
+    '-- 用法（在能连库的机器上执行一次即可）：',
+    dialect === 'mysql'
+      ? '--   mysql -h <HOST> -P <PORT> -u <USER> -p < install-all.sql'
+      : '--   disql <USER>/<PWD>@<HOST>:<PORT> `start install-all.sql`',
+    '--',
+    '-- ⚠️ 本文件是「裸语句」，用客户端直接执行时【不幂等】：',
+    '--    已存在的库/表/索引会报「已存在」而中止，中途失败不能直接重跑。',
+    '--    手写幂等分派的是 tools/db-init/DbInit（install.sh 走的那条通道），',
+    '--    客户端没有这个能力 —— 不要指望客户端把重复对象自动跳过。',
+    '--    因此：本文件适合「全新库一次性执行」，或由 DBA 手工挑出失败的那几条重跑。',
+    '--',
+    '-- 唯一写成幂等的语句是 013 的初始管理员（INSERT ... WHERE NOT EXISTS），',
+    '-- 那一条可以安全重复执行。',
+    '--',
+    '-- 推荐做法：应用机上直接跑 install.sh，由 DbInit 执行（幂等、可重跑、逐表复核），',
+    '-- 只有在「应用机不能连库」时才用本文件，并请 DBA 全程参与。',
+    '-- 用本文件建完库后，在应用机跑 install.sh --skip-db，跳过建库直接起服务。',
+    '-- ============================================================',
+    '',
+  ];
+  // 中文种子数据（初始管理员「系统管理员」）需要客户端按 UTF-8 解释：
+  // 客户端默认字符集跟随 locale，LANG=C（sudo / 未配 locale）时是 latin1，
+  // 中文会被按字节解释后存成双重编码，页面上显示成乱码。
+  if (dialect === 'mysql') parts.push('SET NAMES utf8mb4;', '');
+  for (const f of files) {
+    const body = fs.readFileSync(path.join(src, f), 'utf8');
+    parts.push(`-- >>>>>>>>>> ${f} >>>>>>>>>> --`);
+    // 保证文件之间至少有一个换行：某些编辑器保存时去掉末尾换行，
+    // 直接拼接会把下一份的首行并进上一份的末行注释里，那条语句就凭空消失。
+    parts.push(body.endsWith('\n') ? body : body + '\n');
+  }
+  const outFile = path.join(stageDir, 'sql', dialect, 'install-all.sql');
+  fs.writeFileSync(outFile, parts.join('\n'), 'utf8');
+  info(`sql/${dialect}/install-all.sql  已合成（${files.length} 份合并为一条命令）`);
 }
 
 // 5.3 配置样例（占位符版，不含真实地址口令）
@@ -385,14 +453,17 @@ for (const f of ['install.sh', 'run.sh', 'entrypoint.sh', 'Dockerfile']) {
 }
 copyFile(path.join(ROOT, 'deploy', 'install.sh'), path.join(stageDir, 'install.sh'));
 
-// 5.5 tools/db-init：java 源码 + 预编译 class + 两个离线校验脚本
+// 5.5 tools/db-init：java 源码 + 全部预编译 class + 两个离线校验脚本
 const toolsDst = path.join(stageDir, 'tools', 'db-init');
 copyFile(dbInitSrc, path.join(toolsDst, 'DbInit.java'));
-copyFile(path.join(dbInitOut, 'DbInit.class'), path.join(toolsDst, 'DbInit.class'));
-// install.sh 也可能去 tools/db-init-classes 找；同时放一份，两个判据都满足
-copyFile(path.join(dbInitOut, 'DbInit.class'),
-         path.join(stageDir, 'tools', 'db-init-classes', 'DbInit.class'));
-info('tools/db-init/DbInit.class（预编译，无需现场 javac）');
+// install.sh 会依次在 tools/db-init 与 tools/db-init-classes 里找 DbInit.class，
+// 两处都要放全，且必须是「全部 class」——内部类漏一个就是运行期 NoClassDefFoundError。
+for (const c of dbInitClasses) {
+  copyFile(path.join(dbInitOut, c), path.join(toolsDst, c));
+  copyFile(path.join(dbInitOut, c),
+           path.join(stageDir, 'tools', 'db-init-classes', c));
+}
+info(`tools/db-init/ 预编译 class ${dbInitClasses.length} 个（含内部类，无需现场 javac）`);
 
 // 5.6 文档
 const docsDst = path.join(stageDir, 'docs');
@@ -404,6 +475,8 @@ const docFiles = [
   ['deploy/DBA作业单-观测全量装载.md', 'DBA作业单-观测全量装载.md'],
   ['deploy/T1.1执行记录模板.md', 'T1.1执行记录模板.md'],
   ['docs/打包与版本管理规范.md', '打包与版本管理规范.md'],
+  // LIS 编码配置的功能设计与待实现项：现场实施时解释「这三项编码为什么必须自己填」
+  ['docs/LIS项目编码配置功能设计.md', 'LIS项目编码配置功能设计.md'],
 ];
 for (const [src, name] of docFiles) {
   const s = path.join(ROOT, src);
@@ -415,14 +488,26 @@ for (const [src, name] of docFiles) {
 const ansTmpl = `# CCR 一键安装参数文件
 # 用法：填好后执行 bash setup.sh --env=ccr-install.conf
 # ⚠️ 本文件含口令，权限设为 600：chmod 600 ccr-install.conf
+# 提示：不想手填就直接 bash setup.sh，缺项会当场逐项询问并自动存盘。
+# ⚠️ 但 LIS 三项编码与库地址没有默认值：直接跑会逐项询问，不会替你猜。
+#
+# ⚠️ 本文件放在包内（zing-ccr/ccr-install.conf）。交付包顶层目录固定为
+#    zing-ccr，升级时 unzip -o 覆盖到同一目录，本文件与 conf/、config/
+#    都会延续，不会被新目录取代。
 
 # ---- 方言：A 院 MariaDB 填 mysql，B 院达梦填 dm ----
 DB_DIALECT=mysql
 
 # ---- 三库地址（同一实例时只改库名部分）----
-ICU_URL=jdbc:mariadb://<HOST>:<PORT>/zing_icu_db_prod?useSsl=false
-DOC_URL=jdbc:mariadb://<HOST>:<PORT>/zing_doctor_db_prod?useSsl=false
-RESEARCH_URL=jdbc:mariadb://<HOST>:<PORT>/zing_ccr_db_prod?useSsl=false
+# ⚠️ 必须把 <HOST> / <PORT> 换成真实值。留着尖括号等于没填：
+#    脚本会把它当空值处理并在第 2 步告警，第 3 步直接停手（不会拿着 <HOST> 去连）。
+# ⚠️ 值必须用单引号包住：本文件是由 bash 解析的，裸写的 < 会被当成重定向，
+#    于是整个参数文件语法报错（syntax error near unexpected token），
+#    而那一刻还没读到任何变量 —— 现场看到的只是「解析失败」，看不出是尖括号的错。
+#    换成真实地址后引号可以去掉，但留着更安全（口令里的 @ # $ 同理）。
+ICU_URL='jdbc:mariadb://<HOST>:<PORT>/zing_icu_db_prod?useSsl=false'
+DOC_URL='jdbc:mariadb://<HOST>:<PORT>/zing_doctor_db_prod?useSsl=false'
+RESEARCH_URL='jdbc:mariadb://<HOST>:<PORT>/zing_ccr_db_prod?useSsl=false'
 
 # ---- 库名（单库方案：四层共用 RESEARCH 这一个库）----
 ICU_SCHEMA=zing_icu_db_prod
@@ -439,11 +524,31 @@ RESEARCH_PWD=
 # ---- 部署形态：三库同机 colocated；分机 separated ----
 DEPLOY_MODE=colocated
 
-# ---- LIS 三项编码（A 院 502227/502330/502338；B 院 200050/100010/100210）----
-# 三项必须一起换；只改其中一两项会生成跨院混搭编码，抽到 0 行的项不报错
-LIS_PLT_CODE=502227
-LIS_BIL_CODE=502330
-LIS_CRT_CODE=502338
+# ---- 配置与密钥的存放目录（一般不用填）----
+# 留空 = 就放在包目录（zing-ccr/ 下的 config/ 与 conf/）。
+# 交付包顶层目录固定为 zing-ccr，升级 unzip -o 覆盖同一目录，
+# 配置与脱敏密钥都会延续，不需要额外目录。
+# 只有想把配置集中到别处（多实例/集中运维）时才填绝对路径：
+#   PERSIST_DIR=/data/zing-ccr/persist
+# ⚠️ 一旦填了就必须一直用同一个值：脱敏密钥建库后不可更换，
+#    换目录等于换密钥，历史患者标识会全部无法关联。
+PERSIST_DIR=
+
+# ---- LIS 三项编码：必填，没有默认值 ----
+# 这三项决定从 8125 万行的检验表里取哪三个指标，支撑 SOFA 凝血/肝/肾、
+# KDIGO 分期与 APACHE II 肾功能项。两院编码体系完全不同，无任何推导规律：
+#   A 院：血小板 502227 / 总胆红素 502330 / 肌酐 502338
+#   B 院：血小板 200050 / 总胆红素 100010 / 肌酐 100210
+# ⚠️ 留空会拒绝生成配置（不是警告，是停手）——这是故意的：
+#    曾给默认值，导致 B 院漏传时配置"不是空的"、启动自检放行、服务照常起来，
+#    但 LIS 一行都抽不到，对账还报「通过 0 = 0」一路绿灯。
+# ⚠️ 易混的邻近编码（选错不报错，只会静默取到另一个指标的值）：
+#    502227 血小板计数 ≠ 502228 血小板比容
+#    502330 总胆红素   ≠ 502331 直接胆红素 / 502332 间接胆红素
+# 核对方法：SELECT item_code,item_name FROM config_lis_item，确认名称后再填。
+LIS_PLT_CODE=
+LIS_BIL_CODE=
+LIS_CRT_CODE=
 
 # ---- 观测取数口径：没有这个开关 ----
 # 5 张模块表统一取 _record（本身就是当前值，带唯一键），_history 缺 item_unit /
@@ -459,13 +564,16 @@ fs.writeFileSync(path.join(stageDir, 'ccr-install.conf.example'), ansTmpl, 'utf8
 const setupSh = `#!/usr/bin/env bash
 # CCR 一键安装入口 —— 由打包流程生成，请勿手工编辑安装脚本本身。
 #
-# 用法（在解压后的目录里执行）：
-#   bash setup.sh                              # 全自动（需先填 ccr-install.conf）
-#   bash setup.sh --env=ccr-install.conf       # 显式指定参数文件
+# 用法（在解压后的 zing-ccr 目录里执行）：
+#   bash setup.sh                              # 直接跑；缺必填项会当场逐项询问
+#   bash setup.sh --env=ccr-install.conf       # 显式指定参数文件（无人值守）
 #   bash setup.sh --no-start                   # 只备库与配置，不启动服务
-#   bash setup.sh --skip-db                     # 库已由 DBA 建好，只起服务
+#   bash setup.sh --skip-db                    # 库已由 DBA 建好，只起服务
 #
-# 有参数文件时自动带上；没有就按环境变量走（并给出提示）。
+# 有参数文件时自动带上；没有就走 install.sh 的交互提问（问过之后自动存盘）。
+# ⚠️ 不再强制要求先手填 ccr-install.conf：那是「装不上」的主要来源 ——
+#    现场看到「未找到 ccr-install.conf」就以为必须先编辑文件，进而去改
+#    application.yml，而真正该做的是把库地址告诉脚本。
 set -e
 cd "$(dirname "\${BASH_SOURCE[0]}")"
 
@@ -480,15 +588,11 @@ done
 if [ -z "$CONF" ] && [ -f ./ccr-install.conf ]; then
   CONF=./ccr-install.conf
 fi
-if [ -z "$CONF" ]; then
-  echo "  [注意] 未找到 ccr-install.conf，将按环境变量安装。"
-  echo "         推荐先复制模板并填写：cp ccr-install.conf.example ccr-install.conf"
-fi
 
 if [ -n "$CONF" ]; then
   # 不在这里 source：install.sh 自己会 source 并做权限检查，
   # 避免「两处都 source」导致同一份口令被解析两遍、行为不一致。
-  exec bash ./install.sh --env="$CONF" "$@" 
+  exec bash ./install.sh --env="$CONF" "$@"
 fi
 exec bash ./install.sh "$@"
 `;
@@ -508,6 +612,18 @@ for (const r of required) {
   if (!fs.existsSync(path.join(stageDir, r))) missing.push(r);
 }
 if (missing.length) die(`包内缺少必需文件: ${missing.join(', ')}`);
+
+// DbInit 的 class 必须「一个不少」地进包，两个查找目录都要齐。
+// 只查 DbInit.class 是不够的：内部类缺失时装机能跑到一半才崩（见第 4 步注释），
+// 那种残缺包此前已经流到现场一次，故在这里硬性拦住。
+for (const dir of ['tools/db-init', 'tools/db-init-classes']) {
+  const lost = dbInitClasses.filter((c) => !fs.existsSync(path.join(stageDir, dir, c)));
+  if (lost.length) {
+    die(`包内 ${dir}/ 缺少 DbInit class: ${lost.join(', ')}`,
+        '内部类缺失会在建表跑到一半时抛出 NoClassDefFoundError，必须全部打进包。');
+  }
+}
+ok(`DbInit 全部 ${dbInitClasses.length} 个 class 已进包（两个查找目录均已核对）`);
 
 // SQL 清单：两套方言都必须 13 份，少一份就会静默少表
 // ⚠️ 这份清单与 install.sh 的 SQL_FILES / KEY_TABLES 必须保持一致。
@@ -595,7 +711,9 @@ const zipPath = path.join(outDir, `${PKG_NAME}.zip`);
 fs.rmSync(zipPath, { force: true });
 
 // 用自写的 writeZip：唯一能保证中文文件名不乱码的方式（见函数上方注释）。
-const entryCount = writeZip(zipPath, stageDir, PKG_NAME);
+// ⚠️ 第三个参数是 zip 内的顶层目录名，传 ZIP_TOP 而不是 PKG_NAME：
+//    传 PKG_NAME 会让解压产生带版本号的新目录，升级几次就堆几份。
+const entryCount = writeZip(zipPath, stageDir, ZIP_TOP);
 if (!fs.existsSync(zipPath)) die('压缩失败：未见产物');
 ok(`已生成 ${path.relative(ROOT, zipPath)}（${sizeMB(zipPath)}，${entryCount} 个条目）`);
 
@@ -647,7 +765,7 @@ try {
     }
     p += 46 + nameLen + extraLen + commentLen;
   }
-  restored = path.join(verifyDir, PKG_NAME);
+  restored = path.join(verifyDir, ZIP_TOP);
 } catch (err) {
   die(`zip 解压校验失败：${err.message}`, '解压失败的包，现场一定装不上。');
 }
@@ -658,6 +776,14 @@ const mustExist = [
 ];
 const lostInZip = mustExist.filter((r) => !fs.existsSync(path.join(restored, r)));
 if (lostInZip.length) die(`解压后缺少文件: ${lostInZip.join(', ')}`);
+// zip 压缩/解压这一层单独再核对一遍全部 class：
+// 上面的 stageDir 检查只证明「放进了暂存目录」，而现场拿到的是 zip。
+for (const c of dbInitClasses) {
+  if (!fs.existsSync(path.join(restored, 'tools', 'db-init', c))) {
+    die(`解压后 tools/db-init/ 缺少 ${c}`, 'zip 环节丢了 class，现场建表会中途崩溃。');
+  }
+}
+ok(`解压后 DbInit 全部 ${dbInitClasses.length} 个 class 仍在（zip 环节无丢失）`);
 // 中文文件名是这一层的独立风险：compression 对非 ASCII 名可能改名
 const cnDoc = fs.readdirSync(path.join(restored, 'docs')).filter((f) => /[\u4e00-\u9fa5]/.test(f));
 if (cnDoc.length === 0) {
@@ -696,8 +822,8 @@ fs.writeFileSync(`${zipPath}.sha256`,
 console.log(`\n${C.bold}${'='.repeat(64)}${C.reset}`);
 ok(`交付包: ${path.relative(ROOT, zipPath)}`);
 ok(`校验值: ${path.relative(ROOT, zipPath)}.sha256`);
-console.log(`\n  包内顶层: ${PKG_NAME}/`);
-console.log(`  现场安装: 解压后 cd ${PKG_NAME} && bash setup.sh --env=ccr-install.conf`);
+console.log(`\n  包内顶层: ${ZIP_TOP}/（固定名，升级不产生新目录）`);
+console.log(`  现场安装: 解压后 cd ${ZIP_TOP} && bash setup.sh --env=ccr-install.conf`);
 console.log(`  完整性:   sha256sum -c ${PKG_NAME}.zip.sha256`);
 if (opt.dev) console.log(`\n  ${C.yellow}[注意] 这是开发期包（含 -SNAPSHOT），不可交付院方。${C.reset}`);
 console.log(`${C.bold}${'='.repeat(64)}${C.reset}\n`);

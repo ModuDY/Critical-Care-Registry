@@ -54,9 +54,21 @@ CREATE TABLE zing_ccr_db_prod.job_sys_user (
 -- 初始管理员：admin / zing@123
 -- 摘要 = SHA-256('zing@123')，与 AuthService 的比对方式一致。
 -- ⚠️ 上线前必须改：这个口令写在交付包内，任何拿到包的人都不知道不对。
+--
+-- 【为什么写成 INSERT ... SELECT ... WHERE NOT EXISTS，而不是裸 INSERT】
+-- 裸 INSERT 在「表已存在、admin 已存在」的重跑下必然撞 uq_job_sys_user_username，
+-- 建库整轮以 rc=1 失败。其余 218 条语句都已幂等（对象存在即跳过），
+-- 只有这一条会让「断了就重跑」在最后一步前功尽弃 —— 现场看到的是
+-- 「关键表几乎全命中、却只报一个唯一键冲突」，很难相信是这一行造成的。
+--
+-- 为什么不用 INSERT IGNORE / ON DUPLICATE KEY UPDATE：那两个是 MySQL 专有写法，
+-- §17.7 实测 DM8 报 -2007，两版脚本就无法保持同构了。
+-- WHERE NOT EXISTS 是两种方言都认的写法。
 INSERT INTO zing_ccr_db_prod.job_sys_user
     (username, pwd_hash, display_name, role, del_flag, status, create_by, create_time)
-VALUES
-    ('admin',
-     '6fc14b5e05efbe1c8c1c5a63be84150ff395b65f9b84952486fca96f1845fce6',
-     '系统管理员', 'ADMIN', '0', 'ACTIVE', 'install', CURRENT_TIMESTAMP);
+SELECT 'admin',
+       '6fc14b5e05efbe1c8c1c5a63be84150ff395b65f9b84952486fca96f1845fce6',
+       '系统管理员', 'ADMIN', '0', 'ACTIVE', 'install', CURRENT_TIMESTAMP
+  FROM DUAL
+ WHERE NOT EXISTS (SELECT 1 FROM zing_ccr_db_prod.job_sys_user
+                   WHERE username = 'admin');

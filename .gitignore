@@ -10,6 +10,8 @@ dist/
 # 会留下一个 zing-ccr-platform-v*/ 目录，里面是 30 MB 的 jar 副本。
 # 这类目录一旦被 git add 就进了仓库，必须挡掉。
 /zing-ccr-platform-v*/
+# 交付包顶层目录固定为 zing-ccr（规范 §2.4），手工解压到仓库根同理。
+/zing-ccr/
 
 # 本地联调配置：含真实库地址与口令，绝不入库
 config-test-*.yml
@@ -17,6 +19,10 @@ application-local.yml
 *.env
 ccr.env
 cfg-*.yml
+# install.sh 在仓库根/包内生成的交互答案文件（含口令，权限 600）。
+# 只挡根目录这一处：不写前导斜杠会匹配任意层级，将来若有同名源码文件会被误挡。
+/ccr-install.conf
+/install.conf
 
 # install.sh 在仓库根目录生成的外挂配置与密钥目录（deploy/install.sh）。
 # config/application.yml 含真实库地址与账号，conf/ccr.env 含脱敏密钥 ——

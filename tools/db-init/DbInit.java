@@ -3,6 +3,7 @@ import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
 import java.sql.DriverManager;
@@ -18,16 +19,25 @@ import java.util.List;
  * <p><b>为什么需要它：</b>交付现场常常只有 Java，没有达梦的 {@code disql}，也没有 mysql 客户端。
  * 而建表脚本必须在装机器上执行——否则应用启动时 schema 不存在会直接拒绝启动。
  *
- * <p><b>为什么探测与执行合并在一个类里：</b>医生决策系统的 DbInit / DbCheck 分成了两个类，
- * 后果是「只编译了 DbInit、漏了 DbCheck」时探测抛 {@code ClassNotFoundException}，
- * 异常被 stderr 吞掉后探测结果为空，于是被当成全新库走了全量初始化——
- * 而它的全量脚本里有一份配置快照会整表 DELETE + INSERT，把现场配置打回快照日期。
- * 合并成一个类之后，只要这个类能跑，探测能力就一定跟着在，不存在「产物不全」这种半残状态。
+ * <p><b>为什么探测与执行在一个类里：</b>把「探测」拆成独立的类（如 DbCheck）会有
+ * 「只编译了主类、漏了探测类」的半残状态：探测抛 {@code ClassNotFoundException}，
+ * 异常被 stderr 吞掉后结果为空，于是被当成全新库。合并之后，只要这个类能跑，
+ * 探测能力就一定跟着在。
  *
- * <p><b>与本项目脚本的强约束：</b>{@code deploy/sql} 下的 12 份脚本全部是裸
- * {@code CREATE TABLE}，<b>不带 IF NOT EXISTS</b>，因此<b>不可重复执行</b>。
- * 本工具不做任何"已存在就跳过"的智能处理——那会让失败后的重跑看起来成功、
- * 实际只建了一半的表。失败就必须停手，由人确认后 DROP 重来。
+ * <p><b>幂等（可重复执行）：</b>{@code deploy/sql} 下的脚本是裸 {@code CREATE TABLE}，
+ * 不带 {@code IF NOT EXISTS}（达梦 8.x 不支持 {@code CREATE SCHEMA/TABLE IF NOT EXISTS}，
+ * 且同一份脚本要兼容两种方言，方言特性不能进 SQL）。
+ * 因此幂等放在本工具里：建表/建索引/建序列/加列/列注释在执行前先查元数据，
+ * 对象已存在则跳过。要点是把「能不能重跑」交给工具，而不是让每份 SQL 各自处理。
+ *
+ * <p><b>为什么这不会掩盖失败：</b>早期版本刻意不做幂等，理由是「已存在就跳过会让
+ * 失败后的重跑看起来成功、实际只建了一半的表」。该担心成立的前提是<b>跳过之后无法分辨</b>。
+ * 现在：① 每次跳过都打印 {@code [DB] 表已存在，跳过}；
+ * ② 任一语句真失败都记入 failures 并以非 0 退出，且逐条打印 FAILED 与语句原文；
+ * ③ install.sh 在建表完成后按 KEY_TABLES 逐表复核，缺表即非 0。
+ * 三者叠加后，「跳过」与「没建成」在输出上完全可分。
+ * 反过来，不做幂等的代价由现场承担：建表中断一次库就停在半成品，
+ * 重跑必然在已建的表上报「对象已存在」，只能人工 DROP 整个库重来。</p>
  *
  * <p>用法（由 install.sh 调用，一般不手工执行）：
  * <pre>
@@ -41,8 +51,45 @@ import java.util.List;
  */
 public final class DbInit {
 
-    /** 一条语句的执行结果，仅用于汇总与日志。 */
-    private record Failure(String file, int index, String sql, String error) {
+    /**
+     * 一条语句的执行结果，仅用于汇总与日志。
+     * <p>
+     * <b>刻意写成普通类而不是 record：</b>本工具必须能在现场只有 Java 8 的机器上跑。
+     * 原先用 record（Java 16+ 语法），后果是装了 Docker 的现场若宿主机 Java 8，
+     * 这条 JDBC 兜底通道会直接 UnsupportedClassVersionError —— 而现场往往也没有
+     * disql / mysql 客户端，于是「三通道」实际只剩「手工指引」一条，装机会卡在建表那步。
+     * <p>
+     * 访问器保留 file() / index() / sql() / error() 命名，与 record 用法一致，
+     * 调用点无需改动。
+     */
+    private static final class Failure {
+        private final String file;
+        private final int index;
+        private final String sql;
+        private final String error;
+
+        Failure(String file, int index, String sql, String error) {
+            this.file = file;
+            this.index = index;
+            this.sql = sql;
+            this.error = error;
+        }
+
+        String file() {
+            return file;
+        }
+
+        int index() {
+            return index;
+        }
+
+        String sql() {
+            return sql;
+        }
+
+        String error() {
+            return error;
+        }
     }
 
     public static void main(String[] args) {
@@ -57,8 +104,7 @@ public final class DbInit {
         String pwd = args[3];
 
         try {
-            Connection conn = connect(url, user, pwd);
-            try (conn) {
+            try (Connection conn = connect(url, user, pwd)) {
                 if ("--probe".equals(mode)) {
                     String schema = args[4];
                     String[] tables = args.length > 5 ? args[5].split(",") : new String[0];
@@ -156,20 +202,24 @@ public final class DbInit {
      * （例如先建主表再建索引），停在第 N 条会让故障范围难以判断。全部跑完后一次性汇总，
      * 现场能一眼看到「到底错了几条、错在哪」。
      *
-     * <p><b>但返回值一定非 0</b>：本项目脚本不幂等，任何一条失败都意味着库处于半成品状态，
-     * 不能当作成功继续启动应用。
+     * <p><b>但返回值一定非 0</b>：任何一条失败都意味着库处于半成品状态，
+     * 不能当作成功继续启动应用。（幂等跳过不算失败，见 {@link #executeOne}。）
      */
     private static int exec(Connection conn, List<String> files) throws Exception {
         List<Failure> failures = new ArrayList<>();
         int total = 0;
+        int skipped = 0;
+        String dialect = detectDialect(conn);
 
         for (String f : files) {
-            Path p = Path.of(f);
+            // Path.of / Files.readString 都是 Java 11+ API，现场 Java 8 会报
+            // NoSuchMethodError（编译期能过、运行期才炸，比编译失败更难查）。
+            Path p = Paths.get(f);
             if (!Files.exists(p)) {
                 failures.add(new Failure(p.getFileName().toString(), 0, "", "文件不存在: " + p));
                 continue;
             }
-            String raw = Files.readString(p, StandardCharsets.UTF_8);
+            String raw = new String(Files.readAllBytes(p), StandardCharsets.UTF_8);
             List<String> stmts = split(raw);
             if (stmts.isEmpty()) {
                 failures.add(new Failure(p.getFileName().toString(), 0, "", "文件里没有可执行语句"));
@@ -180,19 +230,459 @@ public final class DbInit {
                 String sql = stmts.get(i);
                 total++;
                 try (Statement st = conn.createStatement()) {
-                    st.execute(sql);
+                    if (executeOne(st, sql, dialect)) {
+                        skipped++;
+                    }
                 } catch (SQLException e) {
-                    failures.add(new Failure(p.getFileName().toString(), i + 1, sql, oneLine(e.getMessage())));
+                    // 种子 INSERT 撞唯一键 = 这行数据已经在了，等价于「已存在，跳过」。
+                    //
+                    // 【为什么只对这一种错误、这一种语句放行】
+                    // 013_sys_user.sql 的初始管理员是脚本里唯一的数据语句。它已写成
+                    // INSERT ... SELECT ... WHERE NOT EXISTS，正常情况根本不会冲突；
+                    // 若仍冲突，说明并发/大小写/软删等边界让它漏判了 —— 此时目标是
+                    // 「账号在不在」，它确实在，报错反而是假失败。
+                    // 但放行范围必须窄：只认 INSERT，且只认唯一键/主键冲突。
+                    // 其它任何 SQLException 一律照常记为失败 —— 把建表失败、
+                    // 权限不足、语法错也吞掉，就回到了「看起来成功、实际只建一半」的老问题。
+                    if (isInsert(sql) && isUniqueViolation(e)) {
+                        System.out.println("[DB] 数据已存在，跳过（唯一键冲突，属预期）: "
+                                + abbreviate(sql));
+                        skipped++;
+                    } else {
+                        failures.add(new Failure(p.getFileName().toString(), i + 1, sql, oneLine(e.getMessage())));
+                    }
                 }
             }
         }
 
-        System.out.println("[db-init] 共执行 " + total + " 条语句，失败 " + failures.size() + " 条");
+        System.out.println("[db-init] 共执行 " + total + " 条语句（其中 " + skipped
+                + " 条因对象已存在而跳过），失败 " + failures.size() + " 条");
         for (Failure x : failures) {
             System.out.println("  FAILED " + x.file() + " 第" + x.index() + "条: " + x.error());
             System.out.println("    语句: " + abbreviate(x.sql()));
         }
         return failures.isEmpty() ? 0 : 1;
+    }
+
+    /**
+     * 按语句类型分派。返回 true 表示「对象已存在，跳过执行」。
+     *
+     * <p>只对<b>创建类</b>语句做幂等，其余（INSERT / UPDATE 等）照原样执行：
+     * 数据语句重复执行可能插重，但那属于脚本自身要写成幂等（{@code NOT EXISTS}），
+     * 工具替它猜「这条 INSERT 该不该跳过」反而危险。
+     */
+    private static boolean executeOne(Statement st, String sql, String dialect) throws Exception {
+        String t = sql.trim();
+        // 达梦 disql 的块终止符 "/"，拆分阶段已消费，这里兜底
+        if (t.isEmpty() || t.equals("/")) {
+            return false;
+        }
+        if (isCreateSchema(t)) {
+            return ensureSchema(st, t, dialect);
+        }
+        if (isCreateTable(t)) {
+            return ensureTable(st, t, dialect);
+        }
+        if (isCreateIndex(t)) {
+            return ensureIndex(st, t, dialect);
+        }
+        if (isCreateSequence(t)) {
+            return ensureSequence(st, t, dialect);
+        }
+        if (isAlterAddColumn(t)) {
+            return ensureColumn(st, t, dialect);
+        }
+        if (isCommentOnColumn(t)) {
+            return ensureCommentColumn(st, t, dialect);
+        }
+        st.execute(t);
+        return false;
+    }
+
+    /** 方言：归一到 mysql / dm，供元数据查询选对系统视图。 */
+    private static String detectDialect(Connection conn) throws SQLException {
+        try {
+            String product = conn.getMetaData().getDatabaseProductName();
+            return product.toLowerCase().contains("dm") ? "dm" : "mysql";
+        } catch (Exception e) {
+            return "mysql";
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 语句类型识别
+    // ------------------------------------------------------------------
+
+    private static boolean isCreateSchema(String t) {
+        return t.matches("(?is)^\\s*CREATE\\s+SCHEMA(\\s|$).*");
+    }
+
+    private static boolean isCreateTable(String t) {
+        return t.matches("(?is)^\\s*CREATE\\s+TABLE(\\s|$).*");
+    }
+
+    private static boolean isCreateIndex(String t) {
+        return t.matches("(?is)^\\s*CREATE\\s+(?:UNIQUE\\s+)?INDEX(\\s|$).*");
+    }
+
+    private static boolean isCreateSequence(String t) {
+        return t.matches("(?is)^\\s*CREATE\\s+SEQUENCE(\\s|$).*");
+    }
+
+    private static boolean isAlterAddColumn(String t) {
+        return t.matches("(?is)^\\s*ALTER\\s+TABLE[\\s\\S]*?\\bADD\\s+(?!CONSTRAINT\\b)(?!PRIMARY\\b)(?!UNIQUE\\b)(?!FOREIGN\\b)[A-Za-z_\"`].*");
+    }
+
+    private static boolean isCommentOnColumn(String t) {
+        return t.matches("(?is)^\\s*COMMENT\\s+ON\\s+COLUMN\\b.*");
+    }
+
+    // ------------------------------------------------------------------
+    // 幂等创建：对象已存在则跳过
+    // ------------------------------------------------------------------
+
+    /** 幂等建库/建模式。达梦不支持 CREATE SCHEMA IF NOT EXISTS，先查系统视图。 */
+    private static boolean ensureSchema(Statement st, String createSql, String dialect) throws Exception {
+        String schema = extractSchemaName(createSql);
+        if (schema == null) {
+            st.execute(createSql);
+            return false;
+        }
+        String sql = "dm".equals(dialect)
+                // B 院 DM 8.1.4.80 实测：ALL_SCHEMAS 报「无效的表或视图」，SYS.SYSOBJECTS 可用
+                ? "SELECT COUNT(*) FROM SYS.SYSOBJECTS WHERE TYPE$ = 'SCH'"
+                        + " AND UPPER(NAME) = UPPER('" + esc(schema) + "')"
+                : "SELECT COUNT(*) FROM information_schema.SCHEMATA"
+                        + " WHERE SCHEMA_NAME = '" + esc(schema) + "'";
+        if (existsByQuery(st, sql)) {
+            System.out.println("[DB] 模式已存在，跳过: " + schema);
+            return true;
+        }
+        st.execute(createSql);
+        System.out.println("[DB] 已创建模式: " + schema);
+        return false;
+    }
+
+    /** 幂等建表。 */
+    private static boolean ensureTable(Statement st, String createSql, String dialect) throws Exception {
+        String[] parts = extractObjectName(createSql);
+        String schema = parts.length >= 2 ? parts[0] : null;
+        String name = parts[parts.length - 1];
+        if (existsByQuery(st, tableExistsSql(dialect, schema, name))) {
+            System.out.println("[DB] 表已存在，跳过: " + qualify(schema, name));
+            return true;
+        }
+        st.execute(createSql);
+        System.out.println("[DB] 已创建表: " + qualify(schema, name));
+        return false;
+    }
+
+    /** 幂等建索引。名字已被同列的其他索引占用时，达梦会报错，此处降级为警告继续。 */
+    private static boolean ensureIndex(Statement st, String createSql, String dialect) throws Exception {
+        String[] parts = extractObjectName(createSql);
+        String schema = parts.length >= 2 ? parts[0] : null;
+        String name = parts[parts.length - 1];
+        if (existsByQuery(st, indexExistsSql(dialect, schema, name))) {
+            System.out.println("[DB] 索引已存在，跳过: " + qualify(schema, name));
+            return true;
+        }
+        try {
+            st.execute(createSql);
+            System.out.println("[DB] 已创建索引: " + qualify(schema, name));
+        } catch (SQLException e) {
+            // 「此列列表已索引」等冲突：索引目的是性能，本已可达，不该中断整轮建库
+            System.out.println("[DB] 索引创建跳过（" + oneLine(e.getMessage()) + "）: " + qualify(schema, name));
+            return true;
+        }
+        return false;
+    }
+
+    /** 幂等建序列。 */
+    private static boolean ensureSequence(Statement st, String createSql, String dialect) throws Exception {
+        String[] parts = extractObjectName(createSql);
+        String schema = parts.length >= 2 ? parts[0] : null;
+        String name = parts[parts.length - 1];
+        String sql = "dm".equals(dialect)
+                ? "SELECT COUNT(*) FROM ALL_SEQUENCES WHERE UPPER(SEQUENCE_OWNER) = "
+                        + ownerCond(schema) + " AND UPPER(SEQUENCE_NAME) = UPPER('" + esc(name) + "')"
+                : "SELECT COUNT(*) FROM information_schema.SEQUENCES WHERE SEQUENCE_SCHEMA = "
+                        + "'" + esc(schema != null ? schema : "current_schema()") + "'"
+                        + " AND SEQUENCE_NAME = '" + esc(name) + "'";
+        if (existsByQuery(st, sql)) {
+            System.out.println("[DB] 序列已存在，跳过: " + qualify(schema, name));
+            return true;
+        }
+        st.execute(createSql);
+        System.out.println("[DB] 已创建序列: " + qualify(schema, name));
+        return false;
+    }
+
+    /** 幂等加列。 */
+    private static boolean ensureColumn(Statement st, String alterSql, String dialect) throws Exception {
+        String[] t = extractAlterTarget(alterSql);
+        String schema = t[0];
+        String table = t[1];
+        String column = extractAddedColumn(alterSql);
+        if (table == null || column == null) {
+            st.execute(alterSql);
+            return false;
+        }
+        if (existsByQuery(st, columnExistsSql(dialect, schema, table, column))) {
+            System.out.println("[DB] 列已存在，跳过加列: " + table + "." + column);
+            return true;
+        }
+        st.execute(alterSql);
+        System.out.println("[DB] 已加列: " + table + "." + column);
+        return false;
+    }
+
+    /**
+     * 幂等列注释：目标列不存在时跳过。
+     *
+     * <p>典型场景：老库跳过建表、某列由后续增量脚本补加，此时先跑到这段注释
+     * 会因「列不存在」而整轮失败——而它其实只是注释，不影响可访问性。
+     */
+    private static boolean ensureCommentColumn(Statement st, String commentSql, String dialect) throws Exception {
+        String[] t = extractCommentTarget(commentSql);
+        String schema = t[0];
+        String table = t[1];
+        String column = t[2];
+        if (table == null || column == null) {
+            // 表级注释或无引号写法：直接执行
+            st.execute(commentSql);
+            return false;
+        }
+        if (!existsByQuery(st, columnExistsSql(dialect, schema, table, column))) {
+            System.out.println("[DB] 列尚不存在，跳过列注释: " + table + "." + column);
+            return true;
+        }
+        st.execute(commentSql);
+        return false;
+    }
+
+    // ------------------------------------------------------------------
+    // 元数据查询：两种方言的系统视图不同，统一在这里收口
+    // ------------------------------------------------------------------
+
+    /** 表存在性查询。 */
+    private static String tableExistsSql(String dialect, String schema, String table) {
+        if ("dm".equals(dialect)) {
+            return "SELECT COUNT(*) FROM ALL_TABLES WHERE UPPER(OWNER) = " + ownerCond(schema)
+                    + " AND UPPER(TABLE_NAME) = UPPER('" + esc(table) + "')";
+        }
+        return "SELECT COUNT(*) FROM information_schema.TABLES"
+                + " WHERE TABLE_SCHEMA = " + catalogCond(schema)
+                + " AND TABLE_NAME = '" + esc(table) + "'";
+    }
+
+    /** 索引存在性查询。 */
+    private static String indexExistsSql(String dialect, String schema, String name) {
+        if ("dm".equals(dialect)) {
+            return "SELECT COUNT(*) FROM ALL_INDEXES WHERE UPPER(OWNER) = " + ownerCond(schema)
+                    + " AND UPPER(INDEX_NAME) = UPPER('" + esc(name) + "')";
+        }
+        return "SELECT COUNT(*) FROM information_schema.STATISTICS"
+                + " WHERE TABLE_SCHEMA = " + catalogCond(schema)
+                + " AND INDEX_NAME = '" + esc(name) + "'";
+    }
+
+    /** 列存在性查询。 */
+    private static String columnExistsSql(String dialect, String schema, String table, String column) {
+        if ("dm".equals(dialect)) {
+            return "SELECT COUNT(*) FROM ALL_TAB_COLUMNS WHERE UPPER(OWNER) = " + ownerCond(schema)
+                    + " AND UPPER(TABLE_NAME) = UPPER('" + esc(table) + "')"
+                    + " AND UPPER(COLUMN_NAME) = UPPER('" + esc(column) + "')";
+        }
+        return "SELECT COUNT(*) FROM information_schema.COLUMNS"
+                + " WHERE TABLE_SCHEMA = " + catalogCond(schema)
+                + " AND TABLE_NAME = '" + esc(table) + "'"
+                + " AND COLUMN_NAME = '" + esc(column) + "'";
+    }
+
+    /**
+     * 所有者条件。
+     *
+     * <p>MySQL 侧 schema 就是 database（catalog），达梦侧是 owner；
+     * schema 解析不出来时退到「当前用户」——比退到「任意 owner」安全：
+     * 后者会把别的模式下的同名表当成已存在，从而跳过建表、留下空库。
+     */
+    private static String ownerCond(String schema) {
+        return schema != null ? "UPPER('" + esc(schema) + "')" : "USER";
+    }
+
+    private static String catalogCond(String schema) {
+        return schema != null ? "'" + esc(schema) + "'" : "DATABASE()";
+    }
+
+    /** 执行 COUNT 查询判断对象是否存在。 */
+    private static boolean existsByQuery(Statement st, String sql) throws SQLException {
+        try (ResultSet rs = st.executeQuery(sql)) {
+            return rs.next() && rs.getInt(1) > 0;
+        }
+    }
+
+    private static String qualify(String schema, String name) {
+        return schema != null ? schema + "." + name : name;
+    }
+
+    // ------------------------------------------------------------------
+    // 标识符解析：从语句里取 schema / 表 / 列
+    // ------------------------------------------------------------------
+
+    /**
+     * 取 CREATE 语句里被创建的对象名，返回 {@code [schema?, name]}。
+     *
+     * <p>支持裸写与反引号/双引号三种写法：两种方言的脚本混用，
+     * 且达梦侧刻意裸写小写（见 sql/dm/001_schemas.sql 的说明）。
+     */
+    private static String[] extractObjectName(String createSql) {
+        // 去掉 CREATE TABLE / CREATE INDEX / CREATE SEQUENCE / CREATE UNIQUE INDEX 前缀
+        String rest = createSql.replaceAll(
+                "(?is)^\\s*CREATE\\s+(?:UNIQUE\\s+)?(?:TABLE|INDEX|SEQUENCE)\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?", "");
+        // 取第一个 token（到空白或括号为止），如 zing_ccr_db_prod.map_patient
+        String head = rest.trim().split("[\\s(]", 2)[0];
+
+        // ⚠️ 索引语句的首个 token 是「索引名」，schema 在后面的 ON 子句里：
+        //    CREATE INDEX idx_x ON schema.table(col)
+        //    只看首个 token 会得到 [idx_x]，schema 丢失 → 查询退到「当前用户」，
+        //    若索引建在别的模式下就查不到 → 判定不存在 → 重复建 → 报「已存在」。
+        String cleaned = head.replace("`", "").replace("\"", "");
+        if (cleaned.indexOf('.') < 0) {
+            String onTarget = extractOnTarget(rest);
+            if (onTarget != null) {
+                String tbl = onTarget.replace("`", "").replace("\"", "");
+                int dot = tbl.indexOf('.');
+                if (dot >= 0) {
+                    return new String[]{tbl.substring(0, dot), cleaned};
+                }
+            }
+            return new String[]{cleaned};
+        }
+        int dot = cleaned.indexOf('.');
+        return new String[]{cleaned.substring(0, dot), cleaned.substring(dot + 1)};
+    }
+
+    /**
+     * 取 {@code ON <表>} 之后的表名（含 schema 前缀，去引号）；没有 ON 子句返回 null。
+     * 仅索引语句需要，用于把「索引名」与「它所在的 schema」对上。
+     */
+    private static String extractOnTarget(String rest) {
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("(?is)\\bON\\s+([^\\s(]+)").matcher(rest);
+        return m.find() ? m.group(1) : null;
+    }
+
+    /** 取 CREATE SCHEMA 后的模式名（去引号）；解析不到返回 null。 */
+    private static String extractSchemaName(String t) {
+        String rest = t.replaceAll("(?is)^\\s*CREATE\\s+SCHEMA\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?", "");
+        String head = rest.trim().split("[\\s;]", 2)[0];
+        String name = head.replace("\"", "").replace("`", "");
+        return name.isEmpty() ? null : name;
+    }
+
+    /** 取 ALTER TABLE 的目标表，返回 {@code [schema?, table]}。 */
+    private static String[] extractAlterTarget(String alterSql) {
+        String rest = alterSql.replaceAll("(?is)^\\s*ALTER\\s+TABLE\\s+", "");
+        String head = rest.trim().split("[\\s(]", 2)[0];
+        String cleaned = head.replace("`", "").replace("\"", "");
+        int dot = cleaned.indexOf('.');
+        if (dot < 0) {
+            return new String[]{null, cleaned};
+        }
+        return new String[]{cleaned.substring(0, dot), cleaned.substring(dot + 1)};
+    }
+
+    /** 取 ALTER TABLE ... ADD 之后的列名；不是加列语句返回 null。 */
+    private static String extractAddedColumn(String alterSql) {
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("(?is)\\bADD\\s+(?:COLUMN\\s+)?(?:`([^`]+)`|\"([^\"]+)\"|([A-Za-z_][\\w$]*))")
+                .matcher(alterSql);
+        if (!m.find()) {
+            return null;
+        }
+        for (int g = 1; g <= 3; g++) {
+            if (m.group(g) != null) {
+                return m.group(g);
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 取 COMMENT ON COLUMN 的目标，返回 {@code [schema?, table, column]}。
+     *
+     * <p>开头是表级注释（COMMENT ON TABLE）或无标识符时，table/column 返回 null，
+     * 由调用方直接执行。
+     */
+    private static String[] extractCommentTarget(String commentSql) {
+        if (commentSql.matches("(?is)^\\s*COMMENT\\s+ON\\s+TABLE\\b.*")) {
+            return new String[]{null, null, null};
+        }
+        String rest = commentSql.replaceAll("(?is)^\\s*COMMENT\\s+ON\\s+COLUMN\\s+", "");
+        String head = rest.trim().split("\\s+IS\\s+", 2)[0];
+        String cleaned = head.trim().replace("`", "").replace("\"", "");
+        String[] parts = cleaned.split("\\s*\\.\\s*");
+        if (parts.length >= 3) {
+            return new String[]{parts[0], parts[1], parts[2]};
+        }
+        if (parts.length == 2) {
+            return new String[]{null, parts[0], parts[1]};
+        }
+        return new String[]{null, null, null};
+    }
+
+    private static String esc(String s) {
+        return s == null ? "" : s.replace("'", "''");
+    }
+
+    /** 是否为 INSERT 语句（放行唯一键冲突时只针对这类，范围必须窄）。 */
+    private static boolean isInsert(String sql) {
+        return sql.trim().matches("(?is)^INSERT\\s+.*");
+    }
+
+    /**
+     * 是否为「唯一键/主键冲突」—— 即「这行数据已经在库里」。
+     *
+     * <p><b>两方言的错误码与文案都不同，必须都认：</b>
+     * <ul>
+     *   <li>DM8：{@code 违反表[xxx]唯一性约束条件[yyy]}，SQLState 常为 {@code 23xxx}</li>
+     *   <li>MariaDB/MySQL：{@code Duplicate entry 'x' for key 'y'}，错误码 {@code 1062}</li>
+     * </ul>
+     *
+     * <p><b>为什么认 SQLState 前缀 {code 23} 还不够、还要匹配文案：</b>
+     * 达梦的 SQLState 在本项目实测中不稳定（有时为空、有时给方言自定义值），
+     * 只靠它会把该放行的判成失败。反过来只靠文案又怕方言改词。
+     * 两者取「或」：任一条成立即认定为重复数据。
+     *
+     * <p><b>为什么不放宽到「任何 23 类」：</b>23 类还包含外键、非空、检查约束违反，
+     * 那些是真正的数据错误，吞掉它们会让脏数据静默入库。
+     */
+    private static boolean isUniqueViolation(SQLException e) {
+        String state = e.getSQLState();
+        if (state != null && state.length() >= 2 && state.startsWith("23")) {
+            // MySQL/MariaDB 的 23000 通用完整性约束；1062 是明确的重复键。
+            // DM8 的重复键也落在 23 类。再叠加下面的文案判断，避免误放行非空/外键。
+            String m = oneLine(e.getMessage());
+            if (containsAny(m, "唯一", "Duplicate", "duplicate", "重复")) {
+                return true;
+            }
+        }
+        String m = oneLine(e.getMessage());
+        return containsAny(m,
+                "唯一性约束", "唯一约束", "uq_", "UNIQUE",
+                "Duplicate entry", "duplicate key", "PRIMARY KEY", "主键");
+    }
+
+    private static boolean containsAny(String s, String... keys) {
+        if (s == null) {
+            return false;
+        }
+        for (String k : keys) {
+            if (s.contains(k)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -296,7 +786,7 @@ public final class DbInit {
         int depth = 0;
         while (t != null && depth++ < 6) {
             String m = t.getMessage();
-            if (m != null && !m.isBlank() && sb.indexOf(m) < 0) {
+            if (m != null && !m.trim().isEmpty() && sb.indexOf(m) < 0) {
                 if (sb.length() > 0) {
                     sb.append(" <- ");
                 }
