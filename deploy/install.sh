@@ -496,16 +496,52 @@ DOCKER_OK="no"
 if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
   DOCKER_OK="yes"
 fi
+
+# 容器模式是否真的可行：Docker 可用只是必要条件，还得有镜像。
+#
+# ⚠️ 现场实测（NWSC-ICU-04）暴露过一个选错路的问题：
+#    这台机器 Docker 可用、包里却**没有** image/*.tar，而包内自带的 JRE 21
+#    刚刚已经解压成功、直连完全可用。但原来的判定只看「有没有 Docker」，
+#    于是选了容器模式，一路走到第 4 步才报「本地不存在镜像」——
+#    把一条本来能跑通的路自己堵死，还白绕了一圈。
+#    故这里必须把「镜像从哪来」一并算进去：
+#      本地已有该镜像        -> 容器模式可行
+#      包内带 image/*.tar     -> 容器模式可行（启动时导入）
+#      两者都没有            -> 容器模式不可行，不要选它
+#    唯一的例外是用户显式 --docker：那是明确指令，按用户说的做。
+IMG_READY="no"
+if [ "$DOCKER_OK" = "yes" ]; then
+  # 版本号就地读 VERSION.txt，不引用后面的 IMAGE_TAG ——
+  # 那个变量在容器分支里才赋值，此处提前用会退化成写死的版本号，
+  # 版本一升就把「镜像已在本地」误判成「没有镜像」。
+  _tag="$(sed -n 's/^version[[:space:]]*=[[:space:]]*//p' "$ROOT/VERSION.txt" 2>/dev/null | head -1)"
+  if [ -n "$_tag" ] && docker image inspect "zing-ccr-platform:v$_tag" >/dev/null 2>&1; then
+    IMG_READY="local"
+  elif ls -1 "$ROOT"/image/*image*.tar "$ROOT"/image/*.tar >/dev/null 2>&1; then
+    IMG_READY="package"
+  fi
+fi
+
 if [ "$FORCE_MODE" = "direct" ]; then
   MODE="direct"
   warn "已按 --direct 强制直连部署（java -jar），不使用 Docker"
   if [ "$DOCKER_OK" = "yes" ]; then
     warn "  本机 Docker 可用，但被显式跳过；容器化的限流（--memory 4g --cpus 2）不会生效"
   fi
+elif [ "$DOCKER_OK" = "yes" ] && [ "$IMG_READY" = "no" ] && [ "$FORCE_MODE" != "docker" ]; then
+  # Docker 有、镜像没有：不要选容器模式。这正是 NWSC-ICU-04 遇到的情形。
+  MODE="direct"
+  warn "Docker 可用，但本机没有镜像、包内也没带 image/*.tar —— 容器模式走不通，改用直连（java -jar）"
+  warn "  这不是降级：包内自带 JRE 21，直连能正常跑起来，功能完全一致。"
+  warn "  若之后想改回容器模式，把基础镜像 docker load 进来并构建镜像即可。"
 elif [ "$DOCKER_OK" = "yes" ]; then
   DOCKER_USABLE="yes"
   MODE="docker"
-  ok "Docker 可用，将使用容器部署（--memory 4g --cpus 2 限流）"
+  if [ "$IMG_READY" = "package" ]; then
+    ok "Docker 可用，将使用容器部署（包内带镜像文件，启动前会先导入）"
+  else
+    ok "Docker 可用，将使用容器部署（--memory 4g --cpus 2 限流）"
+  fi
   # 容器重启后不自愈的前提是 docker 服务本身随开机启动。
   # 手工起过 dockerd、或用 podman 兼容层的机器很常见，这里只提示不改系统。
   if command -v systemctl >/dev/null 2>&1; then
