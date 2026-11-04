@@ -2793,8 +2793,11 @@ else
 fi
 
 # ---------- 汇总 ----------
+# 汇总里的限流说明必须与单元文件里真实写的键一致。
+# 原来直连这行写「无限流」，但上面单元已经写了 MemoryMax/CPUQuota——
+# 一句过时的「无限流」会让人以为内存没有任何约束，反而放宽了警惕。
 MODE_TEXT="容器（Docker，--memory 4g --cpus 2）"
-[ "$MODE" = "docker" ] || MODE_TEXT="直连（java -jar，无限流）"
+[ "$MODE" = "docker" ] || MODE_TEXT="直连（java -jar，cgroup 限内存 3.5G / CPU 2 核）"
 
 printf "\n"
 rule
