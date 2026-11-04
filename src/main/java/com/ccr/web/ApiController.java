@@ -33,16 +33,19 @@ public class ApiController {
     private final ResearchQueryService query;
     private final ProjectService projects;
     private final DatasetService datasets;
+    private final DatasetBuilderService builder;
     private final EtlService etl;
 
     public ApiController(AuthService auth, DeploymentProperties deploy,
                          ResearchQueryService query,
-                         ProjectService projects, DatasetService datasets, EtlService etl) {
+                         ProjectService projects, DatasetService datasets,
+                         DatasetBuilderService builder, EtlService etl) {
         this.auth = auth;
         this.deploy = deploy;
         this.query = query;
         this.projects = projects;
         this.datasets = datasets;
+        this.builder = builder;
         this.etl = etl;
     }
 
@@ -149,6 +152,44 @@ public class ApiController {
     }
 
     /**
+     * 从队列条件构建数据集宽表。
+     *
+     * <p>body 里的 {@code filter} 与 {@code /api/cohort} 同构 —— 复用同一个
+     * {@link com.ccr.web.cohort.CohortFilter} 解析器，不另写一套条件语义。
+     * 两套语义会让「页面上筛出 120 人、构建出的表里 118 行」这种矛盾无法解释。
+     *
+     * <p>限 ADMIN/RESEARCHER：构建会写物理表、消耗磁盘。
+     * VIEWER 是只读角色，不该能创建数据资产。
+     */
+    @PostMapping("/datasets/build")
+    public Map<String, Object> buildDataset(@RequestBody Map<String, Object> body,
+                                            jakarta.servlet.http.HttpServletRequest req) {
+        requireWriter(req);
+        String name = body.get("datasetName") instanceof String s ? s : null;
+        String projectCode = body.get("projectCode") instanceof String p ? p : null;
+        String description = body.get("description") instanceof String d ? d : null;
+
+        com.ccr.web.cohort.CohortFilter filter =
+                com.ccr.web.cohort.CohortFilterParser.fromBody(body.get("filter"));
+        return builder.build(name, projectCode, filter, description);
+    }
+
+    /** 预览数据集前若干行，不必下载就能确认列与值是否正确 */
+    @GetMapping("/datasets/{code}/preview")
+    public Map<String, Object> previewDataset(@PathVariable String code,
+                                              @RequestParam(defaultValue = "20") int limit) {
+        return builder.preview(code, limit);
+    }
+
+    /** 删除数据集：DROP 宽表 + 标记登记行。宽表可由 filter_json 重建，故物理删除 */
+    @DeleteMapping("/datasets/{code}")
+    public Map<String, Object> deleteDataset(@PathVariable String code,
+                                             jakarta.servlet.http.HttpServletRequest req) {
+        requireWriter(req);
+        return builder.drop(code);
+    }
+
+    /**
      * ETL 任务队列。
      * <p>包含 {@code lastError}：界面只显示「失败」而不给原因，
      * 用户还得登服务器 grep 日志才知道为什么。
@@ -188,14 +229,36 @@ public class ApiController {
      * 前端 403 时不应重试，应提示用户找管理员。
      */
     private void requireAdmin(jakarta.servlet.http.HttpServletRequest req) {
-        Object attr = req.getAttribute("ccr.session");
-        if (!(attr instanceof AuthService.Session s)) {
-            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "未登录或会话已过期");
-        }
+        AuthService.Session s = session(req);
         if (!"ADMIN".equals(s.role())) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN,
                     "该操作限管理员。当前角色：" + s.role());
         }
+    }
+
+    /**
+     * 写操作校验：ADMIN 或 RESEARCHER。
+     *
+     * <p>为什么构建数据集不要求 ADMIN：科研人员建队列、存数据集是本平台的
+     * 主业。只有「对生产源库施压」这类动作（ETL）才收窄到 ADMIN。
+     * 拒绝 VIEWER 是因为只读角色的存在意义就是「不会创建数据资产」，
+     * 若它能建表，那这个角色就名不副实了。
+     */
+    private void requireWriter(jakarta.servlet.http.HttpServletRequest req) {
+        AuthService.Session s = session(req);
+        if (!"ADMIN".equals(s.role()) && !"RESEARCHER".equals(s.role())) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN,
+                    "该操作需要科研人员或管理员权限。当前角色：" + s.role());
+        }
+    }
+
+    /** 取会话。未登录时抛 401 —— 拦截器本应已拦下，这里是第二道防线 */
+    private AuthService.Session session(jakarta.servlet.http.HttpServletRequest req) {
+        Object attr = req.getAttribute("ccr.session");
+        if (!(attr instanceof AuthService.Session s)) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "未登录或会话已过期");
+        }
+        return s;
     }
 
     @GetMapping("/quality")

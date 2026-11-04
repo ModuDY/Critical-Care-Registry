@@ -219,7 +219,7 @@
                     if (r.error) {
                         slot.appendChild(CCR.errorNotice('执行失败：' + r.error));
                     } else if (r.skipped) {
-                        slot.appendChild(CCR.warnNotice('本轮已跳过：' + (r.skipReason || ''));
+                        slot.appendChild(CCR.warnNotice('本轮已跳过：' + (r.skipReason || '')));
                     } else {
                         var line = '本轮完成：领取 ' + r.claimed + '，成功 ' + r.succeeded
                             + '，失败 ' + r.failed + '，登记 ' + r.enqueued

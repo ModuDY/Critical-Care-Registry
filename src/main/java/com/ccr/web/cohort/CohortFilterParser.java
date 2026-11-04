@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.util.LinkedHashSet;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -50,7 +51,7 @@ public final class CohortFilterParser {
     }
 
     /**
-     * 解析筛选条件。
+     * 解析筛选条件（字符串形态，供 {@code ?filter=} 查询参数使用）。
      *
      * @param raw {@code filter_json} 原文；空串 / {@code null} / {@code "{}"} 均表示不筛选
      */
@@ -64,6 +65,47 @@ public final class CohortFilterParser {
         } catch (Exception e) {
             throw new InvalidFilterException("筛选条件不是合法 JSON：" + brief(e.getMessage()));
         }
+        return fromNode(root);
+    }
+
+    /**
+     * 解析筛选条件（对象形态，供 {@code @RequestBody} 里嵌套的 filter 使用）。
+     *
+     * <p><b>为什么不让调用方自己序列化成字符串再 parse：</b>
+     * 那等于让每个调用点各自决定「怎么把对象变成 JSON」，其中一处用了
+     * 不同的 ObjectMapper 配置（例如把 null 字段写成 "null" 字面量），
+     * 就会出现「同一个 filter 对象在 A 接口有效、在 B 接口报未知字段」的怪事。
+     * 只有这一个入口，语义才唯一。
+     *
+     * @param raw 已反序列化的对象（Map / null）；null 表示不筛选
+     */
+    public static CohortFilter fromBody(Object raw) {
+        if (raw == null) {
+            return CohortFilter.empty();
+        }
+        // 已经是 Map（Jackson 反序列化 @RequestBody 的结果）就转树，其余转 JSON 文本再读
+        if (raw instanceof Map<?, ?> map) {
+            if (map.isEmpty()) {
+                return CohortFilter.empty();
+            }
+            return fromNode(JSON.valueToTree(map));
+        }
+        if (raw instanceof String s) {
+            return parse(s);
+        }
+        throw new InvalidFilterException(
+                "筛选条件必须是 JSON 对象，实际是 " + raw.getClass().getSimpleName());
+    }
+
+    /**
+     * 统一的树处理：字段白名单校验 + 逐字段取值。
+     *
+     * <p>两条入口（字符串 / 对象）汇到这里，保证<b>校验与取值只有一份实现</b>。
+     * 分成两份的话，将来加一个字段时很容易只改一处，于是某个入口悄悄认了
+     * 未知字段却没报错 —— 而「拼错的字段名被静默跳过」正是本类开头
+     * 列出的头号危险。
+     */
+    private static CohortFilter fromNode(JsonNode root) {
         if (root == null || root.isNull()) {
             return CohortFilter.empty();
         }

@@ -15,11 +15,47 @@
                 <h1 class="page-title">数据集</h1>
                 <p class="page-desc">分层数据资产的实时统计与已登记数据集</p>
             </div>
+            <div>
+                <button class="btn btn-primary" id="buildBtn" type="button">构建数据集</button>
+            </div>
         </div>
 
         <div id="noticeSlot"></div>
 
         <div class="kpis" id="kpis"></div>
+
+        <div class="card" id="buildCard" hidden>
+            <h2 class="card-title">构建数据集</h2>
+            <p class="page-desc" style="margin:0 0 12px">
+                按筛选条件生成一张研究宽表。宽表只含脱敏后的患者标识（HMAC 值），
+                不含源患者号；构建时的条件会被保存，可用于复现同一批患者。
+            </p>
+            <form id="buildForm" class="bf-grid">
+                <div class="field">
+                    <label for="bName">数据集名称 <span class="req">*</span></label>
+                    <input id="bName" type="text" maxlength="255" placeholder="如：脓毒症 SOFA≥8 队列">
+                </div>
+                <div class="field">
+                    <label for="bProject">所属课题编码</label>
+                    <input id="bProject" type="text" maxlength="64" placeholder="可留空（独立数据集）">
+                </div>
+                <div class="field bf-wide">
+                    <label for="bDesc">说明</label>
+                    <input id="bDesc" type="text" maxlength="2000" placeholder="纳入/排除要点">
+                </div>
+                <div class="field bf-wide">
+                    <label for="bFilter">筛选条件（JSON，与队列检索同构）</label>
+                    <textarea id="bFilter" rows="4"
+                        placeholder='{"ageMin":18,"sofaMin":8}'></textarea>
+                </div>
+                <div class="field bf-wide bf-actions">
+                    <button class="btn btn-primary" type="submit" id="bSaveBtn">构 建</button>
+                    <button class="btn" type="button" id="bCancelBtn">取 消</button>
+                    <a class="link-btn" href="/app/cohort" style="margin-left:auto">去队列检索试条件</a>
+                </div>
+            </form>
+            <div id="buildError" class="filter-error" hidden></div>
+        </div>
 
         <div class="card">
             <h2 class="card-title">分层资产</h2>
@@ -33,6 +69,50 @@
         </div>
     </main>
 </div>
+
+<style>
+    .bf-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+        gap: 14px 18px;
+        align-items: end;
+    }
+    .bf-grid .field { margin: 0; }
+    .bf-wide { grid-column: 1 / -1; }
+    .bf-actions { display: flex; gap: 10px; align-items: center; }
+    .bf-grid textarea {
+        width: 100%; padding: 8px 10px; border: 1px solid var(--line);
+        border-radius: var(--radius-sm); background: var(--input-bg);
+        font-family: Consolas, "Courier New", monospace; font-size: 12px;
+        color: var(--text-2); resize: vertical;
+    }
+    .req { color: var(--danger); font-weight: 400; }
+    .filter-error {
+        margin-top: 10px; padding: 8px 12px; border-radius: 6px;
+        background: #fff1f0; color: #a8071a; font-size: 13px;
+    }
+    /* 预览弹层：宽表列数多，必须能横向滚动 */
+    .modal-mask {
+        position: fixed; inset: 0; background: rgba(22, 32, 46, .55);
+        display: flex; align-items: center; justify-content: center; z-index: 40;
+    }
+    .modal {
+        background: var(--card); border-radius: var(--radius);
+        width: min(1100px, 92vw); max-height: 84vh; display: flex; flex-direction: column;
+        box-shadow: 0 12px 40px rgba(0, 0, 0, .22);
+    }
+    .modal-head {
+        padding: 14px 18px; border-bottom: 1px solid var(--line);
+        display: flex; align-items: center; justify-content: space-between;
+    }
+    .modal-head .t { font-size: 15px; font-weight: 600; color: var(--text); }
+    .modal-body { padding: 0; overflow: auto; }
+    .modal-body table { margin: 0; }
+    .modal-foot {
+        padding: 10px 18px; border-top: 1px solid var(--line);
+        font-size: 12px; color: var(--sub-dark);
+    }
+</style>
 
 <script src="/js/app.js"></script>
 <script>
@@ -66,9 +146,11 @@
             return '<span class="tag ' + hit[1] + '">' + CCR.escape(hit[0]) + '</span>';
         }
 
-        (async function () {
-            await CCR.shell('datasets');
+        /** 加载并渲染整页。构建/删除后要重新拉取，故独立成函数而非一次性 IIFE */
+        async function loadAll() {
             var slot = document.getElementById('noticeSlot');
+            // 清空而不是追加：否则每次刷新都在旧提示下面叠一条新提示
+            slot.innerHTML = '';
 
             var data;
             try {
@@ -171,26 +253,240 @@
             var h2 = '<table><thead><tr><th>数据集</th><th>所属课题</th>' +
                 '<th style="width:140px">物理表</th><th style="width:90px">行数</th>' +
                 '<th style="width:70px">列数</th><th style="width:100px">状态</th>' +
-                '<th style="width:170px">最近构建</th></tr></thead><tbody>';
+                '<th style="width:150px">最近构建</th><th style="width:110px">操作</th>' +
+                '</tr></thead><tbody>';
             rows.forEach(function (r) {
+                var code = r.datasetCode;
+                var hasTable = r.buildStatus === 'ready' && r.tableName;
                 h2 += '<tr>' +
                     '<td>' + CCR.escape(r.datasetName) +
                     (r.description ? '<div style="font-size:12px;color:var(--sub-dark)">'
-                        + CCR.escape(r.description) + '</div>' : '') + '</td>' +
+                        + CCR.escape(r.description) + '</div>' : '') +
+                    '<div class="num" style="font-size:11px;color:var(--muted)">'
+                        + CCR.escape(code) + '</div></td>' +
                     '<td>' + (r.projectCode
                         ? '<span class="num">' + CCR.escape(r.projectCode) + '</span>'
                         : '<span style="color:var(--muted)">独立</span>') + '</td>' +
                     '<td><span class="num" style="font-size:12px">' + CCR.escape(r.tableName || '—') + '</span></td>' +
                     '<td><span class="num">' + (r.rowCount != null ? r.rowCount.toLocaleString() : '—') + '</span></td>' +
-                    '<td><span class="num">' + (r.columnCount != null ? r.columnCount : '—') + '</span></td>' +
+                    // columnCount = -1 表示取不到元数据（DM8 无 information_schema）。
+                    // 显示「未知」而不是 -1，负数会让人以为是 bug
+                    '<td><span class="num">' + (r.columnCount > 0 ? r.columnCount
+                        : '<span style="color:var(--muted)">未知</span>') + '</span></td>' +
                     '<td>' + statusTag(r.buildStatus) + '</td>' +
                     '<td>' + (r.lastBuildTime
                         ? '<span class="num" style="font-size:12px">' + CCR.escape(r.lastBuildTime.replace('T', ' ').substring(0, 16)) + '</span>'
                         : '<span style="color:var(--muted)">—</span>') + '</td>' +
-                    '</tr>';
+                    '<td>' + (hasTable
+                        ? '<button class="link-btn" data-preview="' + CCR.escape(code) + '">预览</button>'
+                        : '<span style="color:var(--muted);font-size:12px">—</span>') +
+                    ' <button class="link-btn" data-drop="' + CCR.escape(code) + '">删除</button>' +
+                    '</td></tr>';
             });
             h2 += '</tbody></table>';
             document.getElementById('dsSlot').innerHTML = h2;
+
+            bindDatasetActions();
+        }
+
+        function showBuildError(msg) {
+            var box = document.getElementById('buildError');
+            if (!msg) {
+                box.hidden = true;
+                box.textContent = '';
+                return;
+            }
+            box.hidden = false;
+            box.textContent = msg;
+        }
+
+        function openBuildForm() {
+            showBuildError('');
+            document.getElementById('buildCard').hidden = false;
+            document.getElementById('bName').focus();
+        }
+
+        function closeBuildForm() {
+            document.getElementById('buildCard').hidden = true;
+            document.getElementById('buildForm').reset();
+            showBuildError('');
+        }
+
+        /**
+         * 解析筛选条件输入。
+         *
+         * <p>在前端先校验一次 JSON 是否合法：让用户立刻看到「第几个字符有问题」，
+         * 而不是提交后由后端回一句「筛选条件不是合法 JSON」。
+         * 但<b>不做逻辑校验</b>（年龄区间、已知字段）——那必须只有一份实现，
+         * 放在后端 {@code CohortFilterParser}，前端再写一份必然与后端漂移。
+         */
+        function parseFilterInput() {
+            var raw = document.getElementById('bFilter').value.trim();
+            if (!raw) {
+                return {};
+            }
+            var obj;
+            try {
+                obj = JSON.parse(raw);
+            } catch (e) {
+                throw new Error('筛选条件不是合法 JSON：' + e.message);
+            }
+            if (obj === null || typeof obj !== 'object' || Array.isArray(obj)) {
+                throw new Error('筛选条件必须是 JSON 对象，例如 {"ageMin":18,"sofaMin":8}');
+            }
+            return obj;
+        }
+
+        /** 预览与删除的绑定。抽出来是因为两者都依赖刚渲染出的 DOM */
+        function bindDatasetActions() {
+            document.querySelectorAll('[data-preview]').forEach(function (el) {
+                el.addEventListener('click', function () {
+                    openPreview(el.getAttribute('data-preview'));
+                });
+            });
+            document.querySelectorAll('[data-drop]').forEach(function (el) {
+                el.addEventListener('click', async function () {
+                    var code = el.getAttribute('data-drop');
+                    if (!confirm('确认删除数据集 ' + code + '？\n\n'
+                            + '这会同时删除该数据集对应的物理宽表。\n'
+                            + '宽表可由保存的筛选条件重建，但删除后需重新构建。')) {
+                        return;
+                    }
+                    try {
+                        var r = await CCR.api('/api/datasets/' + encodeURIComponent(code),
+                            { method: 'DELETE' });
+                        if (r.error) {
+                            throw new Error(r.error);
+                        }
+                        await loadAll();
+                    } catch (e) {
+                        alert('删除失败：' + (e.detail || e.message));
+                    }
+                });
+            });
+        }
+
+        /**
+         * 预览弹层。
+         *
+         * <p>为什么必须能预览：宽表有 18 列，构建完不看一眼就下载，
+         * 很可能到分析阶段才发现「SOFA 列全是 NULL」或「年龄列是 null」。
+         * 那时已经写进论文表格了。
+         */
+        async function openPreview(code) {
+            var mask = document.createElement('div');
+            mask.className = 'modal-mask';
+            mask.innerHTML =
+                '<div class="modal">' +
+                '<div class="modal-head"><span class="t">数据预览 · ' + CCR.escape(code) + '</span>' +
+                '<button class="link-btn" id="mClose">关闭</button></div>' +
+                '<div class="modal-body">正在加载…</div>' +
+                '<div class="modal-foot" id="mFoot"></div></div>';
+            document.body.appendChild(mask);
+            mask.querySelector('#mClose').addEventListener('click', function () {
+                document.body.removeChild(mask);
+            });
+
+            var body = mask.querySelector('.modal-body');
+            try {
+                var d = await CCR.api('/api/datasets/' + encodeURIComponent(code) + '/preview?limit=20');
+                if (d.error) {
+                    throw new Error(d.error);
+                }
+                if (!d.rows || !d.rows.length) {
+                    body.innerHTML = '<div class="empty" style="padding:30px">' +
+                        '<div class="t">这张表没有数据行</div>' +
+                        '<div class="d">筛选条件可能过严，或对应事实层尚未装载</div></div>';
+                    return;
+                }
+                var cols = d.columns || [];
+                var html = '<table><thead><tr>' +
+                    cols.map(function (c) { return '<th>' + CCR.escape(c) + '</th>'; }).join('') +
+                    '</tr></thead><tbody>';
+                d.rows.forEach(function (row) {
+                    html += '<tr>';
+                    cols.forEach(function (c) {
+                        var v = row[c];
+                        // NULL 显示为 — 而不是空白：空白无法区分
+                        // 「这一行这列没值」与「这一列整体没渲染出来」
+                        html += '<td>' + (v === null || v === undefined || v === ''
+                            ? '<span style="color:var(--muted)">—</span>'
+                            : CCR.escape(v)) + '</td>';
+                    });
+                    html += '</tr>';
+                });
+                html += '</tbody></table>';
+                body.innerHTML = html;
+                mask.querySelector('#mFoot').textContent =
+                    '显示前 ' + d.returned + ' 行；物理表 ' + d.tableName
+                    + '；共 ' + cols.length + ' 列';
+            } catch (e) {
+                body.innerHTML = '<div style="padding:20px;color:var(--danger-text)">'
+                    + CCR.escape(e.detail || e.message) + '</div>';
+            }
+        }
+
+        (async function () {
+            await CCR.shell('datasets');
+            await loadAll();
+
+            document.getElementById('buildBtn').addEventListener('click', openBuildForm);
+            document.getElementById('bCancelBtn').addEventListener('click', closeBuildForm);
+
+            document.getElementById('buildForm').addEventListener('submit', async function (e) {
+                e.preventDefault();
+                var name = document.getElementById('bName').value.trim();
+                if (!name) {
+                    showBuildError('数据集名称不能为空');
+                    return;
+                }
+                var filter;
+                try {
+                    filter = parseFilterInput();
+                } catch (err) {
+                    showBuildError(err.message);
+                    return;
+                }
+
+                var btn = document.getElementById('bSaveBtn');
+                btn.disabled = true;
+                btn.textContent = '构建中…';
+                showBuildError('');
+                try {
+                    var r = await CCR.api('/api/datasets/build', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            datasetName: name,
+                            projectCode: document.getElementById('bProject').value.trim(),
+                            description: document.getElementById('bDesc').value.trim(),
+                            filter: filter
+                        })
+                    });
+                    if (r.error) {
+                        throw new Error(r.error);
+                    }
+                    closeBuildForm();
+                    var slot = document.getElementById('noticeSlot');
+                    slot.innerHTML = '';
+                    // 构建成功但仍要说清行数：0 行是「构建成功但没有匹配」
+                    // 而不是「失败」，两者必须区分开
+                    if (r.rowCount > 0) {
+                        slot.appendChild(CCR.warnNotice('已生成数据集 ' + r.datasetCode
+                            + '：' + Number(r.rowCount).toLocaleString() + ' 行，'
+                            + r.columnCount + ' 列，物理表 ' + r.tableName + '。'));
+                    } else {
+                        slot.appendChild(CCR.errorNotice('数据集 ' + r.datasetCode
+                            + ' 已构建，但结果为空。' + (r.note || '')));
+                    }
+                    await loadAll();
+                } catch (err) {
+                    showBuildError('构建失败：' + (err.detail || err.message));
+                } finally {
+                    btn.disabled = false;
+                    btn.textContent = '构 建';
+                }
+            });
         })();
     })();
 </script>
