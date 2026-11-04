@@ -11,9 +11,18 @@ import java.util.Map;
 
 /**
  * 页面数据接口。
- * <p>
- * 除 {@code /api/settings/runtime} 外，全部返回占位数据并显式标注
- * {@code placeholder: true}。调用方不得把占位数据当作真实统计结果。
+ *
+ * <p><b>本类现已全部改为真实数据源。</b>原注释写的「除 settings/runtime 外
+ * 全部返回占位数据」，那在 2026-11 之前是事实：{@code /api/projects}
+ * 返回 4 条写死的课题、{@code dashboard} 的 KPI 是从 {@code PlaceholderData} 取的。
+ * 现在各接口分别落 {@link ResearchQueryService}（概览/队列/质量/变量）、
+ * {@link ProjectService}（课题）、{@link DatasetService}（数据集）、
+ * {@link EtlService}（ETL 队列）。
+ *
+ * <p>仍保留 {@code placeholder} 字段，值一律为 {@code false}：前端按该字段
+ * 决定是否显示「演示数据」黄条，删掉字段会让前端无从判断。
+ * 真正的降级情形走 {@code degraded + note}，与占位是两件事 ——
+ * 前者是「真数据但不全」，后者是「根本不是数据」。
  */
 @RestController
 @RequestMapping("/api")
@@ -24,15 +33,17 @@ public class ApiController {
     private final ResearchQueryService query;
     private final ProjectService projects;
     private final DatasetService datasets;
+    private final EtlService etl;
 
     public ApiController(AuthService auth, DeploymentProperties deploy,
                          ResearchQueryService query,
-                         ProjectService projects, DatasetService datasets) {
+                         ProjectService projects, DatasetService datasets, EtlService etl) {
         this.auth = auth;
         this.deploy = deploy;
         this.query = query;
         this.projects = projects;
         this.datasets = datasets;
+        this.etl = etl;
     }
 
     @GetMapping("/dashboard/kpis")
@@ -135,6 +146,56 @@ public class ApiController {
     @GetMapping("/datasets/{table}/count")
     public Map<String, Object> exactCount(@PathVariable String table) {
         return datasets.exactRowCount(table);
+    }
+
+    /**
+     * ETL 任务队列。
+     * <p>包含 {@code lastError}：界面只显示「失败」而不给原因，
+     * 用户还得登服务器 grep 日志才知道为什么。
+     */
+    @GetMapping("/etl/tasks")
+    public Map<String, Object> etlTasks() {
+        return etl.taskList(0);
+    }
+
+    /**
+     * 立即执行一轮 ETL，绕过 01:00–06:00 时间窗口。
+     *
+     * <p><b>限 ADMIN。</strong>这不是界面便利功能，而是能对生产源库施压的运维动作：
+     * 白天跑批会读源库，VIEWER/RESEARCHER 不该有权限触发。
+     * 拦截器只保证「已登录」，角色区分必须在这里做 —— 否则任何登录用户
+     * 都能让系统在业务高峰拉全量数据。
+     */
+    @PostMapping("/etl/run")
+    public Map<String, Object> runEtlNow(jakarta.servlet.http.HttpServletRequest req) {
+        requireAdmin(req);
+        return etl.runNow();
+    }
+
+    /** 把单条任务重置为 ready，供改完装载器后重跑 */
+    @PostMapping("/etl/tasks/{id}/reset")
+    public Map<String, Object> resetEtlTask(@PathVariable long id,
+                                            jakarta.servlet.http.HttpServletRequest req) {
+        requireAdmin(req);
+        return etl.resetTask(id);
+    }
+
+    /**
+     * 角色校验。拦截器已保证登录，这里只判角色。
+     *
+     * <p>用 {@code ResponseStatusException} 而不是返回 error 字段：
+     * 权限不足是「这个请求不该被发出」，与「请求合法但执行失败」不同。
+     * 前端 403 时不应重试，应提示用户找管理员。
+     */
+    private void requireAdmin(jakarta.servlet.http.HttpServletRequest req) {
+        Object attr = req.getAttribute("ccr.session");
+        if (!(attr instanceof AuthService.Session s)) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "未登录或会话已过期");
+        }
+        if (!"ADMIN".equals(s.role())) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN,
+                    "该操作限管理员。当前角色：" + s.role());
+        }
     }
 
     @GetMapping("/quality")

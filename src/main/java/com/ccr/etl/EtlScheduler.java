@@ -219,6 +219,56 @@ public class EtlScheduler {
             return skip("窗口外 " + localTime.withNano(0));
         }
 
+        return executeRound(now);
+    }
+
+    /**
+     * 手动触发一轮，<b>绕过时间窗口</b>。
+     *
+     * <p><b>为什么需要它：</b>ETL 只在 01:00–06:00 跑，而部署验证、改完装载逻辑
+     * 想看一眼结果，都得等到凌晨。反馈周期一天一次，任何数据侧问题都只能
+     * 靠「第二天早上看日志」来发现 —— 这会让所有排查变成隔夜猜谜。
+     *
+     * <p><b>为什么绕过窗口是安全的：</b>窗口的作用是「避免白天跑批压生产库」，
+     * 不是数据正确性的前提。装载器的幂等性由 {@code EtlTaskHandler} 契约保证
+     * （重复执行不写出重复数据），前置闸门与对账在手动路径上同样生效。
+     * 真正需要防的是「白天跑了影响源库业务」，故本入口限 ADMIN 且做并发互斥。
+     *
+     * <p><b>为什么不做「只跑指定通道」：</b>下游通道的前置闸门要求同批次前置全部成功，
+     * 单跑一个下游必然因「前置未成功」而失败 —— 那个失败是正确行为，
+     * 但如果界面允许这样选，用户会以为系统坏了。想跑单个通道，
+     * 应当先让它能跑（把前置跑成功），而不是绕过闸门让它读残缺数据。
+     *
+     * @return 本轮结果；并发已有手动轮在跑时返回 skipped
+     */
+    public RunResult runNow(Instant now) {
+        if (deploy.isSkipDbChecks()) {
+            return skip("skip-db-checks");
+        }
+        // 互斥：手动轮与定时轮、两次手动点击都可能同时进来。
+        // 不加锁会让同一批任务被两个线程各自 claim（claim 是 CAS，不会重复执行，
+        // 但第二个线程会空转拿到 0 条并报「本轮无任务」，让界面显示成「没跑」）。
+        if (!manualRunning.compareAndSet(false, true)) {
+            return skip("已有手动执行在进行中");
+        }
+        try {
+            return executeRound(now);
+        } finally {
+            manualRunning.set(false);
+        }
+    }
+
+    /** 手动执行的互斥标志。false=空闲，true=有一轮手动执行在进行 */
+    private final java.util.concurrent.atomic.AtomicBoolean manualRunning =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+
+    /** 手动执行是否正在进行（供界面显示「执行中」） */
+    public boolean isManualRunning() {
+        return manualRunning.get();
+    }
+
+    /** 实际的一轮：回收租约 → 登记本批 → 逐条领取执行。窗口判定不在这里 */
+    private RunResult executeRound(Instant now) {
         int reclaimed = store.reclaimExpired(now);
         int enqueued = enqueueBatch(now);
 

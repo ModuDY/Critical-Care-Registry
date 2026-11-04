@@ -45,6 +45,7 @@
             ['datasets', '数据集'],
             ['variables', '变量字典'],
             ['projects', '科研课题'],
+            ['etl', 'ETL 任务'],
             ['quality', '数据质量'],
             ['settings', '系统设置']
         ];

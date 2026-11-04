@@ -94,6 +94,80 @@ class EtlSchedulerTest {
     }
 
     @Test
+    @DisplayName("手动执行绕过时间窗口——否则白天永远无法验证 ETL")
+    void runNowBypassesWindow() {
+        EtlScheduler s = scheduler(new EtlProperties(), new DeploymentProperties(),
+                handler("stg_observation", () -> { }));
+
+        // 先确认窗口外 runOnce 确实什么都不做（这是既有硬约束，不能被本改动破坏）
+        EtlScheduler.RunResult normal = s.runOnce(OUT_WINDOW);
+        assertTrue(normal.skipped());
+
+        // 手动执行同一时刻必须能跑。否则「立即执行」按钮点下去毫无反应
+        EtlScheduler.RunResult manual = s.runNow(OUT_WINDOW);
+
+        assertFalse(manual.skipped(), "手动执行不该被窗口拦住");
+        assertEquals(1, manual.enqueued());
+        assertEquals(1, manual.claimed());
+        assertEquals(1, manual.succeeded());
+        assertEquals(EtlTaskStatus.SUCCESS, store.statusOf("stg_observation"));
+    }
+
+    @Test
+    @DisplayName("手动执行仍受 skip-db-checks 约束——开发模式不该去连库")
+    void runNowHonoursSkipDbChecks() {
+        DeploymentProperties deploy = new DeploymentProperties();
+        deploy.setSkipDbChecks(true);
+        EtlScheduler s = scheduler(new EtlProperties(), deploy,
+                handler("stg_observation", () -> { }));
+
+        EtlScheduler.RunResult r = s.runNow(IN_WINDOW);
+
+        assertTrue(r.skipped());
+        assertEquals("skip-db-checks", r.skipReason());
+        assertEquals(0, store.rowCount());
+    }
+
+    @Test
+    @DisplayName("手动执行前置闸门照常生效——绕窗口不等于绕依赖")
+    void runNowStillEnforcesPredecessors() {
+        // 这是本改动最容易出错的地方：如果为了「立即执行」把闸门一起绕掉，
+        // 下游会拿残缺数据算出「对账平衡」（源少了目标也少了），
+        // 差额仍为 0，错误不留任何痕迹，只让样本量悄悄变小。
+        // 前置通道必须注册 —— 构造函数会做拓扑排序，依赖未注册的通道直接抛错。
+        // 让它执行时抛异常，模拟「前置跑失败了」，再看下游是否被拦住。
+        EtlTaskHandler badStg = new EtlTaskHandler() {
+            @Override public String taskCode() { return "stg_broken"; }
+            @Override public void execute(EtlTask t) {
+                throw new IllegalStateException("源表不存在");
+            }
+        };
+        EtlTaskHandler core = new EtlTaskHandler() {
+            @Override public String taskCode() { return "etl_core_dims"; }
+            @Override public void execute(EtlTask t) { executed++; }
+            @Override public java.util.Set<String> requiredPredecessors() {
+                return java.util.Set.of("stg_broken");
+            }
+        };
+
+        EtlScheduler s = scheduler(new EtlProperties(), new DeploymentProperties(), core, badStg);
+        EtlScheduler.RunResult r = s.runNow(OUT_WINDOW);
+
+        // 2 条：前置通道自己执行失败（1）+ 下游因前置未成功被闸门拦下（1）。
+        // 下游被拦不是「额外的问题」，它正是闸门在起作用。
+        assertEquals(2, r.failed(), "前置失败 1 条 + 下游被拦 1 条");
+        assertEquals(0, r.succeeded());
+        assertEquals(0, executed, "前置未成功时下游绝不能被执行");
+        assertEquals(EtlTaskStatus.FAILED, store.statusOf("etl_core_dims"),
+                "下游应因前置未成功而置为 failed，而不是留 ready 等到下一轮又重复失败");
+        assertTrue(store.lastErrorOf("etl_core_dims").contains("前置通道未成功"),
+                store.lastErrorOf("etl_core_dims"));
+    }
+
+    /** 记录 execute 是否真被调用，用来断言「闸门拦住时没有写入动作」 */
+    private int executed = 0;
+
+    @Test
     @DisplayName("已成功的任务不会被第二轮再次执行")
     void doesNotExecuteTwice() {
         EtlScheduler s = scheduler(new EtlProperties(), new DeploymentProperties(),

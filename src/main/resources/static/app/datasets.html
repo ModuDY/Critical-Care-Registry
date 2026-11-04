@@ -138,6 +138,14 @@
                     '</tr>';
             });
             html += '</tbody></table>';
+            // 有层但没数据时，唯一有效动作是去跑 ETL。不给出入口，
+            // 用户只能对着「无表 / —」发呆，无法推进。
+            if (nonEmptyLayers < layers.length) {
+                html += '<div style="margin-top:12px;font-size:13px;color:var(--sub-dark)">' +
+                    '有分层的表数为 0 或行数为 0，说明对应数据尚未装载。' +
+                    '<a href="/app/etl" style="margin-left:4px">前往 ETL 任务</a>' +
+                    '查看通道状态或手动执行一轮。</div>';
+            }
             document.getElementById('layerSlot').innerHTML = html;
 
             // 已登记数据集

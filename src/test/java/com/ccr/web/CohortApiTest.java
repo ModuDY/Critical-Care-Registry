@@ -55,7 +55,7 @@ class CohortApiTest {
         // 传 null 而不是造桩：constructor 只做赋值，不会解引用；若将来有人把
         // 这两个依赖挪进构造期逻辑，这里会立刻 NPE —— 那正是我们希望被测出来的。
         return MockMvcBuilders.standaloneSetup(
-                new ApiController(auth, deploy, query, null, null)).build();
+                new ApiController(auth, deploy, query, null, null, null)).build();
     }
 
     @Test
