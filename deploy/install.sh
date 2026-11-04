@@ -1564,6 +1564,18 @@ else
   # 故不再有「选 record 还是 history-dedup」这个决策，模块表统一取 _record。
   # 此处不再生成该配置项 —— 留着会让现场以为还要填一个代码已不认的参数。
 
+  # 口令值一律转成 YAML 单引号标量再写进模板。
+  #
+  # 【现场事故 A院 debianzjzz，2026-11-04】
+  #   模板原先写 password: "${ICU_PWD}"（双引号）。YAML 双引号里反斜杠是转义符，
+  #   而口令经 printf %q 已变成 \$、\\ 这类形态；两层转义叠加后，写进配置的
+  #   已经不是原始口令。日志表现是 Access denied ... (using password: YES)
+  #   —— 口令确实发出去了，但发出的是一个被改写过的口令，而人对着自己
+  #   输入的口令怎么试都是错的，极难联想到是配置文件把口令改了。
+  #   单引号标量里除单引号外全是字面量（反斜杠、$、@ 都不转义），
+  #   只需把内部单引号写成两个。这正是存口令该用的形式。
+  yq_pwd(){ printf "'%s'" "$(printf '%s' "$1" | sed "s/'/''/g")"; }
+
   # 直接用 heredoc 写入而非 sed 替换：占位符替换一旦漏一处，就是「跑起来但连错库」
   cat > "$APPCFG" <<EOF
 # 由 install.sh 生成（${DB_DIALECT} 方言）。改这里不等于改代码，重装不会覆盖已有文件。
@@ -1600,7 +1612,7 @@ datasources:
   icu:
     url: "${ICU_URL}"
     username: "${ICU_USER:-}"
-    password: "${ICU_PWD}"
+    password: $(yq_pwd "${ICU_PWD}")
     schema: "${ICU_SCHEMA}"
     readonly: true
     lis-sofa-codes:
@@ -1616,14 +1628,14 @@ datasources:
   doctor:
     url: "${DOC_URL}"
     username: "${DOC_USER:-}"
-    password: "${DOC_PWD}"
+    password: $(yq_pwd "${DOC_PWD}")
     schema: "${DOC_SCHEMA}"
     readonly: true
 
   research:
     url: "${RESEARCH_URL}"
     username: "${RESEARCH_USER:-}"
-    password: "${RESEARCH_PWD}"
+    password: $(yq_pwd "${RESEARCH_PWD}")
     schemas:
       # 单库方案：四层取同一个值。填成四个不同值会被启动自检拒绝（那是四库分家的半改状态）。
       stg: ${TARGET_DB}
