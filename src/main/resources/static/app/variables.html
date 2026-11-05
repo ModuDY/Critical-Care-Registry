@@ -191,15 +191,29 @@
             if (!box) {
                 return;
             }
-            if (data.error || data.degraded) {
-                box.innerHTML = '<div style="font-size:11px;color:#b45309;margin-bottom:8px">' +
-                    esc(data.note || data.error || '统计失败') + '</div>';
-                return;
-            }
             if (data.unsupported) {
                 box.innerHTML = '<div style="font-size:11px;color:var(--sub-dark);margin-bottom:8px">' +
                     esc(data.note) + '</div>';
                 return;
+            }
+            // 【部分失败不应吃掉已算出的结果】原实现是
+            //   if (data.error || data.degraded) { 显示 note; return; }
+            // 只要有任意一批超时，degraded 就被置真，于是其余批次
+            // 算出来的覆盖率全都不显示 —— 用户白等一次查询，什么都没看到。
+            // 现在：整体失败（无 items）才整块提示；部分失败则
+            // 顶部加一条说明，同时把已算出的项照常渲染，
+            // 失败的项由 notCounted 标记显示「未统计」。
+            if (!data.items || data.items.length === 0) {
+                box.innerHTML = '<div style="font-size:11px;color:#b45309;margin-bottom:8px">' +
+                    esc(data.note || data.error || '统计失败') + '</div>';
+                return;
+            }
+            if (data.degraded || data.partialNote) {
+                var warn = document.createElement('div');
+                warn.style.cssText = 'font-size:11px;color:#b45309;margin-bottom:8px';
+                warn.textContent = data.partialNote || data.note
+                    || '部分批次未统计完成，标「未统计」的项请重试';
+                box.appendChild(warn);
             }
 
             var byCode = {};
@@ -221,6 +235,21 @@
                 var rate = it.missingRate;
                 var covered = it.covered;
                 var total = data.baseCount;
+
+                // 【未统计 ≠ 0】后端在该项所在批次失败时置 notCounted=true、
+                // covered/factRows 为 null。此时渲染「未统计」，
+                // 绝不能显示「覆盖 0 / 6623，共 0 条记录」——
+                // 那会让人以为这个指标一条数据都没有，实际是统计没跑成。
+                if (it.notCounted) {
+                    var nc = document.createElement('div');
+                    nc.className = 'cov-line';
+                    nc.style.cssText = 'font-size:11px;margin-top:5px;color:#b45309';
+                    nc.textContent = '未统计（该批次查询失败或超时），'
+                        + '不代表没有数据；请点「刷新覆盖率」重试';
+                    card.appendChild(nc);
+                    return;
+                }
+
                 var color = rate === null ? 'var(--sub-dark)'
                     : (rate > 60 ? '#b91c1c' : (rate > 30 ? '#b45309' : '#15803d'));
                 var line = document.createElement('div');

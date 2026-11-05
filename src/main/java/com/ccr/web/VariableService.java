@@ -13,8 +13,10 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 变量字典：分组概览、变量详见（类型/单位/参考区间/缺失率）。
@@ -195,22 +197,43 @@ public class VariableService {
 
             for (VariableCatalog.Grain g : grains) {
                 Map<Long, ItemMeta> metas = itemsOf(c, module, g.ioType());
-                Map<Long, long[]> coverage = coverageByItemId(
+                CoverageResult res = coverageByItemId(
                         c, g, new ArrayList<>(metas.keySet()), warnings);
 
                 for (Map.Entry<Long, ItemMeta> e : metas.entrySet()) {
-                    long[] cov = coverage.get(e.getKey());
+                    long id = e.getKey();
+                    long[] cov = res.data().get(id);
                     Map<String, Object> row = new LinkedHashMap<>();
                     ItemMeta meta = e.getValue();
                     row.put("code", meta.code());
                     row.put("name", meta.name());
                     row.put("unit", meta.unit());
-                    long covered = cov == null ? 0 : cov[0];
-                    long rows = cov == null ? 0 : cov[1];
-                    row.put("covered", covered);
-                    row.put("factRows", rows);
-                    row.put("missingRate", baseCount == 0 ? null
-                            : round((1.0 - (double) covered / baseCount) * 100));
+
+                    // 【关键区分：两种「0」含义完全不同】
+                    //   ① SQL 成功执行、但结果里没有这个 item_id
+                    //      → 该变量在事实表中确实一行都没有。covered=0 是事实。
+                    //   ② 该 item_id 所在的批次执行失败 / 超时
+                    //      → 我们根本不知道它有多少行。此时填 0 是在撒谎。
+                    //
+                    // 原实现一律 `cov == null ? 0`，把 ② 伪装成 ①：
+                    // 用户看到「覆盖 0 / 6623，共 0 条记录」，
+                    // 会以为这个指标全都没采，实际是统计没跑成。
+                    // 这正是「不显示假值」要避免的情形。
+                    if (cov == null && res.failedIds().contains(id)) {
+                        row.put("notCounted", true);
+                        // 不给 covered / factRows —— 前端据此显示「未统计」，
+                        // 而不是渲染出一个看起来确定无疑的 0
+                        row.put("covered", null);
+                        row.put("factRows", null);
+                        row.put("missingRate", null);
+                    } else {
+                        long covered = cov == null ? 0 : cov[0];
+                        long rows = cov == null ? 0 : cov[1];
+                        row.put("covered", covered);
+                        row.put("factRows", rows);
+                        row.put("missingRate", baseCount == 0 ? null
+                                : round((1.0 - (double) covered / baseCount) * 100));
+                    }
                     byCode.put(meta.code(), row);
                 }
             }
@@ -295,10 +318,13 @@ public class VariableService {
      * 而逐批超时只影响该批，其余批次的覆盖率仍能返回 ——
      * 部分结果加一条「部分批次超时」的说明，比整页失败有用。
      */
-    private Map<Long, long[]> coverageByItemId(Connection c, VariableCatalog.Grain g,
-                                               List<Long> itemIds, List<String> warnings)
+    private CoverageResult coverageByItemId(Connection c, VariableCatalog.Grain g,
+                                            List<Long> itemIds, List<String> warnings)
             throws SQLException {
         Map<Long, long[]> map = new LinkedHashMap<>();
+        // 失败批次里的 id 单独收集。返回调用方后用于区分
+        // 「查了但没有」与「没查成」——两者的 0 含义完全不同
+        Set<Long> failed = new LinkedHashSet<>();
         boolean mysql = QueryDialect.isMysql(c);
 
         for (int from = 0; from < itemIds.size(); from += COVERAGE_BATCH) {
@@ -323,13 +349,25 @@ public class VariableService {
             } catch (SQLException e) {
                 // 单批失败不影响其余批次：覆盖率是逐项独立的，
                 // 一批超时不该让整页空白
+                failed.addAll(batch);
                 log.warn("覆盖率批次失败: table={}, itemIds={}..{}, 原因={}",
                         g.factTable(), batch.get(0), batch.get(batch.size() - 1), e.getMessage());
                 warnings.add(g.factTable() + " 第 " + (from / COVERAGE_BATCH + 1)
                         + " 批统计失败（" + e.getMessage() + "）");
             }
         }
-        return map;
+        return new CoverageResult(map, failed);
+    }
+
+    /**
+     * 覆盖率查询的结果。
+     *
+     * @param data      成功统计到的 {@code item_id -> [covered, total]}
+     * @param failedIds 因批次异常而<b>没有统计到</b>的 item_id。
+     *                  <p>必须与「查了但没数据」分开：前者是未知，后者是 0。
+     *                  混在一起会让一个失败的批次看起来像「这批指标全都没采」。
+     */
+    private record CoverageResult(Map<Long, long[]> data, Set<Long> failedIds) {
     }
 
     private record ItemMeta(String code, String name, String unit) {

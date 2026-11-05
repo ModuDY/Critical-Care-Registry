@@ -27,6 +27,14 @@ management:
 logging:
   level:
     com.ccr: INFO
+  logback:
+    rollingpolicy:
+      # 医院机器根分区常见 40–50G，无轮转几个月就会写满，进而应用崩溃且原因难查。
+      # 只设总上限与单文件上限，不设 max-history：天数兜底不可靠（写入量随 ETL 强度变化），
+      # 用「总大小」兜底才符合「防写满磁盘」这一目的。
+      file-name-pattern: "${LOG_FILE:-${LOG_PATH:-/app/logs}/}app-%d{yyyy-MM-dd}.%i.log"
+      max-file-size: 100MB
+      total-size-cap: 2GB
 
 deployment:
   mode: colocated
