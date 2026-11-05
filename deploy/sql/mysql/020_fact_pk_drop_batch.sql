@@ -24,7 +24,7 @@
 --    （Duplicate entry），而失败发生在表重建之后 —— 白等一场。
 --    第 0 节就是查这个，必须逐表确认 total = biz_keys 才能往下做。
 --    若某表不为 0：先按 018_factor_batch_dedup.sql 的口径去重，再回来执行本脚本。
--- 3. **留维护窗口**。七张表合计约 277 万行 / 2.4 GB。
+-- 3. **留维护窗口**。七张表合计 2,700,084 行 / 2.4 GB（2026-11-05 精确 COUNT）。
 --    InnoDB 改主键要重建表 + 全部二级索引，且 MariaDB 对 DROP PRIMARY KEY
 --    不做 ONLINE，期间该表不可写。实测单表量级：
 --      fact_output 674,885 / fact_input 597,729 / fact_score 570,827
