@@ -43,6 +43,16 @@ public class VariableService {
     /** 覆盖率查询超时（秒）。事实表可能是千万行，超时就降级而不是让页面一直转 */
     static final int STATS_TIMEOUT_SECONDS = 20;
 
+    /**
+     * 覆盖率分批的批大小（item 个数）。
+     *
+     * <p>为什么分批、为什么是 50：见
+     * {@link #coverageByItemId} 的说明。取值过大（如 500）会让
+     * {@code item_id IN (...)} 过长，优化器可能放弃索引改走全表扫；
+     * 过小则往返次数过多。50 让单模块（最多约 750 项）分约 15 批。
+     */
+    static final int COVERAGE_BATCH = 50;
+
     private final DataSourceRegistry registry;
     private final String db;
 
@@ -177,10 +187,12 @@ public class VariableService {
             // io 模块两个方向各一张表，各自统计后合并
             List<VariableCatalog.Grain> grains = grainsFor(module);
             Map<String, Map<String, Object>> byCode = new LinkedHashMap<>();
+            List<String> warnings = new ArrayList<>();
 
             for (VariableCatalog.Grain g : grains) {
-                Map<Long, long[]> coverage = coverageByItemId(c, g);
                 Map<Long, ItemMeta> metas = itemsOf(c, module, g.ioType());
+                Map<Long, long[]> coverage = coverageByItemId(
+                        c, g, new ArrayList<>(metas.keySet()), warnings);
 
                 for (Map.Entry<Long, ItemMeta> e : metas.entrySet()) {
                     long[] cov = coverage.get(e.getKey());
@@ -213,6 +225,13 @@ public class VariableService {
             if (baseCount == 0) {
                 m.put("degraded", true);
                 m.put("note", "分母维表为空，无法计算覆盖率");
+            }
+            if (!warnings.isEmpty()) {
+                // 部分批次失败时仍返回已算出的项，但明确告知缺了哪一批。
+                // 静默返回不完整的覆盖率，会让「某变量缺失 100%」被当真
+                m.put("degraded", true);
+                m.put("partialNote", String.join("；", warnings)
+                        + "。这些批次的变量覆盖率为 0，是「未统计」而非「确实没数据」");
             }
         } catch (SQLException e) {
             boolean timeout = e.getMessage() != null
@@ -257,19 +276,53 @@ public class VariableService {
      * 按 item_id 统计覆盖实体数与行数。
      *
      * <p>返回 {@code item_id -> [covered, total]}。
-     * 用 {@code setQueryTimeout} 防止千万行表把请求拖死。
+     *
+     * <p><b>分批而不是一条整表 GROUP BY：</b>见
+     * {@link VariableCatalog#coverageSql} 的说明 ——
+     * {@code fact_observation} 1,812 万行且索引不含 {@code stay_id}，
+     * 整表聚合是 1,812 万次回表。限定 {@code item_id IN (...)} 后
+     * 走 {@code (item_id, item_time)} 索引的等值前缀，每次只扫本批 item 的行。
+     *
+     * <p><b>批大小为什么是 50：</b>IN 列表过长会让优化器放弃索引改走全表扫
+     * （尤其 DM8）；太短则往返次数多。50 是「索引仍被选中」与
+     * 「往返次数可接受」之间的折中：单模块最多约 750 项 → 15 批。
+     *
+     * <p>每批单独设超时：整批超时会让整个模块失败，
+     * 而逐批超时只影响该批，其余批次的覆盖率仍能返回 ——
+     * 部分结果加一条「部分批次超时」的说明，比整页失败有用。
      */
-    private Map<Long, long[]> coverageByItemId(Connection c, VariableCatalog.Grain g)
+    private Map<Long, long[]> coverageByItemId(Connection c, VariableCatalog.Grain g,
+                                               List<Long> itemIds, List<String> warnings)
             throws SQLException {
         Map<Long, long[]> map = new LinkedHashMap<>();
-        String sql = VariableCatalog.coverageSql(db, g, QueryDialect.isMysql(c));
-        try (PreparedStatement ps = c.prepareStatement(sql)) {
-            ps.setQueryTimeout(STATS_TIMEOUT_SECONDS);
-            try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) {
-                    map.put(rs.getLong("item_id"),
-                            new long[]{rs.getLong("covered"), rs.getLong("total")});
+        boolean mysql = QueryDialect.isMysql(c);
+
+        for (int from = 0; from < itemIds.size(); from += COVERAGE_BATCH) {
+            List<Long> batch = itemIds.subList(from,
+                    Math.min(from + COVERAGE_BATCH, itemIds.size()));
+            StringBuilder in = new StringBuilder();
+            for (int i = 0; i < batch.size(); i++) {
+                if (i > 0) {
+                    in.append(',');
                 }
+                in.append(batch.get(i));
+            }
+            String sql = VariableCatalog.coverageSql(db, g, mysql, in.toString());
+            try (PreparedStatement ps = c.prepareStatement(sql)) {
+                ps.setQueryTimeout(STATS_TIMEOUT_SECONDS);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        map.put(rs.getLong("item_id"),
+                                new long[]{rs.getLong("covered"), rs.getLong("total")});
+                    }
+                }
+            } catch (SQLException e) {
+                // 单批失败不影响其余批次：覆盖率是逐项独立的，
+                // 一批超时不该让整页空白
+                log.warn("覆盖率批次失败: table={}, itemIds={}..{}, 原因={}",
+                        g.factTable(), batch.get(0), batch.get(batch.size() - 1), e.getMessage());
+                warnings.add(g.factTable() + " 第 " + (from / COVERAGE_BATCH + 1)
+                        + " 批统计失败（" + e.getMessage() + "）");
             }
         }
         return map;

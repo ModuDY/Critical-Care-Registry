@@ -78,19 +78,30 @@ class VariableCatalogTest {
     @DisplayName("覆盖率 SQL 必须带 del_flag 条件，软删行不算覆盖")
     void coverageSqlExcludesDeleted() {
         VariableCatalog.Grain g = VariableCatalog.grain("observe", null);
-        String sql = VariableCatalog.coverageSql("db", g, true);
+        String sql = VariableCatalog.coverageSql("db", g, true, "1,2,3");
         assertTrue(sql.contains("del_flag = '0'"), "软删行不该计入覆盖: " + sql);
         assertTrue(sql.contains("COUNT(DISTINCT stay_id)"),
                 "覆盖数必须按实体去重，不是数行: " + sql);
         assertTrue(sql.contains("GROUP BY item_id"),
-                "必须按 item 分组一次扫完，而不是逐变量查: " + sql);
+                "必须按 item 分组，而不是逐变量查: " + sql);
+    }
+
+    @Test
+    @DisplayName("覆盖率 SQL 必须限定 item_id 范围——不能整表 GROUP BY")
+    void coverageSqlRestrictsItemId() {
+        String sql = VariableCatalog.coverageSql("db",
+                VariableCatalog.grain("observe", null), true, "1,2,3");
+        // fact_observation 1812 万行、索引不含 stay_id；整表聚合 = 1812 万次回表。
+        // 限定 item_id IN (...) 才能走 (item_id, item_time) 索引的等值前缀
+        assertTrue(sql.contains("item_id IN (1,2,3)"),
+                "必须限定 item_id 范围，否则在千万行表上是全范围回表: " + sql);
     }
 
     @Test
     @DisplayName("lab 的覆盖 SQL 用 encounter_id，不是 stay_id")
     void labCoverageSqlUsesEncounter() {
         String sql = VariableCatalog.coverageSql("db",
-                VariableCatalog.grain("lab", null), true);
+                VariableCatalog.grain("lab", null), true, "7");
         assertTrue(sql.contains("COUNT(DISTINCT encounter_id)"), sql);
         assertFalse(sql.contains("stay_id"), "lab 不该出现 stay_id: " + sql);
     }

@@ -35,11 +35,25 @@ class DerivedCountDedupTest {
     void sofaCountsDedupByStay() throws Exception {
         String src = Files.readString(SERVICE, StandardCharsets.UTF_8);
 
-        assertTrue(src.contains("SELECT COUNT(DISTINCT stay_id) FROM " + "\" + db + \".derived_sofa"),
+        // 【本轮 P3 改了写法，但约定不变】kpis() 原先对 derived_sofa 发两条 SQL
+        // （COUNT(DISTINCT stay_id) 与 COUNT(DISTINCT stay_id) WHERE missing=0），
+        // 现在合并成一条多聚合语句，故第一个计数也写成了
+        // COUNT(DISTINCT stay_id)，第二个写成
+        // COUNT(DISTINCT CASE WHEN ... THEN stay_id END)。
+        //
+        // 断言随之改为「必须出现 DISTINCT stay_id 且针对 derived_sofa」，
+        // 而不是钉死某一条 SQL 的字面形态 —— 后者会让任何合理重构都误报，
+        // 而测试要守的是「去重」这个语义，不是字符串匹配。
+        assertTrue(src.contains("COUNT(DISTINCT stay_id) AS sofa"),
                 "derived_sofa 的总数必须按 stay_id 去重。"
                         + "用 COUNT(*) 会在换批号重跑后翻倍（实测 6,623 → 13,246）");
 
-        assertTrue(src.contains("missing_item_count = \" + SOFA_COMPLETE_MISSING"),
+        // 齐全数的去重同样重要：六项齐全的停留可能有多个批次行，
+        // 若用 SUM(CASE...) 代替 COUNT(DISTINCT ...) 会把同一停留数两次
+        assertTrue(src.contains("COUNT(DISTINCT CASE WHEN missing_item_count = "),
+                "齐全数必须用 COUNT(DISTINCT CASE WHEN...)，不能用 SUM(CASE...)");
+        assertTrue(src.contains("missing_item_count = ")
+                        && src.contains("THEN stay_id END"),
                 "齐全数仍按缺项阈值判定");
     }
 

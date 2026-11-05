@@ -452,7 +452,15 @@ for (const dialect of ['mysql', 'dm']) {
   //     现场常常是「应用机不能连库、或库侧只允许 DBA 操作」，此时让人照着
   //     001~014 逐份敲 14 条命令，既容易漏也容易顺序错。拼成一份，一条命令搞定。
   //     每份都带来源标题，出问题能直接看出是哪一份脚本的语句。
-  const files = fs.readdirSync(src).filter(f => f.endsWith('.sql')).sort();
+  // 【必须排除可选脚本】这里原本是 readdirSync 全部 .sql，
+  // 017_perf_index.sql 会被一并拼进 install-all.sql —— 那等于让 DBA
+  // 用一条命令就把索引建到 1,812 万行的表上（一次全表扫描 + 排序，
+  // 长时间占满 I/O），与「按需 opt-in」的设计正好相反。
+  // 拼进去还很难被发现：DBA 拿到的是一份「初始化脚本」，
+  // 里面藏着一条大表建索引，出问题也不好定位来源。
+  const OPTIONAL_SQL = ['017_perf_index.sql'];
+  const files = fs.readdirSync(src)
+      .filter(f => f.endsWith('.sql') && !OPTIONAL_SQL.includes(f)).sort();
   const parts = [
     '-- ============================================================',
     `-- 重症科研数据库（CCR）一次性初始化脚本（${dialect}）`,
@@ -942,9 +950,20 @@ for (const dialect of ['mysql', 'dm']) {
   ];
   const miss = expected.filter((f) => !files.includes(f));
   if (miss.length) die(`sql/${dialect} 缺脚本: ${miss.join(', ')}`);
-  const extra = files.filter((f) => !expected.includes(f));
+
+  // 可选脚本：随包交付但 install.sh 绝不自动执行。
+  // 单独登记而不是混进 expected：混进去会让「包里有但没跑」被当成缺脚本，
+  // 而不登记又会落进 extra 的泛化警告里 —— 那条警告说的是
+  // 「有未登记脚本」，与「这份脚本按设计就不该自动执行」是两回事，
+  // 运维看到会以为打包漏了登记。
+  const optional = ['017_perf_index.sql'];
+  const optionalMiss = optional.filter((f) => !files.includes(f));
+  if (optionalMiss.length) die(`sql/${dialect} 缺可选脚本: ${optionalMiss.join(', ')}`);
+
+  const extra = files.filter((f) => !expected.includes(f) && !optional.includes(f));
   if (extra.length) warn(`sql/${dialect} 有未登记脚本: ${extra.join(', ')}`);
-  info(`sql/${dialect}: ${expected.length} 份齐全`);
+  info(`sql/${dialect}: ${expected.length + optional.length} 份齐全`
+      + `（含可选脚本 ${optional.length} 份，不自动执行）`);
 }
 
 // 绝不能进包的东西：真实配置与密钥

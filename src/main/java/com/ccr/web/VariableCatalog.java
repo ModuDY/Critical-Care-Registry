@@ -122,13 +122,24 @@ final class VariableCatalog {
      * 不在这里拼取值分布 —— 那需要按值域分桶，代价高得多，见
      * {@link #valueStatsSql}。
      */
-    static String coverageSql(String db, Grain g, boolean mysql) {
+    static String coverageSql(String db, Grain g, boolean mysql, String itemIdIn) {
         // DM8 与 MySQL 的 COUNT(DISTINCT) 语义一致，这里无需分方言。
         // 但 del_flag 条件必须带上：软删行不该计入覆盖
+        //
+        // 【必须带 item_id 范围，不能整表 GROUP BY】
+        // fact_observation 是 1,812 万行，而它只有 (item_id, item_time) 索引，
+        // 该索引不含 stay_id 和 del_flag —— 整表 GROUP BY item_id 并
+        // COUNT(DISTINCT stay_id) 意味着 1,812 万次回表读 stay_id。
+        // 院方 innodb_buffer_pool_size 仅 128 MB，这个量的随机回表
+        // 会把 buffer pool 全刷掉，拖慢同时在跑的装载。
+        //
+        // 限定 item_id IN (...) 后，优化器可以走 (item_id, item_time) 索引
+        // 的等值前缀逐段扫，只回表读该 item 的行 —— 总量仍与整表聚合相同，
+        // 但变成若干次范围扫而不是一次全范围扫，且能分批释放锁。
         return "SELECT item_id, COUNT(DISTINCT " + g.grainColumn() + ") AS covered,"
                 + " COUNT(*) AS total"
                 + " FROM " + db + "." + g.factTable()
-                + " WHERE del_flag = '0'"
+                + " WHERE del_flag = '0' AND item_id IN (" + itemIdIn + ")"
                 + " GROUP BY item_id";
     }
 

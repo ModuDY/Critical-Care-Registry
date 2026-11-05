@@ -472,6 +472,19 @@ SQL_FILES=(
   "015_research_project.sql"
   "016_research_export.sql"
 )
+# 可选脚本：**刻意不放进 SQL_FILES**，部署时绝不自动执行。
+#
+# 017_perf_index.sql 是查询侧索引补丁。它会在大表上建索引 ——
+# fact_observation 是 1,812 万行 / 8 GB，CREATE INDEX 本身是一次
+# 全表扫描 + 排序，在部署时段跑会长时间占满 I/O；
+# 更关键的是「加索引是否划算」取决于该院实际的查询/装载频率比，
+# 不是安装时能判断的事。故必须由运维在低峰期显式执行并对比吞吐。
+#
+# 若将来某份脚本既安全又必需，仍应加入 SQL_FILES 并同步 KEY_TABLES
+# 与 tools/pack.js 的 expected 清单。
+OPTIONAL_SQL_FILES=(
+  "017_perf_index.sql"
+)
 
 # ---------- 1. 环境检查 ----------
 step "环境检查（Java / 数据库 / 部署方式）"

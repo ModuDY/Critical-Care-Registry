@@ -218,7 +218,26 @@ public class DatasetService {
 
     /**
      * 单表精确行数。供「点开某张表想看确切有多少行」的场景。
-     * <p>刻意不做成页面默认路径 —— 大表上它是全表扫描。
+     *
+     * <p><b>刻意不做成页面默认路径 —— 大表上它是全表扫描。</b>
+     * 但这个接口本身并不安全：{@code tableName} 由调用方给出，
+     * 只要有人请求 {@code /api/datasets/fact_observation/count}，
+     * 就是一次 1,812 万行 / 8 GB 的读盘。院方实例
+     * {@code innodb_buffer_pool_size} 仅 128 MB，这一次扫描会把
+     * 正在跑的装载吞吐一起拖垮 —— 影响的不只是这次请求。
+     *
+     * <p>故加两道保护：
+     * <ol>
+     *   <li><b>先查预计算快照</b>（{@code job_table_stat}）。装载器每批写过真实行数，
+     *       读这张几十行的表是常数代价。快照与 {@code COUNT(*)} 同一来源
+     *       （装载时的对账行数），不是估算。</li>
+     *   <li><b>无快照时设超时</b>。宁可返回「超时，请先跑装载或改用快照」，
+     *       也不让一次请求把 buffer pool 刷穿。</li>
+     * </ol>
+     *
+     * <p><b>为什么不去掉回退、只认快照：</b>已有部署可能还没执行 012 脚本，
+     * 或该表由人工创建、从未经过装载器。此时直接失败会让「想看确切行数」
+     * 彻底不可用；有超时兜底的 COUNT 慢但正确，比不可用强。
      */
     public Map<String, Object> exactRowCount(String tableName) {
         Map<String, Object> m = new LinkedHashMap<>();
@@ -226,18 +245,43 @@ public class DatasetService {
             m.put("error", "表名不合法");
             return m;
         }
-        try (Connection c = registry.getResearch().getConnection();
-             PreparedStatement ps = c.prepareStatement(
-                     "SELECT COUNT(*) FROM " + db + "." + tableName)) {
-            try (ResultSet rs = ps.executeQuery()) {
-                if (rs.next()) {
-                    m.put("table", tableName);
-                    m.put("exactRows", rs.getLong(1));
+        m.put("table", tableName);
+        try (Connection c = registry.getResearch().getConnection()) {
+            // 第 1 道：优先读快照。这是常规路径，代价常数
+            Long snapshot = new com.ccr.etl.TableStat(db, QueryDialect.isMysql(c))
+                    .readLatest(c, tableName);
+            if (snapshot != null) {
+                m.put("exactRows", snapshot);
+                m.put("source", "snapshot");
+                m.put("note", "来自装载时写入的行数快照（job_table_stat），与对账行数同源");
+                return m;
+            }
+
+            // 第 2 道：无快照才 COUNT，且必须限时。大表上 15 秒都扫不完时，
+            // 与其继续占着 buffer pool，不如如实报错并告诉用户怎么消除这次等待
+            try (PreparedStatement ps = c.prepareStatement(
+                    "SELECT COUNT(*) FROM " + db + "." + tableName)) {
+                ps.setQueryTimeout(EXACT_COUNT_TIMEOUT_SECONDS);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) {
+                        m.put("exactRows", rs.getLong(1));
+                        m.put("source", "count");
+                        m.put("note", "无预计算快照，本次为实时 COUNT。"
+                                + "大表（如 fact_observation）会较慢；"
+                                + "执行 012_table_stat.sql 并重跑装载后改走快照");
+                    }
                 }
+            } catch (SQLException e) {
+                m.put("error", "统计超时或失败：" + e.getMessage()
+                        + "。该表可能数据量过大，建议执行 012_table_stat.sql 后重跑装载，"
+                        + "改用快照方式读取行数。");
             }
         } catch (SQLException e) {
             m.put("error", "统计失败：" + e.getMessage());
         }
         return m;
     }
+
+    /** 精确计数的超时（秒）。见 {@link #exactRowCount} 的说明 */
+    static final int EXACT_COUNT_TIMEOUT_SECONDS = 15;
 }

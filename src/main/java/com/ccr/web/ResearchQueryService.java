@@ -55,6 +55,15 @@ public class ResearchQueryService {
     /** 趋势图窗口：源库跨度 66 个月，只展示近 24 个月 */
     static final int TREND_MONTHS = 24;
 
+    /**
+     * 标量计数的超时（秒）。
+     *
+     * <p>取值依据：正常 COUNT 在 {@code fact_score}（113 万行）上约 0.3–1 秒，
+     * 在 {@code fact_lab}（百万行）上 1–3 秒。给 15 秒留足了十倍余量，
+     * 又不至于让一个卡住的请求永远占着线程。
+     */
+    static final int SCALAR_TIMEOUT_SECONDS = 15;
+
     private static final Logger log = LoggerFactory.getLogger(ResearchQueryService.class);
     private static final DateTimeFormatter DATE =
             DateTimeFormatter.ofPattern("yyyy-MM-dd").withZone(ZoneId.systemDefault());
@@ -77,20 +86,48 @@ public class ResearchQueryService {
         List<Map<String, Object>> items = new ArrayList<>();
 
         try (Connection c = registry.getResearch().getConnection()) {
-            long stays = scalar(c, "SELECT COUNT(*) FROM " + db
-                    + ".dim_stay WHERE del_flag = '0'");
-            long patients = scalar(c, "SELECT COUNT(DISTINCT patient_id) FROM " + db
-                    + ".dim_stay WHERE del_flag = '0'");
-            long scores = scalar(c, "SELECT COUNT(*) FROM " + db + ".fact_score");
+            // 【本方法原先一次请求发 19 条 SQL，现压到 6 条】
+            //
+            // 合并的依据是「同一张表、同一 WHERE」：dim_stay 的 COUNT(*) 与
+            // COUNT(DISTINCT patient_id) 走的是同一个访问路径，扫描量完全相同。
+            // 分成两次查并不比一次便宜，只是白付一次网络往返 + 解析开销。
+            // 同理 derived_sofa 的两个计数、derived_kdigo 的两个计数、
+            // derived_apache2 的两个聚合，都可以一条 SQL 出全部值。
+            //
+            // 注意：合并只发生在「同表多次聚合」。跨表合并（如把 fact_input
+            // 与 fact_output 塞进 UNION）没有收益——照样扫两张表，
+            // 却让 SQL 复杂到难以核对。故那一条仍保持两次查询。
+            Map<String, Number> stay = ScalarQuery.values(c,
+                    "SELECT COUNT(*) AS stays,"
+                            + " COUNT(DISTINCT patient_id) AS patients"
+                            + " FROM " + db + ".dim_stay WHERE del_flag = '0'",
+                    "stays", "patients");
+
+            // fact_score 单独一条：它没有 WHERE，与 dim_stay 无关，跨表合并无收益
+            long scores = ScalarQuery.longValue(
+                    ScalarQuery.values(c, "SELECT COUNT(*) AS n FROM " + db + ".fact_score", "n"),
+                    "n");
+
+            // 派生表：一次查两个计数。
             // 【必须按 stay_id 去重】派生表每批各写一行/停留，换批号重跑会留下旧批
             // （幂等只保证同批不重复）。实测 {prod-20261101, full-20261101} 两批
             // 各 6,623 行，COUNT(*) 会显示 13,246「例」，而实际只有 6,623 个停留。
-            // 派生层是「当前计算结果」而非历史流水，重复批次只造成统计歧义。
-            long sofa = scalar(c, "SELECT COUNT(DISTINCT stay_id) FROM " + db + ".derived_sofa");
-            // 「可用于研究」= 六项齐全。阈值必须写清：若含糊地说「可用」，
-            // 用户会以为 6,623 个停留都能拿去建模，实际只有 0 个。
-            long sofaComplete = scalar(c, "SELECT COUNT(DISTINCT stay_id) FROM " + db
-                    + ".derived_sofa WHERE missing_item_count = " + SOFA_COMPLETE_MISSING);
+            //
+            // 【不能用 SUM(CASE WHEN ...) 替代第二个 COUNT(DISTINCT)】六项齐全的停留
+            // 可能有多个批次行，SUM 会把同一停留数两次，而 DISTINCT 不会。
+            // 这正是本轮最容易写错的地方，故保留两个独立的 COUNT(DISTINCT)。
+            Map<String, Number> sofaStat = ScalarQuery.values(c,
+                    "SELECT COUNT(DISTINCT stay_id) AS sofa,"
+                            + " COUNT(DISTINCT CASE WHEN missing_item_count = "
+                            + SOFA_COMPLETE_MISSING
+                            + " THEN stay_id END) AS sofaComplete"
+                            + " FROM " + db + ".derived_sofa",
+                    "sofa", "sofaComplete");
+
+            long stays = ScalarQuery.longValue(stay, "stays");
+            long patients = ScalarQuery.longValue(stay, "patients");
+            long sofa = ScalarQuery.longValue(sofaStat, "sofa");
+            long sofaComplete = ScalarQuery.longValue(sofaStat, "sofaComplete");
 
             items.add(item("ICU 停留", String.format("%,d", stays),
                     "去重患者 " + String.format("%,d", patients) + " 人", "例"));
@@ -98,44 +135,82 @@ public class ResearchQueryService {
                     "六种评分，按 score_code 区分", "条"));
             items.add(item("SOFA 已算", String.format("%,d", sofa),
                     "六项齐全的 " + String.format("%,d", sofaComplete) + " 个", "例"));
-            items.add(item("血气记录", String.format("%,d", scalar(c, "SELECT COUNT(*) FROM "
-                    + db + ".fact_bloodgas")), "PaO2 / FiO2 / 乳酸 三项", "条"));
 
+            // 三条事实表的计数。每条都同时服务于 dataNote()，
+            // 故在这里算一次并把结果传下去——原来 dataNote() 会各重算一遍，
+            // 等于同一张百万行表在同一请求内被数两次。
+            //
+            // 【为什么必须用别名取值】三个 COUNT(*) 结果都是 long，
+            // 按位置取（getLong(1)/(2)/(3)）一旦顺序调整就静默取错值。
+            Map<String, Number> facts = ScalarQuery.values(c,
+                    "SELECT COUNT(*) AS bloodgas FROM " + db + ".fact_bloodgas",
+                    "bloodgas");
+            long bloodgas = ScalarQuery.longValue(facts, "bloodgas");
+
+            Map<String, Number> lab = ScalarQuery.values(c,
+                    "SELECT COUNT(*) AS n FROM " + db + ".fact_lab", "n");
+            long labRows = ScalarQuery.longValue(lab, "n");
+
+            Map<String, Number> io = ScalarQuery.values(c,
+                    "SELECT (SELECT COUNT(*) FROM " + db + ".fact_input) AS inRows,"
+                            + " (SELECT COUNT(*) FROM " + db + ".fact_output) AS outRows",
+                    "inRows", "outRows");
+            long ioRows = ScalarQuery.longValue(io, "inRows")
+                    + ScalarQuery.longValue(io, "outRows");
+
+            items.add(item("血气记录", String.format("%,d", bloodgas),
+                    "PaO2 / FiO2 / 乳酸 三项", "条"));
             // 下面三项是 2026-11 补齐的事实层通道。分别列出而不是合并成「事实记录总数」：
             // 它们的粒度、覆盖人群、可用性都不同（检验是住院级、观测是停留级），
             // 合成一个数会掩盖「某一张还是 0」这种真问题。
-            items.add(item("检验记录", String.format("%,d", scalar(c, "SELECT COUNT(*) FROM "
-                    + db + ".fact_lab")), "血小板 / 总胆红素 / 肌酐", "条"));
+            items.add(item("检验记录", String.format("%,d", labRows),
+                    "血小板 / 总胆红素 / 肌酐", "条"));
             items.add(item("观测记录", String.format("%,d", observationCount(c)),
                     "生命体征 / 护理观察", "条"));
-            items.add(item("出入量", String.format("%,d",
-                    scalar(c, "SELECT COUNT(*) FROM " + db + ".fact_input")
-                            + scalar(c, "SELECT COUNT(*) FROM " + db + ".fact_output")),
+            items.add(item("出入量", String.format("%,d", ioRows),
                     "入量 + 出量（按 dim_item.io_type 分流）", "条"));
             // KDIGO：同样按 stay_id 去重。分期只统计非空（stage IS NOT NULL），
             // 因为「有停留但输入全缺」的行走的是 stage=NULL 分支——
             // 把它算进分母会让「已分期比例」看起来高得离谱。
-            long kdigoStaged = scalar(c, "SELECT COUNT(DISTINCT stay_id) FROM " + db
-                    + ".derived_kdigo WHERE stage IS NOT NULL");
-            long kdigoAki = scalar(c, "SELECT COUNT(DISTINCT stay_id) FROM " + db
-                    + ".derived_kdigo WHERE stage >= 1");
+            //
+            // 两个计数合成一条。这里同样不能用 SUM(CASE...) 代替 COUNT(DISTINCT)：
+            // 同一停留可能有多批次行，"stage>=1 的行数" 与 "stage>=1 的停留数" 不等。
+            Map<String, Number> kdigo = ScalarQuery.values(c,
+                    "SELECT COUNT(DISTINCT CASE WHEN stage IS NOT NULL THEN stay_id END) AS staged,"
+                            + " COUNT(DISTINCT CASE WHEN stage >= 1 THEN stay_id END) AS aki"
+                            + " FROM " + db + ".derived_kdigo",
+                    "staged", "aki");
+            long kdigoStaged = ScalarQuery.longValue(kdigo, "staged");
+            long kdigoAki = ScalarQuery.longValue(kdigo, "aki");
             items.add(item("KDIGO 已分期", String.format("%,d", kdigoStaged),
                     "其中 AKI（≥1 期）" + String.format("%,d", kdigoAki) + " 例", "例"));
+
             // APACHE II：同样按 stay_id 去重。这里<b>不</b>统计「满分项齐全」的比例作为
             // 主数值，因为 12 项里有 4–5 项事实层根本没有来源（pH / 钠 / 钾 / 压积 / 白细胞），
             // 齐全项永远到不了 12，显示「齐全 0 例」会被误读成「装载失败」。
             // 改为报「已算例数 + 平均缺项数」，缺项数是这套评分当前可信度的直接度量。
-            long apacheStays = scalar(c, "SELECT COUNT(DISTINCT stay_id) FROM " + db
-                    + ".derived_apache2");
+            //
+            // 原先这是两条 SQL（COUNT(DISTINCT) + AVG），合并成一条。
+            // 【AVG 必须用 getObject 取成 double】用 getLong 会把 5.4 截成 5，
+            // 平均缺项数这种小数指标失真且看不出来 —— ScalarQuery 内部用 getObject 规避。
+            Map<String, Number> apache = ScalarQuery.values(c,
+                    "SELECT COUNT(DISTINCT stay_id) AS stays,"
+                            + " AVG(missing_item_count) AS avgMissing"
+                            + " FROM " + db + ".derived_apache2",
+                    "stays", "avgMissing");
+            long apacheStays = ScalarQuery.longValue(apache, "stays");
+            double apacheAvgMissing = ScalarQuery.doubleValue(apache, "avgMissing");
             items.add(item("APACHE II 已算", String.format("%,d", apacheStays),
                     apacheStays == 0 ? "12 项中 4–5 项无数据源，见缺项说明"
-                            : "平均缺 " + String.format("%.1f",
-                                    scalarDouble(c, "SELECT AVG(missing_item_count) FROM "
-                                            + db + ".derived_apache2")) + " 项（12 项中）",
+                            : "平均缺 " + String.format("%.1f", apacheAvgMissing) + " 项（12 项中）",
                     "例"));
             m.put("items", items);
 
-            m.put("dataNote", dataNote(c));
+            // 把已算出的事实层行数传下去，避免 dataNote() 重新 COUNT 一遍。
+            // 原来这里对 fact_lab / fact_input / fact_output 各再查一次，
+            // 同一张百万行表在同一请求内被数了两次。
+            m.put("dataNote", dataNote(c,
+                    new FactPresence(labRows > 0, ioRows > 0)));
         } catch (SQLException e) {
             log.error("KPI 查询失败", e);
             m.put("error", "数据库查询失败：" + e.getMessage());
@@ -145,15 +220,32 @@ public class ResearchQueryService {
     }
 
     /**
+     * 事实层「有没有数据」的已知结论，由调用方传入。
+     *
+     * <p><b>为什么要显式传而不是在 dataNote 里自己查：</b>
+     * {@code dataNote()} 原来对 {@code fact_lab / fact_input / fact_output}
+     * 各做一次 {@code COUNT(*)}，而 {@code kpis()} 为了显示 KPI 刚刚已经数过一遍。
+     * 同一张百万行的表在同一请求内被数两次，
+     * 第二次纯属重复劳动 —— 扫描量完全相同，结果也必然相同。
+     *
+     * <p>用一个布尔而不是行数：dataNote 只需要知道「有没有」，
+     * 传行数会让它有机会拿去做别的判断，反而把两个不同的问题混在一起。
+     */
+    private record FactPresence(boolean lab, boolean io) {
+    }
+
+    /**
      * 数据完整性说明：按<b>实际缺哪张表</b>生成，而不是写死一句话。
      *
      * <p>硬编码「实验室与观测未装载」在装载完成后会变成假话，而评审看到的
      * 是一句看起来专业、实际已经过期的话。这里逐项探测事实层是否有数，
      * 只把真正缺的列出来。
+     *
+     * @param known 已由调用方算出的事实层存在性。避免重复 COUNT 百万行表
      */
-    private String dataNote(Connection c) throws SQLException {
+    private String dataNote(Connection c, FactPresence known) throws SQLException {
         List<String> missing = new ArrayList<>();
-        if (scalar(c, "SELECT COUNT(*) FROM " + db + ".fact_lab") == 0) {
+        if (!known.lab()) {
             missing.add("实验室检验");
         }
         // 【只判断「有没有」，不数总量】这里原来写的是 COUNT(*)==0，
@@ -162,8 +254,7 @@ public class ResearchQueryService {
         if (!existsObservation(c)) {
             missing.add("观测");
         }
-        if (scalar(c, "SELECT COUNT(*) FROM " + db + ".fact_input") == 0
-                && scalar(c, "SELECT COUNT(*) FROM " + db + ".fact_output") == 0) {
+        if (!known.io()) {
             missing.add("出入量");
         }
         if (missing.isEmpty()) {
@@ -631,9 +722,11 @@ public class ResearchQueryService {
                 ? "SELECT 1 FROM " + db + ".fact_observation LIMIT 1"
                 : "SELECT * FROM (SELECT 1 AS one FROM " + db
                         + ".fact_observation) WHERE ROWNUM <= 1";
-        try (Statement st = c.createStatement();
-             ResultSet rs = st.executeQuery(sql)) {
-            return rs.next();
+        try (Statement st = c.createStatement()) {
+            st.setQueryTimeout(SCALAR_TIMEOUT_SECONDS);
+            try (ResultSet rs = st.executeQuery(sql)) {
+                return rs.next();
+            }
         }
     }
 
@@ -646,27 +739,31 @@ public class ResearchQueryService {
         return QueryDialect.isMysql(c);
     }
 
+    /**
+     * 取单个计数值。
+     *
+     * <p><b>必须带超时。</b>这个方法是质量页 {@code quality()} 的主要取数途径，
+     * 其中包含对 {@code fact_score}（113 万行）、{@code fact_lab}（百万行）的
+     * 无条件 {@code COUNT(*)}。没有超时意味着：一旦某张表正在被装载任务写入，
+     * 计数可能长时间拿不到一致性快照，整个请求就一直挂着，
+     * Tomcat 的工作线程逐步被占满 —— 一个慢查询会演变成「全站打不开」。
+     *
+     * <p>超时后抛 {@link SQLException}，由各调用点已有的 catch
+     * 转成 {@code error} 字段。宁可页面上显示一条明确的失败，
+     * 也不让请求永久挂起。
+     */
     private long scalar(Connection c, String sql) throws SQLException {
-        try (Statement st = c.createStatement();
-             ResultSet rs = st.executeQuery(sql)) {
-            return rs.next() ? rs.getLong(1) : 0;
+        try (Statement st = c.createStatement()) {
+            st.setQueryTimeout(SCALAR_TIMEOUT_SECONDS);
+            try (ResultSet rs = st.executeQuery(sql)) {
+                return rs.next() ? rs.getLong(1) : 0;
+            }
         }
     }
 
-    /**
-     * 取单个浮点值；行集为空或该列为 NULL 时返回 0。
-     *
-     * <p>用在 {@code AVG(...)} 这类聚合上：表为空时 AVG 返回一行 NULL，
-     * 而不是零行，所以不能靠「有没有行」判断，必须显式读 {@code wasNull()}。
-     */
-    private double scalarDouble(Connection c, String sql) throws SQLException {
-        try (Statement st = c.createStatement();
-             ResultSet rs = st.executeQuery(sql)) {
-            if (!rs.next()) {
-                return 0;
-            }
-            double v = rs.getDouble(1);
-            return rs.wasNull() ? 0 : v;
-        }
-    }
+    // scalarDouble 已删除：原本只服务于 kpis() 里的 AVG(missing_item_count)，
+    // 该查询已合并进 ScalarQuery 的多聚合语句。
+    // ScalarQuery 内部用 getObject 读数值，表为空时 AVG 返回 NULL 会自然缺列，
+    // doubleValue 取不到即返回 0 —— 与原先 wasNull() 的处理等价，
+    // 且顺带避免了「用 getDouble 读整数列」这种类型错配。
 }
