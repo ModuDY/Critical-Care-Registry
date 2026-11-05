@@ -410,83 +410,9 @@ public class ResearchQueryService {
 
 
 
-    /**
-     * 变量目录：以真实 {@code dim_item} 的项目为准。
-     *
-     * <p><b>为什么按 dim_item 而不是按疗效分类硬编码：</b>硬编码的目录会列出
-     * 「乳酸」「血小板」等项，即使库里一条都没有——使用者点了变量却查不到数，
-     * 会误以为是查询条件写错。按 dim_item 列出，看到的就是真能查到的。
-     */
-    public Map<String, Object> variables() {
-        Map<String, Object> m = new LinkedHashMap<>();
-        m.put("placeholder", false);
-        List<Map<String, Object>> groups = new ArrayList<>();
-
-        String sql = "SELECT source_module, COUNT(*) AS n FROM " + db + ".dim_item"
-                + " WHERE del_flag = '0' GROUP BY source_module ORDER BY source_module";
-        try (Connection c = registry.getResearch().getConnection();
-             PreparedStatement ps = c.prepareStatement(sql);
-             ResultSet rs = ps.executeQuery()) {
-            boolean mysql = QueryDialect.isMysql(c);
-            while (rs.next()) {
-                String module = rs.getString("source_module");
-                long count = rs.getLong("n");
-                List<String> items = itemNames(c, module, 30, mysql);
-                Map<String, Object> g = new LinkedHashMap<>();
-                g.put("name", moduleLabel(module));
-                g.put("module", module);
-                g.put("count", count);
-                g.put("items", items);
-                groups.add(g);
-            }
-            m.put("groups", groups);
-            if (groups.isEmpty()) {
-                m.put("degraded", true);
-                m.put("note", "dim_item 为空：需先跑各模块的字典同步任务");
-            }
-        } catch (SQLException e) {
-            log.error("变量目录查询失败", e);
-            m.put("error", "数据库查询失败：" + e.getMessage());
-            m.put("groups", List.of());
-        }
-        return m;
-    }
-
-    private List<String> itemNames(Connection c, String module, int limit, boolean mysql)
-            throws SQLException {
-        List<String> names = new ArrayList<>();
-        String sql = QueryDialect.limit(
-                "SELECT item_name FROM " + db + ".dim_item"
-                        + " WHERE del_flag = '0' AND source_module = ? AND item_name IS NOT NULL"
-                        + " ORDER BY item_code",
-                limit, mysql);
-        try (PreparedStatement ps = c.prepareStatement(sql)) {
-            ps.setString(1, module);
-            try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) {
-                    names.add(rs.getString(1));
-                }
-            }
-        }
-        return names;
-    }
-
-    private static String moduleLabel(String module) {
-        if (module == null) {
-            return "未分类";
-        }
-        return switch (module) {
-            case "lab" -> "实验室";
-            case "abs" -> "血气";
-            case "obs", "observation" -> "观测";
-            case "io" -> "出入量";
-            case "measure" -> "测量";
-            case "doc" -> "文书评分";
-            case "crrt" -> "CRRT";
-            case "ecmo" -> "ECMO";
-            default -> module;
-        };
-    }
+    // 变量目录已移到 VariableService —— 原实现只返回「模块 + 前 30 个变量名」，
+    // 没有单位、类型、参考区间，等于字典只做了索引没做正文。
+    // 两个实现并存会让「同一个变量在两处显示不同名称」成为可能，故整体迁走。
 
     /**
      * 数据质量：全部按真实数据算，不用固定分数。

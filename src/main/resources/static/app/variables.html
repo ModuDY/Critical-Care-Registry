@@ -13,7 +13,7 @@
         <div class="page-head">
             <div>
                 <h1 class="page-title">变量字典</h1>
-                <p class="page-desc">可用研究变量与方法学定义</p>
+                <p class="page-desc">可用研究变量与方法学定义，含类型、单位、参考区间与覆盖率</p>
             </div>
         </div>
 
@@ -21,8 +21,15 @@
 
         <div class="kpis" id="kpis"></div>
 
-        <div class="card" id="groupsCard">
-            <h2 class="card-title">变量分组</h2>
+        <div class="card">
+            <div style="display:flex;align-items:center;gap:12px;margin-bottom:14px;flex-wrap:wrap">
+                <input id="vSearch" type="text" placeholder="按变量名或编码筛选…"
+                       style="flex:1;min-width:200px;padding:8px 10px;border:1px solid var(--line);border-radius:var(--radius-sm);font-size:13px">
+                <select id="vModule" style="padding:8px 10px;border:1px solid var(--line);border-radius:var(--radius-sm);font-size:13px">
+                    <option value="">全部模块</option>
+                </select>
+                <span id="vFilterInfo" class="num" style="font-size:12px;color:var(--sub-dark)"></span>
+            </div>
             <div id="groupSlot"></div>
         </div>
     </main>
@@ -31,44 +38,268 @@
 <script src="/js/app.js"></script>
 <script>
     (function () {
+        /** 全量数据。前端本地筛选，不再发请求 —— dim_item 只有几百到两千行 */
+        var DATA = { groups: [] };
+        /** 各模块统计结果缓存。覆盖率是按模块整体查的，切模块时才发请求 */
+        var STATS = {};
+
+        function esc(v) {
+            return CCR.escape(v);
+        }
+
+        function renderKpis() {
+            var total = 0;
+            var numeric = 0;
+            DATA.groups.forEach(function (g) {
+                total += g.count;
+                g.items.forEach(function (v) {
+                    if (v.type && v.type.indexOf('数值') === 0) {
+                        numeric++;
+                    }
+                });
+            });
+            document.getElementById('kpis').innerHTML =
+                '<div class="kpi"><div class="ico i1">变</div><div><div class="t">变量总数</div>' +
+                '<div class="v num">' + total + '</div>' +
+                '<div class="d">跨 ' + DATA.groups.length + ' 个来源模块</div></div></div>' +
+                '<div class="kpi"><div class="ico i2">数</div><div><div class="t">数值型</div>' +
+                '<div class="v num">' + numeric + '</div>' +
+                '<div class="d">可直接参与计算</div></div></div>' +
+                '<div class="kpi"><div class="ico i3">文</div><div><div class="t">文本型</div>' +
+                '<div class="v num">' + Math.max(0, total - numeric) + '</div>' +
+                '<div class="d">需先编码才能建模</div></div></div>';
+        }
+
+        function matchItem(v, q) {
+            if (!q) {
+                return true;
+            }
+            var low = q.toLowerCase();
+            return (v.name && v.name.toLowerCase().indexOf(low) >= 0)
+                || (v.code && v.code.toLowerCase().indexOf(low) >= 0);
+        }
+
+        /**
+         * 渲染变量卡片。
+         *
+         * <p>每张卡给出：名称、编码、类型、单位、参考区间。
+         * 没有单位或参考区间时显示「—」而不是隐藏 —— 缺字段本身是
+         * 一条值得看的信息（说明字典同步没带过来），藏掉就看不出来了。
+         */
+        function itemCard(module, v) {
+            var badges = '';
+            if (v.type) {
+                badges += '<span class="tag ' +
+                    (v.type.indexOf('数值') === 0 ? 'tag-blue' : 'tag-gray') + '" ' +
+                    'style="font-size:10px">' + esc(v.type) + '</span>';
+            }
+            if (v.direction) {
+                badges += '<span class="tag tag-green" style="font-size:10px">' +
+                    esc(v.direction) + '</span>';
+            }
+
+            var meta = [];
+            meta.push('单位 ' + (v.unit ? esc(v.unit) : '—'));
+            meta.push('参考 ' + (v.referenceRange ? esc(v.referenceRange) : '—'));
+
+            return '<div class="var-card" data-module="' + esc(module) + '"' +
+                ' data-code="' + esc(v.code) + '"' +
+                ' style="border:1px solid var(--line);border-radius:var(--radius-sm);' +
+                'padding:10px 12px;margin-bottom:8px;background:var(--card)">' +
+                '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
+                '<span style="font-size:13px;font-weight:600;color:var(--text)">' +
+                esc(v.name || v.code) + '</span>' + badges +
+                '<span class="num" style="font-size:11px;color:var(--sub-dark)">' +
+                esc(v.code) + '</span></div>' +
+                '<div style="font-size:11px;color:var(--sub-dark);margin-top:5px">' +
+                meta.join(' · ') + '</div></div>';
+        }
+
+        function renderGroups() {
+            var q = document.getElementById('vSearch').value.trim();
+            var onlyModule = document.getElementById('vModule').value;
+            var html = '';
+            var shown = 0;
+
+            DATA.groups.forEach(function (g) {
+                if (onlyModule && g.module !== onlyModule) {
+                    return;
+                }
+                var items = g.items.filter(function (v) { return matchItem(v, q); });
+                if (!items.length) {
+                    return;
+                }
+                shown += items.length;
+
+                var statBtn = g.statsSupported
+                    ? '<button class="link-btn" data-stats="' + esc(g.module) + '">' +
+                      (STATS[g.module] ? '刷新覆盖率' : '计算覆盖率') + '</button>'
+                    : '<span style="font-size:11px;color:var(--muted)">无对应事实表</span>';
+
+                html += '<div style="margin-bottom:20px">' +
+                    '<div style="display:flex;align-items:baseline;gap:10px;margin-bottom:8px;flex-wrap:wrap">' +
+                    '<span style="font-size:14px;font-weight:600;color:var(--text)">' +
+                    esc(g.name) + '</span>' +
+                    '<span class="num" style="font-size:11px;color:var(--sub-dark)">' +
+                    items.length + (items.length < g.count ? ' / ' + g.count : '') + ' 项</span>' +
+                    statBtn + '</div>' +
+                    '<div id="stats-' + esc(g.module) + '"></div>' +
+                    items.map(function (v) { return itemCard(g.module, v); }).join('') +
+                    '</div>';
+            });
+
+            document.getElementById('groupSlot').innerHTML = html ||
+                '<div style="padding:20px;text-align:center;color:var(--sub-dark);font-size:13px">' +
+                '没有匹配的变量</div>';
+            document.getElementById('vFilterInfo').textContent =
+                q ? '筛出 ' + shown + ' 项' : '';
+
+            bindActions();
+            // 已算过统计的模块，立即把结果贴回去（切换筛选时不会丢）
+            Object.keys(STATS).forEach(function (m) {
+                if (document.getElementById('stats-' + m)) {
+                    renderStats(m, STATS[m]);
+                }
+            });
+        }
+
+        /**
+         * 渲染覆盖率。
+         *
+         * <p>明确写出分母是什么（ICU 停留 或 住院人次）：
+         * 覆盖率 33% 而不说分母是谁，看的人会以为是「100 个病人里 33 个有」，
+         * 实际可能是「100 次住院里 33 次有」。两者对研究设计的意义不同。
+         */
+        function renderStats(module, data) {
+            var box = document.getElementById('stats-' + module);
+            if (!box) {
+                return;
+            }
+            if (data.error || data.degraded) {
+                box.innerHTML = '<div style="font-size:11px;color:#b45309;margin-bottom:8px">' +
+                    esc(data.note || data.error || '统计失败') + '</div>';
+                return;
+            }
+            if (data.unsupported) {
+                box.innerHTML = '<div style="font-size:11px;color:var(--sub-dark);margin-bottom:8px">' +
+                    esc(data.note) + '</div>';
+                return;
+            }
+
+            var byCode = {};
+            (data.items || []).forEach(function (it) {
+                byCode[it.code] = it;
+            });
+
+            // 把覆盖率写回每个变量卡片
+            document.querySelectorAll('[data-module="' + module + '"]').forEach(function (card) {
+                var code = card.getAttribute('data-code');
+                var it = byCode[code];
+                var old = card.querySelector('.cov-line');
+                if (old) {
+                    old.remove();
+                }
+                if (!it) {
+                    return;
+                }
+                var rate = it.missingRate;
+                var covered = it.covered;
+                var total = data.baseCount;
+                var color = rate === null ? 'var(--sub-dark)'
+                    : (rate > 60 ? '#b91c1c' : (rate > 30 ? '#b45309' : '#15803d'));
+                var line = document.createElement('div');
+                line.className = 'cov-line';
+                line.style.cssText = 'font-size:11px;margin-top:5px;color:' + color;
+                line.textContent = '覆盖 ' + covered + ' / ' + total + ' '
+                    + (data.baseLabel || '停留')
+                    + (rate === null ? '' : '（缺失 ' + rate + '%）')
+                    + '，共 ' + it.factRows + ' 条记录';
+                card.appendChild(line);
+            });
+
+            box.innerHTML = '<div style="font-size:11px;color:var(--sub-dark);margin-bottom:8px">' +
+                '分母：' + esc(data.baseLabel || '停留') + '共 ' + data.baseCount + ' 个</div>';
+        }
+
+        function bindActions() {
+            document.querySelectorAll('[data-stats]').forEach(function (el) {
+                el.addEventListener('click', function () {
+                    loadStats(el.getAttribute('data-stats'), el);
+                });
+            });
+        }
+
+        /**
+         * 按需加载模块覆盖率。
+         *
+         * <p>不随页面一起加载：这要扫事实表（fact_observation 1,812 万行），
+         * 让「打开变量字典页」取决于事实表大小，数据一多就白屏。
+         */
+        async function loadStats(module, btn) {
+            var box = document.getElementById('stats-' + module);
+            if (btn) {
+                btn.disabled = true;
+                btn.textContent = '计算中…';
+            }
+            if (box) {
+                box.innerHTML = '<div style="font-size:11px;color:var(--sub-dark);margin-bottom:8px">' +
+                    '正在统计，事实表较大时需要几秒…</div>';
+            }
+            try {
+                var data = await CCR.api('/api/variables/' + encodeURIComponent(module) + '/stats');
+                STATS[module] = data;
+                if (box) {
+                    renderStats(module, data);
+                }
+            } catch (e) {
+                if (box) {
+                    box.innerHTML = '<div style="font-size:11px;color:#b91c1c;margin-bottom:8px">' +
+                        esc('统计失败：' + (e.detail || e.message)) + '</div>';
+                }
+            } finally {
+                if (btn) {
+                    btn.disabled = false;
+                    btn.textContent = '刷新覆盖率';
+                }
+            }
+        }
+
         (async function () {
             await CCR.shell('variables');
             var slot = document.getElementById('noticeSlot');
 
-            var data = await CCR.api('/api/variables');
+            var data;
+            try {
+                data = await CCR.api('/api/variables');
+            } catch (e) {
+                slot.appendChild(CCR.errorNotice('变量字典加载失败：' + (e.detail || e.message)));
+                return;
+            }
 
             if (data.error) {
-                slot.appendChild(CCR.errorNotice('变量目录加载失败：' + data.error));
-            } else {
-                if (data.degraded && data.note) {
-                    slot.appendChild(CCR.warnNotice(data.note));
-                }
-
-                var total = data.groups.reduce(function (a, g) { return a + g.count; }, 0);
-                document.getElementById('kpis').innerHTML =
-                    '<div class="kpi"><div class="ico i1">变</div><div><div class="t">变量总数</div>' +
-                    '<div class="v num">' + total + '</div>' +
-                    '<div class="d">跨 ' + data.groups.length + ' 个分组</div></div></div>' +
-                    '<div class="kpi"><div class="ico i2">组</div><div><div class="t">分组</div>' +
-                    '<div class="v num">' + data.groups.length + '</div>' +
-                    '<div class="d">按来源模块划分</div></div></div>';
-
-                var html = '';
-                data.groups.forEach(function (g) {
-                    html += '<div style="margin-bottom:18px">' +
-                        '<div style="display:flex;align-items:baseline;gap:8px;margin-bottom:8px">' +
-                        '<span style="font-size:14px;font-weight:600;color:var(--text)">' +
-                        CCR.escape(g.name) + '</span>' +
-                        '<span class="num" style="font-size:11px;color:var(--sub-dark)">' +
-                        g.count + ' 项</span></div>' +
-                        '<div style="display:flex;flex-wrap:wrap;gap:8px">' +
-                        g.items.map(function (v) {
-                            return '<span class="tag tag-blue">' + CCR.escape(v) + '</span>';
-                        }).join('') +
-                        '</div></div>';
-                });
-                document.getElementById('groupSlot').innerHTML = html;
+                slot.appendChild(CCR.errorNotice('变量字典加载失败：' + data.error));
+                return;
             }
+            if (data.degraded && data.note) {
+                slot.appendChild(CCR.warnNotice(data.note));
+            }
+
+            DATA.groups = data.groups || [];
+            renderKpis();
+
+            // 模块下拉。用真实存在的模块填充，而不是硬编码一份列表
+            var sel = document.getElementById('vModule');
+            DATA.groups.forEach(function (g) {
+                var opt = document.createElement('option');
+                opt.value = g.module;
+                opt.textContent = g.name + '（' + g.count + '）';
+                sel.appendChild(opt);
+            });
+
+            renderGroups();
+
+            document.getElementById('vSearch').addEventListener('input', renderGroups);
+            document.getElementById('vModule').addEventListener('change', renderGroups);
         })();
     })();
 </script>

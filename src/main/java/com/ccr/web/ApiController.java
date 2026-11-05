@@ -35,13 +35,24 @@ public class ApiController {
     private final DatasetService datasets;
     private final DatasetBuilderService builder;
     private final ExportService exporter;
+    private final VariableService variables;
     private final EtlService etl;
 
+    /**
+     * <p><b>参数已到 9 个，这里记录一次取舍。</b>继续往构造器里加服务，
+     * 每加一个都要改所有测试的 {@code new ApiController(...)} 调用点
+     * （目前 3 处），且位置参数一旦错位就会「静默用错服务」——
+     * 两个同为 {@code Map} 返回值的方法不会类型报错。
+     *
+     * <p>下一轮若还要加，应改为按需注入（{@code @Autowired} 字段注入
+     * 或引入一个持有多个查询服务的门面类），而不是继续堆位置参数。
+     * 本轮保持构造器注入不变，是因为一致性比「少改 3 处测试」更重要。
+     */
     public ApiController(AuthService auth, DeploymentProperties deploy,
                          ResearchQueryService query,
                          ProjectService projects, DatasetService datasets,
                          DatasetBuilderService builder, ExportService exporter,
-                         EtlService etl) {
+                         VariableService variables, EtlService etl) {
         this.auth = auth;
         this.deploy = deploy;
         this.query = query;
@@ -49,6 +60,7 @@ public class ApiController {
         this.datasets = datasets;
         this.builder = builder;
         this.exporter = exporter;
+        this.variables = variables;
         this.etl = etl;
     }
 
@@ -103,9 +115,38 @@ public class ApiController {
         }
     }
 
+    /**
+     * 变量字典：分组 + 每个变量的类型/单位/参考区间。
+     *
+     * <p><b>原先只返回「模块 + 前 30 个变量名」</b>，页面上就是一串标签。
+     * 研究者拿到变量名之后仍不知道这个变量是什么单位、正常范围多少、
+     * 是数值还是文本 —— 这些都得回源系统查，等于字典没做完。
+     * 现在改为读 {@code dim_item} 的全部元数据列。
+     *
+     * <p><b>不含覆盖率统计</b>：那要扫千万行事实表，见
+     * {@code /variables/{module}/stats} 单独接口。
+     */
     @GetMapping("/variables")
     public Map<String, Object> variables() {
-        return query.variables();
+        return variables.list();
+    }
+
+    /**
+     * 单模块变量覆盖率：有多少病例（不是多少行）有这个变量。
+     *
+     * <p>单独成接口的原因见 {@link VariableService} 类注释 ——
+     * 列表要快、统计要慢，合并会让页面白屏。
+     */
+    @GetMapping("/variables/{module}/stats")
+    public Map<String, Object> variableStats(@PathVariable String module) {
+        return variables.stats(module);
+    }
+
+    /** 单变量深度统计：数值范围、空值行数。用户点开某个变量才查 */
+    @GetMapping("/variables/{module}/detail")
+    public Map<String, Object> variableDetail(@PathVariable String module,
+                                             @RequestParam String code) {
+        return variables.detail(module, code);
     }
 
     /**
