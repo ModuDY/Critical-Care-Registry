@@ -107,12 +107,27 @@ class VariableCatalogTest {
     }
 
     @Test
-    @DisplayName("取值表达式按表分开：observation 用 item_value，lab 用 value_num")
-    void valueExprPerTable() {
-        assertEquals("item_value",
-                VariableCatalog.grain("observe", null).valueExpr());
-        assertEquals("value_num",
-                VariableCatalog.grain("lab", null).valueExpr());
+    @DisplayName("所有事实表的数值列统一是 item_value")
+    void valueExprIsItemValueEverywhere() {
+        // 【这条断言原先写反了】原版是：
+        //   assert"lab 用 value_num"
+        // 它把「lab 的数值列叫 value_num」当成正确契约钉住，
+        // 而事实是所有事实表都叫 item_value —— 该断言守护的正是 bug。
+        //
+        // 后果：源码里 lab/io/drug 三个模块拼出 value_num，
+        // MySQL 报 1054 Unknown column，这三个模块的详情页与质量页全部打不开；
+        // 而单测因为断言写反，始终是绿的。
+        //
+        // 现在改成对每张事实表都断言统一列名，
+        // 并用 VariableCatalog.NUMERIC_COLUMN 取期望值，
+        // 避免测试里再出现一份"独立猜测的列名"。
+        for (String m : new String[]{"observe", "lab", "abs", "io", "drug"}) {
+            assertEquals(VariableCatalog.NUMERIC_COLUMN,
+                    VariableCatalog.grain(m, "o").valueExpr(),
+                    "模块 " + m + " 的数值列应为 " + VariableCatalog.NUMERIC_COLUMN);
+        }
+        assertEquals("item_value", VariableCatalog.NUMERIC_COLUMN,
+                "事实表数值列实测为 item_value；若 DDL 改了请同步改此处与 SqlColumnMatchesDdlTest");
     }
 
     @Test

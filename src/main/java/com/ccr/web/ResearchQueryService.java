@@ -578,13 +578,19 @@ public class ResearchQueryService {
 
             // 5. 检验数值解析：raw_value 能解析成数字的比例。
             //    fact_lab 保留 raw_value 原值（可能是 "阴性"、"<0.5" 这类文本），
-            //    value_num 为空就是「解析不出」，这直接决定 KDIGO 分期能否取到肌酐。
+            //    item_value 为空就是「解析不出」，这直接决定 KDIGO 分期能否取到肌酐。
+            //
+            // 【实测纠正 2026-11-05】这里原先写的是 value_num —— 该列在
+            // fact_lab 上根本不存在（1054 Unknown column），导致整个质量页打不开。
+            // 实际列名是 item_value（DECIMAL(12,4)），见 LabParseStatus 的说明：
+            // item_value 非空 ⇔ parse_status 属于 numeric/below_limit/above_limit，
+            // 即"可无损入库"，与这里是同一判据。
             long labTotal = scalar(c, "SELECT COUNT(*) FROM " + db + ".fact_lab");
             if (labTotal > 0) {
                 long labParsed = scalar(c, "SELECT COUNT(*) FROM " + db
-                        + ".fact_lab WHERE value_num IS NOT NULL");
+                        + ".fact_lab WHERE item_value IS NOT NULL");
                 rules.add(rule("检验数值解析率", labParsed, labTotal - labParsed,
-                        "value_num 非空表示能做数值计算；空的仍然保留 raw_value 原文"));
+                        "item_value 非空表示能做数值计算；空的仍然保留 raw_value 原文"));
             }
 
             // 6. 出入量方向分流：dim_item.io_type 只应有 i / o 两种取值。

@@ -30,6 +30,18 @@ import java.util.Map;
  */
 final class VariableCatalog {
 
+    /**
+     * 事实表里的数值列名。
+     *
+     * <p><b>【实测纠正】所有事实表统一是 {@code item_value}，没有 {@code value_num}。</b>
+     * 抽取层的 {@code stg_*} 表也没有这一列。曾误以为 {@code fact_lab} 用
+     * {@code value_num}，导致 MySQL 报 {@code 1054 Unknown column}。
+     *
+     * <p>集中成常量而不是各模块写字面量：一旦将来某张表真的分叉，
+     * 只改这一处（或改回按模块取值），而不是在六处字面量里找漏。
+     */
+    static final String NUMERIC_COLUMN = "item_value";
+
     private VariableCatalog() {
     }
 
@@ -40,7 +52,7 @@ final class VariableCatalog {
      * @param factTable   事实表名
      * @param grainColumn 用于统计「被覆盖的实体数」的列（stay_id 或 encounter_id）
      * @param baseTable   分母来源的维表（dim_stay 或 dim_encounter）
-     * @param valueExpr   取值表达式：数值型取 value_num / item_value，文本型取原文
+     * @param valueExpr   数值列名：所有事实表统一为 item_value（见下方说明）
      * @param ioType      仅 io 模块使用：i=入量 / o=出量；其它模块为 null
      */
     record Grain(String module, String factTable, String grainColumn,
@@ -55,24 +67,36 @@ final class VariableCatalog {
     /**
      * 全部模块的口径。
      *
-     * <p><b>取值表达式为什么按模块分开：</b>列名不统一 ——
-     * {@code fact_observation} 用 {@code item_value}（DECIMAL）+
-     * {@code item_json_value}（文本兜底），{@code fact_lab} 用 {@code value_num} +
-     * {@code raw_value}。写死一个列名会让另一半模块直接 SQL 报错。
+     * <p><b>【实测纠正 2026-11-05】数值列在所有事实表里统一叫 {@code item_value}，
+     * 没有任何一张表叫 {@code value_num}。</b>
+     *
+     * <p>此前这里给 {@code lab / io / drug} 写的是 {@code value_num}，
+     * 依据是"列名不统一"的假设。该假设是错的：{@code value_num} 只在设计稿里
+     * 存在过，落地时所有事实表（{@code fact_lab / fact_input / fact_output /
+     * fact_medication / fact_observation / fact_bloodgas}）都用 {@code item_value}。
+     * 后果是 MySQL 直接报 {@code 1054 Unknown column 'value_num'}，
+     * 变量详情页与质量页在 lab / io / drug 三个模块上全部打不开。
+     *
+     * <p>这个错误能躲过 1074 个单测，是因为它们都是**源码扫描或纯逻辑测试**，
+     * 没有一条真正执行 SQL —— 列名拼错只有在真库上才暴露。
+     *
+     * <p><b>为什么不按表分别写列名了：</b>既然统一，就统一用
+     * {@link #NUMERIC_COLUMN} 一个常量。各模块若真要分叉，
+     * 那时再改回按模块取值，而不是先假想一个不存在的差异。
      */
     private static final List<Grain> GRAINS = List.of(
             new Grain("observe", "fact_observation", "stay_id", "dim_stay",
-                    "item_value", null),
+                    NUMERIC_COLUMN, null),
             new Grain("lab", "fact_lab", "encounter_id", "dim_encounter",
-                    "value_num", null),
+                    NUMERIC_COLUMN, null),
             new Grain("abs", "fact_bloodgas", "stay_id", "dim_stay",
-                    "item_value", null),
+                    NUMERIC_COLUMN, null),
             new Grain("io", "fact_input", "stay_id", "dim_stay",
-                    "value_num", "i"),
+                    NUMERIC_COLUMN, "i"),
             new Grain("io", "fact_output", "stay_id", "dim_stay",
-                    "value_num", "o"),
+                    NUMERIC_COLUMN, "o"),
             new Grain("drug", "fact_medication", "stay_id", "dim_stay",
-                    "value_num", null));
+                    NUMERIC_COLUMN, null));
 
     /** 按模块名 + io 方向找口径 */
     static Grain grain(String module, String ioType) {
