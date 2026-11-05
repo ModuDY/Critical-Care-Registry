@@ -52,11 +52,16 @@ class StgScopeDenominatorTest {
     }
 
     @Test
-    @DisplayName("分母必须来自 countSourceScoped 实点数")
+    @DisplayName("分母必须来自 countSourceScoped 实点数，且带游标下界")
     void denominatorFromMeasurement() throws Exception {
         String src = Files.readString(EXTRACTOR);
-        assertTrue(src.contains("countSourceScoped(c, mapping, source, effectiveScope, filter)"),
-                "插入结束后必须按同一 scope+filter 实点一次，作为对账分母");
+        // 增量模式（P1）后分母还必须带游标下界 startAfter：
+        // 不带下界会把全部历史行数进分母，等式永远差一大截
+        // （实测：正确搬入 2 行、分母按全 history 计 5 行 → NG → 水位线不推进）。
+        // 断言按「参数序列」匹配而不是整行：换行位置会随格式化漂移。
+        assertTrue(src.contains("countSourceScoped(c, mapping, source, effectiveScope,")
+                        && src.replaceAll("\\s+", " ").contains("filter, startAfter)"),
+                "插入结束后必须按同一 scope+filter+游标下界实点一次，作为对账分母");
         assertTrue(src.contains("sourceTotal = after"),
                 "分母应取自实点结果 after，而不是由已插入行数反推");
     }

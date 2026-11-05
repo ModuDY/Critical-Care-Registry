@@ -386,9 +386,27 @@ public class StgExtractor {
                     if (startAfter == null) {
                         // 首次运行：把源表现有数据视为已完成
                         watermarkHigh = currentSourceMax(wmConn, mapping, source, effectiveScope);
-                        startAfter = watermarkHigh;
-                        log.info("{} 首次增量：起点取源表当前最大值 {}（历史视为已完成，不重搬）",
-                                mapping.stgTable(), startAfter);
+                        // 【空表哨兵】源（scope 内）一行都没有时，起点取 0 / epoch 而不是 null。
+                        // null 会让 INSERT 不带游标下界（从头扫），更糟的是水位线无从记录
+                        // 「已完成到哪」——之后写入的每一行都会在下一轮「伪首跑」里被
+                        // 当作历史跳过。哨兵让下界从 0 开始，之后的数据全部可被抓到。
+                        startAfter = watermarkHigh != null
+                                ? watermarkHigh : zeroCursor(cursorType);
+                        log.info("{} 首次增量：起点={}（{}）", mapping.stgTable(), startAfter,
+                                watermarkHigh != null
+                                        ? "源表当前最大值，历史视为已完成，不重搬"
+                                        : "空表哨兵，从零等待新数据");
+                        // 【起点必须立即落库】
+                        // 下面那次抽取通常 loaded=0（历史不重搬），而水位线只在 loaded>0
+                        // 且对账通过后才推进——若不在这里写，「首次运行」这个状态
+                        // 永远不会解除：之后每次跑都重新取「当时的最大值」当起点，
+                        // 两次运行之间新写入的行全部被当作历史跳过。
+                        // 实测（真库探针，见 P1 记录）：插入 5 行连跑 5 次，入仓 0 行；
+                        // 且每次对账都报「源 5 行 / 入仓 0 行」不平衡——增量功能
+                        // 以「上线即全红 + 数据静默丢失」的形态失效。
+                        // 「历史已完成」这个判断本身必须持久化，而不是每次重新判定。
+                        wm.advance(wmConn, task.taskCode(), mapping.srcTable(),
+                                cursorType, startAfter, 0);
                     } else {
                         log.info("{} 增量抽取：从水位线 {} 之后开始（type={}）",
                                 mapping.stgTable(), startAfter, cursorType);
@@ -457,61 +475,69 @@ public class StgExtractor {
                     // 它属于下次抽取范围，不是丢失。
                     filterLoss = 0;
                 } else if (scannedTo != null) {
-                    long bounded = countSourceUpTo(c, mapping, source, scannedTo, effectiveScope);
+                    // 【增量口径：分母 = (起点, 终点] 区间内的源行数】
+                    //
+                    // 起点 = 本批增量下界 startAfter（表级水位线）。
+                    // 全量模式下终点=表尾、区间≈全表，带不带下界等价；
+                    // 增量模式下历史行全在区间之外，不带下界会把全部历史行
+                    // 数进分母，等式永远差一大截。实测（探针 E6）：水位线=3、
+                    // 正确搬入 4/5 两行，分母却按全表计 5 行 → 5≠2 → NG
+                    // → 水位线不推进 → 增量失效。
+                    long bounded = countSourceUpTo(c, mapping, source,
+                            startAfter, scannedTo, effectiveScope);
                     // 抽取期间被源侧删掉的行数。这些行在删除前已被本批读出并入库，
                     // 所以它们既不属于「过滤」也不属于「隔离」，而是合法入仓的一部分。
-                    long deletedDuringRun = 0;
-                    if (bounded > sourceTotal) {
-                        log.info("{} 源表在抽取期间增长 {} → {} 行（游标终点 {}），"
-                                        + "已按游标界定对账范围，之后的新数据归下一批",
-                                mapping.stgTable(), sourceTotal, bounded, scannedTo);
-                    } else if (bounded < sourceTotal) {
+                    // 增量口径下直接拿入仓数对比：本批读出的行全部落在 (起点, 终点]，
+                    // 若区间现存行数少于入仓数，差的就是事后被源侧删掉的那些。
+                    long deletedDuringRun = Math.max(0, loaded - bounded);
+                    if (deletedDuringRun > 0) {
                         // 【源侧并发删除，不是我们多写了】
                         //
                         // 实测 B 院用药明细报「入仓比源多 5,334 行」，措辞会把人
                         // 引向「重复写入」这个不存在的问题。真相是：抽取期间源系统
                         // 删掉了 5,334 行（用药明细会随医嘱作废被清理），
-                        // 而我们在这之前已经把那些行读进了内存并插入目标表。
-                        // 事后按 id <= 游标终点 重数只剩 950,000，而实际已插入 955,334。
-                        deletedDuringRun = sourceTotal - bounded;
-                        log.warn("{} 源表在抽取期间减少 {} → {} 行（游标终点 {}）："
+                        // 而我们在这之前已经把那些行读出并写入目标表。
+                        log.warn("{} 源表在 ({} , {}] 区间现存 {} 行 < 入仓 {} 行："
                                         + "源侧删除了 {} 行，这些行在删除前已被本批读出并入库。"
-                                        + "对账分母取两者较大者，不计为重复写入",
-                                mapping.stgTable(), sourceTotal, bounded, scannedTo,
+                                        + "对账分母取较大者，不计为重复写入",
+                                mapping.stgTable(), startAfter, scannedTo, bounded, loaded,
                                 deletedDuringRun);
                         reasons.add(deletedDuringRun + " 行：抽取期间源侧删除"
                                 + "（删除前已读出并入库，不是重复写入）");
                     }
-                    sourceTotal = reconcileDenominator(sourceTotal, bounded);
-                    // 【filterLoss 与源行数必须量自同一时刻】
+                    sourceTotal = reconcileDenominator(bounded, loaded);
+                    // 【filterLoss 与分母必须量自同一区间】
                     //
-                    // filterLoss 的定义是「源行数 − 满足 filter 的行数」，两个数
-                    // 若取自不同时刻，差额里就会混进并发改动，凭空多出或少了行。
-                    //
-                    // 实测就是这么错的：源侧删了 5,334 行后，事后
-                    // countWithFilterUpTo 比删除前少了 5,334（被删的行原本满足 filter，
-                    // 否则根本不会入库），而 sourceTotal 取的是删除前的较大值，
-                    // 于是 filterLoss = 5,334，报成「5,334 行被过滤」——
-                    // 那 5,334 行明明已经计在 loaded 里，再算一次就是重复计数，
-                    // 对账从「入仓比源多」变成「过滤多算」。
-                    //
-                    // 正确做法：满足 filter 的行数也用删除前口径 —— 即
-                    //   filterLoss = 源行数 − (现满足数 + 期间被删数)
-                    // 被删的行同时加回两侧，差额才是真正的「被规则过滤」的行。
+                    // filterLoss 的定义是「区间行数 − 满足 filter 的行数」。
+                    // 沿用「被删的行同时加回两侧」的口径（实测案例见 git 历史：
+                    // 源侧删 5,334 行曾把差额报成「过滤多算」），
+                    // 只是把全表计数换成了区间计数，与分母同口径。
                     filterLoss = filter.isEmpty() ? 0
                             : Math.max(0, sourceTotal
                                     - (countWithFilterUpTo(c, mapping, source, filter,
-                                            scannedTo, effectiveScope) + deletedDuringRun));
+                                            startAfter, scannedTo, effectiveScope)
+                                            + deletedDuringRun));
+                } else if (startAfter != null) {
+                    // 【游标区间为空：本批一条行都没读到】
+                    //
+                    // scannedTo 为空 ⟺ 第一批 INSERT 就查到 0 行
+                    // ⟺ (startAfter, +∞) 在插入时没有任何行。
+                    // 分母必须为 0：若按全表 COUNT，首跑「历史视为已完成」的批
+                    // 会对账 NG（分母=历史行数、分子=0），而且此后每次空跑都会 NG，
+                    // 把真实的差额告警淹没在每天必现的假告警里。
+                    // 插入结束后才写入的行 id > startAfter，属下一批，不计入本批。
+                    sourceTotal = 0;
+                    filterLoss = 0;
                 } else {
-                    // 空表：没有游标可言，按原口径
+                    // 无下界且无终点的存量兼容路径（表空）：按原口径
                     filterLoss = filter.isEmpty() ? 0
                             : sourceTotal - countWithFilter(c, mapping, source, filter);
                 }
 
                 // 归因统计同样要带 scope：否则会把范围外的不匹配行算进隔离数，
                 // 而分母（scope 内）根本不包含它们，等式立刻差一截。
-                UnmatchedTally tally = tallyUnmatched(c, mapping, source, scannedTo,
-                        effectiveScope);
+                UnmatchedTally tally = tallyUnmatched(c, mapping, source, startAfter,
+                        scannedTo, effectiveScope);
                 filtered = filterLoss + tally.filtered();
                 quarantined = tally.quarantined();
                 // reasons 已在上面声明（「源侧并发删除」分支要先写进去），
@@ -554,11 +580,13 @@ public class StgExtractor {
                     }
                     long processed = loaded + filtered + quarantined;
 
-                    long after = countSourceScoped(c, mapping, source, effectiveScope, filter);
+                    long after = countSourceScoped(c, mapping, source, effectiveScope,
+                            filter, startAfter);
                     sourceTotal = after;
                     concurrentInsert = Math.max(0, after - processed);
                     if (concurrentInsert > 0) {
-                        log.info("{} 抽取期间源表新增 {} 行（scope 内），属下次抽取范围，不计为丢失",
+                        log.info("{} 抽取期间源表新增 {} 行（scope 内、游标之后），"
+                                        + "属下次抽取范围，不计为丢失",
                                 mapping.stgTable(), concurrentInsert);
                     }
                 }
@@ -706,6 +734,17 @@ public class StgExtractor {
     }
 
     /**
+     * 空表（scope 内无任何行）时首次增量的起点哨兵。
+     *
+     * <p>取「最小可能值」而不是 null：水位线落了哨兵之后，下次增量从 0 / epoch
+     * 之后开始，源表此后写入的第一行就能被抓到。若返回 null，
+     * 水位线无从落库（{@code advance} 对空值直接忽略），上面描述的丢失就会发生。
+     */
+    static String zeroCursor(String cursorType) {
+        return EtlWatermark.TYPE_TIME.equals(cursorType) ? "1970-01-01 00:00:00" : "0";
+    }
+
+    /**
      * 逐条统计「源行没进目标表」的原因。
      *
      * <p><b>为什么每条规则都单独 COUNT 而不是算总数再相减：</b>
@@ -721,12 +760,13 @@ public class StgExtractor {
      *
      * @param mapping 映射（提供不匹配规则）
      * @param source  源表全名
+     * @param afterId 游标下界（不含）；与对账分母同口径，见 {@link #countSourceUpTo}
      * @param upToId  游标终点（含）；为 {@code null} 表示空表、不加界。
      *                必须与对账分母用同一个边界，否则分子含游标之后的新行，
      *                会出现「过滤数大于分母」的假象。
      */
     private UnmatchedTally tallyUnmatched(Connection c, StgMapping mapping, String source,
-                                          String upToId, String scope)
+                                          String afterId, String upToId, String scope)
             throws SQLException {
         if (mapping.unmatchedRules().isEmpty()) {
             return new UnmatchedTally(0, 0, List.of());
@@ -763,9 +803,14 @@ public class StgExtractor {
             // 归因也受游标约束：与分母同一口径（原因见 insertInChunksDetailed 的注释）。
             // 游标列必须随 mapping 走——LIS 用 check_time，其余用 id；
             // 写死 id 会让 LIS 的归因边界与它的实际游标完全不同，两边数不到一起去。
+            String cursorCol = mapping.cursorColumn();
+            String idRef = mapping.hasJoin() ? "s." + cursorCol : cursorCol;
+            if (afterId != null) {
+                where.append(" AND ").append(idRef)
+                        .append(" > ").append(quote(afterId));
+            }
             if (upToId != null) {
-                String cursorCol = mapping.cursorColumn();
-                where.append(" AND ").append(mapping.hasJoin() ? "s." + cursorCol : cursorCol)
+                where.append(" AND ").append(idRef)
                         .append(" <= ").append(quote(upToId));
             }
 
@@ -844,11 +889,17 @@ public class StgExtractor {
      * 分母若不带本片 scope，会把另外两片的行也算进来，
      * 每片都会报「有 N 行去向不明」——而真相是那些行归别的片。
      *
+     * @param afterId 游标下界（不含）；本批起点 = 表级水位线。为 {@code null} 表示无下界
+     *                （仅存量全量路径会出现；首跑起点落库后恒非空）。
+     *                <b>增量模式必须带上：</b>不带下界时「id &lt;= 终点」会数进全部历史行，
+     *                分母远大于本批增量行数，对账每次都报「有 N 行去向不明」。
+     *                实测（探针 E6）：水位线=3、正确搬入 4/5 两行，
+     *                分母却按 id&lt;=5 全表计 5 行 → 等式 5≠2 → NG → 水位线不推进。
      * @param upToId 游标终点（含），非空
      * @param scope  本片生效的 scope；为空表示无范围限制
      */
     private long countSourceUpTo(Connection c, StgMapping mapping, String source,
-                                 String upToId, String scope)
+                                 String afterId, String upToId, String scope)
             throws SQLException {
         String from = mapping.hasJoin() ? source + " s" : source;
         // 游标列随 mapping 走：LIS 用 check_time，其余用 id
@@ -863,6 +914,9 @@ public class StgExtractor {
             }
             where.append("(").append(s).append(") AND ");
         }
+        if (afterId != null) {
+            where.append(idRef).append(" > ").append(quote(afterId)).append(" AND ");
+        }
         where.append(idRef).append(" <= ").append(quote(upToId));
 
         String sql = "SELECT COUNT(*) FROM " + from + " WHERE " + where;
@@ -874,9 +928,9 @@ public class StgExtractor {
         }
     }
 
-    /** {@link #countWithFilter} 的游标界定版本：只数游标终点之前、且在本片 scope 内的行 */
+    /** {@link #countWithFilter} 的游标界定版本：只数 (起点, 终点] 区间、且在本片 scope 内的行 */
     private long countWithFilterUpTo(Connection c, StgMapping mapping, String source,
-                                     String filter, String upToId, String scope)
+                                     String filter, String afterId, String upToId, String scope)
             throws SQLException {
         StringBuilder where = new StringBuilder();
         if (!filter.isEmpty()) {
@@ -896,8 +950,11 @@ public class StgExtractor {
             where.append(" AND ");
         }
         String cursorCol = mapping.cursorColumn();
-        where.append(mapping.hasJoin() ? "s." + cursorCol : cursorCol)
-                .append(" <= ").append(quote(upToId));
+        String idRef = mapping.hasJoin() ? "s." + cursorCol : cursorCol;
+        if (afterId != null) {
+            where.append(idRef).append(" > ").append(quote(afterId)).append(" AND ");
+        }
+        where.append(idRef).append(" <= ").append(quote(upToId));
 
         String from = mapping.hasJoin() ? source + " s" : source;
         try (Statement st = c.createStatement()) {
@@ -929,20 +986,30 @@ public class StgExtractor {
      */
     private long countSourceScoped(Connection c, StgMapping mapping, String source, String scope)
             throws SQLException {
-        return countSourceScoped(c, mapping, source, scope, "");
+        return countSourceScoped(c, mapping, source, scope, "", null);
     }
 
     /**
-     * scope 内、且满足 {@code filter} 的行数。
+     * scope 内、且满足 {@code filter}、且游标在 {@code afterId} 之后的行数。
      *
      * <p>用于 scope 表（LIS）在插入结束后的分母重算：只有带上 filter，
      * 才能与「入仓 + 过滤」同口径比较。不带 filter 会把被过滤的行算进来，
      * 让差额虚高。
      *
-     * @param filter 已做别名限定的 sourceFilter（可为空）
+     * <p><b>【为什么带游标下界、不带游标上界】</b>
+     * LIS 的 INSERT 条件是 scope + filter + {@code cursor > 起点}（无上界），
+     * 本批真正处理过的行集就是这个集合。分母必须与之同口径，
+     * 否则历史行（游标 &lt;= 起点）会被数进分母——探针实测：
+     * 正确搬入 2 行、分母却按全 history 计，等式必然 NG。
+     * 不带上界则是因为补录行的时间戳可能落在区间中间
+     * （见方法调用处的注释），它们确实被本批读到了。
+     *
+     * @param filter  已做别名限定的 sourceFilter（可为空）
+     * @param afterId 游标下界（不含）；null 表示不限（存量兼容路径）
      */
     private long countSourceScoped(Connection c, StgMapping mapping, String source,
-                                   String scope, String filter) throws SQLException {
+                                   String scope, String filter, String afterId)
+            throws SQLException {
         if (mapping.hasJoin()) {
             scope = scope.replaceAll("\\bdel_flag\\b", "s.del_flag");
         }
@@ -955,6 +1022,14 @@ public class StgExtractor {
                 where.append(" AND ");
             }
             where.append("(").append(filter).append(")");
+        }
+        if (afterId != null) {
+            String cursorCol = mapping.cursorColumn();
+            String idRef = mapping.hasJoin() ? "s." + cursorCol : cursorCol;
+            if (where.length() > 0) {
+                where.append(" AND ");
+            }
+            where.append(idRef).append(" > ").append(quote(afterId));
         }
         String from = mapping.hasJoin() ? source + " s" : source;
         String sql = "SELECT COUNT(*) FROM " + from
@@ -1268,7 +1343,19 @@ public class StgExtractor {
             total += n;
             log.debug("{} 已插入 {} 行（本批 {}）", mapping.stgTable(), total, n);
 
+            // 【单批装完也必须带回游标】
+            //
+            // 原写法在 n < chunk 时直接 break，lastId 保持 null（首轮）——
+            // 游标查询明明返回了 nextId，却没被采纳。
+            // 全量模式要跑很多轮，最后一轮之前的赋值已经生效，缺陷被掩盖；
+            // 增量模式几乎总是单批完成（每次只搬几行到几万行），
+            // 于是 scannedTo 恒为 null：对账进「区间为空」分支报 src=0 → NG，
+            // 水位线推进条件（scannedTo 非空）永不满足 → 增量失效。
+            // 实测（探针）：loaded=3、STG 落库 3 行，scannedTo 却是 null。
             if (n < chunk) {
+                if (nextId != null) {
+                    lastId = nextId;
+                }
                 break;
             }
             if (nextId == null || nextId.equals(lastId)) {
