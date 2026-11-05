@@ -380,7 +380,11 @@ etl_core_dims
 | `exec format error` | 镜像架构与宿主机不符（x86 出包 → ARM 麒麟） | `docker load` 不报错、`docker run` 才报。按 `VERSION.txt` 的 `image_arch` 换同架构的包；不要用 qemu 硬跑（ETL 跑不完）。install.sh 已按 `uname -m` 前置校验 |
 | 反复重启、日志无自检输出 | 内存不足被 OOM kill | 查 `docker inspect ccr --format '{{.State.OOMKilled}}'` |
 | 容器内存远超 4g、未被告警限制 | 内核未启用 cgroup memory，`--memory` 被静默忽略 | 安装时会检测并告警；cgroup v1 加 `cgroup_enable=memory swapaccount=1` 后重启 |
-| 时区 WARN | 未传 `TZ` | 补 `-e TZ=Asia/Shanghai` |
+| 容器反复重启、`docker logs` 报 `时区仍为 … 而非 +0800` | 镜像缺 tzdata 且未传 `TZ`（entrypoint 的硬失败，防的是时序数据偏移 8 小时） | 补 `-e TZ=Asia/Shanghai`；离线构建时 entrypoint 已用 `TZ=CST-8` 兜底 |
+| 服务正常但浏览器连不上 2003 | 麒麟默认 firewalld 拦 | `firewall-cmd --permanent --add-port=2003/tcp && firewall-cmd --reload`（install.sh 会探测并提示） |
+| ETL 时序指标按天错位 | 系统时钟漂移（NTP 未同步） | `timedatectl set-ntp true`；内网有 NTP 服务器时先改 `/etc/systemd/timesyncd.conf`（install.sh 会探测并提示） |
+| 达梦建表后中文注释乱码 | 系统 locale 非 UTF-8，`disql` 按客户端 locale 转码 | `export LANG=zh_CN.UTF-8` 后重跑（install.sh 会探测并提示） |
+| `app.log` 写满根分区 | 无日志轮转，ETL 日志量大 | 已在 `application.yml` 内置 logback 轮转：单文件 100MB、总上限 2GB（`total-size-cap`），到限自动清最旧的 |
 
 ## 发行版差异（Debian 12 / 银河麒麟 V10 / 统信 UOS）
 

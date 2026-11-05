@@ -593,6 +593,48 @@ else
   warn "直连模式无法限流：请自行确认本机内存与 CPU 余量，ETL 会与院方数据库抢同一台机器"
 fi
 
+# ---------- 系统体检（NTP / 防火墙 / KySec / locale） ----------
+# 这四项都是「不影响本次启动，但会在夜里 ETL 跑挂后让数据静默错误」的问题。
+# 全是只读探测，不修改系统。
+
+# 1) 时钟同步。ETL 窗口 01:00–06:00 按本地时钟，时钟漂移 > 几分钟时，
+#    「补数」「按天去重」「时序指标的对齐」都会错位，而数据本身看不出异常。
+if command -v timedatectl >/dev/null 2>&1; then
+  if ! timedatectl show -p NTPSynchronized --value 2>/dev/null | grep -q '^yes$'; then
+    warn "系统时钟未开启 NTP 同步：ETL 窗口按本地时钟，漂移会让时序数据错位"
+    warn "  处理：timedatectl set-ntp true（若医院内网有 NTP 服务器，先改 /etc/systemd/timesyncd.conf）"
+  fi
+fi
+
+# 2) 防火墙放行 2003。麒麟默认 firewalld 拦一切，Debian 默认无规则 ——
+#    「服务起了但浏览器连不上」是现场最常见的报障。只探测，不改规则。
+if command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
+  if ! firewall-cmd --list-ports 2>/dev/null | grep -qw "${APP_PORT}/tcp"; then
+    warn "firewalld 运行中，且 ${APP_PORT}/tcp 未在放行列表：外部可能连不上"
+    warn "  放行：firewall-cmd --permanent --add-port=${APP_PORT}/tcp && firewall-cmd --reload"
+  fi
+fi
+
+# 3) KySec 执行控制（麒麟特有）。开启后可能拦「从非白名单路径执行 java -cp /tmp/...」，
+#    使本机无客户端时 DbInit 的 JDBC 兜底通道失效，报错却只是「无可用通道」。
+if [ -f /sys/kernel/security/kysec/status ] 2>/dev/null; then
+  _kysec="$(cat /sys/kernel/security/kysec/status 2>/dev/null || true)"
+  case "$_kysec" in
+    *enforc*|*Enforc*|1)
+      warn "检测到 KySec 执行控制已开启（$_kysec）：本机无 mysql/disql 客户端时，"
+      warn "  DbInit 兜底通道用 java -cp 从临时目录执行，可能被 KySec 静默拦截。"
+      warn "  处理：把 $ROOT 加入 KySec 白名单，或先装好客户端（mysql / disql）。"
+      ;;
+  esac
+fi
+
+# 4) locale 必须是 UTF-8 系。disql 读含中文注释的 SQL 时按客户端 locale 转码，
+#    缺 zh_CN.UTF-8 时建表注释会变成乱码（数据正确、注释错），极难排查。
+if ! locale 2>/dev/null | grep -qiE 'utf-?8'; then
+  warn "系统 locale 不是 UTF-8 系（当前 LANG=${LANG:-未设置}）：达梦 disql 执行含中文的 SQL 可能乱码"
+  warn "  处理：export LANG=zh_CN.UTF-8（或 C.UTF-8）后重跑本脚本"
+fi
+
 # ---------- Java 版本检查 ----------
 # 解析 `java -version` 的主版本号。注意 Java 8 及更早用 "1.8.0_402" 形式，
 # 主版本号在**第二段**；只取第一个数字段会把 1.8 判成 1。
@@ -1617,6 +1659,10 @@ logging:
     com.ccr: INFO
   file:
     name: $ROOT/logs/app.log
+  logback:
+    rollingpolicy:
+      max-file-size: 100MB
+      total-size-cap: 2GB
 
 deployment:
   # 三库同机填 colocated，分机填 separated。启动自检会用实例指纹交叉校验，

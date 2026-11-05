@@ -77,3 +77,7 @@ logging:
     name: /app/logs/app.log
   level:
     root: INFO
+  logback:
+    rollingpolicy:
+      max-file-size: 100MB
+      total-size-cap: 2GB

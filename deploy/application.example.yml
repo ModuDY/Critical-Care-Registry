@@ -100,3 +100,9 @@ logging:
     name: /app/logs/app.log
   level:
     root: INFO
+  # 轮转：总上限优先于天数 —— 天数兜底不可靠（写入量随 ETL 强度变化），
+  # 「防写满磁盘」才是这里的目的。max-history 不设，让 total-size-cap 兜底。
+  logback:
+    rollingpolicy:
+      max-file-size: 100MB
+      total-size-cap: 2GB

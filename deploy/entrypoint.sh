@@ -12,19 +12,20 @@ fail() { log "FATAL: $*"; exit 1; }
 [ -f /app/config/application.yml ] || fail "/app/config/application.yml 未挂载（禁止使用内置默认配置）"
 [ -r /app/config/application.yml ] || fail "/app/config/application.yml 不可读（检查是否以 :ro 挂载、属主是否 10001）"
 
-# ---------- 2. 时区一致性 ----------
-# 离线构建时 apk 装不上 tzdata（/etc/localtime 不存在），此时 date +%Z 不是 CST，
-# 而时序指标一旦偏移 8 小时就是静默数据错误 —— 不能只 WARN 了事。
-# 兜底：用 TZ=CST-8 显式设置（中国自 1991 年起无夏令时，固定 +8 与 Asia/Shanghai 等价，
-# busybox date 与 JVM 都认这个 POSIX 形式），再复查一次。
-TZ_NAME="$(date +%Z 2>/dev/null || echo unknown)"
-if [ "$TZ_NAME" != "CST" ]; then
+# ---------- 2. 时区必须是 +0800（硬失败，不是 WARN） ----------
+# 判定必须用 date +%z 的偏移量（+0800），不能判名字（CST 这个缩写有歧义：
+# 既是 China Standard Time 又是 Cuba/US Central）。名字对不上但偏移对，是安全的。
+# 时序指标入库时间偏移 8 小时是「数据静默错误」，不是可用性问题 —— 必须挡在启动前。
+TZ_OFF="$(date +%z 2>/dev/null || echo unknown)"
+if [ "$TZ_OFF" != "+0800" ]; then
+    # 离线构建时 apk 装不上 tzdata（/etc/localtime 不存在），此时偏移不是 +0800。
+    # 兜底：用 TZ=CST-8 显式设置（中国自 1991 年起无夏令时，固定 +8 与 Asia/Shanghai 等价，
+    # busybox date 与 JVM 都认这个 POSIX 形式），再复查一次。
+    log "WARN 容器时区非 +0800（date +%z=${TZ_OFF}），尝试 TZ=CST-8 兜底"
     export TZ=CST-8
-    TZ_NAME="$(date +%Z 2>/dev/null || echo unknown)"
-    if [ "$TZ_NAME" = "CST" ]; then
-        log "WARN 镜像内缺 tzdata（离线构建），已用 TZ=CST-8 兜底时区"
-    else
-        log "WARN 时区非 Asia/Shanghai（date +%Z=${TZ_NAME}），时序指标可能偏移"
+    TZ_OFF="$(date +%z 2>/dev/null || echo unknown)"
+    if [ "$TZ_OFF" != "+0800" ]; then
+        fail "容器时区仍为 ${TZ_OFF} 而非 +0800：时序指标入库时间会偏移 8 小时。检查镜像内 tzdata、宿主时区与 -e TZ=Asia/Shanghai 是否传了。"
     fi
 fi
 
