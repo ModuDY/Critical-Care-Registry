@@ -325,7 +325,10 @@ abstract class FactIoLoader {
 
     private void insertChunk(Connection c, FactIoMapper mapper, List<SourceRow> rows,
                              Tally tally) throws SQLException {
-        String sql = "INSERT INTO " + db + "." + factTable() + " (stay_id, patient_id,"
+        // 【REPLACE INTO 而不是 INSERT INTO】主键已改为只含业务键（2026-11-05），
+        // 同业务键重复写入会撞主键。REPLACE = 删同键旧行再插入，满足幂等；
+        // 全部列显式给值，不会抹成 NULL。fact_input / fact_output 共用这段。
+        String sql = "REPLACE INTO " + db + "." + factTable() + " (stay_id, patient_id,"
                 + " encounter_id, item_id, item_time, store_time, item_value, item_json_value,"
                 + " item_unit, record_type, del_flag, src_record_id, load_batch)"
                 + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";

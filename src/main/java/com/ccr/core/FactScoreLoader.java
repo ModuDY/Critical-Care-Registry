@@ -300,7 +300,22 @@ public class FactScoreLoader {
 
     private void insertChunk(Connection c, FactScoreMapper mapper, List<SourceRow> rows,
                              Tally tally) throws SQLException {
-        String sql = "INSERT INTO " + db + ".fact_score (stay_id, patient_id, encounter_id,"
+        // 【REPLACE INTO 而不是 INSERT INTO】
+        //
+        // 事实表主键已改为「只含业务键」（2026-11-05），批号退出唯一性判定。
+        // 因此同一业务键重复写入会直接撞主键——而重跑、增量追加都会遇到这种情况。
+        //
+        // REPLACE 的语义是「删掉同键旧行再插入新行」，正好满足幂等：
+        //   · 同键已存在 → 覆盖为最新内容
+        //   · 不存在     → 普通插入
+        // 这样装载器不再依赖「先按批号删干净」，也就不再需要批号互斥。
+        //
+        // 全部列都显式给值（无 DEFAULT 依赖），所以 REPLACE 不会因缺列把值抹成 NULL。
+        //
+        // 【代价说明】REPLACE 是删除+插入，会更新二级索引、触发行级锁。
+        // 实测该表 570,827 行、按 2,000 行一批，单批在窗口内；
+        // 若将来批量放大导致超时，应降到 1,000 而不是退回 INSERT。
+        String sql = "REPLACE INTO " + db + ".fact_score (stay_id, patient_id, encounter_id,"
                 + " score_time, store_time, score_code, score_value, score_text, score_json,"
                 + " parse_status, source_type, del_flag, src_record_id, load_batch)"
                 + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";

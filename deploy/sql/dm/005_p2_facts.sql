@@ -26,10 +26,17 @@ CREATE TABLE zing_ccr_db_prod.fact_observation (
     del_flag        CHAR(1)       DEFAULT '0',
     src_record_id   VARCHAR(96)   NOT NULL,
     load_batch      VARCHAR(96)   NOT NULL,
-    -- 【主键必须含 load_batch】MySQL 侧已修，这里同步：
-    -- 不含批号时清理按批号删不干净，换批号重跑会在第一条 INSERT 撞主键。
+    -- 【2026-11-05 变更：主键不再含 load_batch，与 MySQL 侧同步】
+    --
+    -- 旧主键把批号放进唯一性判定，于是「同一业务行在不同批次里合法共存」：
+    -- 换批号重跑就叠一份，不报错、不冲突，只是查询时同一行被算两遍。
+    -- 实测 A 院真库 fact_score 重复率 98%（560,051 / 570,827）。
+    --
+    -- 改为主键只含业务键后，重复写入会当场撞键失败，
+    -- 从「静默污染」变成「可见错误」。
+    -- load_batch 保留为普通列，不再参与唯一性。
     CONSTRAINT pk_fact_observation
-        PRIMARY KEY (stay_id, item_id, item_time, source_type, src_record_id, load_batch)
+        PRIMARY KEY (stay_id, item_id, item_time, source_type, src_record_id)
 )
 PARTITION BY RANGE (item_time) (
     PARTITION p_2024h2 VALUES LESS THAN (TIMESTAMP '2025-01-01 00:00:00'),
@@ -87,7 +94,7 @@ CREATE TABLE zing_ccr_db_prod.fact_lab (
     load_batch      VARCHAR(96)   NOT NULL,
     -- 【主键必须含 load_batch】同 fact_bloodgas，理由见 MySQL 侧注释。
     CONSTRAINT pk_fact_lab
-        PRIMARY KEY (encounter_id, item_id, check_time, source_type, src_record_id, load_batch),
+        PRIMARY KEY (encounter_id, item_id, check_time, source_type, src_record_id),
     CONSTRAINT ck_fact_lab_comparator
         CHECK (comparator IS NULL OR comparator IN ('<', '<=', '>', '>=')),
     CONSTRAINT ck_fact_lab_parse_status
@@ -140,7 +147,7 @@ CREATE TABLE zing_ccr_db_prod.fact_bloodgas (
     -- 主键必须含 load_batch：装载器清理只按批号删除，批号不进主键时
     -- 换批号重跑会撞同一业务键。MySQL 侧同列，理由见那里注释
     CONSTRAINT pk_fact_bloodgas
-        PRIMARY KEY (stay_id, item_id, item_time, source_type, src_record_id, load_batch)
+        PRIMARY KEY (stay_id, item_id, item_time, source_type, src_record_id)
 )
 PARTITION BY RANGE (item_time) (
     PARTITION p_2024h2 VALUES LESS THAN (TIMESTAMP '2025-01-01 00:00:00'),
@@ -198,7 +205,7 @@ CREATE TABLE zing_ccr_db_prod.fact_score (
     load_batch      VARCHAR(96)   NOT NULL,
     -- 同 fact_bloodgas：主键须含 load_batch
     CONSTRAINT pk_fact_score
-        PRIMARY KEY (stay_id, score_code, score_time, src_record_id, load_batch),
+        PRIMARY KEY (stay_id, score_code, score_time, src_record_id),
     -- 取值域与 Java 枚举 ScoreParseStatus 逐字对齐。
     -- 留自由文本的话，后续加一个拼写变体就会让下游过滤条件静默漏掉那一类。
     CONSTRAINT ck_fact_score_parse_status
@@ -247,7 +254,7 @@ CREATE TABLE zing_ccr_db_prod.fact_input (
     src_record_id   VARCHAR(96)   NOT NULL,
     load_batch      VARCHAR(96)   NOT NULL,
     CONSTRAINT pk_fact_input
-        PRIMARY KEY (stay_id, item_id, item_time, src_record_id, load_batch)
+        PRIMARY KEY (stay_id, item_id, item_time, src_record_id)
 )
 PARTITION BY RANGE (item_time) (
     PARTITION p_2024h2 VALUES LESS THAN (TIMESTAMP '2025-01-01 00:00:00'),
@@ -279,7 +286,7 @@ CREATE TABLE zing_ccr_db_prod.fact_output (
     src_record_id   VARCHAR(96)   NOT NULL,
     load_batch      VARCHAR(96)   NOT NULL,
     CONSTRAINT pk_fact_output
-        PRIMARY KEY (stay_id, item_id, item_time, src_record_id, load_batch)
+        PRIMARY KEY (stay_id, item_id, item_time, src_record_id)
 )
 PARTITION BY RANGE (item_time) (
     PARTITION p_2024h2 VALUES LESS THAN (TIMESTAMP '2025-01-01 00:00:00'),
@@ -324,7 +331,7 @@ CREATE TABLE zing_ccr_db_prod.fact_medication (
     src_record_id   VARCHAR(96)   NOT NULL,
     load_batch      VARCHAR(96)   NOT NULL,
     CONSTRAINT pk_fact_medication
-        PRIMARY KEY (stay_id, execute_time, src_record_id, load_batch),
+        PRIMARY KEY (stay_id, execute_time, src_record_id),
     -- 取值域与 Java 侧常量逐字对齐；'n' 表示缺 drug_dose 或 liquid_amount，
     -- 无法折算剂量速率（不是「速率为 0」）
     CONSTRAINT ck_fact_medication_derivable

@@ -1,6 +1,7 @@
 package com.ccr.etl.stg;
 
 import com.ccr.dialect.Dialect;
+import com.ccr.etl.EtlWatermark;
 
 import java.util.List;
 
@@ -218,6 +219,19 @@ public record StgMapping(
      */
     public String cursorColumn() {
         return cursorColumn;
+    }
+
+    /**
+     * 游标类型，供表级水位线按正确类型解析与比较。
+     *
+     * <p>LIS 用 {@code check_time}（TIMESTAMP），其余用 {@code id}（BIGINT）。
+     * 水位线存字符串，但比较时必须知道类型——把时间戳按数字比、
+     * 或把 id 按字符串比（{@code '9' > '10'} 为真但 9 &lt; 10），都会静默错位。
+     */
+    public String cursorType() {
+        return "id".equals(cursorColumn)
+                ? EtlWatermark.TYPE_ID
+                : EtlWatermark.TYPE_TIME;
     }
 
     /**

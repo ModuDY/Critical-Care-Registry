@@ -329,7 +329,10 @@ public class FactLabLoader {
 
     private void insertChunk(Connection c, FactLabMapper mapper, List<SourceRow> rows,
                              Tally tally) throws SQLException {
-        String sql = "INSERT INTO " + db + ".fact_lab (patient_id, encounter_id, item_id,"
+        // 【REPLACE INTO 而不是 INSERT INTO】主键已改为只含业务键（2026-11-05），
+        // 同业务键重复写入会撞主键。REPLACE = 删同键旧行再插入，满足幂等；
+        // 全部列显式给值，不会抹成 NULL。
+        String sql = "REPLACE INTO " + db + ".fact_lab (patient_id, encounter_id, item_id,"
                 + " check_time, store_time, item_value, item_json_value, item_unit, raw_value,"
                 + " comparator, parse_status, lis_item_code, source_type, del_flag,"
                 + " src_record_id, load_batch) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";

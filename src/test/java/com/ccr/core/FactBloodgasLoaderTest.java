@@ -221,7 +221,9 @@ class FactBloodgasLoaderTest {
                 if (statement.contains("stg_abs_record_item") && statement.contains("id > ?")) {
                     return source;
                 }
-                if (statement.startsWith("INSERT INTO")) {
+                // 主键改为只含业务键后，装载器用 REPLACE 做幂等覆盖
+                if (statement.startsWith("INSERT INTO")
+                        || statement.startsWith("REPLACE INTO")) {
                     return insert;
                 }
                 return fail("未预期的 SQL: " + statement);

@@ -2,8 +2,9 @@ package com.ccr.etl.stg;
 
 import com.ccr.config.DataSourceProperties;
 import com.ccr.db.DataSourceRegistry;
-import com.ccr.etl.Reconciliation;
 import com.ccr.etl.EtlTask;
+import com.ccr.etl.EtlWatermark;
+import com.ccr.etl.Reconciliation;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -354,6 +355,46 @@ public class StgExtractor {
                 // 相减会得到巨大的负数或错值。故带 scope 时把 scope 一并拼进条件。
                 // 游标边界要等插入结束后才知道，所以这四项都挪到插入之后计算（见下）。
 
+                // ============================================================
+                // 【增量起点：读表级水位线】
+                // ============================================================
+                //
+                // 这是与「每天全量重搬」的分界点。
+                //
+                // 原行为：每次都从游标 0 扫到源表末尾，于是每天全量搬一遍。
+                // 实测 STG 三批并存（20261101 / 20261105 / full-20261101），
+                // stg_doc_record_score 的 src_record_id 有 2.99 倍重复。
+                // 事实层因此叠出 560,051 行跨批重复（fact_score 重复率 98%）。
+                //
+                // 水位线键是 (task_code, src_table)，**不含 load_batch**：
+                // 换批号不影响起点，抽取从上次停下的位置继续。
+                //
+                // 【首次运行为什么是「源表当前最大值」而不是 0】
+                // 若首次从 0 开始，等于把历史数据全部重搬一遍，而库里已经有了。
+                // 故首次把「现有数据」视为已完成，起点取源表当前游标最大值。
+                // 这样上线当天不产生重搬，也不产生重复。
+                //
+                // 【为什么用独立连接读】外层连接 c 只做统计，且要活到对账结束；
+                // 水位线读取必须看到「最新已提交」的值，走新连接更稳妥。
+                String cursorType = mapping.cursorType();
+                String startAfter = null;
+                String watermarkHigh = null;
+                try (Connection wmConn = researchProvider.get().getConnection()) {
+                    wmConn.setAutoCommit(true);
+                    EtlWatermark wm = new EtlWatermark(researchDb);
+                    startAfter = wm.read(wmConn, task.taskCode(), mapping.srcTable(), cursorType);
+                    if (startAfter == null) {
+                        // 首次运行：把源表现有数据视为已完成
+                        watermarkHigh = currentSourceMax(wmConn, mapping, source, effectiveScope);
+                        startAfter = watermarkHigh;
+                        log.info("{} 首次增量：起点取源表当前最大值 {}（历史视为已完成，不重搬）",
+                                mapping.stgTable(), startAfter);
+                    } else {
+                        log.info("{} 增量抽取：从水位线 {} 之后开始（type={}）",
+                                mapping.stgTable(), startAfter, cursorType);
+                    }
+                }
+
                 // 清本批：重跑幂等的前提。
                 //
                 // 【必须用独立连接 + 立即提交】在这里用外层连接 c 会造成死锁：
@@ -372,7 +413,7 @@ public class StgExtractor {
                 }
 
                 ChunkedInsert ins = insertInChunksDetailed(mapping, target, source, batch,
-                        effectiveScope);
+                        effectiveScope, startAfter);
                 long loaded = ins.loaded();
                 String scannedTo = ins.scannedThroughId();
 
@@ -576,6 +617,41 @@ public class StgExtractor {
                 } else {
                     log.info("{} 抽取完成：{}", mapping.stgTable(), rec.describeImbalance());
                 }
+
+                // ============================================================
+                // 【推进水位线：只在对账通过后做】
+                // ============================================================
+                //
+                // 水位线是「下次从这里继续」的唯一依据。若对账不通过就推进，
+                // 差额里丢失的行会被永久跳过——而下次仍报「通过」，因为起点已越过它们。
+                // 这是增量模式最危险的失效形态：不报错，只是慢慢少数据。
+                //
+                // 三个前提必须同时满足：
+                //   ① 本次真的搬了行（空装载也推进会把起点推到表末尾）
+                //   ② 对账通过
+                //   ③ 拿到本次游标终点（scannedTo 非空）
+                //
+                // 【为什么用 scannedTo 而不是源表当前最大值】
+                // 源是活库，抽取期间还在写入。若取当前最大值，那些「抽取期间写入、
+                // 但本批没读到」的行会被永久跳过。scannedTo 是本批真正处理到的位置。
+                if (loaded > 0 && rec.balanced() && scannedTo != null) {
+                    try (Connection wmConn = researchProvider.get().getConnection()) {
+                        wmConn.setAutoCommit(true);
+                        new EtlWatermark(researchDb).advance(wmConn, task.taskCode(),
+                                mapping.srcTable(), mapping.cursorType(), scannedTo, loaded);
+                        log.info("{} 水位线推进到 {}（本次 {} 行）",
+                                mapping.stgTable(), scannedTo, loaded);
+                    } catch (SQLException e) {
+                        // 推进失败不改变抽取结论：数据已落库、对账已通过。
+                        // 但下次会从旧起点重搬这段，产生重复——故必须 WARN 出来，
+                        // 让人知道「这次成功但增量记录没更新」。
+                        log.warn("{} 水位线推进失败（数据已落库，但下次会从旧起点重搬）: {}",
+                                mapping.stgTable(), e.toString());
+                    }
+                } else if (loaded > 0 && !rec.balanced()) {
+                    log.warn("{} 对账未通过，水位线不推进（差额中的行会被永久跳过）",
+                            mapping.stgTable());
+                }
                 return rec;
             } catch (SQLException e) {
                 // 无法整体回滚：每批用独立连接、独立事务，失败的批次由内层自行回滚，
@@ -592,6 +668,41 @@ public class StgExtractor {
 
     /** 归因结果：过滤数、隔离数、以及可读的原因清单 */
     private record UnmatchedTally(long filtered, long quarantined, List<String> reasons) {
+    }
+
+    /**
+     * 源表当前游标最大值——首次增量运行的起点。
+     *
+     * <p><b>为什么首次不取 0：</b>取 0 等于把全部历史重搬一遍，而库里已经有了。
+     * 上线当天就会产生一份 100% 重复的数据（实测 fact_score 重复率 98% 就是这么来的）。
+     * 故首次把「现有数据」视为已完成，只搬它之后的新行。
+     *
+     * <p><b>为什么带 scope：</b>LIS 三片各一个 code，不带 scope 会让每片都拿到
+     * 全表最大值，而本片的实际最大值可能小得多——起点偏高会漏掉数据，比重复危险。
+     *
+     * @return 游标最大值；源表（scope 内）为空时返回 {@code null}（表示从头搬，此时表是空的）
+     */
+    private String currentSourceMax(Connection c, StgMapping mapping, String source,
+                                    String scope) throws SQLException {
+        String cursorCol = mapping.cursorColumn();
+        String idRef = mapping.hasJoin() ? "s." + cursorCol : cursorCol;
+        String from = mapping.hasJoin() ? source + " s" : source;
+        StringBuilder where = new StringBuilder();
+        if (!scope.isEmpty()) {
+            String s = scope;
+            if (mapping.hasJoin()) {
+                s = s.replaceAll("\\bdel_flag\\b", "s.del_flag");
+            }
+            where.append("(").append(s).append(")");
+        }
+        String sql = "SELECT MAX(" + idRef + ") FROM " + from
+                + (where.length() > 0 ? " WHERE " + where : "");
+        try (Statement st = c.createStatement()) {
+            st.setQueryTimeout(120);
+            try (ResultSet rs = st.executeQuery(sql)) {
+                return rs.next() ? rs.getString(1) : null;
+            }
+        }
     }
 
     /**
@@ -981,9 +1092,11 @@ public class StgExtractor {
      * 并把比较放在源侧（源 id 的物理类型上），不在字符串上做。
      */
     private long insertInChunks(StgMapping mapping, String target,
-                                String source, String batch, String effectiveScope)
+                                String source, String batch, String effectiveScope,
+                                String startAfter)
             throws SQLException {
-        ChunkedInsert r = insertInChunksDetailed(mapping, target, source, batch, effectiveScope);
+        ChunkedInsert r = insertInChunksDetailed(mapping, target, source, batch, effectiveScope,
+                startAfter);
         return r.loaded();
     }
 
@@ -1011,10 +1124,21 @@ public class StgExtractor {
      * 这是任何时刻都成立的恒等式，不再依赖「抽取瞬间源表不动」这个不成立的前提。
      */
     private ChunkedInsert insertInChunksDetailed(StgMapping mapping, String target,
-                                                 String source, String batch, String effectiveScope)
+                                                 String source, String batch, String effectiveScope,
+                                                 String startAfter)
             throws SQLException {
         long total = 0;
         String lastId = null;
+        // 【增量下界：初始游标从这里开始，而不是从 0】
+        //
+        // startAfter 是上次抽取停下的位置（表级水位线），本次只搬它之后的行。
+        // 首次运行时它是「源表当前最大值」（历史视为已完成），因此也不会重搬。
+        //
+        // 【为什么是「> 而不是 >=」】水位线记录的是「已处理到的最后一行」，
+        // 该行已经在库里了。用 >= 会把这一行再搬一次。
+        // 对 id 类游标这不致命（唯一键会挡住），但对 check_time 类游标
+        // 会重复搬入同秒的所有行——故统一用严格大于。
+        String cursorStart = startAfter;
         // 批量按表可调：LIS 必须降到 5,000。
         // 实测该表 INSERT ... SELECT ... ORDER BY check_time LIMIT 50000 需 34.5 秒，
         // 而 A 院单语句窗口约 15 秒 → 每批都 Socket error。
@@ -1069,12 +1193,16 @@ public class StgExtractor {
             if (!filter.isEmpty()) {
                 where.append("(").append(filter).append(")");
             }
-            if (lastId != null) {
+            // 推进位置：批内用 lastId，首批用增量起点 cursorStart。
+            // 两者都是「已处理到的最后一行」，故统一用严格大于。
+            String after = lastId != null ? lastId : cursorStart;
+            if (after != null && !after.isBlank()) {
                 if (where.length() > 0) {
                     where.append(" AND ");
                 }
-                // lastId 来自源表 id 的原样字符串（varchar(32)），按原类型比较
-                where.append(idRef).append(" > ").append(quote(lastId));
+                // after 来自源表游标列的原样字符串（id 为 varchar(32) 时也按原类型比较；
+                // check_time 为 datetime，用同样的 quote 后由数据库做类型转换）
+                where.append(idRef).append(" > ").append(quote(after));
             }
             String whereClause = where.length() > 0 ? " WHERE " + where : "";
 

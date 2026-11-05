@@ -438,7 +438,15 @@ public class FactObservationLoader {
 
     private void insertChunk(Connection c, FactObservationMapper mapper, List<SourceRow> rows,
                              Tally tally) throws SQLException {
-        String sql = "INSERT INTO " + db + ".fact_observation (stay_id, patient_id,"
+        // 【REPLACE INTO 而不是 INSERT INTO】主键已改为只含业务键（2026-11-05），
+        // 同业务键重复写入会撞主键。REPLACE = 删同键旧行再插入，满足幂等；
+        // 全部列显式给值，不会抹成 NULL。
+        //
+        // 【这张表的代价最高，必须说明】fact_observation 是 1,700 万行的落点。
+        // REPLACE 的「删+插」会更新二级索引并加行锁，比纯 INSERT 重。
+        // 若此处出现超时，正确的处置是把 CHUNK 调小（如 5,000 → 1,000），
+        // 而不是退回 INSERT——退回去会让重复重新变成静默污染。
+        String sql = "REPLACE INTO " + db + ".fact_observation (stay_id, patient_id,"
                 + " encounter_id, item_id, item_time, store_time, item_value, item_json_value,"
                 + " item_unit, source_type, del_flag, src_record_id, load_batch)"
                 + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";

@@ -20,20 +20,25 @@ CREATE TABLE zing_ccr_db_prod.fact_observation (
     del_flag        CHAR(1)       DEFAULT '0',
     src_record_id   VARCHAR(32)   NOT NULL,
     load_batch      VARCHAR(32)   NOT NULL,
-    -- 【主键必须含 load_batch】与 fact_bloodgas 同一理由，这里曾被漏掉：
-    -- 原主键 (stay_id,item_id,item_time,source_type,src_record_id) 不含批号，
-    -- 而装载器清理只 `DELETE ... WHERE load_batch = ?`。换批号重跑时同一源行
-    -- 业务键完全相同 → 第一条 INSERT 就 Duplicate entry，整批装载失败。
-    -- 对 fact_observation 尤其致命：它是 STG 1,812 万行的落点，
-    -- 一次失败意味着几小时的搬运白做，且残留行让重跑继续失败。
+    -- 【2026-11-05 变更：主键不再含 load_batch】
     --
-    -- 【试过改自增主键，结论是不值得】实测（真实 item_time，跨 4 个分区）：
+    -- 旧主键把批号放进唯一性判定，于是「同一业务行在不同批次里合法共存」：
+    -- 换批号重跑就叠一份，不报错、不冲突，只是查询时同一行被算两遍。
+    --
+    -- 实测后果（A 院真库）：
+    --   fact_score    总 1,130,878 / 业务键 570,827 → 重复 560,051（98%）
+    --   fact_bloodgas 总   317,143 / 业务键 307,669 → 重复   9,474
+    -- 且每批次内部行数 = 业务键数，证明重复 100% 来自跨批次。
+    --
+    -- 改为主键只含业务键后，重复写入会当场撞键失败——
+    -- 从「静默污染」变成「可见错误」，这才是约束该有的行为。
+    -- load_batch 保留为普通列（记录该行最近由哪个批次写入），不再参与唯一性。
+    --
+    -- 【为什么不改自增主键】实测（真实 item_time，跨 4 个分区）：
     --   分区+复合主键              5,000 行 2,024 ms  ← 保持这个
     --   不分区+自增主键+唯一索引    5,000 行 1,770 ms  ← 只快 12%
-    -- 一开始用假数据（全部时间落在同一分区）测出快 3.3 倍，
-    -- 那是分区开销被消除后的假象；真实数据跨分区时优势基本消失。
     -- 为 12% 放弃时间分区不值得：分区让「按年份清理/查询」不必扫全表。
-    PRIMARY KEY (stay_id, item_id, item_time, source_type, src_record_id, load_batch),
+    PRIMARY KEY (stay_id, item_id, item_time, source_type, src_record_id),
     -- 【必须有单独的 load_batch 索引】它是主键的最后一列，
     -- 所以 `WHERE load_batch = ?` 完全用不上主键前缀 → 全表扫描。
     -- 实测 6.5 万行扫 1,976 ms；而 fact_observation 是 1,812 万行的落点，
@@ -101,7 +106,7 @@ CREATE TABLE zing_ccr_db_prod.fact_lab (
     load_batch      VARCHAR(32)   NOT NULL,
     -- 【主键必须含 load_batch】同 fact_bloodgas 的理由（见那里的注释）：
     -- 不含批号时，清理按批号删不干净，换批号重跑会在第一条 INSERT 撞主键。
-    PRIMARY KEY (encounter_id, item_id, check_time, source_type, src_record_id, load_batch),
+    PRIMARY KEY (encounter_id, item_id, check_time, source_type, src_record_id),
     -- load_batch 在主键末列，按批号清理用不上前缀 → 必须单独索引（同 fact_observation）
     KEY idx_fact_lab_load_batch (load_batch),
     KEY idx_fact_lab_enc_time (encounter_id, check_time),
@@ -150,7 +155,7 @@ CREATE TABLE zing_ccr_db_prod.fact_bloodgas (
     -- 在第一条 INSERT 就报 Duplicate entry。
     -- 加上 load_batch 后，批号天然隔离，清理按批号就是完整的，
     -- 且不同批次各自保留（这正是 load_batch 存在的意义）。
-    PRIMARY KEY (stay_id, item_id, item_time, source_type, src_record_id, load_batch),
+    PRIMARY KEY (stay_id, item_id, item_time, source_type, src_record_id),
     -- load_batch 在主键末列，按批号清理用不上前缀 → 必须单独索引（同 fact_observation）
     KEY idx_fact_bg_load_batch (load_batch),
     KEY idx_fact_bg_stay_time (stay_id, item_time),
@@ -200,7 +205,7 @@ CREATE TABLE zing_ccr_db_prod.fact_score (
     load_batch      VARCHAR(32)   NOT NULL,
     -- 同 fact_bloodgas：主键必须含 load_batch，否则换批号重跑撞键。
     -- 装载器清理按批号，批号不进主键时「幂等」只对同批号成立
-    PRIMARY KEY (stay_id, score_code, score_time, src_record_id, load_batch),
+    PRIMARY KEY (stay_id, score_code, score_time, src_record_id),
     -- load_batch 在主键末列，按批号清理用不上前缀 → 必须单独索引（同 fact_observation）
     KEY idx_fact_score_load_batch (load_batch),
     KEY idx_fact_score_stay_time (stay_id, score_code, score_time),
@@ -240,7 +245,7 @@ CREATE TABLE zing_ccr_db_prod.fact_input (
     del_flag        CHAR(1)       DEFAULT '0',
     src_record_id   VARCHAR(32)   NOT NULL,
     load_batch      VARCHAR(32)   NOT NULL,
-    PRIMARY KEY (stay_id, item_id, item_time, src_record_id, load_batch),
+    PRIMARY KEY (stay_id, item_id, item_time, src_record_id),
     -- load_batch 在主键末列，按批号清理用不上前缀 → 必须单独索引（同 fact_observation）
     KEY idx_fact_input_load_batch (load_batch),
     KEY idx_fact_input_item_time (item_id, item_time),
@@ -268,7 +273,7 @@ CREATE TABLE zing_ccr_db_prod.fact_output (
     del_flag        CHAR(1)       DEFAULT '0',
     src_record_id   VARCHAR(32)   NOT NULL,
     load_batch      VARCHAR(32)   NOT NULL,
-    PRIMARY KEY (stay_id, item_id, item_time, src_record_id, load_batch),
+    PRIMARY KEY (stay_id, item_id, item_time, src_record_id),
     -- load_batch 在主键末列，按批号清理用不上前缀 → 必须单独索引（同 fact_observation）
     KEY idx_fact_output_load_batch (load_batch),
     KEY idx_fact_output_item_time (item_id, item_time),
@@ -333,7 +338,7 @@ CREATE TABLE zing_ccr_db_prod.fact_medication (
     del_flag        CHAR(1)       DEFAULT '0',
     src_record_id   VARCHAR(32)   NOT NULL,
     load_batch      VARCHAR(32)   NOT NULL,
-    PRIMARY KEY (stay_id, execute_time, src_record_id, load_batch),
+    PRIMARY KEY (stay_id, execute_time, src_record_id),
     -- load_batch 在主键末列，按批号清理用不上前缀 → 必须单独索引（同 fact_input）
     KEY idx_fact_medication_load_batch (load_batch),
     KEY idx_fact_medication_stay_time (stay_id, execute_time),

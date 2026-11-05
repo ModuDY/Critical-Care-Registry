@@ -350,7 +350,11 @@ public class FactBloodgasLoader {
 
     private void insertChunk(Connection c, FactBloodgasMapper mapper, List<SourceRow> rows,
                              Tally tally) throws SQLException {
-        String sql = "INSERT INTO " + db + ".fact_bloodgas (stay_id, patient_id, encounter_id,"
+        // 【REPLACE INTO 而不是 INSERT INTO】
+        // 主键已改为只含业务键（2026-11-05），批号退出唯一性判定；
+        // 同业务键重复写入会撞主键，而重跑与增量追加都会遇到。
+        // REPLACE = 删同键旧行再插入，正好满足幂等；全部列显式给值，不会抹成 NULL。
+        String sql = "REPLACE INTO " + db + ".fact_bloodgas (stay_id, patient_id, encounter_id,"
                 + " item_id, item_time, store_time, item_value, item_json_value, item_unit,"
                 + " source_type, del_flag, src_record_id, load_batch)"
                 + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";

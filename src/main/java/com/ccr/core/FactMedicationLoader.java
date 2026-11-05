@@ -403,7 +403,10 @@ public class FactMedicationLoader {
 
     private void insertChunk(Connection c, FactMedicationMapper mapper, List<SourceRow> rows,
                              Tally tally) throws SQLException {
-        String sql = "INSERT INTO " + db + ".fact_medication (stay_id, patient_id,"
+        // 【REPLACE INTO 而不是 INSERT INTO】主键已改为只含业务键（2026-11-05），
+        // 同业务键重复写入会撞主键。REPLACE = 删同键旧行再插入，满足幂等；
+        // 全部列显式给值，不会抹成 NULL。
+        String sql = "REPLACE INTO " + db + ".fact_medication (stay_id, patient_id,"
                 + " encounter_id, item_id, execute_time, store_time, item_value,"
                 + " item_json_value, item_unit, advice_id, group_id, execute_id, drug_code,"
                 + " drug_name, drug_dose, drug_dose_unit, speed, speed_unit, speed_derivable,"

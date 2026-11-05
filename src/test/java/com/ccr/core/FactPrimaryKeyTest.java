@@ -13,19 +13,33 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 /**
- * 事实表主键必须包含 {@code load_batch}——这是「同批幂等重跑」的前提。
+ * 事实表主键契约：<b>只含业务键，不含 {@code load_batch}</b>。
  *
- * <p><b>为什么用一个扫描 DDL 的测试来守这件事</b>：这是同一个缺陷第二次复发。
- * 第一轮修好 {@code fact_score} 与 {@code fact_bloodgas} 时，
- * {@code fact_lab} 和 {@code fact_observation} 被漏掉了——
- * 它们的主键同样不含批号，而装载器清理只 {@code DELETE ... WHERE load_batch = ?}。
+ * <p><b>这个契约在 2026-11-05 反转了一次，原因必须写清楚：</b>
  *
- * <p>漏掉的后果不是报错，而是换批号重跑时在第一条 INSERT 撞
- * {@code Duplicate entry}，整批装载失败。对 {@code fact_observation} 尤其致命：
- * 它是 STG 1,812 万行的落点，一次失败意味着数小时的搬运白做，
- * 且残留行让以同批号重跑继续失败——形成无法自愈的循环。
+ * <p>旧契约要求主键<b>包含</b> {@code load_batch}，理由是「换批号重跑时
+ * 同一业务行会撞 {@code Duplicate entry}」。这个理由在当时成立——
+ * 因为装载器只 {@code DELETE ... WHERE load_batch = ?}，旧批次的行没有被删。
  *
- * <p>人工核对容易漏（本轮就是漏了），所以把这条约束交给测试守着：
+ * <p>但「让两批共存」本身就是错误的解法：它把冲突消除了，
+ * 代价是<b>同一行数据在库里合法存在两份</b>。实测后果：
+ * <pre>
+ *   fact_score     总 1,130,878  业务键 570,827  → 重复 560,051（98%）
+ *   fact_bloodgas  总   317,143  业务键 307,669  → 重复   9,474
+ * </pre>
+ * 不报错、不冲突、主键也不拦，只是查询时同一行被算两遍。
+ * 而且<b>每批次内部都是干净的</b>，证明重复 100% 来自跨批次。
+ *
+ * <p><b>当前契约（本测试守的就是它）：</b>
+ * <ol>
+ *   <li>主键<b>只含业务键</b>，{@code load_batch} 退出唯一性判定
+ *       → 重复写入当场撞键，从「静默污染」变成「可见错误」</li>
+ *   <li>{@code load_batch} 仍保留为普通列（记录该行最近由哪个批次写入）</li>
+ *   <li>装载器用 {@code REPLACE INTO} 实现幂等覆盖，不再依赖「先按批号删干净」</li>
+ * </ol>
+ *
+ * <p><b>为什么改成扫描 DDL 的测试：</b>人工核对容易漏（历史上就漏过
+ * {@code fact_lab} 和 {@code fact_observation}）。把约束交给测试，
  * 两侧 DDL 各一张事实表都被检查，新增事实表时自动纳入。
  */
 @DisplayName("事实表主键契约")
@@ -42,8 +56,8 @@ class FactPrimaryKeyTest {
             "fact_input", "fact_output");
 
     @Test
-    @DisplayName("每个事实表的主键都含 load_batch")
-    void everyFactTablePkHasLoadBatch() throws Exception {
+    @DisplayName("每个事实表的主键都不含 load_batch")
+    void everyFactTablePkExcludesLoadBatch() throws Exception {
         List<String> problems = new ArrayList<>();
         for (String file : DDL_FILES) {
             String sql = Files.readString(Path.of(file));
@@ -53,13 +67,38 @@ class FactPrimaryKeyTest {
                     // 表可能不在这份文件里（如 fact_input 只在一侧有分区版）
                     continue;
                 }
-                if (!pk.contains("load_batch")) {
-                    problems.add(file + " 的 " + table + " 主键缺 load_batch: " + pk);
+                if (pk.contains("load_batch")) {
+                    problems.add(file + " 的 " + table + " 主键仍含 load_batch: " + pk);
                 }
             }
         }
         assertTrue(problems.isEmpty(),
-                "以下事实表主键不含 load_batch，换批号重跑会在第一条 INSERT 撞主键：\n"
+                "以下事实表主键含 load_batch，同一业务行会在不同批次里合法共存，"
+                        + "于是重复变成静默污染（实测 fact_score 重复率 98%）：\n"
+                        + String.join("\n", problems));
+    }
+
+    @Test
+    @DisplayName("load_batch 仍作为普通列保留——用于追溯行由哪个批次写入")
+    void loadBatchColumnRetained() throws Exception {
+        // 主键去掉 load_batch 不等于删掉这一列。它仍有价值：
+        // 「这行数据是哪次装载写进来的」是排查问题的第一条线索。
+        // 本测试防止有人把「从主键移除」误做成「从表移除」。
+        List<String> problems = new ArrayList<>();
+        for (String file : DDL_FILES) {
+            String sql = Files.readString(Path.of(file));
+            for (String table : FACT_TABLES) {
+                if (sql.indexOf("CREATE TABLE zing_ccr_db_prod." + table) < 0) {
+                    continue;
+                }
+                String body = tableBody(sql, table);
+                if (!body.contains("load_batch")) {
+                    problems.add(file + " 的 " + table + " 缺少 load_batch 列");
+                }
+            }
+        }
+        assertTrue(problems.isEmpty(),
+                "以下事实表把 load_batch 整列删掉了，应只从主键移除、保留为普通列：\n"
                         + String.join("\n", problems));
     }
 
@@ -80,15 +119,16 @@ class FactPrimaryKeyTest {
     }
 
     @Test
-    @DisplayName("每张事实表都有独立的 load_batch 索引——它在主键末列，前缀用不上")
+    @DisplayName("每张事实表都有独立的 load_batch 索引——追溯与按批次清理都要用它")
     void everyFactTableHasBatchIndex() throws Exception {
-        // load_batch 在所有事实表里都是主键的【最后一列】，
-        // 因此 `WHERE load_batch = ?` 用不上主键前缀，只能全表扫描。
-        // 实测：6.5 万行扫 1,976 ms。而 fact_observation 是 1,812 万行的落点，
-        // 装载器每次重跑都要先按批号清一遍，会白等几十分钟。
+        // load_batch 已退出主键（见类注释），所以它现在【完全没有】索引覆盖，
+        // 若不加独立索引，`WHERE load_batch = ?` 会退化为全表扫描。
+        // 实测旧形态（在主键末列）时 6.5 万行扫 1,976 ms；
+        // 而 fact_observation 是 1,812 万行的落点，全表扫会白等几十分钟。
         //
-        // 这一列区分度极低（通常只有一两个批号），所以索引本身很小，
-        // 对插入的额外代价远小于它解决的清理代价。
+        // 用途有两处：① 排查「这行是哪个批次写的」；② 按批次清理/隔离。
+        // 这一列区分度极低（通常只有一两个批号），索引本身很小，
+        // 对插入的额外代价远小于它解决的全表扫描代价。
         List<String> problems = new ArrayList<>();
         for (String file : DDL_FILES) {
             String sql = Files.readString(Path.of(file));

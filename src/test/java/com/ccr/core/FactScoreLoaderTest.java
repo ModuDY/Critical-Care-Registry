@@ -199,7 +199,10 @@ class FactScoreLoaderTest {
                 if (statement.contains("stg_doc_record_score") && statement.contains("id > ?")) {
                     return source;
                 }
-                if (statement.startsWith("INSERT INTO")) {
+                // 事实表主键改为只含业务键后，装载器用 REPLACE 做幂等覆盖
+                // （详见 FactScoreLoader.insertChunk 与 FactPrimaryKeyTest 的说明）
+                if (statement.startsWith("INSERT INTO")
+                        || statement.startsWith("REPLACE INTO")) {
                     return insert;
                 }
                 return fail("未预期的 SQL: " + statement);
