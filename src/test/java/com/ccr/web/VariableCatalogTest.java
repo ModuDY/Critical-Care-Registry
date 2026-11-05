@@ -153,12 +153,23 @@ class VariableCatalogTest {
     }
 
     @Test
-    @DisplayName("类型判定看是否数值，不看有没有单位")
+    @DisplayName("类型判定必须区分「明确文本」与「字典未声明」")
     void valueType() {
-        assertEquals("数值（带单位）", VariableCatalog.valueType(true, true));
-        assertEquals("数值", VariableCatalog.valueType(true, false));
-        assertEquals("文本", VariableCatalog.valueType(false, true));
-        assertEquals("文本", VariableCatalog.valueType(false, false));
+        assertEquals("数值（带单位）", VariableCatalog.valueType("1", true));
+        assertEquals("数值", VariableCatalog.valueType("1", false));
+        assertEquals("文本", VariableCatalog.valueType("0", true));
+        assertEquals("文本", VariableCatalog.valueType("0", false));
+
+        // 【本轮修复的核心】NULL 不等于 '0'。
+        // 实测 dim_item 里只有 observe 写了 is_number（7 项为 1、168 项为 0），
+        // lab/drug/io/abs 全是 NULL。旧实现把 NULL 压成 false，
+        // 于是 10662 项（含 8745 项药品剂量）被谎报成「文本型」。
+        assertEquals("未声明", VariableCatalog.valueType(null, true));
+        assertEquals("未声明", VariableCatalog.valueType(null, false));
+        assertEquals("未声明", VariableCatalog.valueType("", true),
+                "空串与 NULL 同义：字典没声明");
+        assertEquals("未声明", VariableCatalog.valueType("  ", true),
+                "空白也按未声明处理，不是文本");
     }
 
     @Test

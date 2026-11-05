@@ -208,16 +208,40 @@ final class VariableCatalog {
     }
 
     /**
-     * 变量类型判定。
+     * 变量类型判定。<b>三态：数值 / 文本 / 未声明。</b>
      *
-     * <p><b>不用 {@code is_number} 单判定：</b>
-     * {@code is_number='1'} 只说明源系统按数值配置，
-     * 实际值仍可能是 {@code "<0.5"}、{@code "阴性"} 这类文本，
-     * 装进 {@code item_value} 会失败而落 {@code item_json_value}。
-     * 所以类型要看「有没有数值列可算」，而不是看字典声明。
+     * <p><b>【实测纠正 2026-11-05】必须区分「明确是文本」与「字典没声明」。</b>
+     * 原实现是 {@code "1".equals(rs.getString("is_number"))} 得到 boolean，
+     * NULL 与 '0' 一起被判成 false → 一律标「文本」。
+     *
+     * <p>实测 {@code dim_item} 的分布是：
+     * <pre>
+     *   observe  is_number='1'   7 项   ← 唯一真的声明了数值的
+     *   observe  is_number='0' 168 项
+     *   abs      NULL           15 项
+     *   drug     NULL         8,745 项
+     *   io       NULL         1,722 项
+     *   lab      NULL            12 项
+     * </pre>
+     * 即<b>只有 observe 模块把 is_number 写进字典</b>
+     * （见 {@code DimItemDictionaryLoader.MODULES_WITH_IS_NUMBER}）。
+     * 于是 lab 的血小板/胆红素/肌酐、drug 的剂量，全被标成「文本型」，
+     * 而它们实际上都是能算的数值。
+     *
+     * <p><b>为什么不去猜：</b>「有单位就大概是数值」对检验成立，
+     * 对药品不成立（药品名也有单位字段的语义），对描述型观测更不成立。
+     * 用猜测填这一列，等于把一个已知的空白换成一个未知的对错。
+     * 故如实标「未声明」，把判断依据留给用户 ——
+     * 这也是本项目对「不知道」的一贯处理：不显示假值，也不显示 —。
+     *
+     * @param isNumber 字典声明：{@code "1"} 数值 / {@code "0"} 文本 / {@code null} 未声明
      */
-    static String valueType(boolean isNumber, boolean hasUnit) {
-        if (!isNumber) {
+    static String valueType(String isNumber, boolean hasUnit) {
+        if (isNumber == null || isNumber.isBlank()) {
+            // 字典没这一列，或该模块的装载器没有写入 —— 无法断言
+            return "未声明";
+        }
+        if (!"1".equals(isNumber)) {
             return "文本";
         }
         return hasUnit ? "数值（带单位）" : "数值";

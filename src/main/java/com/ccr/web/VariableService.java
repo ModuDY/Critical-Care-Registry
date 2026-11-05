@@ -128,7 +128,11 @@ public class VariableService {
         String module = rs.getString("source_module");
         String code = rs.getString("item_code");
         String unit = rs.getString("item_unit");
-        boolean isNumber = "1".equals(rs.getString("is_number"));
+        // 【不要把 NULL 折成 false】原写法是
+        //   boolean isNumber = "1".equals(...)
+        // NULL 与 '0' 都被压成 false，导致「字典没声明」与「明确是文本」
+        // 无法区分，10662 项全被标成文本型。这里原样传 NULL 下去。
+        String isNumber = rs.getString("is_number");
 
         v.put("code", code);
         v.put("name", rs.getString("item_name"));

@@ -47,27 +47,43 @@
             return CCR.escape(v);
         }
 
+        /**
+         * 顶部四个计数。
+         *
+         * <p>【为什么是四个而不是三个】原来只有「数值型」与「文本型」，
+         * 且文本型 = 总数 - 数值型，于是「字典没声明类型」的项全被算进文本型。
+         * 实测 dim_item 里只有 observe 模块写了 is_number，
+         * lab/drug/io/abs 全是 NULL —— 8,745 项药品因此被显示成「文本型」，
+         * 而它们大多是剂量数值。把「未声明」单列出来，页面上就不再谎报。
+         */
         function renderKpis() {
             var total = 0;
             var numeric = 0;
+            var text = 0;
             DATA.groups.forEach(function (g) {
                 total += g.count;
                 g.items.forEach(function (v) {
                     if (v.type && v.type.indexOf('数值') === 0) {
                         numeric++;
+                    } else if (v.type === '文本') {
+                        text++;
                     }
                 });
             });
+            var undeclared = Math.max(0, total - numeric - text);
             document.getElementById('kpis').innerHTML =
                 '<div class="kpi"><div class="ico i1">变</div><div><div class="t">变量总数</div>' +
                 '<div class="v num">' + total + '</div>' +
                 '<div class="d">跨 ' + DATA.groups.length + ' 个来源模块</div></div></div>' +
                 '<div class="kpi"><div class="ico i2">数</div><div><div class="t">数值型</div>' +
                 '<div class="v num">' + numeric + '</div>' +
-                '<div class="d">可直接参与计算</div></div></div>' +
+                '<div class="d">字典明确声明可计算</div></div></div>' +
                 '<div class="kpi"><div class="ico i3">文</div><div><div class="t">文本型</div>' +
-                '<div class="v num">' + Math.max(0, total - numeric) + '</div>' +
-                '<div class="d">需先编码才能建模</div></div></div>';
+                '<div class="v num">' + text + '</div>' +
+                '<div class="d">需先编码才能建模</div></div></div>' +
+                '<div class="kpi"><div class="ico i4">未</div><div><div class="t">类型未声明</div>' +
+                '<div class="v num">' + undeclared + '</div>' +
+                '<div class="d">字典无 is_number，实际取值见覆盖率</div></div></div>';
         }
 
         function matchItem(v, q) {
