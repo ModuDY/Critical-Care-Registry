@@ -106,6 +106,12 @@ function collect(target) {
 
 const target = process.argv[2] || 'deploy/sql';
 const files = collect(target);
+// 【关键】只有默认全量扫描（deploy/sql 整目录）才允许更新注释基线。
+// 指定单个文件/子目录时扫描集不完整，此时若把「扫到的文件里没出现」
+// 误判为「已修好」，基线会被错误缩小——这正是 ratchet 要防的松动。
+// 单文件模式仍照常检出「新增缺口」并阻断，只是不动基线。
+const isFullScan = files.some(f => /deploy[\\/]sql[\\/]mysql/i.test(f))
+    && files.some(f => /deploy[\\/]sql[\\/]dm[\\/]/i.test(f));
 
 if (!files.length) {
     console.log('未找到 .sql 文件：' + target);
@@ -113,8 +119,125 @@ if (!files.length) {
 }
 
 let violations = [];
+let commentDebt = [];
 function bad(file, line, msg) {
     violations.push(`${path.relative(ROOT, file).replace(/\\/g, '/')}:${line}  ${msg}`);
+}
+
+/**
+ * 字段注释缺口单独记账，不直接进 violations。
+ *
+ * <p>【为什么注释检查要单独处理，不能和其他项一样直接阻断】
+ * 实测全仓库现状：1,621 个字段中 1,515 个缺注释，完整率<b>6.5%</b>。
+ * 这不是某一张表的疏漏，而是整个项目从未把字段注释当成交付物。
+ * 若直接把 1,515 条缺口设为阻断，门禁会第一时间就红——
+ * 而红着的门禁等于<b>没有门禁</b>：所有人都会养成「看它报错是常态」的习惯，
+ * 连真缺陷也一并忽略。这比不做检查更糟。
+ *
+ * <p>故采用 ratchet（棘轮）策略：
+ * <ul>
+ *   <li>存量缺口记入基线（tools/comment-baseline.json），本次不阻断</li>
+ *   <li><b>新增</b>缺口立即阻断——新表、新列必须一次到位</li>
+ *   <li>存量每修一个，基线就往下调一格，<b>只准减不准增</b></li>
+ * </ul>
+ * 这样检查从今天起就有效（拦住新债），又不至于因历史存量而失效。
+ */
+function commentDebtItem(file, table, col) {
+    commentDebt.push({
+        file: path.relative(ROOT, file).replace(/\\/g, '/'),
+        table,
+        col,
+    });
+}
+
+const BASELINE_FILE = path.join(ROOT, 'tools', 'comment-baseline.json');
+
+/** 读基线。文件不存在视为空基线（首次运行/基线尚未建立）。 */
+function loadBaseline() {
+    if (!fs.existsSync(BASELINE_FILE)) {
+        return {};
+    }
+    try {
+        return JSON.parse(fs.readFileSync(BASELINE_FILE, 'utf8'));
+    } catch (e) {
+        console.log('基线文件无法解析，按空基线处理：' + e.message);
+        return {};
+    }
+}
+
+/**
+ * 校验注释缺口相对基线的变化，只阻断【新增】缺口。
+ *
+ * <p>键用 {@code 文件|表|列} 而不是只记数量。原因：只记数量时，
+ * 「修好 A 列、同时弄坏 B 列」数量不变，检查会静默放行——
+ * 那正是这类逐项质量检查最需要防住的情形。
+ */
+function checkCommentDebt() {
+    const baseline = loadBaseline();
+    const baseKeys = new Set(Object.keys(baseline.items || {}));
+    const nowKeys = new Set(
+        commentDebt.map(d => `${d.file}|${d.table}|${d.col}`));
+
+    const added = [...nowKeys].filter(k => !baseKeys.has(k));
+    const fixed = [...baseKeys].filter(k => !nowKeys.has(k));
+
+    if (!fs.existsSync(BASELINE_FILE)) {
+        // 首次运行：把当前状态写成基线，本次不阻断。
+        // 这是 ratchet 的起点——从这一刻起新债才被拦。
+        // 【前提】必须扫的是完整目录。单文件模式下扫描集不全，
+        // 写基线会把没扫到的文件记成「已修好」，ratchet 就松动了。
+        if (!isFullScan) {
+            console.log('字段注释：基线文件不存在，但当前非全量扫描，跳过建基线。'
+                + '请先运行 node tools/check-naming.js（不带参数）建立基线。');
+            return;
+        }
+        const items = {};
+        commentDebt.forEach(d => { items[`${d.file}|${d.table}|${d.col}`] = 1; });
+        fs.writeFileSync(BASELINE_FILE,
+            JSON.stringify({ note: '字段注释存量基线，只准减不准增', total: commentDebt.length, items },
+                null, 2) + '\n', 'utf8');
+        console.log('');
+        console.log('字段注释：首次建立基线，记录存量缺口 ' + commentDebt.length + ' 处。');
+        console.log('  基线文件: tools/comment-baseline.json');
+        console.log('  此后新增缺口将阻断；修复后基线自动缩小。');
+        return;
+    }
+
+    if (added.length) {
+        violations.push('字段注释新增缺口 ' + added.length + ' 处（基线 ' + baseKeys.size
+            + '，当前 ' + nowKeys.size + '）：');
+        added.slice(0, 20).forEach(k => {
+            const [f, t, c] = k.split('|');
+            violations.push('  ' + f + '  ' + t + '.' + c
+                + ' 缺落库注释（-- 行注释不进 information_schema）');
+        });
+        if (added.length > 20) {
+            violations.push('  … 另有 ' + (added.length - 20) + ' 处');
+        }
+        violations.push('  修法：MySQL 用内联 COMMENT \'…\'；DM8 用 COMMENT ON COLUMN <表>.<列> IS \'…\'');
+    }
+
+    if (fixed.length && isFullScan) {
+        // 修复是好事：更新基线（缩小），并告知。
+        // 不更新基线会让这个文件永远停在旧数字，"只准减"就无从体现。
+        // 【仅全量扫描时才允许缩基线】单文件扫描集不全，
+        // 「没扫到」不等于「已修好」，此时缩基线等于放水。
+        const items = {};
+        nowKeys.forEach(k => { items[k] = 1; });
+        fs.writeFileSync(BASELINE_FILE,
+            JSON.stringify({ note: '字段注释存量基线，只准减不准增', total: nowKeys.size, items },
+                null, 2) + '\n', 'utf8');
+        console.log('字段注释：存量缺口已从 ' + baseKeys.size + ' 减到 ' + nowKeys.size
+            + '（修好 ' + fixed.length + ' 处），基线已同步缩小。');
+    } else if (fixed.length && !isFullScan) {
+        // 单文件扫描只负责「拦新增」（见上），不负责「缩基线」。
+        // 这里没扫到的列不代表已修好，故只报状态，不动基线。
+        console.log('字段注释：当前文件内未见新增缺口；'
+            + '基线保持 ' + baseKeys.size + ' 不变（非全量扫描，不更新基线）。'
+            + (added.length ? ' 但发现新增 ' + added.length + ' 处，已阻断。' : ''));
+    } else {
+        console.log('字段注释：存量缺口 ' + nowKeys.size + ' 处（基线内，未新增）。');
+    }
 }
 
 // ---------- 逐个文件校验 ----------
@@ -286,9 +409,89 @@ for (const file of files) {
                     + (isUnique ? '（唯一索引）' : '（普通索引）'));
         }
     }
+
+    // 6. 字段注释必须落库
+    checkColumnComments(file, raw, code, tables, bad);
+}
+
+/**
+ * 校验每个字段都有「会落库」的注释。
+ *
+ * <p>【为什么这条检查必须存在】
+ * `--` 行注释只是给人读的文本，**不进 information_schema**。
+ * 实测真库：`fact_score` 14 列、`job_etl_checkpoint` 15 列、
+ * `job_sys_user` 全部字段的 `COLUMN_COMMENT` 都是空——
+ * 也就是说这些表从未真正带上字段说明，查看库结构的人看到的是一片空白。
+ * 代码里写得再详细，DBA 和研究者用客户端看表时都看不到。
+ *
+ * <p>这个缺陷能长期存在，是因为静态检查一条都没管注释：
+ * 命名、行尾、版本、涉密全都不涉及。新增本项后它才会被拦住。
+ *
+ * <p>【两种方言的注释写法必须分开判】
+ * | 方言 | 写法 | 是否落库 |
+ * |---|---|---|
+ * | MariaDB/MySQL | 列定义内联 {@code COMMENT '...'} | 是 |
+ * | DM8 | {@code COMMENT ON COLUMN 表.列 IS '...'} | 是 |
+ * | 任一 | `--` 行注释 | **否** |
+ * DM8 不认内联 COMMENT（§4.1 方言对照实测），故两侧判法不同。
+ */
+function checkColumnComments(file, raw, code, tables, bad) {
+    // 判方言必须用【已剥掉 `--` 行注释】的 code，不能用 raw。
+    // 实测踩到过：MySQL 侧文件的表头说明里写着「COMMENT ON COLUMN 独立语句」
+    // 这类解释性文字，用 raw 匹配会把 MySQL 文件误判成 DM 方言，
+    // 进而要求它用 COMMENT ON COLUMN，给出完全错误的方向。
+    const isDm = /COMMENT\s+ON\s+(TABLE|COLUMN)/i.test(code);
+
+    for (let i = 0; i < tables.length; i++) {
+        const t = tables[i];
+        const blockEnd = i + 1 < tables.length ? tables[i + 1].start : code.length;
+        let block = code.slice(t.start, blockEnd);
+        const closeIdx = block.search(/\)\s*;|\bENGINE\s*=|\bPARTITION\s+BY\b/i);
+        if (closeIdx > 0) block = block.slice(0, closeIdx);
+
+        // 收集本表的列名（与第 3 步同一套解析规则）
+        const colNames = [];
+        for (const line of block.split(/\n/)) {
+            const s = line.trim();
+            if (!s) continue;
+            if (/^(PRIMARY\s+KEY|CONSTRAINT|UNIQUE|FOREIGN|KEY\s|INDEX|CHECK)\b/i.test(s)) continue;
+            const cm = s.match(/^([A-Za-z_][A-Za-z0-9_]*)\s+([A-Za-z]+)\s*\(?/);
+            if (cm) colNames.push({ name: cm[1], raw: s });
+        }
+        if (!colNames.length) continue;
+
+        let lacking;
+        if (isDm) {
+            // DM：必须在文件里有 `COMMENT ON COLUMN <表>.<列> IS` 语句。
+            // 只判表名匹配不够——多表文件里 `COMMENT ON COLUMN x.id` 可能属于别的表，
+            // 故按「表名.列名」整体匹配。
+            const commented = new Set();
+            const reCol = /COMMENT\s+ON\s+COLUMN\s+(?:[A-Za-z0-9_]+\s*\.\s*)?([A-Za-z0-9_]+)\s*\.\s*([A-Za-z0-9_]+)/gi;
+            let mm;
+            // 同样用 code：注释里若举例写了 `COMMENT ON COLUMN t.c IS ...`，
+            // 用 raw 会把那行当作"该列已有注释"，从而漏检。
+            while ((mm = reCol.exec(code))) {
+                const tbl = mm[1].toLowerCase();
+                const col = mm[2].toLowerCase();
+                if (tbl === t.name.toLowerCase()) commented.add(col);
+            }
+            lacking = colNames.filter(c => !commented.has(c.name.toLowerCase()));
+        } else {
+            // MySQL：列定义那一行必须带 COMMENT '...'
+            lacking = colNames.filter(c => !/\bCOMMENT\s+'/i.test(c.raw));
+        }
+
+        for (const c of lacking) {
+            commentDebtItem(file, t.name, c.name, isDm);
+        }
+    }
 }
 
 // ---------- 输出 ----------
+// 注释缺口的 ratchet 校验必须在任何输出前跑完：
+// 它可能写入/更新基线文件，也把新增缺口推进 violations。
+checkCommentDebt();
+
 console.log('表与字段命名校验');
 console.log('  依据: 重症系统 308 张实测表');
 console.log('  扫描: ' + files.length + ' 个 SQL 文件');
