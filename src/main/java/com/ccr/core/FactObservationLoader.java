@@ -230,6 +230,19 @@ public class FactObservationLoader {
                 } else {
                     log.error(rec.describeImbalance());
                 }
+                // 【清理旧批次】理由与三前提详见 {@link BatchRetention}。
+                //
+                // 这张表 1,700 万行 / 8 GB，多留一个批次的代价最直观：
+                // 每换一次批号就多占一份空间，且任何忘记按 load_batch 过滤的
+                // 查询都会把行数翻倍。样本模式（sampleMode）只装了残缺数据，
+                // 已在上面提前 return，走不到这里——这是对的，
+                // 用样本清理旧批次会删掉完整的历史数据。
+                if (tally.loaded > 0 && rec.balanced()) {
+                    BatchRetention.purgeOtherBatches(c, db, "fact_observation", loadBatch,
+                            mysqlDialect);
+                } else if (tally.loaded > 0) {
+                    log.warn("fact_observation 对账未通过，保留旧批次不清理（重复会留在表中）");
+                }
                 // 跑完了就清掉检查点：留着会让「已完成的批次」看起来像
                 // 「跑到一半的中间态」，下次同批重跑会误以为可以续跑而跳过全部数据。
                 checkpoint.clear(c, TASK_CODE, loadBatch);

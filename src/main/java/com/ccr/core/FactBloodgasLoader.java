@@ -149,6 +149,17 @@ public class FactBloodgasLoader {
                 } else {
                     log.error(rec.describeImbalance());
                 }
+
+                // 【清理旧批次】理由与三前提详见 {@link BatchRetention} 与
+                // FactScoreLoader 同处注释。实测真库两张批次共存：
+                // full-20261101 307,669 行 + prod-20261101 9,474 行，
+                // 业务键 307,669 —— 那 9,474 行是重复。
+                if (tally.loaded > 0 && rec.balanced()) {
+                    BatchRetention.purgeOtherBatches(c, db, "fact_bloodgas", loadBatch,
+                            mysqlDialect);
+                } else if (tally.loaded > 0) {
+                    log.warn("fact_bloodgas 对账未通过，保留旧批次不清理（重复会留在表中）");
+                }
                 return rec;
             } catch (SQLException | RuntimeException e) {
                 // 外层是自动提交连接，不能 rollback；各批已在自己的事务里提交或回滚。

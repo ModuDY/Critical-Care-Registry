@@ -130,6 +130,14 @@ public class FactMedicationLoader {
                 } else {
                     log.error(rec.describeImbalance());
                 }
+
+                // 【清理旧批次】理由与三前提详见 {@link BatchRetention}。
+                if (tally.loaded > 0 && rec.balanced()) {
+                    BatchRetention.purgeOtherBatches(c, db, "fact_medication", loadBatch,
+                            mysqlDialect);
+                } else if (tally.loaded > 0) {
+                    log.warn("fact_medication 对账未通过，保留旧批次不清理（重复会留在表中）");
+                }
                 return rec;
             } catch (SQLException | RuntimeException e) {
                 // 外层是自动提交连接，不能 rollback；各批已在自己的事务里提交或回滚。

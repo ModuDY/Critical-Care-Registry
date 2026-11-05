@@ -115,6 +115,15 @@ public class FactLabLoader {
                 } else {
                     log.error(rec.describeImbalance());
                 }
+                // 【清理旧批次，需在 commit 前】理由与三前提详见 {@link BatchRetention}：
+                // 批号按日期生成，而装载只删本批，换批号重跑会让新旧批次
+                // 在表里静默共存（主键含 load_batch，不报错也不冲突），
+                // 查询时同一行被算两遍。
+                if (tally.loaded > 0 && rec.balanced()) {
+                    BatchRetention.purgeOtherBatches(c, db, "fact_lab", loadBatch, mysqlDialect);
+                } else if (tally.loaded > 0) {
+                    log.warn("fact_lab 对账未通过，保留旧批次不清理（重复会留在表中）");
+                }
                 // 【clear 之后必须 commit】
                 // 外层连接是 autoCommit=false，clear 的 DELETE 若不提交，
                 // 连接关闭时会回滚，检查点就留在最后一批的位置上。
@@ -122,6 +131,9 @@ public class FactLabLoader {
                 // 于是从 X 之后开始，前面全部数据被静默跳过，
                 // 而对账依然通过（分母也按同一游标算）。实测踩到过一次：
                 // A 院 fact_lab 跑完后残留 cursor=5735213 / loaded=76,262。
+                //
+                // 注意：purgeOtherBatches 的 DELETE 与外层连接共用这个事务，
+                // 一并由下面这行 commit 提交；漏掉 commit 会让清理静默失效。
                 checkpoint.clear(c, TASK_CODE, loadBatch);
                 c.commit();
                 return rec;

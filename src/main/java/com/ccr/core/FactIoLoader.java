@@ -133,6 +133,16 @@ abstract class FactIoLoader {
                 } else {
                     log().error(rec.describeImbalance());
                 }
+
+                // 【清理旧批次】理由与三前提详见 {@link BatchRetention}。
+                // 注意这里必须用 factTable() 而不是写死表名：
+                // 本类被 fact_input 与 fact_output 两个子类复用，
+                // 写死表名会让其中一个方向的旧批次永远清不掉。
+                if (tally.loaded > 0 && rec.balanced()) {
+                    BatchRetention.purgeOtherBatches(c, db, factTable(), loadBatch, mysqlDialect);
+                } else if (tally.loaded > 0) {
+                    log().warn("{} 对账未通过，保留旧批次不清理（重复会留在表中）", factTable());
+                }
                 return rec;
             } catch (SQLException | RuntimeException e) {
                 // 外层是自动提交连接，不能 rollback；各批已在自己的事务里提交或回滚。

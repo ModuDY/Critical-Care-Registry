@@ -125,6 +125,30 @@ public class FactScoreLoader {
                 } else {
                     log.error(rec.describeImbalance());
                 }
+
+                // 【清理旧批次，只在本次装载有数据时做】
+                //
+                // 两批同业务键的行在表里共存：主键含 load_batch，所以
+                // 旧批次既不冲突也不报错，只是查询时同一行被算两遍。
+                // 实测 2026-11-05 真库 fact_score 总行 1,130,878，
+                // 业务键仅 570,827 —— 98% 是跨批次重复。
+                //
+                // 三个前提必须同时满足才删，否则宁可留着重复：
+                //   ① 本次确实装进去了行（tally.loaded > 0）
+                //      —— 空装载（源批次为空、或全部被过滤）时删旧批次，
+                //         等于把这个变量在库里彻底清空。
+                //   ② 对账通过（rec.balanced()）
+                //      —— 对账不过说明去向没算清，此时旧批次是唯一可回退的底。
+                //   ③ 批号非空（BatchRetention 内部也会挡）
+                //
+                // 注意：清理失败不抛异常，只记 WARN —— 详见 BatchRetention。
+                if (tally.loaded > 0 && rec.balanced()) {
+                    BatchRetention.purgeOtherBatches(c, db, "fact_score", loadBatch,
+                            mysqlDialect);
+                } else if (tally.loaded > 0) {
+                    log.warn("fact_score 对账未通过，保留旧批次不清理（重复会留在表中）；"
+                            + "先解决对账差额，再以同批号重跑即可自动清理");
+                }
                 return rec;
             } catch (SQLException | RuntimeException e) {
                 // 无法整体回滚：每批用独立连接、独立事务，已成功的批次已落库。
