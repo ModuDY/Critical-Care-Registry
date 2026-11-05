@@ -279,6 +279,7 @@
                         : '<span style="color:var(--muted)">—</span>') + '</td>' +
                     '<td>' + (hasTable
                         ? '<button class="link-btn" data-preview="' + CCR.escape(code) + '">预览</button>'
+                        + ' <button class="link-btn" data-export="' + CCR.escape(code) + '">导出</button>'
                         : '<span style="color:var(--muted);font-size:12px">—</span>') +
                     ' <button class="link-btn" data-drop="' + CCR.escape(code) + '">删除</button>' +
                     '</td></tr>';
@@ -337,11 +338,16 @@
             return obj;
         }
 
-        /** 预览与删除的绑定。抽出来是因为两者都依赖刚渲染出的 DOM */
+        /** 预览、导出、删除的绑定。抽出来是因为它们都依赖刚渲染出的 DOM */
         function bindDatasetActions() {
             document.querySelectorAll('[data-preview]').forEach(function (el) {
                 el.addEventListener('click', function () {
                     openPreview(el.getAttribute('data-preview'));
+                });
+            });
+            document.querySelectorAll('[data-export]').forEach(function (el) {
+                el.addEventListener('click', function () {
+                    openExport(el.getAttribute('data-export'));
                 });
             });
             document.querySelectorAll('[data-drop]').forEach(function (el) {
@@ -424,6 +430,127 @@
                 body.innerHTML = '<div style="padding:20px;color:var(--danger-text)">'
                     + CCR.escape(e.detail || e.message) + '</div>';
             }
+        }
+
+        /**
+         * 导出弹层。
+         *
+         * <p><b>为什么接收方与用途必须在前端也拦一次：</b>后端会拒，
+         * 但让用户填完格式、点导出、等几秒、再看到「必须填写接收方」，
+         * 体验上是白等一趟。前端拦是即时反馈，后端拦是最终保证 —— 两者都要。
+         *
+         * <p>下载用 {@code <a download>} 而非 fetch：导出是百万行级，
+         * fetch 会把整个文件先读进内存再触发保存，浏览器可能直接卡死。
+         * 鉴权走 Cookie（同为 same-origin），故不需要额外带 header。
+         */
+        async function openExport(code) {
+            var info;
+            try {
+                info = await CCR.api('/api/datasets/' + encodeURIComponent(code) + '/export-info');
+            } catch (e) {
+                alert('读取导出信息失败：' + (e.detail || e.message));
+                return;
+            }
+            if (info.error) {
+                alert(info.error);
+                return;
+            }
+
+            var mask = document.createElement('div');
+            mask.className = 'modal-mask';
+            mask.innerHTML =
+                '<div class="modal" style="width:min(680px,92vw)">' +
+                '<div class="modal-head"><span class="t">导出 · ' + CCR.escape(info.datasetName || code) + '</span>' +
+                '<button class="link-btn" id="exClose">关闭</button></div>' +
+                '<div style="padding:16px 18px">' +
+                '<div style="font-size:12px;color:var(--sub-dark);line-height:1.7;margin-bottom:14px">' +
+                '物理表 <span class="num">' + CCR.escape(info.tableName) + '</span>，'
+                + (info.columns ? info.columns.length : 0) + ' 列<br>' +
+                '脱敏说明：' + CCR.escape(info.desensitizeNote || '—') +
+                '</div>' +
+                '<div class="field" style="margin-bottom:12px">' +
+                '<label for="exFormat">导出格式</label>' +
+                '<select id="exFormat" style="width:100%">' +
+                '<option value="csv">CSV（UTF-8 带 BOM，Excel 可直接打开；无行数上限）</option>' +
+                '<option value="xlsx">Excel（.xlsx，单表上限 104 万行）</option>' +
+                '</select></div>' +
+                '<div class="field" style="margin-bottom:12px">' +
+                '<label for="exRecipient">数据接收方 <span class="req">*</span></label>' +
+                '<input id="exRecipient" type="text" maxlength="255" placeholder="如：心内科 张医生 / 某大学课题组">' +
+                '</div>' +
+                '<div class="field" style="margin-bottom:12px">' +
+                '<label for="exPurpose">数据用途 <span class="req">*</span></label>' +
+                '<textarea id="exPurpose" rows="3" style="width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:var(--radius-sm);font-size:13px" ' +
+                'placeholder="如：ARDS 俯卧位通气时长与预后分析（院内课题 CCR-2026-012）"></textarea>' +
+                '</div>' +
+                '<div style="font-size:12px;color:var(--sub-dark);line-height:1.7;padding:10px 12px;background:var(--line-2);border-radius:6px">' +
+                '接收方与用途会写入导出审计表（含导出人、时间、IP、行数）。' +
+                '数据一旦离开本系统就不再受本平台管控，这两项是事后追溯的唯一依据。' +
+                '</div>' +
+                '<div id="exError" class="filter-error" hidden></div>' +
+                '<div class="bf-actions" style="margin-top:14px">' +
+                '<button class="btn btn-primary" id="exGo" type="button">开始导出</button>' +
+                '<button class="btn" id="exCancel" type="button">取 消</button>' +
+                '</div></div></div>';
+            document.body.appendChild(mask);
+
+            function close() {
+                if (mask.parentNode) {
+                    document.body.removeChild(mask);
+                }
+            }
+            mask.querySelector('#exClose').addEventListener('click', close);
+            mask.querySelector('#exCancel').addEventListener('click', close);
+
+            var errBox = mask.querySelector('#exError');
+            function showErr(msg) {
+                errBox.hidden = !msg;
+                errBox.textContent = msg || '';
+            }
+
+            mask.querySelector('#exGo').addEventListener('click', async function () {
+                var recipient = mask.querySelector('#exRecipient').value.trim();
+                var purpose = mask.querySelector('#exPurpose').value.trim();
+                var format = mask.querySelector('#exFormat').value;
+                if (!recipient) {
+                    showErr('必须填写数据接收方');
+                    return;
+                }
+                if (!purpose) {
+                    showErr('必须填写数据用途');
+                    return;
+                }
+                showErr('');
+
+                var btn = mask.querySelector('#exGo');
+                btn.disabled = true;
+                btn.textContent = '导出中…';
+
+                var url = '/api/datasets/' + encodeURIComponent(code) + '/export'
+                    + '?format=' + encodeURIComponent(format)
+                    + '&recipient=' + encodeURIComponent(recipient)
+                    + '&purpose=' + encodeURIComponent(purpose);
+
+                // 不做「先探一次再下载」：GET 导出无法在下载前拿到状态码，
+                // 而拿 export-info 去探也验证不了 recipient/purpose/format 是否合法
+                // （那些参数它根本不看）。真正的校验在后端 prepare()，
+                // 它在写第一个字节之前完成 —— 若被拒，浏览器会显示后端返回的
+                // 错误正文而不是下载半截文件。
+                var a = document.createElement('a');
+                a.href = url;
+                a.download = '';
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+
+                close();
+                var slot = document.getElementById('noticeSlot');
+                slot.innerHTML = '';
+                slot.appendChild(CCR.warnNotice(
+                    '已开始导出 ' + format.toUpperCase() + '。文件由浏览器下载，'
+                    + '本次导出已记入审计（接收方：' + recipient + '）。'));
+                await loadAll();
+            });
         }
 
         (async function () {

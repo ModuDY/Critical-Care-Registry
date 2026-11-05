@@ -34,18 +34,21 @@ public class ApiController {
     private final ProjectService projects;
     private final DatasetService datasets;
     private final DatasetBuilderService builder;
+    private final ExportService exporter;
     private final EtlService etl;
 
     public ApiController(AuthService auth, DeploymentProperties deploy,
                          ResearchQueryService query,
                          ProjectService projects, DatasetService datasets,
-                         DatasetBuilderService builder, EtlService etl) {
+                         DatasetBuilderService builder, ExportService exporter,
+                         EtlService etl) {
         this.auth = auth;
         this.deploy = deploy;
         this.query = query;
         this.projects = projects;
         this.datasets = datasets;
         this.builder = builder;
+        this.exporter = exporter;
         this.etl = etl;
     }
 
@@ -179,6 +182,155 @@ public class ApiController {
     public Map<String, Object> previewDataset(@PathVariable String code,
                                               @RequestParam(defaultValue = "20") int limit) {
         return builder.preview(code, limit);
+    }
+
+    /** 导出前的元数据：列清单、脱敏说明。前端用它展示「将导出什么」 */
+    @GetMapping("/datasets/{code}/export-info")
+    public Map<String, Object> exportInfo(@PathVariable String code) {
+        return exporter.exportOptions(code);
+    }
+
+    /**
+     * 导出数据集为 CSV 或 XLSX。
+     *
+     * <p><b>为什么这个接口直接写 {@code HttpServletResponse} 而不是返回 {@code Map}：</b>
+     * 百万行数据不能先装进内存再序列化。返回 {@code Map} 意味着整个结果集
+     * 要在堆里过一遍，数据量一大就是 OOM。这里逐行读、逐行写。
+     *
+     * <p><b>所有校验都在写第一个字节之前完成。</b>一旦开始写字节，
+     * 状态码就无法再改。如果校验散落在写文件过程中，用户会拿到
+     * 「200 + 半截 CSV」—— 那比明确报错更糟，因为他会以为导出成功了。
+     * 故 {@link ExportService#prepare} 把全部判断前置，
+     * 这里拿到 {@code Prepared} 才开始设响应头。
+     *
+     * <p><b>限 ADMIN/RESEARCHER：</b>导出是数据外发，VIEWER 是只读角色，
+     * 不该能把数据带走。
+     *
+     * <p><b>审计必填 {@code recipient} 与 {@code purpose}：</b>见
+     * {@link ExportService} 类注释 —— 不填就不导。
+     */
+    @GetMapping("/datasets/{code}/export")
+    public void exportDataset(@PathVariable String code,
+                              @RequestParam(defaultValue = "csv") String format,
+                              @RequestParam(defaultValue = "") String recipient,
+                              @RequestParam(defaultValue = "") String purpose,
+                              jakarta.servlet.http.HttpServletRequest req,
+                              jakarta.servlet.http.HttpServletResponse resp) throws java.io.IOException {
+        requireWriter(req);
+
+        String fmt = format == null ? "csv" : format.trim().toLowerCase();
+        if (!"csv".equals(fmt) && !"xlsx".equals(fmt)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "不支持的导出格式「" + format + "」，仅支持 csv / xlsx");
+        }
+
+        // 第 1 步：全部校验与元数据准备。抛异常时还没写任何字节
+        ExportService.Prepared p;
+        try {
+            p = exporter.prepare(code, recipient, purpose);
+        } catch (ExportService.ExportException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
+        }
+
+        // 第 2 步：写审计。先写而不是后写 —— 即使导出中途客户端断开，
+        // 「有人尝试导出」这件事仍然留痕。失败尝试往往正是异常行为的信号
+        String exportCode = ExportService.nextExportCode(
+                (int) (System.currentTimeMillis() % 1000));
+        String note = ExportService.desensitizeNote(p.columns());
+        AuthService.Session session = session(req);
+        try {
+            exporter.insertAudit(exportCode, code,
+                    new ExportService.Proposed(p.tableName(), p.columns()),
+                    fmt, recipient, purpose, note,
+                    session.user(), clientIp(req));
+        } catch (java.sql.SQLException e) {
+            // 审计写不进去就不导。审计不是「附加功能」，
+            // 「导了但没记录」正是事后无法追溯的那种情况
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
+                    "写入导出审计失败，已取消导出：" + e.getMessage());
+        }
+
+        // 第 3 步：设响应头。文件名用 ASCII 安全的形式，中文数据集名走 filename*
+        String safeName = p.datasetName() == null ? code
+                : p.datasetName().replaceAll("[\\\\/:*?\"<>|\\r\\n]", "_");
+        String asciiName = code + "." + fmt;
+        resp.setContentType("csv".equals(fmt)
+                ? "text/csv; charset=UTF-8"
+                : "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+        resp.setHeader("Content-Disposition",
+                "attachment; filename=\"" + asciiName + "\"; filename*=UTF-8''"
+                        + urlEncode((safeName + "." + fmt).getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        // 审计与文件名要让前端能拿到编码（用于展示「本次导出批次」）
+        resp.setHeader("X-Export-Code", exportCode);
+        resp.setHeader("X-Desensitize-Note", urlEncode(note.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+
+        // 第 4 步：流式写。此处起失败无法再改状态码，只能断开连接
+        long rows;
+        ByteCounter counter = new ByteCounter(resp.getOutputStream());
+        try (java.sql.Connection c = exporter.openConnection()) {
+            rows = "csv".equals(fmt)
+                    ? exporter.writeCsv(c, p.tableName(), p.columns(), counter)
+                    : exporter.writeXlsx(c, p.tableName(), p.columns(), counter);
+        } catch (java.sql.SQLException | java.io.IOException e) {
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
+                    "导出中断：" + e.getMessage());
+        } finally {
+            resp.getOutputStream().flush();
+        }
+
+        exporter.completeAudit(exportCode, rows, counter.bytes());
+    }
+
+    /** 客户端 IP。取 X-Forwarded-For 首段：本系统常部署在反向代理后 */
+    private static String clientIp(jakarta.servlet.http.HttpServletRequest req) {
+        String xff = req.getHeader("X-Forwarded-For");
+        if (xff != null && !xff.isBlank()) {
+            String first = xff.split(",")[0].trim();
+            if (!first.isEmpty()) {
+                return first;
+            }
+        }
+        return req.getRemoteAddr();
+    }
+
+    /** URL 编码。RFC 5987 的 filename* 要求百分号编码，空格编成 %20 而非 + */
+    private static String urlEncode(byte[] bytes) {
+        StringBuilder sb = new StringBuilder();
+        for (byte b : bytes) {
+            int v = b & 0xFF;
+            if ((v >= 'A' && v <= 'Z') || (v >= 'a' && v <= 'z')
+                    || (v >= '0' && v <= '9') || v == '-' || v == '_' || v == '.') {
+                sb.append((char) v);
+            } else {
+                sb.append('%').append(String.format("%02X", v));
+            }
+        }
+        return sb.toString();
+    }
+
+    /** 字节计数流包装。用于回填审计的 file_size，不必把内容缓存下来 */
+    private static final class ByteCounter extends java.io.FilterOutputStream {
+        private long n = 0L;
+
+        ByteCounter(java.io.OutputStream out) {
+            super(out);
+        }
+
+        @Override
+        public void write(int b) throws java.io.IOException {
+            out.write(b);
+            n++;
+        }
+
+        @Override
+        public void write(byte[] b, int off, int len) throws java.io.IOException {
+            out.write(b, off, len);
+            n += len;
+        }
+
+        long bytes() {
+            return n;
+        }
     }
 
     /** 删除数据集：DROP 宽表 + 标记登记行。宽表可由 filter_json 重建，故物理删除 */
