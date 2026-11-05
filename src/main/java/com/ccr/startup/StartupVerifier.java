@@ -178,6 +178,28 @@ public class StartupVerifier implements ApplicationRunner {
         if (!errors.isEmpty()) {
             fail(errors);
         }
+
+        // 第 6 步：事实表主键一致性（详见 FactPrimaryKeyGuard 类注释）
+        //
+        // 【为什么放在启动期硬拦，而不是只写进运维手册】
+        // 020 是「存量库升级」脚本，按设计不自动执行。但漏跑的后果是静默的：
+        // REPLACE INTO 按含 load_batch 的旧主键判重，跨批次重复照旧产生，
+        // 不报错、不告警，只是统计报表把同一行算两遍。
+        // 实测吃过这个亏：fact_score 曾静默积累 560,051 条重复（98%），
+        // 是人工比对行数才发现的。既然重复本身无声，就必须在启动时替它出声。
+        //
+        // 这里的 SQLException 也要记为错误：查不出主键就无法确认迁移是否完成，
+        // 「查失败」不能当成「没问题」——那正是这类校验最容易被绕过的方式。
+        try (Connection conn = registry.get("research").getConnection()) {
+            errors.addAll(FactPrimaryKeyGuard.violations(
+                    conn, researchDialect, targetSchemas.getCore()));
+        } catch (SQLException e) {
+            errors.add("无法校验事实表主键（不能确认 020 迁移是否已执行）: " + e.getMessage());
+        }
+
+        if (!errors.isEmpty()) {
+            fail(errors);
+        }
         log.info("启动自检通过");
     }
 

@@ -446,14 +446,14 @@ if [ -z "$JAR" ] && [ -d "$ROOT/app" ]; then
 fi
 [ -n "$JAR" ] || JAR="$ROOT/app/app.jar"   # 都没有时保留交付包路径用于报错提示
 # 建表后复核用的关键表清单：每份脚本各取一张有代表性的表，
-# 共 14 项，对应 14 份脚本 —— 漏执行任何一份都会少一张，于是能精确指认「哪份没跑成」。
+# 每一项对应一份脚本 —— 漏执行任何一份都会少一张，于是能精确指认「哪份没跑成」。
 # 刻意不只数「表总数≥N」：那种判法在脚本新增/删减表时会失真，
 # 而这里每项都绑定了具体脚本，将来脚本变动只需同步这份清单。
 # ⚠️ 新增脚本时必须同时改三处：这里、下面的 SQL_FILES、以及 tools/pack.js 的 expected。
 #    只改其中一处会出现「脚本执行了但复核不查」或「打包时判定缺脚本」两种不一致。
-KEY_TABLES="map_patient,job_etl_task,dim_stay,fact_observation,derived_sofa,stg_observe_module_item_record,stg_patient_info_lis_item,stg_advice_execute,stg_doc_record_score,job_etl_checkpoint,job_table_stat,fact_medication,job_sys_user,fact_observation_revision,research_project,research_dataset,research_export"
-KEY_TOTAL=17
-# 15 份建表脚本，按编号顺序执行（顺序 = 依赖顺序，不要随意调整）
+KEY_TABLES="map_patient,job_etl_task,dim_stay,fact_observation,derived_sofa,stg_observe_module_item_record,stg_patient_info_lis_item,stg_advice_execute,stg_doc_record_score,job_etl_checkpoint,job_table_stat,fact_medication,job_sys_user,fact_observation_revision,research_project,research_dataset,research_export,job_etl_watermark"
+KEY_TOTAL=18
+# 17 份建表脚本，按编号顺序执行（顺序 = 依赖顺序，不要随意调整）
 SQL_FILES=(
   "001_schemas.sql"
   "002_p1_identity.sql"
@@ -471,6 +471,11 @@ SQL_FILES=(
   "014_fact_revision.sql"
   "015_research_project.sql"
   "016_research_export.sql"
+  # 019 是增量抽取的水位线表。**必须在建表清单里**：
+  # STG 抽取每次启动都要读写它，缺表则第一次增量抽取直接失败；
+  # 而它曾是「新建了但没登记」，部署路径下静默不建表，install-all.sql 路径下却有——
+  # 两条部署路径装出来的库不一致，属于最难查的一类现场问题。
+  "019_etl_watermark.sql"
 )
 # 可选脚本：**刻意不放进 SQL_FILES**，部署时绝不自动执行。
 #
@@ -484,6 +489,18 @@ SQL_FILES=(
 # 与 tools/pack.js 的 expected 清单。
 OPTIONAL_SQL_FILES=(
   "017_perf_index.sql"
+  # 018 是一次性数据修复，内含真实 DELETE 语句（清理跨批次重复行）。
+  # 绝不自动执行：它是否该跑、在哪些表上跑，取决于该院的重复形态，
+  # 属于需要运维先看预演结果再决定的操作。随包交付仅为留档与复发时重跑。
+  "018_factor_batch_dedup.sql"
+  # 020 是**存量库升级**脚本：把 7 张事实表的主键去掉 load_batch。
+  # 不自动执行有三个理由：
+  #   ① 全新库不需要 —— 005 建表时主键已不含 load_batch，跑了只是白重建一遍表；
+  #   ② 要重建整张表（合计约 277 万行 / 2.4 GB），必须在维护窗口内、并先停 ETL；
+  #   ③ 必须先确认业务键重复为 0，否则 ADD PRIMARY KEY 会失败。
+  # 但「不自动执行」不等于「可以忘」：漏跑会让 REPLACE INTO 按含批号的旧主键判重，
+  # 跨批重复静默回归。StartupVerifier 已加主键自检，未迁移会拒绝启动。
+  "020_fact_pk_drop_batch.sql"
 )
 
 # ---------- 1. 环境检查 ----------
@@ -1776,8 +1793,11 @@ check_sql_manifest(){
   done
   for f in "$SQL_DIR"/*.sql; do
     base="$(basename "$f")"
-    case " ${SQL_FILES[*]} " in *" $base "*) continue ;; esac
-    # install-all.sql 是打包时由 001~014 合成的「DBA 一次性脚本」，不是独立的一份，
+    # OPTIONAL_SQL_FILES 里的脚本已明确登记为「按设计不自动执行」，
+    # 不该再报「未登记」——那条警告的语义是「漏登记了」，
+    # 而 017/018 是刻意不执行的。把两者混为一谈会让运维以为清单缺项。
+    case " ${SQL_FILES[*]} ${OPTIONAL_SQL_FILES[*]} " in *" $base "*) continue ;; esac
+    # install-all.sql 是打包时合成的「DBA 一次性脚本」，不是独立的一份，
     # 不该也不会被本脚本执行（列进未登记清单只会制造噪音）。
     [ "$base" = "install-all.sql" ] && continue
     unlisted="$unlisted $base"

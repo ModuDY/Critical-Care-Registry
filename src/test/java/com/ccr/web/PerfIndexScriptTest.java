@@ -68,17 +68,31 @@ class PerfIndexScriptTest {
     }
 
     @Test
-    @DisplayName("pack.js 合成 install-all.sql 时必须排除 017")
+    @DisplayName("pack.js 合成 install-all.sql 时必须排除不该自动跑的三类脚本")
     void packExcludesOptionalFromInstallAll() throws Exception {
         String js = Files.readString(ROOT.resolve("tools/pack.js"),
                 StandardCharsets.UTF_8);
 
-        // 合成 install-all.sql 的那段 readdir 必须过滤掉可选脚本
-        assertTrue(js.contains("OPTIONAL_SQL"),
-                "pack.js 应定义可选脚本清单，用于从 install-all.sql 中排除");
-        assertTrue(js.contains("!OPTIONAL_SQL.includes(f)"),
-                "合成 install-all.sql 的 readdir 必须显式排除可选脚本，"
-                        + "否则 DBA 一条命令就会跑到大表建索引");
+        // 排除清单由三类脚本组成，缺任何一类都会让 install-all.sql 变成危险文件：
+        //   017 大表建索引   —— 一条命令就在 8GB 表上建索引
+        //   018 真实 DELETE  —— 初始化脚本里出现删数据语句，存量库重跑会真删
+        //   020 存量库升级   —— 重建整表，全新库跑它纯属浪费，存量库跑它要停 ETL
+        //
+        // 原先这里断言字面量 "OPTIONAL_SQL"，锁定的是变量名；
+        // 改名后测试失败但语义没变。故改为断言「排除清单内容」与「filter 引用它」，
+        // 这样以后再改名不会被误报，而漏掉某一类脚本仍会被抓住。
+        assertTrue(js.contains("BUNDLE_EXCLUDED"),
+                "pack.js 应定义 install-all.sql 的排除清单");
+        assertTrue(js.contains("!BUNDLE_EXCLUDED.includes(f)"),
+                "合成 install-all.sql 的 readdir 必须显式排除该清单");
+
+        for (String script : new String[]{
+                "017_perf_index.sql", "018_factor_batch_dedup.sql",
+                "020_fact_pk_drop_batch.sql"}) {
+            assertTrue(js.contains("'" + script + "'"),
+                    "排除清单必须包含 " + script
+                            + "，否则它会被拼进 install-all.sql 并被 DBA 一条命令执行");
+        }
     }
 
     @Test

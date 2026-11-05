@@ -4,7 +4,7 @@
 |---|---|
 | 作业编号 | OPS-2026-11-02-03 |
 | 目标站 | A 院，MariaDB 10.5.6，实例 `read_only=0` / `lower_case_table_names=0` |
-| 目标 | **`install.sh` 在真实库上跑通一次**：建表 34 张 → 服务启动 → 健康检查 UP → 7 页可登录 |
+| 目标 | **`install.sh` 在真实库上跑通一次**：建表 38 张 → 服务启动 → 健康检查 UP → 7 页可登录 |
 | 用到脚本 | `deploy/install.sh`（不是 `run.sh`；本单不含 Docker） |
 | 前置 | 已有 `zing_icu_db_prod` / `zing_doctor_db_prod` 只读账号；`zing_ccr_db_prod` **库已建、表未建** |
 | 预计耗时 | 首次约 40–60 分钟（含排查） |
@@ -30,7 +30,7 @@
 | 无库模式启动 | `--deployment.skip-db-checks=true` 启动成功，健康检查 UP |
 | 7 页 + 登录 | 未登录 302；登录后 7 页全部 200 |
 
-**没验证过的（本作业要验证的就是这一条）**：`install.sh` 在真实 MariaDB 上把 34 张表真正建出来。
+**没验证过的（本作业要验证的就是这一条）**：`install.sh` 在真实 MariaDB 上把 38 张表真正建出来。
 此前所有验证都在「不连库」的前提下完成，`001`→`014` 的执行段**一次都没真实跑过**。
 
 ---
@@ -170,7 +170,7 @@ bash deploy/install.sh --no-start
 [1/5] 环境检查 ...            → [完成] Java 版本 21 / 后端产物 ... （约 30M）
 [2/5] 生成外挂配置与脱敏密钥  → [完成] 已生成配置 ...（mysql 方言）
 [3/5] 初始化科研库 ...        → [完成] 建表脚本执行完成
-                                [完成] 建表后复核通过（14 张代表性表均存在，14 份脚本都已生效）
+                                [完成] 建表后复核通过（18 张代表性表均存在，17 份脚本都已生效）
 [4/5] 已按要求不启动服务
 ```
 
@@ -190,7 +190,7 @@ bash deploy/install.sh --skip-db
 
 适用两种情况：① 无任何数据库客户端/JDBC 通道；② 运维规范要求 DDL 由 DBA 执行。
 
-**DBA 侧**（在能连库的机器上，按编号顺序，**001 → 014 一个不能少**）：
+**DBA 侧**（在能连库的机器上，按编号顺序，**001 → 019 一个不能少**）：
 
 ```bash
 cd deploy/sql/mysql
@@ -198,25 +198,29 @@ cd deploy/sql/mysql
 # ⚠️ 不要加 -D zing_ccr_db_prod：001 的职责就是建这个库，
 #    库若还不存在，客户端会在连接阶段报 1049 Unknown database，001 根本跑不到。
 #    本项目各份脚本全部用「库名全限定」写法，不带 -D 是安全的。
+#
+# ⚠️ 这份清单必须与 install.sh 的 SQL_FILES 一致（SqlManifestTest 会校验）。
+#    017/018/020 是可选脚本，本阶段**不要**执行。
 for f in 001_schemas.sql 002_p1_identity.sql 003_etl_queue.sql \
          004_p1_dims.sql 005_p2_facts.sql 006_p3_derived.sql \
          007_stg_events.sql 008_stg_pipeline_lab.sql 009_stg_advice_tube_patient.sql \
          010_stg_score.sql 011_etl_checkpoint.sql 012_table_stat.sql \
-         013_sys_user.sql 014_fact_revision.sql; do
+         013_sys_user.sql 014_fact_revision.sql 015_research_project.sql \
+         016_research_export.sql 019_etl_watermark.sql; do
   echo "== $f"
   mysql -h <HOST> -P <PORT> -u <RESEARCH_RW_USER> -p < "$f" || { echo "失败于 $f，停止"; break; }
 done
 ```
 
-**建完复核（期望 34）**：
+**建完复核（期望 38）**：
 
 ```sql
 SELECT COUNT(*) FROM information_schema.TABLES
- WHERE TABLE_SCHEMA = 'zing_ccr_db_prod' AND TABLE_NAME LIKE '%';   -- 期望 34
+ WHERE TABLE_SCHEMA = 'zing_ccr_db_prod' AND TABLE_NAME LIKE '%';   -- 期望 38
 ```
 
-> 34 = 001 建库（无表）+ 002~014 共 13 份脚本里的 34 条 `CREATE TABLE`。
-> 若得 33，先查是不是漏了 `014_fact_revision`（修订层，只影响改值追溯）；
+> 38 = 001 建库（无表）+ 002~016、019 共 17 份脚本里的 38 条 `CREATE TABLE`。
+> 若少了 `job_etl_watermark`，第一次增量抽取会直接失败（水位线表）。
 > 若少了 `job_sys_user`，直接后果是**登录失败**——账号存在那张表里。
 
 **应用侧**：
@@ -229,8 +233,8 @@ bash deploy/install.sh --skip-db      # 跳过建库建表，只起服务
 
 ## 6. ⚠️ 失败后怎么重来（这是本项目最容易踩的坑）
 
-`sql/` 下 14 份脚本是**裸 `CREATE TABLE`，不带 `IF NOT EXISTS`**，因此**不可重复执行**。
-002 及其后共 13 份都不带 `IF NOT EXISTS`（只有 001 的 `CREATE DATABASE` 带）。
+`sql/` 下 17 份脚本是**裸 `CREATE TABLE`，不带 `IF NOT EXISTS`**，因此**不可重复执行**。
+002 及其后共 16 份都不带 `IF NOT EXISTS`（只有 001 的 `CREATE DATABASE` 带）。
 
 **失败的正确处理是彻底重来，不是再跑一遍**：
 

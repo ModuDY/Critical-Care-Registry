@@ -40,7 +40,7 @@ node tools/pack.js --dev        # 开发期试打包（允许 -SNAPSHOT，包名
 | 2 | 仓库门禁 | 命名 / 行尾 / 涉密已有问题时，包也不该出 |
 | 3 | 构建 + 驱动完整性 | jar 内缺 mariadb / dm 驱动时，无客户端现场就装不上 |
 | 4 | 编译 `DbInit.class` | `.gitignore` 排除了 `*.class`，不显式编译则包内无 JDBC 兜底通道 |
-| 5-6 | 结构 + SQL 14 份齐全 | 少一份脚本会静默少表，装完才发现 |
+| 5-6 | 结构 + SQL 17 份齐全 | 少一份脚本会静默少表，装完才发现 |
 | 7 | VERSION.txt / sha256.txt | **在压缩前生成**，否则进不了包 |
 | 8 | 打包 | 自写 ZIP 写入器（UTF-8 标志位），`jar` 命令会把中文名压成乱码 |
 | 9 | 解压回验 | 真解一次，确认关键文件与中文文件名在 zip 里没丢没坏 |
@@ -55,7 +55,7 @@ zing-ccr/                       ← 固定名：升级 unzip -o 覆盖到同一�
 ├── VERSION.txt / sha256.txt    ← 版本信息在这里，不在目录名里
 ├── app/zing-ccr-platform-v1.0.0.jar
 ├── config/application.example.yml  application.b-dm.example.yml
-├── sql/{mysql,dm}/001~014.sql  ← 14 份脚本、34 张表
+├── sql/{mysql,dm}/001~019.sql  ← 17 份自动执行（38 张表）+ 3 份可选
 ├── tools/db-init/{DbInit.java,DbInit.class}
 └── docs/
 ```
@@ -180,11 +180,14 @@ DB_DIALECT=dm ... bash deploy/install.sh
 
 ### 建表可重复执行（幂等）
 
-`sql/` 下 14 份脚本全是**裸 `CREATE TABLE`，不带 `IF NOT EXISTS`**
+`sql/` 下 17 份自动执行的脚本全是**裸 `CREATE TABLE`，不带 `IF NOT EXISTS`**
 （达梦 8.x 不支持该子句，且同一份脚本要兼容两种方言，方言特性不能进 SQL）。
 **幂等不在 SQL 里，而在 `tools/db-init` 的 `DbInit`**：建表/建索引/建序列/加列/列注释
 在执行前先查元数据，对象已存在则跳过并打印「[DB] 表已存在，跳过: xxx」。
 唯一的数据语句（013 的初始管理员）写成 `INSERT ... SELECT ... WHERE NOT EXISTS`。
+
+> `ALTER TABLE ... DROP PRIMARY KEY, ADD PRIMARY KEY`（020 用的形态）**不在这套幂等分派里**，
+> 所以 020 刻意不进 `SQL_FILES`，否则每次部署都会重建 7 张事实表。
 
 **所以：中途失败或中断后，直接重跑 `install.sh` 即可，不需要 DROP 库。**
 全新库 → 全部创建；已有库 → 全部跳过；半成品库 → 缺什么补什么。
@@ -237,7 +240,7 @@ EOF
 chmod 600 /opt/ccr/ccr.env
 
 # 2b. DBA 按目标库方言执行初始化
-#    最省事的方式是执行打包时合成的那一份（14 份已合并，一条命令）：
+#    最省事的方式是执行打包时合成的那一份（17 份已合并，一条命令）：
 #      mysql -h <HOST> -P <PORT> -u <USER> -p < sql/mysql/install-all.sql
 #      disql <USER>/<PWD>@<HOST>:<PORT> `start sql/dm/install-all.sql`
 #    也可在 sql/<dm|mysql>/ 下按编号逐份执行 001 到 014，一个都不能少。
@@ -305,6 +308,31 @@ IMAGE=zing-ccr-platform:v1.0.0 sh run.sh
 | 7 | `mode` 与 server 指纹交叉校验 | 应用启动 |
 | 8 | 源/目标 schema 存在性（缺失即退出，不自动建库） | 应用启动 |
 | 9 | LIS 取数编码已配置（必须 3 个，按站点） | 应用启动 |
+| 10 | 7 张事实表主键不含 `load_batch`（存量库未跑 020 即退出） | 应用启动 |
+
+> 第 10 项为什么也做成硬失败：装载器已改用 `REPLACE INTO`，判重依据就是主键。
+> 若库侧主键仍带着 `load_batch`，跨批次重复会**静默回归**——不报错，
+> 只是查询时同一行被统计两遍。实测吃过这个亏：`fact_score` 曾静默积累
+> 56 万条重复（占 98%）。见下节。
+
+## 存量库升级：020 事实表主键迁移
+
+**全新安装不需要做这一步**——`005_p2_facts.sql` 建表时主键已不含 `load_batch`。
+
+只有「库是旧版本装的、代码升级到 v1.0.1 及以上」时才需要执行
+`sql/{mysql,dm}/020_fact_pk_drop_batch.sql`：
+
+```bash
+# 1) 先停 ETL（关掉调度），确认没有抽取任务在跑
+# 2) 跑第 0 节前置检查：7 张表都必须 total_rows = biz_keys
+#    （有重复时 ADD PRIMARY KEY 会失败，别跳过这一步）
+# 3) 留维护窗口执行迁移：7 张表合计约 277 万行 / 2.4 GB，改主键要重建表与索引
+# 4) 跑第 2 节复核：主键不应含 load_batch，且 load_batch 列必须仍然存在
+```
+
+该脚本**刻意不自动执行**（已登记在 `OPTIONAL_SQL_FILES`）：
+迁移要重建整表，不能在无人值守的部署流程里跑。
+但「不自动执行」不等于「可以忘」——漏跑会被启动自检第 10 项挡住，服务拒绝启动。
 
 查看自检结果：
 

@@ -452,15 +452,26 @@ for (const dialect of ['mysql', 'dm']) {
   //     现场常常是「应用机不能连库、或库侧只允许 DBA 操作」，此时让人照着
   //     001~014 逐份敲 14 条命令，既容易漏也容易顺序错。拼成一份，一条命令搞定。
   //     每份都带来源标题，出问题能直接看出是哪一份脚本的语句。
-  // 【必须排除可选脚本】这里原本是 readdirSync 全部 .sql，
-  // 017_perf_index.sql 会被一并拼进 install-all.sql —— 那等于让 DBA
-  // 用一条命令就把索引建到 1,812 万行的表上（一次全表扫描 + 排序，
-  // 长时间占满 I/O），与「按需 opt-in」的设计正好相反。
-  // 拼进去还很难被发现：DBA 拿到的是一份「初始化脚本」，
-  // 里面藏着一条大表建索引，出问题也不好定位来源。
-  const OPTIONAL_SQL = ['017_perf_index.sql'];
+  // 【必须排除两类脚本】它们都不该出现在「一次性初始化脚本」里：
+  //
+  // 1) 017_perf_index.sql —— 大表建索引。
+  //    拼进去等于让 DBA 用一条命令就把索引建到 1,812 万行的表上
+  //    （一次全表扫描 + 排序，长时间占满 I/O），与「按需 opt-in」正好相反。
+  //
+  // 2) 018_factor_batch_dedup.sql —— **内含真实 DELETE 语句**。
+  //    它是「一次性数据修复」，文件头已写明在 A 院执行完毕、保留仅为口径记录。
+  //    拼进初始化脚本后后果有两层：
+  //      · 全新库上执行 —— 拿 DELETE ... LIMIT 5000 去删刚建好的空表，无害但莫名其妙；
+  //      · 存量库上重跑 install-all.sql —— 这条 DELETE 会真的删数据。
+  //    「初始化脚本里出现 DELETE」本身就不可接受：DBA 拿到的应是纯建库语句。
+  // 3) 020_fact_pk_drop_batch.sql —— 存量库升级用。全新库执行 install-all.sql 时
+  //    主键本就正确，拼进去只会把 7 张刚建好的空表各重建一遍，纯属浪费；
+  //    而它一旦被误当初始化语句，还会在「已有数据的库」上重建大表。
+  const BUNDLE_EXCLUDED = [
+    '017_perf_index.sql', '018_factor_batch_dedup.sql', '020_fact_pk_drop_batch.sql',
+  ];
   const files = fs.readdirSync(src)
-      .filter(f => f.endsWith('.sql') && !OPTIONAL_SQL.includes(f)).sort();
+      .filter(f => f.endsWith('.sql') && !BUNDLE_EXCLUDED.includes(f)).sort();
   const parts = [
     '-- ============================================================',
     `-- 重症科研数据库（CCR）一次性初始化脚本（${dialect}）`,
@@ -946,7 +957,7 @@ for (const dialect of ['mysql', 'dm']) {
     '008_stg_pipeline_lab.sql', '009_stg_advice_tube_patient.sql',
     '010_stg_score.sql', '011_etl_checkpoint.sql', '012_table_stat.sql',
     '013_sys_user.sql', '014_fact_revision.sql', '015_research_project.sql',
-    '016_research_export.sql',
+    '016_research_export.sql', '019_etl_watermark.sql',
   ];
   const miss = expected.filter((f) => !files.includes(f));
   if (miss.length) die(`sql/${dialect} 缺脚本: ${miss.join(', ')}`);
@@ -956,11 +967,22 @@ for (const dialect of ['mysql', 'dm']) {
   // 而不登记又会落进 extra 的泛化警告里 —— 那条警告说的是
   // 「有未登记脚本」，与「这份脚本按设计就不该自动执行」是两回事，
   // 运维看到会以为打包漏了登记。
-  const optional = ['017_perf_index.sql'];
+  //
+  // 017：大表建索引，按需 opt-in。
+  // 018：一次性数据修复，内含真实 DELETE，必须由运维在确认重复形态后手工执行。
+  // 020：存量库升级（事实表主键去 load_batch），要重建整表 + 停 ETL，走维护窗口。
+  const optional = [
+    '017_perf_index.sql', '018_factor_batch_dedup.sql', '020_fact_pk_drop_batch.sql',
+  ];
   const optionalMiss = optional.filter((f) => !files.includes(f));
   if (optionalMiss.length) die(`sql/${dialect} 缺可选脚本: ${optionalMiss.join(', ')}`);
 
-  const extra = files.filter((f) => !expected.includes(f) && !optional.includes(f));
+  // install-all.sql 是 5.2b 刚合成的产物，就落在这个目录里。
+  // 不排除它，每次打包都会报「有未登记脚本: install-all.sql」——
+  // 而那条警告的本意是「有人加了脚本但忘了登记」，被自己的产物触发后
+  // 会让人习以为常，真出现未登记脚本时反而没人看了。
+  const extra = files.filter((f) => !expected.includes(f) && !optional.includes(f)
+      && f !== 'install-all.sql');
   if (extra.length) warn(`sql/${dialect} 有未登记脚本: ${extra.join(', ')}`);
   info(`sql/${dialect}: ${expected.length + optional.length} 份齐全`
       + `（含可选脚本 ${optional.length} 份，不自动执行）`);
