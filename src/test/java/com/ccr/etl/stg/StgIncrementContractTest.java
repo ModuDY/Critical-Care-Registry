@@ -86,13 +86,16 @@ class StgIncrementContractTest {
         // countSourceUpTo 与 countWithFilterUpTo 的调用必须传 startAfter；
         // 不带下界时「id <= 终点」数进全部历史行，分母远大于本批行数，
         // 对账每次 NG（实测 E6：搬对 2 行仍 NG），水位线永不推进。
-        assertTrue(src.contains("countSourceUpTo(c, mapping, source,\n"
-                        + "                            startAfter, scannedTo, effectiveScope)"),
+        //
+        // 【按参数序列匹配，不锁缩进】断言的意图是「下界被传进去了」，
+        // 与代码怎么换行、缩进几格无关。此前这里写死了缩进空格数，
+        // 一次正常的重排就让它误报失败——那等于用测试守住格式而不是守住行为。
+        String flat = src.replaceAll("\\s+", " ");
+        assertTrue(flat.contains("countSourceUpTo(c, mapping, source, startAfter, scannedTo, effectiveScope)"),
                 "分母实点必须带游标下界 startAfter");
-        assertTrue(src.contains("countWithFilterUpTo(c, mapping, source, filter,\n"
-                        + "                                            startAfter, scannedTo, effectiveScope)"),
+        assertTrue(flat.contains("countWithFilterUpTo(c, mapping, source, filter, startAfter, scannedTo, effectiveScope)"),
                 "过滤数实点必须与分母同口径（带下界）");
-        assertTrue(src.contains("tallyUnmatched(c, mapping, source, startAfter,"),
+        assertTrue(flat.contains("tallyUnmatched(c, mapping, source, startAfter,"),
                 "归因统计必须与分母同口径（带下界）");
 
         // 「区间为空」分支：scannedTo=null 且 startAfter 非 null 时分母必须为 0，

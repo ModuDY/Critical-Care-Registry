@@ -102,7 +102,17 @@ public record Reconciliation(
         String hint = diff > 0
                 ? "有 " + diff + " 行去向不明：既未入仓，也没有可指认的过滤/隔离原因"
                 : "入仓数比源有效数多 " + (-diff) + " 行：疑似同一行被重复写入，或源侧统计漏算";
-        return "对账未通过（" + taskCode + "/" + loadBatch + "）：" + hint + scopeNote;
+        // 【必须把四个计数一并写出，否则这条消息无法用于定位】
+        //
+        // 实跑现场只留下「有 30 行去向不明」时，能做的判断只有「可能丢数据了」：
+        // 分母是 30 还是 3,000,000、过滤数是 0 还是 17 万、差额来自哪一侧，
+        // 全部要回服务端翻日志、还要能对上当时的 SQL。
+        // 而这条消息会被写进 job_etl_task.last_error，是现场唯一长期可查的凭据——
+        // 四个数一起写进去，读的人当场就能判断是「分母口径偏大」还是「真的少搬了」。
+        // 附带消耗只有几十字节，而 last_error 列宽 2000。
+        String detail = "（源 " + sourceValidCount + " / 入仓 " + loadedCount
+                + " / 过滤 " + filteredCount + " / 隔离 " + quarantinedCount + "）";
+        return "对账未通过（" + taskCode + "/" + loadBatch + "）：" + hint + detail + scopeNote;
     }
 
     /**

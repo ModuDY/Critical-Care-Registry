@@ -306,11 +306,28 @@ public class StgExtractor {
         //
         // 统计查询本身不需要事务一致性：源表是活库，本来就没有"同一时刻"可言
         // （活库校正逻辑见下方）。取连接时才建池，开发模式才能无库运行。
-        try (Connection c = researchProvider.get().getConnection()) {
-            // 【外层必须显式自动提交】它要一直活到对账结束，中间横跨整表搬迁。
-            // 若这里是隐式事务，就是一个存活数分钟的长事务；内层每批用新连接
+        //
+        // 【这条连接不能跨越搬迁，必须在插入前还回池里】
+        //
+        // 早年这里是 `try (Connection c = ...)` 包住整个方法：从开跑前的统计
+        // 一直持有到对账结束，中间横跨整表搬迁。小表只要几秒，看不出问题；
+        // 但 LIS 单片实测约 3 小时、三片约 9 小时，而 Hikari 的 maxLifetime
+        // （ETL 池取 7 小时）记的是**物理连接的年龄**，housekeeping 到点就关——
+        // 哪怕此刻它正被这条「长期持有」的连接占着。
+        // 于是装载跑了一半，下一条统计语句直接报 Connection is closed。
+        //
+        // 现场看到的正是这个：etl_stg_patient_info_lis_item 失败于
+        // `java.sql.SQLException: Connection is closed`。
+        // 而队列里所有任务的耗时都是 0 秒——那是旧版「整轮共用同一个 now」
+        // 的计时缺陷，与真实耗时无关，不能据此判断「它跑得很快」。
+        //
+        // 正确形态：统计按需取连接、用完立刻归还。搬迁期间池里没有
+        // 任何一条被这条路径长期占用的连接，寿命问题自然消失。
+        Connection c = researchProvider.get().getConnection();
+        try {
+            // 【外层必须显式自动提交】统计语句之间不需要原子性，
+            // 若这里是隐式事务，就是个存活数小时的长事务；内层每批用新连接
             // 写同一张目标表时，会与它争锁 → 实测 Lock wait timeout exceeded。
-            // 统计本来也不需要跨语句一致性：源是活库，不存在「同一时刻」。
             c.setAutoCommit(true);
             try {
                 // 【口径定义】三个计数必须让等式 sourceValid = loaded + filtered + quarantined
@@ -424,6 +441,13 @@ public class StgExtractor {
                 // 分多次执行删除时这个窗口被拉得更长，冲突概率直接变成必然。
                 //
                 // 用独立连接并在删完后立刻提交，把锁的生命周期压缩到删除本身。
+                //
+                // 【搬迁开始前把统计连接还回池里】这是本次修复的核心：
+                // 下面 insertInChunksDetailed 动辄数小时，若继续持有 c，
+                // 它的物理连接会在 maxLifetime 到点时被 housekeeping 关掉，
+                // 之后重建的那条再执行第一条统计就报 Connection is closed。
+                // 统计本身按需再取即可，不值得为「少一次建连」冒这个险。
+                c.close();
                 long deleted;
                 try (Connection delConn = researchProvider.get().getConnection()) {
                     delConn.setAutoCommit(true);
@@ -437,6 +461,13 @@ public class StgExtractor {
                         effectiveScope, startAfter);
                 long loaded = ins.loaded();
                 String scannedTo = ins.scannedThroughId();
+
+                // 【搬迁结束，重新取一条统计连接】
+                // 上面那条已显式还回池里（见「搬迁开始前把统计连接还回池里」）。
+                // 重新取的这条是新借出的，能拿到池里当前健康的物理连接——
+                // 若沿用那条跨越数小时的旧连接，此刻它多半已被 maxLifetime 关闭。
+                c = researchProvider.get().getConnection();
+                c.setAutoCommit(true);
 
                 // 【活库校正：用游标位置给分母定界，而不是重算全表总数】
                 //
@@ -488,38 +519,50 @@ public class StgExtractor {
                     // → 水位线不推进 → 增量失效。
                     long bounded = countSourceUpTo(c, mapping, source,
                             startAfter, scannedTo, effectiveScope);
-                    // 抽取期间被源侧删掉的行数。这些行在删除前已被本批读出并入库，
-                    // 所以它们既不属于「过滤」也不属于「隔离」，而是合法入仓的一部分。
-                    // 增量口径下直接拿入仓数对比：本批读出的行全部落在 (起点, 终点]，
-                    // 若区间现存行数少于入仓数，差的就是事后被源侧删掉的那些。
-                    long deletedDuringRun = Math.max(0, loaded - bounded);
-                    if (deletedDuringRun > 0) {
+                    // 【本批读到的行还剩下多少 —— 用它反推「读取后被源侧删掉的行」】
+                    //
+                    // 这里必须先量「区间内满足 filter 的行数」，再与 loaded 比。
+                    // 不能用 `loaded - bounded` 当删除量：那个式子在
+                    // 「删掉的都是被过滤的行」时恒为 0，于是删除量被漏掉，
+                    // 而 filterLoss 仍按现存行数扣减，等式立刻变成负差额 ——
+                    // 正是实跑里报「入仓数比源有效数多 543 行」的成因。
+                    //
+                    // 反例（真机形态，数字取小便于核对）：
+                    //   区间原有 1,000 行，其中 10 行 del_flag<>0，入仓 990；
+                    //   抽取期间源侧删掉 5 行 del_flag=0 的行。
+                    //   插入结束后 bounded = 995（已不含那 5 行），
+                    //   于是 loaded(990) < bounded(995)，`loaded - bounded` 为负被折成 0，
+                    //   删除量记 0；而 filterLoss = 995 − 985 = 10；
+                    //   等式 995 = 990 + 10 → −5，报「多写了 5 行」。
+                    //   那 5 行确实写了、也确实存在过，只是现在不在源里了。
+                    long present = countWithFilterUpTo(c, mapping, source, filter,
+                            startAfter, scannedTo, effectiveScope);
+                    // 读取时存在、现在已不在源里的行数：它们已合法入仓，必须计入分母。
+                    long gone = Math.max(0, loaded - present);
+                    if (gone > 0) {
                         // 【源侧并发删除，不是我们多写了】
                         //
                         // 实测 B 院用药明细报「入仓比源多 5,334 行」，措辞会把人
                         // 引向「重复写入」这个不存在的问题。真相是：抽取期间源系统
                         // 删掉了 5,334 行（用药明细会随医嘱作废被清理），
                         // 而我们在这之前已经把那些行读出并写入目标表。
-                        log.warn("{} 源表在 ({} , {}] 区间现存 {} 行 < 入仓 {} 行："
+                        log.warn("{} 源表在 ({} , {}] 区间现存满足过滤条件 {} 行 < 入仓 {} 行："
                                         + "源侧删除了 {} 行，这些行在删除前已被本批读出并入库。"
-                                        + "对账分母取较大者，不计为重复写入",
-                                mapping.stgTable(), startAfter, scannedTo, bounded, loaded,
-                                deletedDuringRun);
-                        reasons.add(deletedDuringRun + " 行：抽取期间源侧删除"
+                                        + "对账分母已加回这些行，不计为重复写入",
+                                mapping.stgTable(), startAfter, scannedTo, present, loaded, gone);
+                        reasons.add(gone + " 行：抽取期间源侧删除"
                                 + "（删除前已读出并入库，不是重复写入）");
                     }
-                    sourceTotal = reconcileDenominator(bounded, loaded);
-                    // 【filterLoss 与分母必须量自同一区间】
+                    // 分母 = 区间现存行数 + 读取后被源侧删掉的行数。
+                    // 后者必须加回：它们进过目标表，是等式里合法的入仓部分，
+                    // 事后重数看不到它们，不加回就必然差一截。
+                    sourceTotal = bounded + gone;
+                    // 【filterLoss 必须与分母同口径】
                     //
-                    // filterLoss 的定义是「区间行数 − 满足 filter 的行数」。
-                    // 沿用「被删的行同时加回两侧」的口径（实测案例见 git 历史：
-                    // 源侧删 5,334 行曾把差额报成「过滤多算」），
-                    // 只是把全表计数换成了区间计数，与分母同口径。
-                    filterLoss = filter.isEmpty() ? 0
-                            : Math.max(0, sourceTotal
-                                    - (countWithFilterUpTo(c, mapping, source, filter,
-                                            startAfter, scannedTo, effectiveScope)
-                                            + deletedDuringRun));
+                    // 定义是「现存区间行数 − 现存且满足 filter 的行数」。
+                    // 只看现存行（bounded 与 present 同口径），不再掺入删除量 ——
+                    // 删除量已经整体加进分母，若这里再加一次就会被算成「过滤多算」。
+                    filterLoss = bounded - present;
                 } else if (startAfter != null) {
                     // 【游标区间为空：本批一条行都没读到】
                     //
@@ -529,8 +572,32 @@ public class StgExtractor {
                     // 会对账 NG（分母=历史行数、分子=0），而且此后每次空跑都会 NG，
                     // 把真实的差额告警淹没在每天必现的假告警里。
                     // 插入结束后才写入的行 id > startAfter，属下一批，不计入本批。
+                    //
+                    // 【但「读到 0 行」与「入仓 0 行」是两件事，不能混用一个分支】
+                    // 本分支的前提是 scannedTo == null，它只能说明<b>游标查询</b>
+                    // 没有返回位置，不能说明<b>INSERT 影响 0 行</b>。
+                    // 反例：源表在该区间确实有行、INSERT 也确实写进去了，
+                    // 但游标查询与 INSERT 不是同一个快照——若游标查询那一次
+                    // 恰好读在源侧删除之后（或同一批行在两次查询之间被清掉），
+                    // nextId 返回 NULL 而 loaded > 0。
+                    // 此时把分母置 0，等式变成 0 = loaded + ... 必然为负差额，
+                    // 报「入仓比源多 loaded 行」——而实际一行都没多写。
+                    //
+                    // 判据是 loaded：装载非 0 时本分支根本不成立，不能走到这里。
+                    // 走到这里就必须让差额说清楚，而不是把矛盾留给对账。
                     sourceTotal = 0;
                     filterLoss = 0;
+                    if (loaded > 0) {
+                        // 装载了行却没有游标终点：分母无从确定。
+                        // 【不能把分母折成 loaded 来「配平」】那会让 unexplianed 恒为 0，
+                        // 正是本类最忌讳的恒等式——差额必须继续暴露出来。
+                        // 但必须给出说清缘由的 reason，否则现场只会看到
+                        // 「入仓比源多 N 行，疑似重复写入」，而去查一个并不存在的重复。
+                        reasons.add("已入仓 " + loaded + " 行但游标终点为空（"
+                                + mapping.stgTable() + "）：INSERT 有行、游标查询却返回空，"
+                                + "两者不是同一快照；分母无法确定，差额不可解释，"
+                                + "需检查游标列 " + mapping.cursorColumn() + " 在该区间是否可读");
+                    }
                 } else {
                     // 无下界且无终点的存量兼容路径（表空）：按原口径
                     filterLoss = filter.isEmpty() ? 0
@@ -694,6 +761,18 @@ public class StgExtractor {
                 log.error("{} 抽取失败，已落库的批次需重跑本批清理（batch={}）: {}",
                         mapping.stgTable(), batch, e.toString());
                 throw e;
+            }
+        } finally {
+            // c 在搬迁开始前就被显式还回池里（那里不关闭会跨越数小时），
+            // 搬迁后又重新取了一条。这里兜底关闭：正常路径下它仍是那条新连接，
+            // 若中途抛异常则可能是任意一条——都必须归还，否则池里 4 条连接
+            // 会被失败的任务一条条耗干，后续任务全部卡在「获取连接超时 10 秒」。
+            try {
+                if (c != null && !c.isClosed()) {
+                    c.close();
+                }
+            } catch (SQLException ignore) {
+                // 关闭失败不影响抽取结论：任务已按失败/成功回写。
             }
         }
     }
