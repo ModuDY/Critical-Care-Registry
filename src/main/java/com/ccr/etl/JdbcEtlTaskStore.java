@@ -114,6 +114,34 @@ public class JdbcEtlTaskStore implements EtlTaskStore {
                     + "    lease_owner = NULL, lease_expire_time = NULL, update_time = ? "
                     + "WHERE id = ? AND run_status = 'running' AND lease_owner = ?";
 
+    /**
+     * 把「比当前批更旧、且仍处于 ready」的任务显式置为 skipped。
+     *
+     * <p><b>为什么必须显式置 skip，而不是靠「只领最新批」自然挡住：</b>
+     * 「只领 {@code MAX(load_batch)}」只保证当天批次优先。当天批次全部跑完后
+     * （success/failed 都不再是 ready），{@code MAX(load_batch)} 里就只剩旧批的 ready 行，
+     * 于是下一轮 tick 会开始领取旧批——<b>它们仍会被执行</b>，
+     * 只是「晚一天」。而它们带的是旧批号，写进事实层后按批号统计会被当成当天的数据。
+     *
+     * <p><b>判据是「旧于当前批」而不是「所有非当前批」：</b>
+     * 手工全量批（{@code full-*} / {@code prod-*}）与 {@code lis-verify-*} 的字典序
+     * 排在数字之后，它们<b>比当前批更新</b>，属于人工显式发起的动作，绝不能跳过。
+     * 因此条件用 {@code load_batch < 当前批}——只收那些「被时间抛下」的批次。
+     *
+     * <p><b>不改 attempt_count：</b>这个字段记录「实际执行过几次」。
+     * 跳过的任务一次都没执行，把它加 1 会让运维误判成「跑过但失败」。
+     *
+     * <p><b>原因写进 last_error：</b>列名是历史包袱（它装的是「为什么不成功」），
+     * 复用它而非新增列，避免动表结构。原因里带上具体批号，
+     * 便于回溯「哪些批被系统主动放弃了」。
+     */
+    static final String SQL_SKIP_STALE =
+            "UPDATE " + SCHEMA_PLACEHOLDER + ".job_etl_task "
+                    + "SET run_status = 'skipped', last_error = ?, "
+                    + "    lease_owner = NULL, lease_expire_time = NULL, update_time = ? "
+                    + "WHERE run_status = 'ready' AND del_flag = '0' "
+                    + "  AND load_batch < ?";
+
     static final String SQL_ENQUEUE =
             "INSERT INTO " + SCHEMA_PLACEHOLDER + ".job_etl_task "
                     + "(task_code, load_batch, window_start_time, window_end_time, run_status, "
@@ -142,6 +170,7 @@ public class JdbcEtlTaskStore implements EtlTaskStore {
     private final String sqlMarkFailed;
     private final String sqlEnqueue;
     private final String sqlCountByStatus;
+    private final String sqlSkipStale;
 
     public JdbcEtlTaskStore(DataSourceRegistry registry, DataSourceProperties props) {
         this.registry = registry;
@@ -160,6 +189,39 @@ public class JdbcEtlTaskStore implements EtlTaskStore {
         this.sqlMarkFailed = bind(schema, SQL_MARK_FAILED);
         this.sqlEnqueue = bind(schema, SQL_ENQUEUE);
         this.sqlCountByStatus = bind(schema, SQL_COUNT_BY_STATUS);
+        this.sqlSkipStale = bind(schema, SQL_SKIP_STALE);
+    }
+
+    /**
+     * 把比 {@code currentBatch} 更旧的 ready 任务置为 skipped。
+     *
+     * @param currentBatch 当前批次（yyyyMMdd 或手工批号）
+     * @return 被跳过的条数
+     */
+    @Override
+    public int skipStaleBatch(String currentBatch, String reason, Instant now) {
+        if (currentBatch == null || currentBatch.isBlank()) {
+            throw new IllegalArgumentException("currentBatch 不能为空");
+        }
+        DataSource ds = registry.getResearch();
+        try (Connection c = ds.getConnection();
+             PreparedStatement ps = c.prepareStatement(sqlSkipStale)) {
+            // last_error 有列宽上限，超长会让 UPDATE 整体失败、这批旧任务永远留在 ready
+            String why = truncate(reason == null || reason.isBlank()
+                    ? "批号早于当前批 " + currentBatch + "，未执行"
+                    : reason, LAST_ERROR_MAX);
+            ps.setString(1, why);
+            ps.setTimestamp(2, Timestamp.from(now));
+            ps.setString(3, currentBatch);
+            int n = ps.executeUpdate();
+            if (n > 0) {
+                log.warn("将 {} 条早于当前批 {} 的任务置为 skipped（旧批不再执行；原因已写入 last_error）",
+                        n, currentBatch);
+            }
+            return n;
+        } catch (SQLException e) {
+            throw new IllegalStateException("跳过旧批 ETL 任务失败: " + e.getMessage(), e);
+        }
     }
 
     /** 把模板里的 schema 占位符换成实际值 */

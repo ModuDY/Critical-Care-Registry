@@ -96,6 +96,7 @@ class JdbcEtlTaskStoreTest {
                 JdbcEtlTaskStore.SQL_MARK_SUCCESS,
                 JdbcEtlTaskStore.SQL_MARK_FAILED,
                 JdbcEtlTaskStore.SQL_ENQUEUE,
+                JdbcEtlTaskStore.SQL_SKIP_STALE,
         };
 
         for (String sql : templates) {
@@ -129,6 +130,49 @@ class JdbcEtlTaskStoreTest {
                 "领取语句完全不看 load_batch，昨天残留的 ready 任务会抢占今天的窗口：" + sql);
         assertTrue(sql.contains("MAX(load_batch)"),
                 "应以最新批次为限；不限定批次就失去『当天数据优先』的保证：" + sql);
+    }
+
+    /**
+     * 「只领最新批」只能保证当天优先，挡不住旧批。
+     *
+     * <p>当天批次全部落成 success/failed 之后（都不再是 ready），
+     * {@code MAX(load_batch)} 就只剩旧批的 ready 行，下一轮 tick 会开始领取旧批。
+     * 它们带旧批号，写进事实层后按批号统计会被当成当天数据。
+     * 所以必须有一条显式关门的语句。
+     */
+    @Test
+    @DisplayName("旧批必须能显式置 skipped，且原因可查")
+    void staleBatchCanBeSkipped() {
+        String sql = JdbcEtlTaskStore.SQL_SKIP_STALE;
+
+        assertTrue(sql.contains("'skipped'"), "旧批要置为独立状态 skipped：" + sql);
+        assertTrue(sql.contains("run_status = 'ready'"),
+                "只能动 ready 行；动 running 会与正在执行的任务抢状态：" + sql);
+        assertTrue(sql.contains("last_error = ?"),
+                "跳过必须写明原因，否则运维只能翻日志猜「为什么这批没跑」：" + sql);
+        assertTrue(sql.contains("del_flag = '0'"), "不得动已软删除的行：" + sql);
+    }
+
+    @Test
+    @DisplayName("跳过判据必须是『早于当前批』——手工全量批字典序更大，绝不能误跳")
+    void skipUsesStrictlyOlderThan() {
+        String sql = JdbcEtlTaskStore.SQL_SKIP_STALE;
+
+        assertTrue(sql.contains("load_batch < ?"),
+                "判据必须是严格小于当前批。若写成 != 当前批，"
+                        + "手工全量批 full-*/prod-*（字典序更大、代表人工显式发起）"
+                        + "会被一起跳掉，等于把人工操作静默取消：" + sql);
+        assertFalse(sql.contains("load_batch <> ?"), "不得用不等号：" + sql);
+        assertFalse(sql.contains("NOT IN"), "不得用 NOT IN 排除式判据：" + sql);
+    }
+
+    @Test
+    @DisplayName("跳过不改 attempt_count——一次都没执行过，加 1 会被误读成「跑过但失败」")
+    void skipDoesNotTouchAttemptCount() {
+        String sql = JdbcEtlTaskStore.SQL_SKIP_STALE;
+
+        assertFalse(sql.contains("attempt_count"),
+                "attempt_count 记录实际执行次数；skipped 一次都没执行，不该自增：" + sql);
     }
 
     @Test

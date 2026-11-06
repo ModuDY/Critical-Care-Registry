@@ -48,10 +48,31 @@ class InMemoryEtlTaskStore implements EtlTaskStore {
         return true;
     }
 
+    /**
+     * 等价于
+     * {@code SELECT MIN(id) ... WHERE ready AND load_batch = (SELECT MAX(load_batch) ...)}。
+     *
+     * <p><b>必须按「最新批」过滤，不能领任意 ready 行。</b>
+     * 早先这里只挑第一条 ready，与真 SQL 的「限定最新批」不一致——
+     * 结果是：真实现里旧批会被挡住，替身里却照领不误，
+     * <b>测试与生产给出相反结论</b>，比没有测试更危险。
+     * 已实测踩到：断言「旧批任务不得被领取执行」在替身下为 false 而失败。
+     */
     @Override
     public synchronized Optional<EtlTask> claim(String worker, Duration lease, Instant now) {
+        String latestBatch = null;
         for (Row r : rows.values()) {
-            if (r.status == EtlTaskStatus.READY) {
+            if (r.status == EtlTaskStatus.READY
+                    && (latestBatch == null || r.loadBatch.compareTo(latestBatch) > 0)) {
+                latestBatch = r.loadBatch;
+            }
+        }
+        if (latestBatch == null) {
+            return Optional.empty();
+        }
+        final String target = latestBatch;
+        for (Row r : rows.values()) {
+            if (r.status == EtlTaskStatus.READY && r.loadBatch.equals(target)) {
                 // 等价于 UPDATE ... WHERE id=? AND run_status='ready'
                 r.status = EtlTaskStatus.RUNNING;
                 r.owner = worker;
@@ -106,6 +127,31 @@ class InMemoryEtlTaskStore implements EtlTaskStore {
             if (taskCodes != null && !taskCodes.isEmpty() && !taskCodes.contains(r.taskCode)) {
                 continue;
             }
+            n++;
+        }
+        return n;
+    }
+
+    /**
+     * 等价于 {@code UPDATE ... SET run_status='skipped' WHERE run_status='ready' AND load_batch < ?}。
+     * <p>
+     * 语义严格对齐 SQL：只动 <b>ready</b> 的行（running/success/failed 一律不碰），
+     * 只动严格早于当前批的批次。这两条少一条，替身就会把不该跳的任务跳掉，
+     * 测试反而掩盖生产问题。
+     */
+    @Override
+    public synchronized int skipStaleBatch(String currentBatch, String reason, Instant now) {
+        int n = 0;
+        for (Row r : rows.values()) {
+            if (r.status != EtlTaskStatus.READY) {
+                continue;
+            }
+            // load_batch 是 VARCHAR，判据与 SQL 同为字符串比较
+            if (r.loadBatch.compareTo(currentBatch) >= 0) {
+                continue;
+            }
+            r.status = EtlTaskStatus.SKIPPED;
+            r.lastError = reason;
             n++;
         }
         return n;

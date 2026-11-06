@@ -62,7 +62,7 @@ public class EtlService {
 
         List<Map<String, Object>> rows = new ArrayList<>();
         Map<String, Integer> byStatus = new LinkedHashMap<>();
-        for (String s : List.of("ready", "running", "success", "failed")) {
+        for (String s : List.of("ready", "running", "success", "failed", "skipped")) {
             byStatus.put(s, 0);
         }
 
@@ -194,7 +194,12 @@ public class EtlService {
                      + "SET run_status = 'ready', lease_owner = NULL, lease_expire_time = NULL, "
                      + "    last_error = NULL, start_time = NULL, end_time = NULL, "
                      + "    attempt_count = 0, update_by = ?, update_time = ? "
-                     + "WHERE id = ? AND run_status IN ('success', 'failed') AND del_flag = '0'")) {
+                     // 必须含 'skipped'：旧批被系统主动放弃后，
+                     // 「补跑某一批」的唯一出口就是把这个任务重置为 ready。
+                    // 若不允许重置 skipped，那条补跑路径就被代码堵死，
+                     // 运维只能直接改库 —— 反而更容易出错。
+                    + "WHERE id = ? AND run_status IN ('success', 'failed', 'skipped')"
+                    + " AND del_flag = '0'")) {
             ps.setString(1, "web");
             ps.setTimestamp(2, java.sql.Timestamp.from(Instant.now()));
             ps.setLong(3, id);

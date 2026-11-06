@@ -58,7 +58,10 @@
             ready: ['待执行', 'tag-gray'],
             running: ['执行中', 'tag-blue'],
             success: ['成功', 'tag-green'],
-            failed: ['失败', 'tag-red']
+            failed: ['失败', 'tag-red'],
+            // 「已跳过」单独一色：它既不是成功也不是失败。
+            // 用灰色与 failed 的红色区分开，避免运维把「系统主动不跑」当成故障去追
+            skipped: ['已跳过', 'tag-gray']
         };
 
         function tag(status) {
@@ -160,7 +163,10 @@
                 '</tr></thead><tbody>';
 
             rows.forEach(function (r) {
-                var canReset = r.runStatus === 'success' || r.runStatus === 'failed';
+                // skipped 也要能重跑：旧批被系统主动放弃后，
+                // 「补跑某批」唯一的出口就是把它重置为 ready
+                var canReset = r.runStatus === 'success' || r.runStatus === 'failed'
+                    || r.runStatus === 'skipped';
                 html += '<tr>' +
                     '<td><span class="num" style="font-size:12px">' + CCR.escape(r.loadBatch) + '</span></td>' +
                     '<td><span class="num" style="font-size:12px">' + CCR.escape(r.taskCode) + '</span></td>' +

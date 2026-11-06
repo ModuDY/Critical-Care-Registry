@@ -143,7 +143,8 @@ public class EtlScheduler {
     }
 
     /** 单轮执行结果，供日志与测试断言 */
-    public record RunResult(int reclaimed, int enqueued, int claimed, int succeeded, int failed,
+    public record RunResult(int reclaimed, int enqueued, int skippedStale,
+                            int claimed, int succeeded, int failed,
                             String skipReason) {
 
         /** 本轮是否被跳过 */
@@ -197,9 +198,11 @@ public class EtlScheduler {
     private void tick() {
         try {
             RunResult r = runOnce(Instant.now());
-            if (!r.skipped() && (r.claimed() > 0 || r.reclaimed() > 0 || r.failed() > 0)) {
-                log.info("ETL 轮次完成：回收 {}，登记 {}，领取 {}，成功 {}，失败 {}",
-                        r.reclaimed(), r.enqueued(), r.claimed(), r.succeeded(), r.failed());
+            if (!r.skipped() && (r.claimed() > 0 || r.reclaimed() > 0
+                    || r.failed() > 0 || r.skippedStale() > 0)) {
+                log.info("ETL 轮次完成：回收 {}，登记 {}，跳旧批 {}，领取 {}，成功 {}，失败 {}",
+                        r.reclaimed(), r.enqueued(), r.skippedStale(),
+                        r.claimed(), r.succeeded(), r.failed());
             }
         } catch (RuntimeException e) {
             // scheduleWithFixedDelay 在任务抛出异常后会永久停止后续执行。
@@ -272,13 +275,34 @@ public class EtlScheduler {
         int reclaimed = store.reclaimExpired(now);
         int enqueued = enqueueBatch(now);
 
+        // 【先登记本批，再把更旧的 ready 任务关门】
+        // 顺序不能反：若先跳旧批、后登记本批，则本批尚未 ready 时
+        // 「旧于当前批」集合是完整的，跳得没错；但一旦登记失败（如库抖动），
+        // 旧批已被跳过、本批也没登记，这一刻队列里什么都没有，调度器会空转一轮。
+        // 先登记保证「至少有一批能跑」，再清理更旧的，语义更稳。
+        String currentBatch = LocalDate.ofInstant(now, zone).format(BATCH_FORMAT);
+        int skippedStale = store.skipStaleBatch(currentBatch,
+                "批号早于当前批 " + currentBatch + "，按「只领当前批」策略不执行；"
+                        + "如需补跑该批，请手工把对应任务 reset 为 ready",
+                now);
+
         int claimed = 0;
         int succeeded = 0;
         int failed = 0;
 
         while (claimed < MAX_TASKS_PER_TICK) {
+            // 【每个任务各自取时刻，不能整轮共用一个 now】
+            // 早先整轮只取一次 now 并传给 claim/markFailed/markSuccess，
+            // 于是同一轮里 29 个任务的 start_time 与 end_time 完全相同、
+            // 耗时恒为 0 —— 任务面板「耗时」列整列是 0，
+            // 「哪个通道最慢、某通道是否超时」全部无从判断。
+            // 实测后果：20261106 批次 29 个任务全部落在 01:00:14 这一秒，
+            // 而其中一条失败原因是「入仓比源多 543 行」——
+            // 那个判断必须扫 1,825 万行才对得出，不可能在 0 秒内完成。
+            // 数据本身没错，是计时字段把真相抹掉了，导致后续无法评估耗时上限。
+            Instant taskNow = Instant.now();
             Optional<EtlTask> next = store.claim(workerId,
-                    Duration.ofSeconds(etl.getLeaseSeconds()), now);
+                    Duration.ofSeconds(etl.getLeaseSeconds()), taskNow);
             if (next.isEmpty()) {
                 break;
             }
@@ -290,7 +314,7 @@ public class EtlScheduler {
                 // 队列里有任务但没有对应处理器：多为配置/部署不一致。
                 // 置为 failed 而不是留 running，否则要等租约到期才会重试，且日志上看不出原因。
                 store.markFailed(task.id(), workerId,
-                        "未注册该通道的处理器: " + task.taskCode(), now);
+                        "未注册该通道的处理器: " + task.taskCode(), Instant.now());
                 failed++;
                 log.warn("任务 {} 的通道 {} 没有对应处理器", task.id(), task.taskCode());
                 continue;
@@ -303,12 +327,13 @@ public class EtlScheduler {
                 java.util.Set<String> missing = unmetPredecessors(handler, task);
                 if (!missing.isEmpty()) {
                     String reason = "前置通道未成功，跳过执行: " + missing;
-                    store.markFailed(task.id(), workerId, reason, now);
+                    store.markFailed(task.id(), workerId, reason, Instant.now());
                     failed++;
                     log.error("任务 {}（{}）{}", task.id(), task.taskCode(), reason);
                     continue;
                 }
 
+                long t0 = System.currentTimeMillis();
                 handler.execute(task);
 
                 // 对账是入仓之后的第二道关：数据已经写进去了，但差额无法解释时
@@ -318,24 +343,29 @@ public class EtlScheduler {
                 Reconciliation rec = handler.reconcile(task);
                 if (rec != null && !rec.balanced()) {
                     String reason = rec.describeImbalance();
-                    store.markFailed(task.id(), workerId, reason, now);
+                    store.markFailed(task.id(), workerId, reason, Instant.now());
                     failed++;
-                    log.error("任务 {}（{}）对账未通过: {}",
-                            task.id(), task.taskCode(), reason);
+                    log.error("任务 {}（{}）对账未通过: {}（本通道耗时 {} 秒）",
+                            task.id(), task.taskCode(), reason,
+                            (System.currentTimeMillis() - t0) / 1000);
                     continue;
                 }
 
-                if (store.markSuccess(task.id(), workerId, now)) {
+                if (store.markSuccess(task.id(), workerId, Instant.now())) {
                     succeeded++;
+                    log.info("任务 {}（{}，批次 {}）执行完成，耗时 {} 秒",
+                            task.id(), task.taskCode(), task.loadBatch(),
+                            (System.currentTimeMillis() - t0) / 1000);
                 }
             } catch (Exception e) {
-                store.markFailed(task.id(), workerId, e.toString(), now);
+                store.markFailed(task.id(), workerId, e.toString(), Instant.now());
                 failed++;
                 log.error("任务 {}（{}）执行失败: {}", task.id(), task.taskCode(), e.toString());
             }
         }
 
-        return new RunResult(reclaimed, enqueued, claimed, succeeded, failed, null);
+        return new RunResult(reclaimed, enqueued, skippedStale,
+                claimed, succeeded, failed, null);
     }
 
     /**
@@ -394,6 +424,7 @@ public class EtlScheduler {
     }
 
     private RunResult skip(String reason) {
-        return new RunResult(0, 0, 0, 0, 0, reason);
+        // reclaimed, enqueued, skippedStale, claimed, succeeded, failed, skipReason
+        return new RunResult(0, 0, 0, 0, 0, 0, reason);
     }
 }

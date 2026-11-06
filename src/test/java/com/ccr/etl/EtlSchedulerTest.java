@@ -382,6 +382,61 @@ class EtlSchedulerTest {
 
     // ---------- 辅助 ----------
 
+    @Test
+    @DisplayName("早于当前批的 ready 任务被置 skipped，且原因写明——旧批不再被悄悄执行")
+    void staleBatchIsSkippedNotRun() {
+        // 【真实现场】2026-11-06 开工前队列里积着 19 个 ready，全部是 11-05 的批号。
+        // 「只领最新批」只保证当天优先；当天批次跑完后，MAX(load_batch)
+        // 会回落到旧批，于是旧批在次日被补齐执行，写入旧批号数据。
+        // 注意批号要与 IN_WINDOW（2026-10-30）比较：这里取 20261029 确保它严格更旧，
+        // 否则用例本身就证明不了「旧批被跳」这件事。
+        store.enqueue("old_channel", "20261029", IN_WINDOW, IN_WINDOW, IN_WINDOW);
+
+        // 「旧批没被执行」不能靠 handler 是否被调用来判断：
+        // 同一个 taskCode 在当前批也会被登记并正常执行。
+        // 只能看那条旧任务自己的状态——它必须是 skipped，而不是 success/failed/running。
+        boolean[] ran = {false};
+        EtlScheduler s = scheduler(new EtlProperties(), new DeploymentProperties(),
+                handler("stg_observation", () -> ran[0] = true));
+        EtlScheduler.RunResult r = s.runOnce(IN_WINDOW);
+
+        assertEquals(1, r.skippedStale(), "11-05 的 ready 任务应被跳过 1 条");
+        assertEquals(1, r.claimed(), "本轮只该领取当前批那 1 条");
+        assertTrue(ran[0], "当前批的通道应当正常执行（跳旧批不能误伤当天）");
+        assertEquals(EtlTaskStatus.SKIPPED, store.statusOf("old_channel"),
+                "跳过必须是独立状态 skipped，不能留 ready（留着下次还会被领），"
+                        + "也不能记 failed（失败会被前置闸门当告警每天重报）");
+        assertTrue(store.lastErrorOf("old_channel").contains("早于当前批"),
+                "必须写明为什么没跑，否则运维只能翻日志猜：" + store.lastErrorOf("old_channel"));
+    }
+
+    @Test
+    @DisplayName("当前批不会被跳过——跳旧批不能误伤当天任务")
+    void currentBatchIsNotSkipped() {
+        EtlScheduler s = scheduler(new EtlProperties(), new DeploymentProperties(),
+                handler("stg_observation", () -> { }));
+        EtlScheduler.RunResult r = s.runOnce(IN_WINDOW);
+
+        assertEquals(0, r.skippedStale(), "当天批次是 20261030，不该有任何任务被跳过");
+        assertEquals(EtlTaskStatus.SUCCESS, store.statusOf("stg_observation"),
+                "当天通道必须正常执行完成");
+    }
+
+    @Test
+    @DisplayName("手工全量批字典序更大，属于人工显式发起，绝不能被「跳旧批」误跳")
+    void manualFullBatchNotSkipped() {
+        // full-*/prod-*/lis-verify-* 字典序排在纯数字批号之后（更大），
+        // 判据用 load_batch < 当前批 才安全。若写成「非当前批一律跳」，
+        // 这些人工发起的批次会被静默取消。
+        store.enqueue("manual_channel", "full-20261029", IN_WINDOW, IN_WINDOW, IN_WINDOW);
+
+        EtlScheduler s = scheduler(new EtlProperties(), new DeploymentProperties(),
+                handler("stg_observation", () -> { }));
+        EtlScheduler.RunResult r = s.runOnce(IN_WINDOW);
+
+        assertEquals(0, r.skippedStale(), "full- 批号比当前批字典序大，不该被跳过");
+    }
+
     private interface Body {
         void run() throws Exception;
     }

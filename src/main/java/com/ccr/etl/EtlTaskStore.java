@@ -64,4 +64,20 @@ public interface EtlTaskStore {
      * @return 满足条件的通道数
      */
     int countByStatus(String loadBatch, EtlTaskStatus status, java.util.Collection<String> taskCodes);
+
+    /**
+     * 把比 {@code currentBatch} 更旧的 {@code ready} 任务显式置为
+     * {@link EtlTaskStatus#SKIPPED}，原因写入 {@code last_error}。
+     *
+     * <p><b>为什么需要它：</b>「只领最新批」只保证当天批次优先，
+     * 当天跑完后领取条件会回落到旧批，旧批仍会被执行并写入旧批号数据。
+     * 这个操作把旧批明确关门，让「哪些批被系统放弃」在库里可查，
+     * 不再依赖运维事后翻日志推断。
+     *
+     * <p>判据是「早于当前批」，手工全量批（{@code full-*}/{@code prod-*}）
+     * 字典序更大、不会被误跳。
+     *
+     * @return 被跳过的条数
+     */
+    int skipStaleBatch(String currentBatch, String reason, Instant now);
 }
