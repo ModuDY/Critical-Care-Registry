@@ -229,3 +229,104 @@ COMMENT ON COLUMN zing_ccr_db_prod.derived_apache2.baseline_rule IS 'APACHE II �
 
 CREATE INDEX idx_derived_apache2_stay ON zing_ccr_db_prod.derived_apache2 (stay_id, score_time);
 CREATE INDEX idx_derived_apache2_ver ON zing_ccr_db_prod.derived_apache2 (algorithm_version, load_batch);
+
+-- ============ derived_fluid ============
+-- 液体平衡（课题 2）。与 mysql/006 逐列一致，仅自增写法、索引外建与列注释方式不同。
+-- 列含义与设计理由见 mysql 侧文件内注释，此处只补 DM 侧特有约束。
+--
+-- 【VARCHAR 按字节声明】本实例 LENGTH_IN_CHAR=0，中文按字节计。
+-- MySQL 侧 missing_item_codes 为 255，故 DM 侧 765；三列版本号同理 ×3。
+--
+-- 【空桶不按 0 计入、不足时点写 NULL】
+-- 这两条是课题 2 核心指标可比的前提，写在列注释里供复核者直接看到。
+CREATE TABLE zing_ccr_db_prod.derived_fluid (
+    id                  BIGINT IDENTITY(1,1) NOT NULL,
+    stay_id             BIGINT        NOT NULL,
+    -- 窗口起点 = 入科时刻，与 derived_sofa 的 score_time 同构造
+    score_time          TIMESTAMP     NOT NULL,
+
+    -- 连续覆盖段的合计；三项都要，只存净值无法区分「大进大出」与「小进小出」
+    intake_total_ml     DECIMAL(14,4),
+    output_total_ml     DECIMAL(14,4),
+    net_total_ml        DECIMAL(14,4),
+
+    -- 轨迹三时点；数据不足时 NULL，不外推
+    net_24h_ml          DECIMAL(14,4),
+    net_48h_ml          DECIMAL(14,4),
+    net_72h_ml          DECIMAL(14,4),
+
+    -- 绝对值最大的那一日净平衡
+    max_daily_net_ml    DECIMAL(14,4),
+    first_negative_day  INT,
+    overload_percent    DECIMAL(10,4),
+    -- 计算过负荷时实际用到的体重，供复核百分比的分母
+    weight_kg           DECIMAL(10,3),
+
+    day_count           INT           NOT NULL,
+    hours_covered       DECIMAL(10,2) NOT NULL,
+    recorded_hours      DECIMAL(10,2),
+    sparse_bucket_count INT           NOT NULL,
+
+    missing_item_count  INT           NOT NULL,
+    missing_item_codes  VARCHAR(765),   -- MySQL 255 × 3
+
+    -- 版本化三列（§5.1、§13.5）
+    algorithm_version   VARCHAR(96)   NOT NULL,   -- fluid_v1
+    window_rule         VARCHAR(384)  NOT NULL,   -- icu_first_72h_daily_bucket_linear
+    baseline_rule       VARCHAR(384)  NOT NULL,   -- admission_first_weight / none
+
+    load_batch          VARCHAR(96)   NOT NULL,
+    tenant_id           VARCHAR(96),
+    del_flag            CHAR(1)       DEFAULT '0',
+    del_by              VARCHAR(96),
+    del_time            TIMESTAMP,
+    create_by           VARCHAR(96),
+    create_time         TIMESTAMP,
+    update_by           VARCHAR(96),
+    update_time         TIMESTAMP,
+    sort_no             INT,
+    status              VARCHAR(48),
+
+    CONSTRAINT pk_derived_fluid PRIMARY KEY (id),
+    CONSTRAINT uq_derived_fluid_ver
+        UNIQUE (stay_id, score_time, algorithm_version, window_rule, baseline_rule, load_batch)
+);
+
+COMMENT ON TABLE zing_ccr_db_prod.derived_fluid IS '液体平衡（日桶从入科起连续切分，空桶中断，不足时点写 NULL）';
+COMMENT ON COLUMN zing_ccr_db_prod.derived_fluid.id IS '自增主键';
+COMMENT ON COLUMN zing_ccr_db_prod.derived_fluid.stay_id IS 'dim_stay.id';
+COMMENT ON COLUMN zing_ccr_db_prod.derived_fluid.score_time IS '窗口起点=入科时刻，与 derived_sofa 同构造';
+COMMENT ON COLUMN zing_ccr_db_prod.derived_fluid.intake_total_ml IS '连续覆盖段入量合计 mL';
+COMMENT ON COLUMN zing_ccr_db_prod.derived_fluid.output_total_ml IS '连续覆盖段出量合计 mL';
+COMMENT ON COLUMN zing_ccr_db_prod.derived_fluid.net_total_ml IS '连续覆盖段净平衡=入-出；空桶不计 0，段被空桶中断';
+COMMENT ON COLUMN zing_ccr_db_prod.derived_fluid.net_24h_ml IS '第 24 小时累积；不足 24 小时覆盖时为 NULL，不外推';
+COMMENT ON COLUMN zing_ccr_db_prod.derived_fluid.net_48h_ml IS '第 48 小时累积；不足 48 小时覆盖时为 NULL，不外推';
+COMMENT ON COLUMN zing_ccr_db_prod.derived_fluid.net_72h_ml IS '第 72 小时累积；不足 72 小时覆盖时为 NULL，不外推';
+COMMENT ON COLUMN zing_ccr_db_prod.derived_fluid.max_daily_net_ml IS '单日净平衡绝对值最大者；负平衡优先';
+COMMENT ON COLUMN zing_ccr_db_prod.derived_fluid.first_negative_day IS '首个日净平衡<0 的日序号(从1计)；从未为负时 NULL';
+COMMENT ON COLUMN zing_ccr_db_prod.derived_fluid.overload_percent IS '累积平衡(L)/体重(kg)×100；体重不可用时 NULL，不代入默认体重';
+COMMENT ON COLUMN zing_ccr_db_prod.derived_fluid.weight_kg IS '计算过负荷时实际用到的体重 kg；缺失时 NULL';
+COMMENT ON COLUMN zing_ccr_db_prod.derived_fluid.day_count IS '可用日桶数；无可用日桶时为 0（非 NULL）';
+COMMENT ON COLUMN zing_ccr_db_prod.derived_fluid.hours_covered IS '实际覆盖小时数之和；与 recorded_hours 差距大说明记录稀疏';
+COMMENT ON COLUMN zing_ccr_db_prod.derived_fluid.recorded_hours IS '桶内首末记录时间跨度之和；远小于 hours_covered 说明记录稀疏';
+COMMENT ON COLUMN zing_ccr_db_prod.derived_fluid.sparse_bucket_count IS '记录跨度过短的日桶个数，供 DQ 观察';
+COMMENT ON COLUMN zing_ccr_db_prod.derived_fluid.missing_item_count IS '缺项数；每项都有具名编码，见 missing_item_codes';
+COMMENT ON COLUMN zing_ccr_db_prod.derived_fluid.missing_item_codes IS '缺项清单；带计数的项形如 unit_not_volume_excluded:12';
+COMMENT ON COLUMN zing_ccr_db_prod.derived_fluid.algorithm_version IS 'fluid_v1；换桶宽或截断方式必须换版本号';
+COMMENT ON COLUMN zing_ccr_db_prod.derived_fluid.window_rule IS '含桶宽与摊分规则，如 icu_first_72h_24h_bucket_linear';
+COMMENT ON COLUMN zing_ccr_db_prod.derived_fluid.baseline_rule IS '体重口径，如 admission_first_weight';
+COMMENT ON COLUMN zing_ccr_db_prod.derived_fluid.load_batch IS '装载批次号，参与唯一键';
+COMMENT ON COLUMN zing_ccr_db_prod.derived_fluid.tenant_id IS '租户标识';
+COMMENT ON COLUMN zing_ccr_db_prod.derived_fluid.del_flag IS '逻辑删除标记 0=有效';
+COMMENT ON COLUMN zing_ccr_db_prod.derived_fluid.del_by IS '删除人';
+COMMENT ON COLUMN zing_ccr_db_prod.derived_fluid.del_time IS '删除时间';
+COMMENT ON COLUMN zing_ccr_db_prod.derived_fluid.create_by IS '创建人';
+COMMENT ON COLUMN zing_ccr_db_prod.derived_fluid.create_time IS '创建时间';
+COMMENT ON COLUMN zing_ccr_db_prod.derived_fluid.update_by IS '更新人';
+COMMENT ON COLUMN zing_ccr_db_prod.derived_fluid.update_time IS '更新时间';
+COMMENT ON COLUMN zing_ccr_db_prod.derived_fluid.sort_no IS '排序号';
+COMMENT ON COLUMN zing_ccr_db_prod.derived_fluid.status IS '状态';
+COMMENT ON COLUMN zing_ccr_db_prod.derived_fluid.window_rule IS '含桶宽与摊分规则；换口径必须换 algorithm_version';
+
+CREATE INDEX idx_derived_fluid_stay ON zing_ccr_db_prod.derived_fluid (stay_id, score_time);
+CREATE INDEX idx_derived_fluid_ver ON zing_ccr_db_prod.derived_fluid (algorithm_version, load_batch);

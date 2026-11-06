@@ -69,4 +69,25 @@ public class DerivedEtlConfig {
     public EtlTaskHandler etlDerivedApache2(DerivedApache2Loader loader) {
         return new DerivedApache2Handler(loader);
     }
+
+    /**
+     * 液体平衡（课题 2）：入量取 fact_input、出量取 fact_output。
+     *
+     * <p>与前三张派生表不同，本表<b>不需要站点编码配置</b>：
+     * 出入量的方向由 {@code dim_item.io_type} 决定，已在事实层分流，
+     * 派生层直接读两张事实表即可。这也是它最先接通的原因——零新增外部依赖。
+     */
+    @Bean
+    public DerivedFluidLoader derivedFluidLoader(DataSourceProperties props,
+                                                 DataSourceRegistry registry) {
+        String db = props.getResearch().getSchemas().getCore();
+        // 出入量合计 127 万行，与 SOFA 扫 fact_score 全量同理，
+        // 必须走 socketTimeout 放宽到 10 分钟的 ETL 池
+        return new DerivedFluidLoader(registry::getEtl, db);
+    }
+
+    @Bean
+    public EtlTaskHandler etlDerivedFluid(DerivedFluidLoader loader) {
+        return new DerivedFluidHandler(loader);
+    }
 }
