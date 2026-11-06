@@ -114,4 +114,35 @@ class JdbcEtlTaskStoreTest {
         assertTrue(bound.contains("INTO ccr_stg_x.job_etl_task"), bound);
         assertFalse(bound.contains("{schema}"), "占位符必须被完全替换掉：" + bound);
     }
+
+    /**
+     * 领取时只看 {@code MIN(id)} 是一个真实缺陷：队列里残留昨天没跑完的 ready 任务时，
+     * 今夜首轮会<b>先把昨天的批号连着跑一遍</b>，当天的新批次排在它们后面。
+     * 实测现场某晚开工前积着 {@code ready=19}，全部是昨天的批号。
+     */
+    @Test
+    @DisplayName("领取必须限定最新批次——否则首轮实际是『补跑昨天』而非当天批次")
+    void claimRestrictedToLatestBatch() {
+        String sql = JdbcEtlTaskStore.SQL_NEXT_READY_ID;
+
+        assertTrue(sql.contains("load_batch"),
+                "领取语句完全不看 load_batch，昨天残留的 ready 任务会抢占今天的窗口：" + sql);
+        assertTrue(sql.contains("MAX(load_batch)"),
+                "应以最新批次为限；不限定批次就失去『当天数据优先』的保证：" + sql);
+    }
+
+    @Test
+    @DisplayName("领取不能只返回多行或依赖排序——候选必须唯一，否则 CAS 会反复打空")
+    void candidateIsSingleRow() {
+        String sql = JdbcEtlTaskStore.SQL_NEXT_READY_ID;
+
+        // 用聚合而不是 ORDER BY ... LIMIT：LIMIT 是 MySQL/MariaDB 专有，
+        // DM 上不可用；本项目两套方言并存，写死 LIMIT 会让 B 院直接报语法错误。
+        assertTrue(sql.contains("MIN(id)"),
+                "候选必须是单行 id；返回多行会让 claim 拿到错误的任务：" + sql);
+        assertFalse(sql.toUpperCase().contains("LIMIT"),
+                "LIMIT 是 MySQL 专有语法，DM 上会报错：" + sql);
+        assertFalse(sql.toUpperCase().contains("ROW_NUMBER"),
+                "窗口函数在 DM 老版本不可靠，统一用聚合保两方言同构：" + sql);
+    }
 }

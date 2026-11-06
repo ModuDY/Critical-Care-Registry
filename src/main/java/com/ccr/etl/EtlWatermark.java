@@ -23,6 +23,10 @@ import java.time.Instant;
  * <p>本类的键是 {@code (task_code, src_table)}：水位线跟着<b>源表</b>走。
  * 换批号不影响它，抽取从上次停下的位置继续。
  *
+ * <p><b>【分片通道必须按片分开记账】</b>水位线的键里还编码了分片序号：
+ * 分片通道的 {@code src_table} 存成 {@code patient_info_lis_item@s0} / {@code @s1}。
+ * <b>三片共用一条水位线是一个会造成静默丢数据的真实缺陷</b>，见 {@link #shardKey}。
+ *
  * <p><b>两层分工（不是重复实现）：</b>
  * <table border="1">
  *   <tr><th>表</th><th>键</th><th>回答的问题</th></tr>
@@ -49,6 +53,33 @@ public class EtlWatermark {
     private static final String TABLE = "job_etl_watermark";
     private static final Logger log = LoggerFactory.getLogger(EtlWatermark.class);
 
+    /**
+     * 分片水位线的键后缀分隔符。
+     *
+     * <p><b>为什么分片必须各记各的水位线（这是一个真实缺陷的修复）：</b>
+     * LIS 通道按 {@code lis_item_code} 切成三片（s0/s1/s2），三片的
+     * {@code check_time} 分布区间完全不同。若三片共用一条
+     * {@code (task_code, src_table)} 水位线，会发生：
+     * <pre>
+     * s0 首跑：搬 0 行，把水位线推到 s0 区间内的 MAX(check_time)
+     * s1 再跑：read 已非 null → 从 s0 的 MAX 之后开始
+     *         → (s0max, s1max] 这段【历史】被当增量搬入（重复入库）
+     * s2 同理
+     * → advance 只前进不后退（见 {@link #advance}）
+     * → 之后 s1/s2 的补录行（时间戳落在已越过区间）被【永久跳过】
+     * → 且对账仍显示通过（分母按区间算，区间内确实"齐了"）
+     * </pre>
+     * 丢的是后续日期的补录检验行 → {@code fact_lab} → KDIGO/SOFA 输入，
+     * 而且<b>没有告警</b>。这正是「水位线推得太快」那类安静错误。
+     *
+     * <p><b>为什么用 src_table 拼接而不是加一列：</b>
+     * 加列要走 DDL 升级（存量库需维护窗口），而本类已在 019 有
+     * {@code (task_code, src_table)} 唯一键。把分片序号编码进 {@code src_table}
+     * 复用同一张表、同一唯一键，<b>无需任何 DDL</b>，升级即刻生效。
+     * 源表名本身不含 {@code @}，因此后缀不会与真实表名冲突。
+     */
+    static final String SHARD_SEP = "@s";
+
     private final String db;
 
     public EtlWatermark(String db) {
@@ -73,11 +104,45 @@ public class EtlWatermark {
      */
     public String read(Connection c, String taskCode, String srcTable, String expectedType)
             throws SQLException {
+        return read(c, taskCode, srcTable, expectedType, -1);
+    }
+
+    /**
+     * 把源表名与分片序号编成水位线键。
+     *
+     * <p>{@code shardIndex < 0}（不分片）时返回原表名，<b>与旧行为逐字节一致</b>——
+     * 保证已上线的不分片通道不受本次修复影响。
+     *
+     * @param srcTable   源表名（不含库名）
+     * @param shardIndex 分片序号；{@code -1} 表示不分片
+     */
+    static String shardKey(String srcTable, int shardIndex) {
+        return shardIndex < 0 ? srcTable : srcTable + SHARD_SEP + shardIndex;
+    }
+
+    /**
+     * 读增量起点（分片通道按片读）。
+     *
+     * <p><b>返回 {@code null} 表示首次运行</b>，调用方应据此决定起点
+     * （通常是「源表现有最大游标」，把历史视为已完成，而不是从 0 重搬）。
+     *
+     * <p><b>表不存在时返回 {@code null} 并只打一次 WARN</b>：已有部署可能还没执行
+     * 019 脚本。此时退化为全量是能跑的（只是浪费），而直接抛异常等于
+     * 「没跑 DDL 整条通道不能用」。
+     *
+     * @param shardIndex 分片序号；{@code -1} 表示不分片
+     * @param expectedType 调用方期望的游标类型；与库中记录不符时抛异常
+     * @throws SQLException 类型不符、或游标不是该类型的合法值
+     */
+    public String read(Connection c, String taskCode, String srcTable, String expectedType,
+                       int shardIndex)
+            throws SQLException {
+        String key = shardKey(srcTable, shardIndex);
         String sql = "SELECT watermark, watermark_type FROM " + db + "." + TABLE
                 + " WHERE task_code = ? AND src_table = ? AND del_flag = '0'";
         try (PreparedStatement ps = c.prepareStatement(sql)) {
             ps.setString(1, taskCode);
-            ps.setString(2, srcTable);
+            ps.setString(2, key);
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) {
                     return null;
@@ -87,7 +152,7 @@ public class EtlWatermark {
                 // 类型不符必须拒绝：静默转换会把时间戳当数字，或把 bigint 当时间
                 if (storedType != null && !storedType.equals(expectedType)) {
                     throw new SQLException("水位线类型不符，拒绝续跑：task=" + taskCode
-                            + " 源表=" + srcTable
+                            + " 源表=" + key
                             + " 库中记录=" + storedType + " 本次期望=" + expectedType
                             + "。请人工确认该通道的游标口径后再改 job_etl_watermark");
                 }
@@ -114,12 +179,30 @@ public class EtlWatermark {
     public void advance(Connection c, String taskCode, String srcTable,
                         String watermarkType, String newWatermark, long deltaRows)
             throws SQLException {
+        advance(c, taskCode, srcTable, watermarkType, newWatermark, deltaRows, -1);
+    }
+
+    /**
+     * 推进水位线（分片通道按片推进）。
+     *
+     * <p><b>为什么必须传分片序号：</b>三片共用一条水位线时，先跑完的那片会把
+     * 水位线推到「自己区间的最大值」，其余两片随后从该值继续，
+     * 导致区间间的历史被当增量重搬、区间后的补录行被永久跳过。
+     * 详见 {@link #SHARD_SEP} 的说明。
+     *
+     * @param shardIndex 分片序号；{@code -1} 表示不分片
+     */
+    public void advance(Connection c, String taskCode, String srcTable,
+                        String watermarkType, String newWatermark, long deltaRows,
+                        int shardIndex)
+            throws SQLException {
         if (newWatermark == null || newWatermark.isBlank()) {
             return;
         }
-        String current = read(c, taskCode, srcTable, watermarkType);
+        String key = shardKey(srcTable, shardIndex);
+        String current = read(c, taskCode, srcTable, watermarkType, shardIndex);
         if (current != null && compare(watermarkType, newWatermark, current) <= 0) {
-            log.debug("水位线未前进（{} {} 现值={} 本次={}），跳过", taskCode, srcTable,
+            log.debug("水位线未前进（{} {} 现值={} 本次={}），跳过", taskCode, key,
                     current, newWatermark);
             return;
         }
@@ -142,13 +225,13 @@ public class EtlWatermark {
                 ps.setLong(3, deltaRows);
                 ps.setTimestamp(4, Timestamp.from(now));
                 ps.setString(5, taskCode);
-                ps.setString(6, srcTable);
+                ps.setString(6, key);
                 affected = ps.executeUpdate();
             }
             if (affected == 0) {
                 try (PreparedStatement ps = c.prepareStatement(insert)) {
                     ps.setString(1, taskCode);
-                    ps.setString(2, srcTable);
+                    ps.setString(2, key);
                     ps.setString(3, newWatermark);
                     ps.setString(4, watermarkType);
                     ps.setLong(5, deltaRows);

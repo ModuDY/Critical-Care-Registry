@@ -382,7 +382,10 @@ public class StgExtractor {
                 try (Connection wmConn = researchProvider.get().getConnection()) {
                     wmConn.setAutoCommit(true);
                     EtlWatermark wm = new EtlWatermark(researchDb);
-                    startAfter = wm.read(wmConn, task.taskCode(), mapping.srcTable(), cursorType);
+                    // 【必须按片读】三片共用一条水位线会让先跑完那片的 MAX 成为
+                    // 其余两片的起点：区间间的历史被重搬、区间后的补录行被永久跳过。
+                    startAfter = wm.read(wmConn, task.taskCode(), mapping.srcTable(),
+                            cursorType, shardIndex);
                     if (startAfter == null) {
                         // 首次运行：把源表现有数据视为已完成
                         watermarkHigh = currentSourceMax(wmConn, mapping, source, effectiveScope);
@@ -406,7 +409,7 @@ public class StgExtractor {
                         // 以「上线即全红 + 数据静默丢失」的形态失效。
                         // 「历史已完成」这个判断本身必须持久化，而不是每次重新判定。
                         wm.advance(wmConn, task.taskCode(), mapping.srcTable(),
-                                cursorType, startAfter, 0);
+                                cursorType, startAfter, 0, shardIndex);
                     } else {
                         log.info("{} 增量抽取：从水位线 {} 之后开始（type={}）",
                                 mapping.stgTable(), startAfter, cursorType);
@@ -666,7 +669,8 @@ public class StgExtractor {
                     try (Connection wmConn = researchProvider.get().getConnection()) {
                         wmConn.setAutoCommit(true);
                         new EtlWatermark(researchDb).advance(wmConn, task.taskCode(),
-                                mapping.srcTable(), mapping.cursorType(), scannedTo, loaded);
+                                mapping.srcTable(), mapping.cursorType(), scannedTo, loaded,
+                                shardIndex);
                         log.info("{} 水位线推进到 {}（本次 {} 行）",
                                 mapping.stgTable(), scannedTo, loaded);
                     } catch (SQLException e) {

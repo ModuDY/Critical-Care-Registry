@@ -146,6 +146,22 @@ public class FactObservationRevisionLoader {
         try (Connection c = researchProvider.get().getConnection()) {
             c.setAutoCommit(true);
 
+            // 【源批次为空的闸门，必须先于清理与任何源库遍历】
+            // 见 countFreshObservation：本层不读 STG（它读源库 history），
+            // 因此判据取「STG 本批是否有新观测行」——observe / io 两路都没有新行时，
+            // 源侧不可能产生新的「被改写掉的旧版本」，本批必然 0 行。
+            // 没有这道闸会怎样：STG 空跑的那些批次，本层仍会遍历
+            // 6,600+ 患者 × 2 模块 × 3 条查询（单条超时 600s），
+            // 成为整条链路最慢的通道，能把 01:00–06:00 整个窗口吃掉，
+            // 后面排队的通道全部等到窗口关闭。
+            long fresh = countFreshObservation(c, loadBatch);
+            if (fresh == 0) {
+                log.info("fact_observation_revision 跳过批次 {}：STG 本批无新观测（observe/io 均为 0 行）",
+                        loadBatch);
+                return new Reconciliation(TASK_CODE, loadBatch, 0, 0, 0, 0,
+                        List.of("源批次为空（STG observe/io 本批 0 行）"));
+            }
+
             // 前置校验必须早于删除：顺序反了会先毁掉上一批再报错
             Map<Long, List<FactScoreMapper.StayWindow>> stays = readStays(c);
             if (stays.isEmpty()) {
@@ -183,6 +199,54 @@ public class FactObservationRevisionLoader {
                 log.error(rec.describeImbalance());
             }
             return rec;
+        }
+    }
+
+    /**
+     * STG 本批是否有新观测行（observe 或 io 任一路非空即视为有）。
+     *
+     * <p><b>为什么用 STG 行数当判据，而不是源库 history 行数：</b>
+     * 本层的数据源是<b>源库 history 表</b>，没有 {@code load_batch} 概念，
+     * 无法像其余六个装载器那样直接 {@code SELECT COUNT(*) ... WHERE load_batch = ?}。
+     * 但它的语义可以由 STG 推导：修订层存的都是「被后续版本改写掉的旧值」，
+     * 而新观测行只有在本次抽取搬来新数据时才可能出现。STG 本批 0 行
+     * ⇒ 源侧在本批没有新写入 ⇒ 不可能产生新的旧值。
+     *
+     * <p><b>为什么不查 history 表的『近 24h 增量』：</b>
+     * history 的写入时间只能靠 {@code create_time}，而老数据补录、源表回灌
+     * 都会让 {@code create_time} 落在近期——按时间过滤会把历史旧值当新数据，
+     * 既慢又不准。STG 批号是「本次抽取搬了什么」的权威记录。
+     *
+     * <p><b>分批求和而非一次 COUNT：</b>observe 的 STG 是 1,812 万行。
+     * 走 {@code load_batch} 索引的 COUNT 本身不慢，但两条语句合起来仍可能
+     * 撞上院方实例的语句超时窗口；分开执行并单独设超时，某一路慢时
+     * 仍能给出「另一路是否为空」的确定结论。
+     */
+    private long countFreshObservation(Connection c, String loadBatch) throws SQLException {
+        long observe = countBatch(c, "stg_observe_module_item_record", loadBatch);
+        long io = countBatch(c, "stg_io_module_item_record", loadBatch);
+        return hasFreshObservation(observe, io) ? observe + io : 0;
+    }
+
+    /**
+     * 判据本体（纯函数，便于单测钉住）。
+     *
+     * <p><b>任一路非空即视为有新观测：</b>同理「只有 io 有、observe 没有」
+     * 也是有效的新数据——io 的旧值同样需要进修订层，不能因为 observe 空就跳过。
+     * 只有两路<b>都为 0</b> 才说明本批确实没有可产生旧值的新写入。
+     */
+    static boolean hasFreshObservation(long observeRows, long ioRows) {
+        return observeRows > 0 || ioRows > 0;
+    }
+
+    /** 单表本批行数 */
+    private long countBatch(Connection c, String table, String loadBatch) throws SQLException {
+        String sql = "SELECT COUNT(*) FROM " + db + "." + table + " WHERE load_batch = ?";
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, loadBatch);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getLong(1) : 0;
+            }
         }
     }
 

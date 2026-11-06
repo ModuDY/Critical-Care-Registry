@@ -48,9 +48,41 @@ public class JdbcEtlTaskStore implements EtlTaskStore {
      */
     private static final String SCHEMA_PLACEHOLDER = "{schema}";
 
+    /**
+     * 下一候选任务：<b>新批次优先，同批内按 id</b>。
+     *
+     * <p><b>为什么不能只按 {@code MIN(id)}（这是一个会让首轮失真的缺陷）：</b>
+     * 早先的写法是 {@code SELECT MIN(id) ... WHERE run_status='ready'}，
+     * 完全不看 {@code load_batch}。于是队列里只要残留昨天没跑完的 ready 任务，
+     * 今夜的调度会<b>先连着把昨天的批号跑一遍</b>，今天的新批次排在它们后面。
+     * 实测现场：某晚开工前队列里积着 {@code ready=19}（全部是昨天的批号），
+     * 首轮实际执行的是「补跑昨天」，而不是当天的新批次。
+     *
+     * <p><b>为什么按批次倒序而不是直接禁止旧批次：</b>
+     * 「昨天没跑完的要不要今天补」是业务判断，不该由取数逻辑单方面禁止——
+     * 有些院确实需要补跑漏掉的批次。按批次倒序只调整<b>顺序</b>：
+     * 当天批次先跑完，旧批次随后补，两者都保留。
+     * 若某天旧批次特别多，仍然会在当天批次之后占用窗口——
+     * 但此时「当天数据已完整」这一优先级已经得到保证。
+     *
+     * <p><b>为什么同批次内仍按 id 升序：</b>id 升序近似等价于通道拓扑序
+     * （STG 先于 CORE，CORE 先于 FACT，FACT 先于 derived）。
+     * 前置闸门（{@code unmetPredecessors}）会兜底，但按拓扑序领取
+     * 能显著减少「前置未满足→本次直接失败→下轮又得重试」的无效轮次。
+     *
+     * <p><b>为什么 {@code load_batch} 不参与排序键的兜底：</b>
+     * 它是 {@code VARCHAR}，字典序倒序即可满足「{@code 20261106} 排在
+     * {@code 20261105} 之后」的需求——纯日期批号定长且高位在前，
+     * 字典序与时间序一致。手工全量批（{@code full-...} / {@code prod-...}）
+     * 字典序排在数字之后，会优先领取，这与它们的用途（手工指定批次）相符。
+     */
     static final String SQL_NEXT_READY_ID =
             "SELECT MIN(id) FROM " + SCHEMA_PLACEHOLDER + ".job_etl_task "
-                    + "WHERE run_status = 'ready' AND del_flag = '0'";
+                    + "WHERE run_status = 'ready' AND del_flag = '0' "
+                    + "  AND load_batch = ("
+                    + "    SELECT MAX(load_batch) FROM " + SCHEMA_PLACEHOLDER + ".job_etl_task "
+                    + "    WHERE run_status = 'ready' AND del_flag = '0'"
+                    + "  )";
 
     static final String SQL_CLAIM_CAS =
             "UPDATE " + SCHEMA_PLACEHOLDER + ".job_etl_task "
@@ -247,7 +279,9 @@ public class JdbcEtlTaskStore implements EtlTaskStore {
                 return null;
             }
             long v = rs.getLong(1);
-            return rs.wasNull() ? null : v; // MIN() 无行时返回 NULL，getLong 给 0
+            // 无候选行时 MIN() 返回 NULL，而 getLong 会把 NULL 读成 0，
+            // 因此必须靠 wasNull 区分「没有任务」与「任务 id 为 0」（后者不该出现）
+            return rs.wasNull() ? null : v;
         } catch (SQLException e) {
             throw new IllegalStateException("查询待执行 ETL 任务失败: " + e.getMessage(), e);
         }

@@ -130,4 +130,36 @@ class FactObservationRevisionTest {
         }
         assertTrue(Map.copyOf(FactObservationRevisionLoader.EXCLUDED_MODULES).size() >= 3);
     }
+
+    @Test
+    @DisplayName("STG 两路都为空 → 跳过本批（否则会白跑全量源库遍历，吃掉整个夜间窗口）")
+    void emptyStgSkipsBatch() {
+        // 没有这道闸时的真实后果：本层读的是源库 history（没有 load_batch），
+        // 所以它在 STG 空跑的批次上仍会遍历 6,600+ 患者 × 2 模块 × 3 条查询，
+        // 单条超时 600s。它不是「多跑一会儿」，而是能把 01:00–06:00 整个窗口占满，
+        // 后面排队的通道全部等到窗口关闭才跑，等于当天链路停摆。
+        assertFalse(FactObservationRevisionLoader.hasFreshObservation(0, 0),
+                "两路都空时源侧不可能产生新的『被改写掉的旧值』，必须跳过");
+    }
+
+    @Test
+    @DisplayName("任一路非空就必须跑——io 有旧值同样要进修订层，不能因 observe 空而跳过")
+    void eitherPathNonEmptyRuns() {
+        assertTrue(FactObservationRevisionLoader.hasFreshObservation(1, 0),
+                "只看 observe 会漏掉 io 的旧值；io 是出入量，同样会被改写");
+        assertTrue(FactObservationRevisionLoader.hasFreshObservation(0, 1),
+                "只看 io 会漏掉 observe 的旧值——而 observe 才是修订层的主体");
+        assertTrue(FactObservationRevisionLoader.hasFreshObservation(100, 200));
+    }
+
+    @Test
+    @DisplayName("跳过时对账必须闭合——0 行批次不能报不平衡，否则每天都会飘红")
+    void skippedBatchIsBalanced() {
+        var rec = new com.ccr.etl.Reconciliation(
+                FactObservationRevisionLoader.TASK_CODE, "b1",
+                0, 0, 0, 0, List.of("源批次为空（STG observe/io 本批 0 行）"));
+        assertTrue(rec.balanced(),
+                "跳过批次若被判不平衡，调度器会 markFailed，与其余六个装载器的行为不一致");
+        assertEquals(0, rec.unexplainedCount());
+    }
 }
