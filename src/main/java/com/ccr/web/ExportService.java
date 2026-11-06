@@ -71,6 +71,17 @@ public class ExportService {
     /** 每批取多少行。不是越大越好：太大会让 MySQL 驱动在客户端堆积 */
     private static final int FETCH_SIZE = 500;
 
+    /**
+     * UTF-8 BOM 的三个字节。
+     *
+     * <p><b>不能用 {@code out.write('\uFEFF')} 顶替。</b>{@code OutputStream.write(int)}
+     * 写入的是「一个字节」，字符 0xFEFF 会被截成 0xFF，落盘成孤立单字节。
+     * 这既不是 BOM 也不是合法开头，Excel 照样按 GBK 解、中文照样乱码。
+     * 字符 U+FEFF 只在 {@code Writer} 上才等价于 BOM，
+     * 而本类全程在 {@code OutputStream} 上写字节。
+     */
+    private static final byte[] UTF8_BOM = {(byte) 0xEF, (byte) 0xBB, (byte) 0xBF};
+
     private final DataSourceRegistry registry;
     private final String db;
 
@@ -229,11 +240,18 @@ public class ExportService {
      * 结果整份表的中文全是乱码 —— 而用户会以为是导出坏了。
      * BOM 是让 Excel 正确识别 UTF-8 的唯一可靠方式。
      *
+     * <p><b>BOM 必须写成三个字节，不能靠 OutputStream.write(int) 写字符。</b>
+     * 那一步只写一个字节：{@code '\uFEFF'}（0xFEFF）被截成 0xEF 之前的低八位 0xFF，
+     * 落盘是孤立的 {@code FF}，既不是 UTF-8 BOM 也不是任何合法开头。
+     * 后果与「没写 BOM」几乎等价：Excel 仍按 GBK 解，中文照样乱码，
+     * 而文件头多了一个怪字节，连「无 BOM 的 UTF-8」都不算 —— 更难排查。
+     * 这里显式写出 0xEF 0xBB 0xBF 三个字节。
+     *
      * @return 实际写出的数据行数（不含表头）
      */
     public long writeCsv(Connection c, String tableName, List<String> columns,
                          OutputStream out) throws SQLException, IOException {
-        out.write('\uFEFF'); // UTF-8 BOM
+        out.write(UTF8_BOM); // 三字节 UTF-8 BOM：EF BB BF
         out.write(CsvFormatter.header(columns).getBytes(StandardCharsets.UTF_8));
 
         long rows = 0;
