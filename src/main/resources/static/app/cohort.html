@@ -270,16 +270,9 @@
         letter-spacing: -0.2px;
     }
 
-    .fn-bad {
-        margin-top: 14px;
-        padding: 10px 12px;
-        background: var(--bad-bg);
-        color: var(--bad-text);
-        font-size: 12.5px;
-        line-height: 1.7;
-        border-left: 3px solid var(--bad);
-    }
-    .fn-bad ul { margin: 6px 0 0; padding-left: 18px; }
+    /* 失败与矛盾提示统一走 CCR.errorNotice / CCR.notice('bad', …)，
+       页面不再自带一套 .fn-bad 样式——两套"坏消息"形态并存，
+       读者会以为它们语义不同。 */
 
     @media (max-width: 860px) {
         .fn-row { grid-template-columns: 1fr; gap: 6px; }
@@ -359,8 +352,9 @@
             } catch (e) {
                 if (seq !== funnelSeq) return;
                 document.getElementById('funnelMeta').textContent = '';
-                slot.innerHTML = '<div class="fn-bad">纳排归因计算失败：'
-                    + CCR.escape(e.detail || e.message) + '</div>';
+                slot.innerHTML = '';
+                slot.appendChild(CCR.errorNotice(
+                    '纳排归因计算失败：' + (e.detail || e.message)));
             }
         }
 
@@ -410,7 +404,8 @@
 
             if (d.error) {
                 meta.textContent = '';
-                slot.innerHTML = '<div class="fn-bad">' + CCR.escape(d.error) + '</div>';
+                slot.innerHTML = '';
+                slot.appendChild(CCR.errorNotice(d.error));
                 return;
             }
 
@@ -477,11 +472,12 @@
             // 数字对不上时每一格都不可信，界面不能替后端隐瞒这一点。
             // 后端返回 consistent（正向语义），这里判否定形态，避免两处语义分叉。
             if (d.consistent === false) {
-                html += '<div class="fn-bad">漏斗数字自相矛盾，下列各格不可用于申报材料：<ul>' +
+                html += CCR.notice('bad', '数字矛盾',
+                    '漏斗数字自相矛盾，下列各格不可用于申报材料：<ul>' +
                     (d.inconsistencies || []).map(function (m) {
                         return '<li>' + CCR.escape(m) + '</li>';
                     }).join('') +
-                    '</ul></div>';
+                    '</ul>').outerHTML;
             }
 
             // 口径说明放在数字之后、作为表注，而不是标题下的小字。

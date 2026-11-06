@@ -130,7 +130,14 @@
         (async function () {
             await CCR.shell('settings');
 
-            var r = await CCR.api('/api/settings/runtime');
+            var r;
+            try {
+                r = await CCR.api('/api/settings/runtime');
+            } catch (e) {
+                document.getElementById('warnSlot').appendChild(
+                    CCR.errorNotice('运行态加载失败：' + (e.detail || e.message)));
+                return;
+            }
 
             var dialectLabel = r.dialect === 'dm' ? 'DM8（达梦）'
                 : r.dialect === 'mysql' ? 'MariaDB / MySQL'
@@ -138,12 +145,11 @@
 
             // 跳过数据库自检时必须在界面显著告警，不能只写在日志里
             if (r.dialect === 'skipped') {
-                var w = CCR.el('div', 'notice n-bad',
-                    '<span class="k">警告</span>' +
-                    '<span class="b"><b>数据库自检已跳过</b>　' +
-                    '服务在无数据模式下运行，仅供流程测试。生产环境必须关闭 ' +
-                    '<span class="num">deployment.skip-db-checks</span>。</span>');
-                document.getElementById('warnSlot').appendChild(w);
+                document.getElementById('warnSlot').appendChild(
+                    CCR.notice('bad', '警告',
+                        '<b>数据库自检已跳过</b>　' +
+                        '服务在无数据模式下运行，仅供流程测试。生产环境必须关闭 ' +
+                        '<span class="num">deployment.skip-db-checks</span>。'));
             }
 
             var modeLabel = r.mode === 'COLOCATED' ? '同机部署'
@@ -171,7 +177,7 @@
                 '</div>' +
                 '<div class="rt-item">' +
                     '<span class="k">活跃会话</span>' +
-                    '<span class="v"><span class="num">' + r.activeSessions + '</span> 个</span>' +
+                    '<span class="v"><span class="num">' + CCR.n(r.activeSessions) + '</span> 个</span>' +
                 '</div>' +
                 '</div>';
         })();

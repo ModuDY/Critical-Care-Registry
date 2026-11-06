@@ -1125,15 +1125,16 @@ td.num, th.num { text-align: right; }
     border-top: 1px solid rgba(255, 255, 255, .1);
 }
 
-.login-aside .facts div { font-size: 11px; color: #7E93A8; }
+.login-aside .facts div { font-size: 11px; color: #7E93A8; line-height: 1.8; }
+/* 事实栏不再写死规模数字（登录页拿不到真实数据），
+   主行是一句能力陈述，用封面同族的衬线字，不用等宽数字字体 */
 .login-aside .facts b {
     display: block;
-    font-family: var(--mono);
-    font-variant-numeric: tabular-nums;
-    font-size: 20px;
-    font-weight: 400;
+    font-family: var(--serif);
+    font-size: 15px;
+    font-weight: 600;
     color: #E7EDF3;
-    letter-spacing: 0;
+    letter-spacing: 1px;
     margin-bottom: 6px;
 }
 
