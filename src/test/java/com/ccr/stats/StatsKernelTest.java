@@ -583,11 +583,37 @@ class StatsKernelTest {
             withNull.add(3.0);
             List<Double> clean = List.of(2.0, 4.0, 6.0);
 
+            // 显式传 minN=2：本条检验的是「剔除 null 后仍可算」这一层语义，
+            // 与报表是否发布该 p 值是两件事。默认重载即 minN=2。
             HypothesisTest.TestResult r =
-                    HypothesisTest.compareContinuous(withNull, clean, false, false);
+                    HypothesisTest.compareContinuous(withNull, clean, false, false, 2);
             assertTrue(r.computed(), "剔掉 null 后仍有 2 个有效值，应当能算出结果");
             assertNotNull(r.pValue(), "剔除后应给出 p 值");
             assertFalse(Double.isNaN(r.pValue()), "p 值不能是 NaN");
+        }
+
+        @Test
+        @DisplayName("报表守则：每组不足 MIN_GROUP_N 时拒算 p 值，并说明原因")
+        void smallGroupRefusesPValue() {
+            // 【为什么这条守则必须存在，而不是「小样本也能算」】5 例对 145 例时，
+            // p 值对单个观测的去留极不稳定，而报表上它与 n=3000 的 p 无法区分。
+            // 完整度过滤后死亡组常常只剩个位数（SOFA 过滤后仅 5 例），
+            // 若无此守则，表上会出现一个「看起来有依据」的 p。
+            //
+            // 它与上一条的关系：上一条保证「数学上可算」（minN=2），
+            // 本条保证「报表层不发布不稳定结果」（minN=MIN_GROUP_N）。
+            // 两者刻意分开——把守则写死在默认重载里会让所有调用方
+            // （含方法选择用例）被连带拦住，那是把报表决定污染成了统计语义。
+            List<Double> g1 = List.of(5.0, 6.0, 7.0, 8.0, 9.0);
+            List<Double> g2 = new ArrayList<>();
+            for (int i = 0; i < 40; i++) {
+                g2.add(10.0 + i);
+            }
+            HypothesisTest.TestResult r = HypothesisTest.compareContinuous(
+                    g1, g2, true, true, HypothesisTest.MIN_GROUP_N);
+            assertFalse(r.computed(), "5 例 < 阈值 10，不应给出 p 值");
+            assertNull(r.pValue(), "拒算时 p 值必须为 null，不能给 0 或占位值");
+            assertTrue(r.note().contains("5"), "说明里要写明较小一组的实际例数");
         }
 
         @Test

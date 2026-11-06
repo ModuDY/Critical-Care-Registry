@@ -437,7 +437,22 @@ public class Table1Service {
         }
         row.put("byGroup", byGroup);
 
-        if (groupLabels.size() == 2) {
+        if (groupLabels.size() == 2 && v.descriptiveOnly()) {
+            // 【数据质量指标不做组间检验，但仍给 SMD 作参考】
+            // 这类变量（目前只有 sofaMissing）衡量的是「测了多少」而非「病人怎样」。
+            // 对两组做 t 检验必然得到小 p（因为测量强度确实随病情变化），
+            // 但那个 p 不能解释为「组间临床差异」。此处显式拒算并说明，
+            // 而不是让它悄悄混在一堆 p 值里——审稿人只会看到 p<0.001。
+            List<Double> e1 = withoutNull(rawByGroup.get(0));
+            List<Double> e2 = withoutNull(rawByGroup.get(1));
+            row.put("test", testResultMap(HypothesisTest.TestResult.none(
+                    "该行为数据质量指标（衡量测量完整度），非临床特征，"
+                            + "故不做组间假设检验；其数值差异反映两组测量强度不同")));
+            row.put("smd", smdMap(EffectSize.continuous(
+                    e1, e2,
+                    descs.get(0).mean(), descs.get(0).sd(),
+                    descs.get(1).mean(), descs.get(1).sd())));
+        } else if (groupLabels.size() == 2) {
             // 【必须剔除 null 再交给检验】valuesOf 保留了 null（供 describeContinuous
             // 统计缺失数），但 HypothesisTest 内部用 `for (double x : v)` 遍历，
             // null 元素会在此处拆箱抛 NPE，报错信息是
@@ -557,7 +572,16 @@ public class Table1Service {
         }
         row.put("byGroup", byGroup);
 
-        if (groupLabels.size() == 2) {
+        if (groupLabels.size() == 2 && v.descriptiveOnly()) {
+            // 见连续变量路径的长注释：同义/质量类变量不做组间检验。
+            // 分类版尤其危险——按 deceased 分组时 outcome 会给 SMD 1.750，
+            // 那实际是「两个结局字段的一致程度」，不是组间临床差异。
+            row.put("test", testResultMap(HypothesisTest.TestResult.none(
+                    "该行与分组变量同义或属数据质量指标，不做组间假设检验；"
+                            + "SMD 仅反映两字段的一致程度，不可作为组间差异解读")));
+            row.put("smd", smdMap(EffectSize.categoricalMax(
+                    countsByGroup.get(0), countsByGroup.get(1))));
+        } else if (groupLabels.size() == 2) {
             row.put("test", testResultMap(
                     HypothesisTest.compareCategorical(countsByGroup.get(0), countsByGroup.get(1))));
             row.put("smd", smdMap(EffectSize.categoricalMax(

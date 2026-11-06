@@ -52,6 +52,11 @@ public final class Table1Variables {
      * @param note       口径说明（写进报表脚注，解释这个数字怎么来的）
      * @param group      报表分组（"人口学" / "入科情况" / "评分" / "结局"）
      * @param valueLabels 数据库原值 → 报表标签的映射；空 Map 表示原值即可读
+     * @param descriptiveOnly 仅作描述、不做组间检验。
+     *        <b>用于「数据质量指标」而不是「临床特征」的变量</b>——
+     *        {@code sofaMissing}（六项里缺几项）就属于这类：它对两组做 t 检验
+     *        会得到 p<0.001，但那个 p 的含义是「两组的测量强度不同」，
+     *        不是「病人不同」。放在表上而未加说明，等于宣称一个不存在的发现。
      */
     public record Variable(
             String key,
@@ -62,7 +67,8 @@ public final class Table1Variables {
             boolean integer,
             String note,
             String group,
-            Map<String, String> valueLabels
+            Map<String, String> valueLabels,
+            boolean descriptiveOnly
     ) {
         public Variable {
             if (key == null || key.isBlank()) {
@@ -96,10 +102,25 @@ public final class Table1Variables {
             return java.util.Collections.unmodifiableMap(new java.util.LinkedHashMap<>(src));
         }
 
-        /** 简化构造：无取值映射 */
+        /** 简化构造：无取值映射、可做检验 */
         public Variable(String key, String label, Kind kind, String sql,
                         String unit, boolean integer, String note, String group) {
-            this(key, label, kind, sql, unit, integer, note, group, Map.of());
+            this(key, label, kind, sql, unit, integer, note, group, Map.of(), false);
+        }
+
+        /** 简化构造：有取值映射、可做检验 */
+        public Variable(String key, String label, Kind kind, String sql,
+                        String unit, boolean integer, String note, String group,
+                        Map<String, String> valueLabels) {
+            this(key, label, kind, sql, unit, integer, note, group, valueLabels, false);
+        }
+
+        /** 仅描述、不做检验的变量（数据质量指标） */
+        public static Variable descriptive(String key, String label, Kind kind, String sql,
+                                           String unit, boolean integer, String note,
+                                           String group) {
+            return new Variable(key, label, kind, sql, unit, integer, note, group,
+                    Map.of(), true);
         }
 
         /**
@@ -267,11 +288,22 @@ public final class Table1Variables {
                             + "不同完整度不可比。实测仅 145/6623 例达标，缺失率 97.8%，"
                             + "原因是实验室四项与循环项事实层未装载，非本表取舍",
                     "评分"),
-            new Variable("sofaMissing", "SOFA 缺失项数", Kind.CONTINUOUS,
+            // 【这一行是数据质量指标，不是临床特征，因此只描述、不检验】
+            // 实测它对两组做 Welch t 得 p<0.001、SMD 1.016，看似「死亡组更重」，
+            // 实际含义是「死亡病例测得全（缺 2.7±1.0 项），存活病例测得少
+            //（缺 4.3±1.9 项）」——它衡量的是两组的测量强度差异。
+            // 把它当临床特征检验，等于在表上宣称一个不存在的发现；
+            // 而真要看的是它如何影响 SOFA 的可用性，那是脚注与过滤条件的事。
+            // 保留这一行的价值在于：读者能看见 47.6% 的病人缺 2 项以上，
+            // 从而理解上行 SOFA 为何只剩 145 例。
+            Variable.descriptive("sofaMissing", "SOFA 缺失项数", Kind.CONTINUOUS,
                     "sofa.missing_item_count", "项", true,
-                    "六项中缺几项。实测：1 项 145 例、2 项 1894、3 项 1010、"
-                            + "4 项 197、5 项 52、6 项 3325（全缺）；"
-                            + "六项齐全者为 0 例，故上文只能按 ≥5/6 过滤", "评分"),
+                    "六项中缺几项，属数据质量指标（非临床特征），故不做组间检验。"
+                            + "实测：1 项 145 例、2 项 1894、3 项 1010、4 项 197、"
+                            + "5 项 52、6 项 3325（全缺）；六项齐全者为 0 例。"
+                            + "死亡组缺 2.7±1.0、存活组缺 4.3±1.9——"
+                            + "死亡病例测得全、存活病例测得少，这解释了上行 SOFA 的可用样本",
+                    "评分"),
 
             // 【APACHE II 已整行移除，原因是「没有任何一例构成有效 APACHE II」】
             // 这不是「数据缺失」，也不是我先前以为的「假 0」，而是完整度根本上不去。
@@ -305,9 +337,18 @@ public final class Table1Variables {
                     orderedPairs("0", "0 期", "1", "1 期", "2", "2 期", "3", "3 期")),
 
             // ---------- 结局 ----------
-            new Variable("outcome", "出科结局", Kind.CATEGORICAL,
+            // 【outcome 与 deceased 是同义变量，按结局分组时它只能描述、不能检验】
+            // 按 deceased 分组时，outcome 会给出 SMD 1.750，看上去是个强发现，
+            // 实际是「用一个结局去解释另一个结局」：outcome=death 与 is_deceased=1
+            // 高度重合，这个 SMD 衡量的是两个字段的一致程度，不是组间临床差异。
+            // 同义变量放在表里仍有价值——读者能核对两个来源是否吻合
+            //（两列并示、以便发现 staying 级与 patient 级的不一致），
+            // 但不能对它们做组间检验，否则必然得到「高度显著」的假发现。
+            Variable.descriptive("outcome", "出科结局", Kind.CATEGORICAL,
                     "s.outcome", "", false,
-                    "death / discharge / transfer_ward / transfer_hospital / unknown",
+                    "death / discharge / transfer_ward / transfer_hospital / unknown。"
+                            + "与下行「住院死亡」是同义字段（停留级 vs 患者级），"
+                            + "两列并示用于核对来源一致性，故不做组间检验",
                     "结局"),
             new Variable("deceased", "住院死亡", Kind.BINARY,
                     "p.is_deceased", "", false,

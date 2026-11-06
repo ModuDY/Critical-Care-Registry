@@ -164,21 +164,86 @@ class Table1GuardTest {
         }
 
         @Test
-        @DisplayName("SOFA 必须剔除「六项全缺按 0 求和」的假 0")
-        void sofaExcludesAllMissingZero() {
-            // 实测 derived_sofa：missing_item_count=6 的 3325 例（50.2%），
-            // sofa_total 全部恰好为 0（min=max=avg=0）。
-            // 这些 0 不是「病情轻」，而是「六项一个都没测、按 0 求和」。
-            // 若不剔除，它们作为有效观测进入均值与检验，SMD 会被系统性抬高，
-            // 而表看上去只是「死亡组评分更高」，没有任何异常迹象。
+        @DisplayName("数据质量指标与同义变量必须标 descriptiveOnly（不做组间检验）")
+        void qualityAndSynonymVariablesAreDescriptiveOnly() {
+            // 【这条守的是「别让表上出现假发现」】两类变量混进来都会生成一个
+            // 看起来很有力、实际无法解释的 p 或 SMD：
+            //   sofaMissing —— 衡量「六项里缺几项」。死亡组缺 2.7±1.0、
+            //     存活组缺 4.3±1.9，做 t 检验得 p<0.001。那个 p 的含义是
+            //     「两组测量强度不同」，不是「病人不同」。
+            //   outcome —— 与分组变量 deceased 同义（停留级 vs 患者级）。
+            //     按 deceased 分组时给出 SMD 1.750，衡量的是两个字段的一致程度。
+            // 两者都必须只描述、不检验。若有人为了「让表更丰富」把检验加回来，
+            // 本条会拦下——请先读 Table1Service 里那两处 descriptiveOnly 分支。
+            for (String key : List.of("sofaMissing", "outcome")) {
+                Table1Variables.Variable v = Table1Variables.byKey(key)
+                        .orElseThrow(() -> new AssertionError("缺少变量 " + key));
+                assertTrue(v.descriptiveOnly(),
+                        key + " 是数据质量指标或分组变量同义项，必须标 descriptiveOnly");
+            }
+        }
+
+        @Test
+        @DisplayName("临床特征变量不得标 descriptiveOnly（否则该检验的行会静默失去检验）")
+        void clinicalVariablesAreTestable() {
+            // 反向守护：descriptiveOnly 是一个很有用的开关，但滥用会让
+            // 「本该检验的行」悄悄变成「不适用」，而报表不报错。
+            // 这几行是明确的临床特征，必须保留组间检验。
+            for (String key : List.of("age", "gender", "losDays", "fluidNet72h", "sofa")) {
+                Table1Variables.Variable v = Table1Variables.byKey(key)
+                        .orElseThrow(() -> new AssertionError("缺少变量 " + key));
+                assertFalse(v.descriptiveOnly(),
+                        key + " 是临床特征，不应被标为 descriptiveOnly");
+            }
+        }
+
+        @Test
+        @DisplayName("APACHE II 不得登记：实测无一例构成有效 APACHE II")
+        void apache2NotRegisteredBecauseIncomplete() {
+            // 【这条守的是「有值 ≠ 可用」，是本轮最容易被改回去的一处】
+            // derived_apache2 每停留都有 total_score，看上去「有数据」，
+            // 于是最自然的做法就是直接登记一行 total_score。实测却不是这样：
+            //   缺 14 项（0 项有值）10 例 ／ 缺 13 项（只剩年龄）3,294 例
+            //   缺 10 项（4 项有值）2,903 例 ／ 缺 7 项（7 项有值）217 例 …
+            // 最高完整度仅 8/14，14 项齐全 0 例。缺 13 项者 total 均值 4.41、
+            // 最大 6，正落在年龄分 0–6 内——那不是病情评分，只是年龄分。
+            // 而总分是「已知项之和」，各档已知项不同（缺 10 项那 2903 例
+            // 内部还有 2 种不同组合），任一子集都不是可解释的 APACHE II。
+            // 唯一的同质档（缺 7 项，217 例）死亡组仅 9 例，p 会被拒算，
+            // 能回答的问题远小于「本队列 APACHE II 不可用」这句结论。
+            //
+            // 因此整行移除，而不是给个过滤条件。若有人只想「让它显示出来」，
+            // 这条用例会拦下——但请先读 BUILTIN 里保留的那段长注释。
+            for (Table1Variables.Variable v : Table1Variables.all()) {
+                assertFalse("apache2".equals(v.key()),
+                        "APACHE II 在真实库上最高完整度仅 8/14，不应出现在 Table 1 中");
+            }
+        }
+
+        @Test
+        @DisplayName("SOFA 必须按完整度过滤，而不是把「已知项之和」混算")
+        void sofaFiltersByCompleteness() {
+            // 【这条用例的语义随一次诊断修正而变，值得记录为什么】
+            // 我最初把它写成「剔除六项全缺的假 0」，理由是「六项子分按 0 求和」
+            // 造出了假 0。后来读 SofaScore 得知 total() 的语义本就是
+            //「已知项之和，缺失项不参与、也不当作 0 分」——全缺时为 0 是算术必然，
+            // 派生层没有缺陷，是我把机制说错了。
+            // 真正的问题更普遍：**不同完整度的「已知项之和」彼此不可比**。
+            // 只剔全缺会留下缺 2–5 项那 3153 例（47.6%），它们各自是
+            // 2/3/4/5 项之和，量纲不同，混在一起求均值仍然是把几个量平均。
+            // 所以本条盯的是「按方案 §5.1 的 ≥5/6 口径过滤」，并明确禁止
+            // 自造阈值（如 >= 6）——那种数字在评审时无法辩护。
             Table1Variables.Variable sofa = Table1Variables.byKey("sofa")
                     .orElseThrow(() -> new AssertionError("缺少 sofa 变量"));
             String sql = sofa.sql().replaceAll("\\s+", " ");
-            assertTrue(sql.contains("missing_item_count >= 6"),
-                    "SOFA 的取数表达式必须把「六项全缺」转为 NULL；"
-                            + "否则 3325 例假 0 会进入统计。当前 SQL：" + sql);
+            assertTrue(sql.contains("missing_item_count <= 1"),
+                    "SOFA 必须按「缺项 ≤1」过滤（方案 §5.1 完整度 ≥5/6）；"
+                            + "当前 SQL：" + sql);
+            assertFalse(sql.contains(">= 6"),
+                    "不得使用「只剔全缺」的阈值：它把缺 2–5 项的 3153 例留下，"
+                            + "而那些正是不同完整度混算的主体。当前 SQL：" + sql);
             assertTrue(sql.contains("NULL"),
-                    "六项全缺时必须取 NULL（记缺失），不能取 0");
+                    "不达完整度者必须取 NULL（记缺失），不能取 0 或原值");
         }
 
         @Test
