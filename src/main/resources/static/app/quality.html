@@ -12,21 +12,73 @@
     <main class="main">
         <div class="page-head">
             <div>
+                <div class="eyebrow">平台运维</div>
                 <h1 class="page-title">数据质量</h1>
-                <p class="page-desc">六项 DQ 规则执行结果</p>
+                <p class="page-desc">六项 DQ 规则的执行结果。失败率按该项自身检查的行数计算，不是按全院基数。</p>
             </div>
         </div>
 
         <div id="noticeSlot"></div>
 
         <div class="kpis" id="kpis"></div>
+        <div id="kpiNote"></div>
 
-        <div class="card">
-            <h2 class="card-title">规则明细</h2>
+        <section class="card" style="margin-top:40px">
+            <h2 class="card-title">
+                规则明细
+                <span class="count" id="ruleCount"></span>
+            </h2>
             <div id="tableSlot"></div>
-        </div>
+        </section>
     </main>
 </div>
+
+<style>
+    /* 失败率条：宽度直接对应失败占比，读者不必读百分比就能看出哪条最严重。
+       条长按该项的检查总量归一，而不是全表统一归一——
+       各规则的检查行数本就不一样，统一归一等于把"基数不同"这件事抹掉。 */
+    .dq-bar {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+    }
+    .dq-bar .track {
+        position: relative;
+        width: 108px;
+        height: 4px;
+        background: #EFF2F5;
+        flex: 0 0 108px;
+    }
+    .dq-bar .fill {
+        position: absolute;
+        left: 0;
+        top: 0;
+        bottom: 0;
+        background: var(--warn);
+    }
+    .dq-bar .fill.zero { background: var(--line); }
+    .dq-bar .fill.bad { background: var(--bad); }
+    .dq-bar .pct {
+        font-family: var(--mono);
+        font-variant-numeric: tabular-nums;
+        font-size: 12px;
+        color: var(--sub);
+        min-width: 52px;
+        text-align: right;
+    }
+
+    /* 规则名与口径：口径是这个规则到底在查什么，
+       放在名字下面而不是单独一列，让"规则 + 它查的东西"读成一句话。 */
+    .rule-name { color: var(--text); font-weight: 500; }
+    .rule-def {
+        display: block;
+        margin-top: 3px;
+        font-size: 11.5px;
+        line-height: 1.6;
+        color: var(--sub);
+        font-weight: 400;
+    }
+</style>
 
 <script src="/js/app.js"></script>
 <script>
@@ -39,40 +91,110 @@
 
             if (data.error) {
                 slot.appendChild(CCR.errorNotice('质量统计加载失败：' + data.error));
-            } else {
-                var totalPassed = data.rules.reduce(function (a, r) { return a + r.passed; }, 0);
-                var totalFailed = data.rules.reduce(function (a, r) { return a + r.failed; }, 0);
-                document.getElementById('kpis').innerHTML =
-                    '<div class="kpi"><div class="ico i1">规</div><div><div class="t">规则数</div>' +
-                    '<div class="v num">' + data.rules.length + '</div>' +
-                    '<div class="d">全部已执行</div></div></div>' +
-                    '<div class="kpi"><div class="ico i3">过</div><div><div class="t">通过项</div>' +
-                    '<div class="v num">' + totalPassed + '</div>' +
-                    '<div class="d">失败 ' + totalFailed + ' 项</div></div></div>';
-
-                if (data.note) {
-                    slot.appendChild(CCR.warnNotice(data.note));
-                }
-
-                var html = '<table><thead><tr><th>规则</th><th>通过项</th><th>失败项</th>' +
-                    '<th>口径说明</th><th>结果</th></tr></thead><tbody>';
-
-                data.rules.forEach(function (r) {
-                    var ok = r.failed === 0;
-                    html += '<tr>' +
-                        '<td>' + CCR.escape(r.name) + '</td>' +
-                        '<td><span class="num">' + r.passed + '</span></td>' +
-                        '<td><span class="num">' + r.failed + '</span></td>' +
-                        '<td style="font-size:12px;color:var(--sub-dark)">' +
-                        CCR.escape(r.definition || '') + '</td>' +
-                        '<td><span class="tag ' + (ok ? 'tag-green' : 'tag-amber') + '">' +
-                        (ok ? '通过' : '有失败项') + '</span></td>' +
-                        '</tr>';
-                });
-
-                html += '</tbody></table>';
-                document.getElementById('tableSlot').innerHTML = html;
+                return;
             }
+
+            var rules = data.rules || [];
+
+            var totalPassed = 0, totalFailed = 0;
+            rules.forEach(function (r) {
+                totalPassed += (r.passed || 0);
+                totalFailed += (r.failed || 0);
+            });
+            var totalChecked = totalPassed + totalFailed;
+
+            // 度量：规则数、检查总量、失败总量、整体失败率。
+            // "通过项"不再是主角——它随规则数变化，对读者沒有决策价值。
+            CCR.renderKpiBand(document.getElementById('kpis'), [
+                { label: '规则数', value: CCR.n(rules.length), note: '全部已执行' },
+                { label: '检查项合计', value: CCR.n(totalChecked), note: '各规则行数之和' },
+                {
+                    label: '失败项',
+                    value: CCR.n(totalFailed),
+                    note: totalFailed > 0 ? '逐条列在下方' : '全部通过',
+                    tone: totalFailed > 0 ? 'down' : ''
+                },
+                {
+                    label: '整体失败率',
+                    value: totalChecked > 0
+                        ? (totalFailed / totalChecked * 100).toFixed(2) + '<small>%</small>'
+                        : '—',
+                    note: '失败项 / 检查项合计'
+                }
+            ]);
+
+            if (data.note) {
+                slot.appendChild(CCR.warnNotice(data.note));
+            }
+
+            document.getElementById('ruleCount').textContent =
+                rules.length + ' 条 · 失败 ' + CCR.n(totalFailed) + ' 项';
+
+            /* 条长的基准是「本批最严重的规则」，不是 100%。
+               原因：失败率集中在 0–5% 区间，按 100% 归一后每条只剩几个像素，
+               六行看起来一模一样，读者反而无法判断哪条最需要处理。
+               按最大值归一并把基准写进图注，形状就恢复了比较能力，
+               同时百分比数字仍然给出绝对值，两者不冲突。 */
+            var maxRate = 0;
+            rules.forEach(function (r) {
+                var checked = (r.passed || 0) + (r.failed || 0);
+                if (checked > 0) maxRate = Math.max(maxRate, (r.failed || 0) / checked * 100);
+            });
+
+            // 列序：规则（含口径）→ 失败率 → 通过/失败 → 结论。
+            // 结局状态放最后一列，因为它是"读完之后"的判定，不是入口信息。
+            var html = '<table><thead><tr>' +
+                '<th>规则</th>' +
+                '<th style="width:196px">失败率</th>' +
+                '<th style="width:88px" class="num">通过</th>' +
+                '<th style="width:88px" class="num">失败</th>' +
+                '<th style="width:96px">结果</th>' +
+                '</tr></thead><tbody>';
+
+            rules.forEach(function (r) {
+                var passed = r.passed || 0;
+                var failed = r.failed || 0;
+                var checked = passed + failed;
+                var rate = checked > 0 ? failed / checked * 100 : 0;
+                var ok = failed === 0;
+
+                // 条长相对本批最差的一条；0 失败仍是空条
+                var width = (maxRate > 0 && failed > 0)
+                    ? Math.max(2, rate / maxRate * 100)
+                    : 0;
+                var fillCls = failed === 0 ? 'fill zero' : 'fill';
+
+                html += '<tr>' +
+                    '<td>' +
+                        '<span class="rule-name">' + CCR.escape(r.name) + '</span>' +
+                        '<span class="rule-def">' + CCR.escape(r.definition || '') + '</span>' +
+                    '</td>' +
+                    '<td>' +
+                        '<div class="dq-bar">' +
+                            '<div class="track"><div class="' + fillCls +
+                                '" style="width:' + width + '%"></div></div>' +
+                            '<span class="pct">' + (checked === 0 ? '—'
+                                : rate.toFixed(rate < 1 ? 2 : 1) + '%') + '</span>' +
+                        '</div>' +
+                    '</td>' +
+                    '<td class="num"><span class="num">' + CCR.n(passed) + '</span></td>' +
+                    '<td class="num">' + (failed === 0
+                        ? '<span class="muted">0</span>'
+                        : '<span class="num" style="color:var(--bad-text)">' + CCR.n(failed) + '</span>') +
+                    '</td>' +
+                    '<td>' + (ok ? CCR.tag('通过', 'green') : CCR.tag('有失败项', 'amber')) + '</td>' +
+                    '</tr>';
+            });
+
+            html += '</tbody></table>';
+
+            if (maxRate > 0) {
+                html += CCR.caption(
+                    '失败率条的长度按本批最严重的一条（' + maxRate.toFixed(1) +
+                    '%）归一，用于比较各规则的相对严重程度；具体数值以右侧百分数为准。');
+            }
+
+            document.getElementById('tableSlot').innerHTML = html;
         })();
     })();
 </script>

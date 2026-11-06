@@ -512,7 +512,7 @@ DQ 只引用 `missing_item_count`，但项目硬约束要求派生指标表必�
 | 列 | 类型 | 说明 |
 |---|---|---|
 | `stay_id` | `BIGINT` | → `dim_stay.id` |
-| `score_time` | `TIMESTAMP` | 评分时点 |
+| `score_time` | `TIMESTAMP` | **评分窗口起点 = 入科时间**；装载时刻由 `create_time` 承载，不得写进本列 |
 | `sofa_total` | `INT` | 总分 |
 | `resp_score` / `coag_score` / `liver_score` / `cardio_score` / `cns_score` / `renal_score` | `INT` | 六项分项，**缺项为 NULL，不写 0** |
 | `missing_item_count` | `INT` | 缺失项数，DQ 依赖 |

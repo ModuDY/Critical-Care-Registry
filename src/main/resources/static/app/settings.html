@@ -12,46 +12,119 @@
     <main class="main">
         <div class="page-head">
             <div>
+                <div class="eyebrow">平台运维</div>
                 <h1 class="page-title">系统设置</h1>
-                <p class="page-desc">当前运行态为实时真实值；「部署约束」为架构约定，非本实例实际值</p>
+                <p class="page-desc">上半是实时运行态，下半是架构约定。两者性质不同，不能混读。</p>
             </div>
         </div>
 
         <div id="warnSlot"></div>
 
-        <div class="card">
-            <h2 class="card-title">运行态</h2>
+        <section class="card">
+            <h2 class="card-title">
+                运行态
+                <span class="count">实时真实值</span>
+            </h2>
             <div id="runtimeSlot"></div>
-        </div>
+        </section>
 
-        <div class="card">
-            <h2 class="card-title">部署约束</h2>
-            <p class="page-desc" style="margin:0 0 12px">
-                以下是<b>架构约定</b>，不是当前实例的实际值。实际运行状态请看上方「运行态」。
+        <!-- 部署约束：这是"约定"，不是"当前值"。
+             用同样一张表但加大区别的标题，读者才不会把它当成本实例的配置。 -->
+        <section class="card">
+            <h2 class="card-title">
+                部署约束
+                <span class="count">架构约定，非本实例实际值</span>
+            </h2>
+            <p class="page-desc" style="margin:0 0 18px">
+                以下是设计上的硬约定。当前实例实际处于什么状态，看上方「运行态」。
             </p>
-            <div>
-                <table>
-                    <thead><tr><th>项</th><th>约定</th></tr></thead>
-                    <tbody>
-                    <tr><td>部署形态</td><td>支持容器（单容器）与直连（java -jar）两种；实际形态见上方运行态</td></tr>
-                    <tr><td>端口</td><td><span class="num">2003</span></td></tr>
-                    <tr><td>方言判定</td><td>仅用 <span class="num">getDatabaseProductName()</span>，禁用探测 SQL</td></tr>
-                    <tr><td>配置来源</td><td>外挂 <span class="num">application.yml</span>（容器内为 <span class="num">/app/config/</span>，直连为部署目录下 <span class="num">config/</span>）</td></tr>
-                    <tr><td>源库权限</td><td><span class="tag tag-green">只读</span>　所有写入只落科研库（单库方案为 <span class="num">zing_ccr_db_prod</span>，靠表名前缀分层）</td></tr>
-                    <tr><td>启动自检</td><td>任一失败即拒绝启动，不进入半可用状态</td></tr>
-                    </tbody>
-                </table>
-            </div>
-        </div>
+            <table>
+                <thead><tr><th style="width:160px">项</th><th>约定</th></tr></thead>
+                <tbody>
+                <tr>
+                    <td>部署形态</td>
+                    <td>支持容器（单容器）与直连（<span class="num">java -jar</span>）两种；实际形态见上方运行态</td>
+                </tr>
+                <tr>
+                    <td>端口</td>
+                    <td><span class="num">2003</span></td>
+                </tr>
+                <tr>
+                    <td>方言判定</td>
+                    <td>仅用 <span class="num">getDatabaseProductName()</span>，禁用探测 SQL</td>
+                </tr>
+                <tr>
+                    <td>配置来源</td>
+                    <td>外挂 <span class="num">application.yml</span>；容器内为 <span class="num">/app/config/</span>，直连为部署目录下 <span class="num">config/</span></td>
+                </tr>
+                <tr>
+                    <td>源库权限</td>
+                    <td><span class="chip chip-ok">只读</span>　所有写入只落科研库（单库方案为 <span class="num">zing_ccr_db_prod</span>，靠表名前缀分层）</td>
+                </tr>
+                <tr>
+                    <td>启动自检</td>
+                    <td>任一失败即拒绝启动，不进入半可用状态</td>
+                </tr>
+                <tr>
+                    <td>外部依赖</td>
+                    <td>不加载任何外部字体、CDN、图标库；页面在断网环境下完整可用</td>
+                </tr>
+                </tbody>
+            </table>
+        </section>
     </main>
 </div>
+
+<style>
+    /* 运行态：这是一张"机器名片"，四项做成两列的键值块，
+       比四行表格更像一块铭牌，也更省纵向空间。 */
+    .rt-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 20px 48px;
+        padding-bottom: 6px;
+    }
+
+    .rt-item { border-bottom: 1px solid var(--line-2); padding-bottom: 14px; }
+
+    .rt-item .k {
+        display: block;
+        font-size: 11.5px;
+        color: var(--sub);
+        margin-bottom: 6px;
+    }
+
+    .rt-item .v {
+        font-size: 15px;
+        color: var(--ink);
+        font-weight: 500;
+        line-height: 1.5;
+    }
+
+    .rt-item .v .num { font-size: 17px; }
+
+    /* 次级标识（枚举值）跟在主值后面，用小字，不与主值争重量 */
+    .rt-item .code {
+        margin-left: 10px;
+        font-family: var(--mono);
+        font-size: 11px;
+        font-weight: 400;
+        color: var(--muted);
+    }
+
+    @media (max-width: 880px) {
+        .rt-grid { grid-template-columns: 1fr; gap: 16px; }
+    }
+</style>
 
 <script src="/js/app.js"></script>
 <script>
     (function () {
         function fmtUptime(s) {
             var h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
-            return h > 0 ? h + ' 小时 ' + m + ' 分' : m + ' 分 ' + (s % 60) + ' 秒';
+            return h > 0
+                ? '<span class="num">' + h + '</span> 小时 <span class="num">' + m + '</span> 分'
+                : '<span class="num">' + m + '</span> 分 <span class="num">' + (s % 60) + '</span> 秒';
         }
 
         (async function () {
@@ -65,28 +138,42 @@
 
             // 跳过数据库自检时必须在界面显著告警，不能只写在日志里
             if (r.dialect === 'skipped') {
-                var w = CCR.el('div', 'notice',
-                    '<span>●</span><span><b>数据库自检已跳过</b>　' +
+                var w = CCR.el('div', 'notice n-bad',
+                    '<span class="k">警告</span>' +
+                    '<span class="b"><b>数据库自检已跳过</b>　' +
                     '服务在无数据模式下运行，仅供流程测试。生产环境必须关闭 ' +
                     '<span class="num">deployment.skip-db-checks</span>。</span>');
                 document.getElementById('warnSlot').appendChild(w);
             }
 
-            var modeLabel = r.mode === 'COLOCATED' ? '同机部署（跨 schema 抽取）'
-                : r.mode === 'SEPARATED' ? '分机部署（需同步工具）' : r.mode;
+            var modeLabel = r.mode === 'COLOCATED' ? '同机部署'
+                : r.mode === 'SEPARATED' ? '分机部署' : r.mode;
+            var modeNote = r.mode === 'COLOCATED' ? '跨 schema 直接抽取'
+                : r.mode === 'SEPARATED' ? '需同步工具' : '';
 
             document.getElementById('runtimeSlot').innerHTML =
-                '<table><tbody>' +
-                '<tr><td style="width:140px">部署形态</td><td>' + CCR.escape(modeLabel) +
-                '　<span class="tag tag-blue">' + CCR.escape(r.mode) + '</span></td></tr>' +
-                '<tr><td>数据库方言</td><td>' + CCR.escape(dialectLabel) +
-                '　<span class="tag ' + (r.dialect === 'unknown' ? 'tag-gray' : 'tag-teal') + '">' +
-                CCR.escape(r.dialect) + '</span></td></tr>' +
-                '<tr><td>已运行</td><td><span class="num">' + fmtUptime(r.uptimeSeconds) +
-                '</span></td></tr>' +
-                '<tr><td>活跃会话</td><td><span class="num">' + r.activeSessions +
-                '</span> 个</td></tr>' +
-                '</tbody></table>';
+                '<div class="rt-grid">' +
+                '<div class="rt-item">' +
+                    '<span class="k">部署形态</span>' +
+                    '<span class="v">' + CCR.escape(modeLabel) +
+                    '<span class="code">' + CCR.escape(r.mode) + '</span>' +
+                    (modeNote ? '<div class="cell-sub">' + CCR.escape(modeNote) + '</div>' : '') +
+                    '</span>' +
+                '</div>' +
+                '<div class="rt-item">' +
+                    '<span class="k">数据库方言</span>' +
+                    '<span class="v">' + CCR.escape(dialectLabel) +
+                    '<span class="code">' + CCR.escape(r.dialect) + '</span></span>' +
+                '</div>' +
+                '<div class="rt-item">' +
+                    '<span class="k">已运行</span>' +
+                    '<span class="v">' + fmtUptime(r.uptimeSeconds) + '</span>' +
+                '</div>' +
+                '<div class="rt-item">' +
+                    '<span class="k">活跃会话</span>' +
+                    '<span class="v"><span class="num">' + r.activeSessions + '</span> 个</span>' +
+                '</div>' +
+                '</div>';
         })();
     })();
 </script>

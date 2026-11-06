@@ -1,59 +1,97 @@
 /*
-   重症科研数据库 · 视觉规范落地（方案 B「临床白」）
-   全部取自 docs/design/视觉设计规范.md，不做自由发挥。
+   重症医学临床科研数据平台 · 视觉规范 v4.0「墨蓝学术」
+   依据 docs/design/视觉设计规范.md（v4.0）。
+
+   与 v3.1「临床白」的差别只有一条，但它决定了观感：
+   v3.1 把内容装进白卡，卡片浮在灰底上；v4.0 让内容直接落在纸上，
+   分节只靠一条细线。白卡 + 圆角 + 阴影是产品原型的语言，
+   期刊正文里没有卡片——只有栏线、表注和留白。
+
+   由此推出四条：
+   1. 主区整片白，不设灰底；侧栏深墨蓝，两者对比就是"书壳与书页"。
+   2. 不用卡片包内容。章节之间一条 1px 线，标题上方留 32px。
+   3. 标题用衬线。衬线与「论文/病历」同源，无衬线粗体是界面原型的语言。
+   4. 彩色只用于状态，且以「小点 + 深色字」表达。一屏超过三种色块，
+      读者就不再相信任何一种颜色的含义。
+
+   内网硬约束不变：不加载任何外部字体、CDN、图标库（规范 §10）。
 */
 
+/* ============================================================
+   1. 令牌
+   ============================================================ */
 :root {
-    /* 主色：医疗蓝 */
-    --primary: #1668DC;
-    --primary-hover: #0F55BA;
-    --primary-active: #0B4497;
-    --primary-light: #E8F1FE;
+    /* 主色：墨蓝。它不是"近黑"，也不是高饱和天蓝——
+       高饱和蓝在白底上会把周围所有文字都压灰。 */
+    --navy: #1B3A5C;
+    --navy-hover: #142C46;
+    --navy-active: #0E2135;
+    --navy-tint: #EEF2F6;
+    --navy-line: #C9D6E2;
 
-    /* 暗色侧栏（2026-11 改版）：专业后台风格。
-       白底侧栏在长时间读表时会与内容区分不开，深色能稳定地把导航与工作区分离。
-       这里刻意用偏蓝的深灰而非纯黑：纯黑与医疗蓝主色的对比过强，长时间看会累。 */
-    --side-bg: #16202E;
-    --side-bg-2: #1D2A3A;
-    --side-line: #2A3A4D;
-    --side-text: #C2CEDD;
-    --side-text-dim: #8A9BB0;
-    --side-active: #1668DC;
+    /* 少量强调：古铜金。只允许出现在三处——
+       侧栏品牌下细线、当前页标记、登录页封面装饰。
+       它不承担任何交互含义，因此不得用于按钮、链接、状态。 */
+    --brass: #9A7B3F;          /* 图形用：细线、色块、2px 分隔（3.98:1，达图形 AA） */
+    --brass-text: #8F7238;     /* 文字用：11px 章号。同色相压深一档，4.53:1 刚过 AA。
+                                  --brass 作 11px 文字只有 3.98:1，读作"看不清的金色"。 */
+    --brass-soft: #C4A46A;     /* 深底上的铜：在 #14283D 上 6.33:1，可承载文字 */
 
-    /* 辅助色：青（配额受限，一屏不超过 4 处） */
-    --teal: #13A8A8;
-    --teal-dark: #0B7575;
-    --teal-light: #E6F7F7;
+    /* 第二序列：图表色序第 2 位（规范 §7.1）。青只作图形，文字必须用 teal-deep。
+       --teal 即色序第 2 位，不另设图表专用青：过去拟过 #2E6259，
+       与 #14605C 的 RGB 距离仅 26，肉眼无差，多一个令牌只会多一处不一致。 */
+    --teal: #14605C;
+    --teal-deep: #0E4A47;
 
-    /* 语义色：主值仅用于图形，文字一律用深字 */
-    --success: #12B76A;
-    --success-bg: #EDF6EE;
-    --success-text: #08734F;
-    --warning: #F79009;
-    --warning-bg: #FEF3E2;
-    --warning-text: #9A5100;
-    --danger: #E5484D;
-    --danger-bg: #FDECEC;
-    --danger-text: #C0363B;
+    /* 语义：主值仅作图形（点、进度、竖条），文字一律用深字列 */
+    --ok: #2E7D5B;
+    --ok-bg: #EDF3EF;
+    --ok-text: #1B5840;
+    --warn: #B0742A;
+    --warn-bg: #F8F2E8;
+    --warn-text: #7D4E12;
+    --bad: #A8443F;
+    --bad-bg: #F9EFEE;
+    --bad-text: #8C2F2B;
 
-    /* 中性色 */
-    --text: #1B2733;
-    --text-2: #48586A;
-    --sub: #6B7C8F;
-    --sub-dark: #5B6B7E;   /* 必读说明文字 */
-    --muted: #93A3B4;       /* 仅时间戳/占位符 */
-    --line: #E3EAF2;
-    --line-2: #F1F5F9;
-    --bg: #F2F6FA;
+    /* 中性：一条冷灰梯，纸、线、字都从这里取 */
+    --ink: #16222E;        /* 标题、度量值 */
+    --ink-2: #24313F;
+    --text: #1C2A38;
+    --text-2: #3C4C5E;     /* 正文、表格内容 */
+    --sub: #59697B;        /* 字段标签、表头、必读说明（白底 5.63:1） */
+    --muted: #93A0AE;      /* 仅时间戳与占位符，不得承载信息 */
+    --line: #D8DFE6;
+    --line-2: #EDF0F3;
+    --paper: #FFFFFF;      /* 主区就是纸，不铺灰底 */
     --card: #FFFFFF;
-    --input-bg: #FBFDFF;
+    --input-bg: #FFFFFF;
 
-    --radius: 8px;
-    --radius-sm: 6px;
-    --shadow-card: 0 1px 2px rgba(27, 39, 51, .04), 0 4px 12px rgba(27, 39, 51, .06);
+    /* 形状：小圆角。12px 气泡圆角是移动端卡片语言，
+       桌面表格系统用小圆角更像正式文书。 */
+    --r: 3px;
+    --r-sm: 2px;
+
+    /* 侧栏（深墨蓝，与主色同族，比主色更深两档） */
+    --side-bg: #14283D;
+    --side-line: #2A4058;
+    --side-text: #C3CFDB;
+    --side-text-dim: #8B9AAC;
+    --side-active-text: #FFFFFF;
+
+    /* 唯一允许的两处阴影：弹层与吸顶元素。内容不用阴影。 */
+    --shadow-pop: 0 16px 44px rgba(20, 40, 61, .18);
+
+    --sans: "Microsoft YaHei", "PingFang SC", "Noto Sans SC", "Hiragino Sans GB", system-ui, sans-serif;
+    --serif: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "STSong", "SimSun", Georgia, serif;
+    --mono: Consolas, "Courier New", monospace;
 }
 
 * { box-sizing: border-box; }
+
+/* [hidden] 必须真的隐藏。.filter-grid / .kpis 这类选择器写了 display:grid，
+   会盖掉 HTML 的 hidden 属性，导致"收起"的表单仍然整块展开。 */
+[hidden] { display: none !important; }
 
 html, body {
     margin: 0;
@@ -62,427 +100,884 @@ html, body {
 }
 
 body {
-    font-family: "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
-    font-size: 13px;
-    line-height: 1.7;
-    color: var(--text-2);
-    background: var(--bg);
-    -webkit-font-smoothing: antialiased;
-}
-
-/* 数字：统一等宽 + tabular-nums（规范 §3.1，禁用 DIN Alternate） */
-.num {
-    font-family: Consolas, "Courier New", monospace;
-    font-variant-numeric: tabular-nums;
-}
-
-a { color: var(--primary); text-decoration: none; }
-a:hover { color: var(--primary-hover); }
-
-/* 登录页 */
-.login-wrap {
-    min-height: 100%;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 40px 16px;
-}
-
-.login-card {
-    width: 400px;
-    max-width: 100%;
-    background: var(--card);
-    border: 1px solid var(--line);
-    border-radius: var(--radius);
-    box-shadow: var(--shadow-card);   /* 唯一的区块阴影 */
-    padding: 36px 32px 28px;
-}
-
-.login-brand {
-    font-size: 32px;          /* Display，唯一使用处 */
-    line-height: 1.3;
-    font-weight: 600;
-    color: var(--text);
-    letter-spacing: -0.6px;
-    margin: 0 0 6px;
-}
-
-.login-sub {
-    font-size: 13px;
-    color: var(--sub-dark);   /* 必读说明用 sub-dark */
-    margin: 0 0 28px;
-}
-
-.field { margin-bottom: 18px; }
-
-.field label {
-    display: block;
-    font-size: 12px;
-    color: var(--sub-dark);
-    margin-bottom: 6px;
-}
-
-.field input {
-    width: 100%;
-    height: 40px;
-    padding: 0 12px;
+    font-family: var(--sans);
     font-size: 14px;
-    color: var(--text);
-    background: var(--input-bg);
-    border: 1px solid var(--line);
-    border-radius: var(--radius-sm);
-    outline: none;
-    transition: border-color .15s, box-shadow .15s;
+    line-height: 1.62;
+    color: var(--text-2);
+    background: var(--paper);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
 }
 
-.field input:focus {
-    border-color: var(--primary);
-    box-shadow: 0 0 0 3px var(--primary-light);
+/* 数字：等宽 + tabular-nums。科研页面读的是纵向比对，不是横读。 */
+.num {
+    font-family: var(--mono);
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum";
 }
 
-.field input::placeholder { color: var(--muted); }
+a { color: var(--navy); text-decoration: none; }
+a:hover { color: var(--navy-hover); }
 
-.btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    height: 40px;
-    padding: 0 18px;
-    font-size: 13px;
-    font-family: inherit;
-    font-weight: 500;
-    border: 1px solid transparent;
-    border-radius: var(--radius-sm);
-    cursor: pointer;
-    transition: background-color .15s;
+/* 衬线标题族 */
+.serif { font-family: var(--serif); }
+
+/* ============================================================
+   2. 应用骨架
+   ============================================================ */
+.shell {
+    display: flex;
+    min-height: 100vh;
 }
-
-.btn-primary {
-    background: var(--primary);
-    color: #fff;
-    letter-spacing: 3px;      /* 主按钮字距 3px（规范 §3.3） */
-}
-
-.btn-primary:hover { background: var(--primary-hover); }
-.btn-primary:active { background: var(--primary-active); }
-
-.btn-block { width: 100%; }
-
-.btn-primary:disabled {
-    background: var(--muted);
-    cursor: not-allowed;
-}
-
-.login-error {
-    display: none;
-    align-items: flex-start;
-    gap: 8px;
-    padding: 10px 12px;
-    margin-bottom: 18px;
-    font-size: 13px;
-    color: var(--danger-text);
-    background: var(--danger-bg);
-    border-radius: var(--radius-sm);
-}
-
-.login-error.show { display: flex; }
-
-.login-foot {
-    margin-top: 22px;
-    padding-top: 16px;
-    border-top: 1px solid var(--line-2);
-    font-size: 11px;
-    line-height: 1.6;
-    color: var(--sub-dark);   /* 免责文案必读，不能用 muted */
-}
-
-/* 应用骨架 */
-.shell { display: flex; min-height: 100vh; }
 
 .side {
-    width: 220px;
-    /* flex-grow:0 + flex-shrink:0 + flex-basis:208px：侧栏绝不被主内容挤压。
-       只写 width 不够——.main 的 flex:1（即 flex:1 1 0%）会按比例压缩它，
-       实测会导致侧栏文字与 KPI 卡片重叠。 */
-    flex: 0 0 220px;
-    min-width: 220px;
+    width: 248px;
+    /* 侧栏绝不被内容挤压：只写 width 会被 .main 的 flex:1 压缩 */
+    flex: 0 0 248px;
+    min-width: 248px;
     background: var(--side-bg);
-    border-right: 1px solid var(--line);
     display: flex;
     flex-direction: column;
-    /* 防止侧栏内部内容把自身撑破而溢出到主内容上 */
     overflow: hidden;
 }
 
 .side-brand {
-    height: 60px;
+    height: 78px;
     display: flex;
     align-items: center;
-    padding: 0 18px;
-    font-size: 15px;
-    font-weight: 600;
+    gap: 11px;
+    padding: 0 20px;
+    font-size: 14px;
+    font-weight: 500;
     color: #FFFFFF;
     border-bottom: 1px solid var(--side-line);
-    letter-spacing: -0.2px;
+    position: relative;
 }
 
-.side-nav { padding: 10px 10px; flex: 1; overflow-y: auto; }
+/* 品牌下沿的金线：全站唯一的装饰性颜色，用来把"机构名"与"功能菜单"分开 */
+.side-brand::after {
+    content: "";
+    position: absolute;
+    left: 20px;
+    right: 20px;
+    bottom: -1px;
+    height: 1px;
+    background: linear-gradient(90deg, var(--brass) 0%, rgba(154, 123, 63, .12) 100%);
+}
+
+.side-brand .mark {
+    width: 26px;
+    height: 26px;
+    flex: 0 0 26px;
+    border: 1px solid var(--brass-soft);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: var(--serif);
+    font-size: 13px;
+    color: var(--brass-soft);
+}
+
+.side-brand .name { line-height: 1.3; }
+/* 拉丁缩写（CCR PLATFORM）用大写是恰当的排版习惯；
+   但这只适用于西文副标题，绝不能套到中文标签上——中文没有大写形态。 */
+.side-brand .name span {
+    display: block;
+    font-size: 9px;
+    letter-spacing: 1.2px;
+    color: var(--side-text-dim);
+    text-transform: uppercase;
+    font-family: var(--sans);
+    margin-top: 1px;
+}
+
+.side-nav {
+    padding: 6px 0 12px;
+    flex: 1;
+    overflow-y: auto;
+}
+
+/* 导航分组：小号中文，句首缩进对齐。中文没有大写形态，
+   加宽字距只会让「数据」两个字散开，读起来像装饰。 */
+.side-nav .grp {
+    padding: 20px 20px 5px;
+    font-size: 11px;
+    letter-spacing: 0;
+    color: #7E90A4;
+}
 
 .side-nav a {
     display: flex;
     align-items: center;
-    gap: 10px;
-    height: 40px;
-    padding: 0 12px;
-    margin-bottom: 2px;
-    font-size: 13px;
+    height: 36px;
+    padding: 0 20px;
+    font-size: 13.5px;
     color: var(--side-text);
-    border-radius: var(--radius-sm);
-    transition: background-color .12s, color .12s;
+    border-left: 2px solid transparent;
+    transition: background-color .14s, color .14s, border-color .14s;
 }
 
-.side-nav a:hover { background: var(--side-bg-2); color: #FFFFFF; }
+.side-nav a:hover {
+    background: rgba(255, 255, 255, .04);
+    color: #E8EEF4;
+}
 
-/* 激活态：左侧 3px 主色竖条 + 略亮的底色。
-   白底侧栏时用的是浅蓝背景，深色下浅蓝会刺眼，故改为竖条强调。 */
+/* 激活态：铜色左线 + 极浅底。不用满条高亮色块——
+   色块会把导航变成"彩色按钮列表"，这与工具的定位不符。 */
 .side-nav a.active {
-    background: var(--side-bg-2);
-    color: #FFFFFF;
+    background: rgba(255, 255, 255, .05);
+    border-left-color: var(--brass-soft);
+    color: var(--side-active-text);
     font-weight: 500;
-    box-shadow: inset 3px 0 0 var(--side-active);
 }
 
-.side-nav .dot {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: currentColor;
-    opacity: .45;
-    flex: 0 0 6px;
-}
-
-.side-nav a.active .dot { opacity: 1; background: var(--primary); }
+/* 兼容旧标记：早期版本在导航项里放了圆点，已废弃 */
+.side-nav .dot { display: none; }
 
 .side-user {
-    padding: 14px 18px;
+    padding: 16px 20px 18px;
     border-top: 1px solid var(--side-line);
-    font-size: 12px;
+    font-size: 11px;
     color: var(--side-text-dim);
 }
 
 .side-user .who {
     display: block;
-    font-size: 13px;
+    font-size: 12px;
     color: var(--side-text);
-    margin-bottom: 8px;
+    margin-bottom: 6px;
+    line-height: 1.5;
 }
 
 .link-btn {
     background: none;
     border: none;
     padding: 0;
-    font-size: 12px;
+    font-size: 13px;
     font-family: inherit;
-    color: var(--primary);
+    color: var(--navy);
     cursor: pointer;
+    transition: color .14s;
 }
 
-.link-btn:hover { color: var(--primary-hover); text-decoration: underline; }
+.link-btn:hover {
+    color: var(--navy-hover);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+}
 
-/* 深色侧栏里的退出按钮：主色蓝(#1668DC)在 #16202E 上对比度不足，
-   换成更亮的蓝才读得清。只覆写侧栏内这一处，不动页面正文里的 .link-btn。 */
-.side-user .link-btn { color: #4D9AFF; }
-.side-user .link-btn:hover { color: #7DB6FF; }
+.link-btn:disabled { color: var(--muted); cursor: default; text-decoration: none; }
 
-/* min-width:0 是关键：flex 子项默认 min-width:auto，内容过宽时会撑破父容器，
-   进而把兄弟节点（侧栏）挤成重叠。 */
-.main { flex: 1 1 0%; min-width: 0; padding: 22px 26px 40px; overflow-x: hidden; }
+/* 深底上的链接：墨蓝在 #14283D 上读不清，提亮两档 */
+.side-user .link-btn { font-size: 11px; color: #7FA6C9; }
+.side-user .link-btn:hover { color: #A8C4DC; }
 
+/* 主区：整片白纸。min-width:0 防止 flex 子项被内容撑破而挤叠兄弟节点。
+   内容栏限宽后左对齐，右侧留白随视口增大——书页不会因为屏幕宽就拉长行宽。 */
+.main {
+    flex: 1 1 0%;
+    min-width: 0;
+    padding: 40px 52px 96px;
+    max-width: 1480px;
+    background: var(--paper);
+}
+
+/* ============================================================
+   3. 页头
+   ============================================================ */
+/* 页头不是"横幅"，是这一章的标题行：上行章号，下行标题，底线收口。 */
 .page-head {
     display: flex;
-    align-items: baseline;
+    align-items: flex-end;
     justify-content: space-between;
-    gap: 16px;
-    margin-bottom: 18px;
+    gap: 24px;
+    margin-bottom: 32px;
+    padding-bottom: 16px;
+    border-bottom: 1px solid var(--line);
     flex-wrap: wrap;
 }
 
+/* 卷标：模块代号。学术报告的章节编号就是这种形态 */
+.page-head .eyebrow {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 11px;
+    letter-spacing: 0;
+    color: var(--brass-text);
+    margin-bottom: 7px;
+}
+
+.page-head .eyebrow::before {
+    content: "";
+    width: 14px;
+    height: 1px;
+    background: var(--brass);
+    flex: 0 0 14px;
+}
+
 .page-title {
-    font-size: 20px;      /* H1 */
-    line-height: 1.4;
+    font-family: var(--serif);
+    font-size: 28px;
+    line-height: 1.32;
     font-weight: 600;
-    color: var(--text);
+    color: var(--ink);
     margin: 0;
-    letter-spacing: -0.2px;
+    letter-spacing: 0;
 }
 
 .page-desc {
     font-size: 13px;
-    color: var(--sub-dark);
-    margin: 4px 0 0;
+    line-height: 1.72;
+    color: var(--sub);
+    margin: 8px 0 0;
+    max-width: 68ch;
 }
 
-.card {
-    background: var(--card);
-    border: 1px solid var(--line);
-    border-radius: var(--radius);
-    box-shadow: var(--shadow-card);
-    padding: 18px 20px;
-    margin-bottom: 16px;
+.page-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding-bottom: 3px;
 }
+
+/* ============================================================
+   4. 分节（原卡片）
+   ============================================================ */
+/* 不画盒子。一节 = 一条顶线 + 一个衬线标题 + 内容。
+   盒子会让每一块都像独立的"业绩展示"，纸上的分节才让人连着读。 */
+.card {
+    background: transparent;
+    border: none;
+    border-top: 1px solid var(--line);
+    border-radius: 0;
+    padding: 0;
+    margin-bottom: 40px;
+    overflow: visible;
+}
+
+.card:first-of-type { border-top: none; }
+.card:first-of-type .card-title { padding-top: 0; }
 
 .card-title {
-    font-size: 16px;      /* H2 */
+    font-family: var(--serif);
+    font-size: 17px;
+    line-height: 1.4;
     font-weight: 600;
-    color: var(--text);
-    margin: 0 0 14px;
+    color: var(--ink);
+    letter-spacing: 0;
+    margin: 0;
+    padding: 26px 0 14px;
+    display: flex;
+    align-items: baseline;
+    gap: 12px;
+    flex-wrap: wrap;
 }
 
-/* KPI */
+/* 标题旁的数量：等宽小字，像论文里 Table 1 后面的 (n = 6,927) */
+.card-title .meta,
+.card-title .count {
+    font-family: var(--mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 12px;
+    font-weight: 400;
+    color: var(--sub);
+    letter-spacing: 0;
+}
+
+.card-body { padding: 0; }
+
+/* 顶线加强：一屏最多一处，用于当前最需要被读的那一节 */
+.card.lead { border-top: 2px solid var(--navy); }
+
+/* 表注：数字下面的口径说明。全站唯一允许的"小字一行"形态。 */
+.caption {
+    margin: 10px 0 0;
+    font-size: 11.5px;
+    line-height: 1.7;
+    color: var(--sub);
+    max-width: 88ch;
+}
+
+.caption b { font-weight: 500; color: var(--ink-2); }
+
+/* ============================================================
+   5. 度量带（原 KPI 四卡）
+   ============================================================ */
+/* 学术报告的数表：上下双线 + 竖向分栏，无底色、无图标。
+   四个独立白卡会让每个数字都像一块"业绩展示"，
+   一条连续的数带才让读者把它们当成同一组事实来比较。 */
 .kpis {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
-    gap: 14px;
-    margin-bottom: 16px;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+    gap: 0;
+    margin-bottom: 8px;
+    border-top: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
+    background: transparent;
 }
 
 .kpi {
-    background: var(--card);
-    border: 1px solid var(--line);
-    border-radius: var(--radius);
-    box-shadow: var(--shadow-card);
-    padding: 16px 18px;
-    display: flex;
-    gap: 12px;
-    align-items: flex-start;
+    display: block;
+    position: relative;
+    padding: 20px 26px 18px;
+    background: transparent;
+    border: none;
+    border-radius: 0;
+    border-left: 1px solid var(--line-2);
+    box-shadow: none;
 }
 
-.kpi .ico {
-    width: 34px;
-    height: 34px;
-    flex: 0 0 34px;
-    border-radius: var(--radius-sm);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-size: 14px;
+.kpi:first-child { border-left: none; padding-left: 0; }
+.kpi:last-child { padding-right: 0; }
+
+/* 度量项超过 4 个时改多行。概览页真实后端有 9 项
+   （ICU 停留 / 评分 / SOFA / 血气 / 检验 / 观测 / 出入量 / KDIGO / APACHE II），
+   挤在一行每列只剩 139px —— 而 "1,130,878" 在 30px 等宽字下要 148px，
+   数字会被压到折行或溢出单元格。
+   列数按项数选能整除的那一档：9 项走 3×3（不留孤格），5–8 项走 4 列。 */
+.kpis.k4 { grid-auto-flow: row; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.kpis.k4 .kpi:nth-child(4n+1) { border-left: none; padding-left: 0; }
+.kpis.k4 .kpi:nth-child(n+5) { border-top: 1px solid var(--line-2); }
+
+.kpis.k3 { grid-auto-flow: row; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.kpis.k3 .kpi:nth-child(3n+1) { border-left: none; padding-left: 0; }
+.kpis.k3 .kpi:nth-child(n+4) { border-top: 1px solid var(--line-2); }
+
+/* 彩色图标块整体废弃。它在八个页面里承载的是同一个单字（课/据/例/质），
+   既不传达信息，又把页面染成彩色。
+   保留 .ico 类名是为了让旧 HTML 不必逐页改结构，直接隐藏即可。 */
+.kpi .ico { display: none; }
+
+.kpi .t {
+    font-size: 12px;
+    letter-spacing: 0;
+    color: var(--sub);
+    margin-bottom: 8px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.kpi .v {
+    font-family: var(--mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 30px;
+    line-height: 1.12;
     font-weight: 600;
+    color: var(--ink);
+    letter-spacing: -0.3px;
+    white-space: nowrap;
 }
 
-.kpi .ico.i1 { background: var(--primary-light); color: var(--primary); }
-.kpi .ico.i2 { background: var(--teal-light); color: var(--teal-dark); }
-.kpi .ico.i3 { background: var(--success-bg); color: var(--success-text); }
-.kpi .ico.i4 { background: var(--warning-bg); color: var(--warning-text); }
+/* 度量值里的单位/后缀跟着变小，避免 "1,284 人次" 一坨同字号 */
+.kpi .v .unit,
+.kpi .v small {
+    font-size: 13px;
+    font-weight: 400;
+    color: var(--sub);
+    letter-spacing: 0;
+    margin-left: 4px;
+}
 
-.kpi .t { font-size: 12px; color: var(--sub-dark); margin-bottom: 2px; }
-.kpi .v { font-size: 27px; line-height: 1.2; font-weight: 600; color: var(--text); }
-.kpi .d { font-size: 11px; color: var(--muted); }
+/* 第三行是口径，不是情绪。不用红绿大字，只在确有升降时给颜色。 */
+.kpi .d {
+    font-size: 11.5px;
+    color: var(--sub);
+    margin-top: 7px;
+    line-height: 1.55;
+}
 
-/* 表格 */
+.kpi .d.down { color: var(--bad-text); }
+.kpi .d.up { color: var(--ok-text); }
+
+/* ============================================================
+   6. 表格
+   ============================================================ */
+/* 表格两侧与页面标题对齐：首列不缩进，末列不缩进。
+   中间列靠 padding-right 拉开，而不是每格都加左右边距——
+   后者会让表格看起来像被塞进一个框里。 */
 table {
     width: 100%;
     border-collapse: collapse;
-    font-size: 13px;
+    font-size: 13.5px;
+    background: transparent;
 }
 
-th {
+thead th {
     text-align: left;
-    font-size: 12px;
+    font-family: var(--sans);
+    font-size: 11.5px;
     font-weight: 500;
-    color: var(--sub-dark);
-    padding: 8px 10px;
+    letter-spacing: 0;
+    color: var(--sub);
+    padding: 0 20px 9px 0;
+    background: transparent;
     border-bottom: 1px solid var(--line);
     white-space: nowrap;
+    vertical-align: bottom;
 }
 
-td {
-    padding: 10px;
+thead th:last-child { padding-right: 0; }
+
+tbody td {
+    padding: 13px 20px 13px 0;
     color: var(--text-2);
     border-bottom: 1px solid var(--line-2);
+    vertical-align: middle;
+    line-height: 1.5;
 }
 
-tbody tr:hover { background: #FAFCFE; }
+tbody td:last-child { padding-right: 0; }
+tbody tr:last-child td { border-bottom: none; }
+tbody tr:hover { background: #FAFBFC; }
 
-/* 标签（六色，文字一律用深色） */
-.tag {
-    display: inline-block;
-    padding: 1px 8px;
+/* 数值列：右对齐 + 等宽，纵向可比。加了 .num 的单元格自动右对齐 */
+td.num, th.num { text-align: right; }
+
+/* 表格单元格里的次要行（副标题、编码） */
+.cell-sub {
+    font-size: 12px;
+    line-height: 1.55;
+    color: var(--sub);
+    margin-top: 3px;
+}
+
+.cell-code {
+    font-family: var(--mono);
     font-size: 11px;
-    line-height: 1.6;
-    border-radius: 10px;
+    color: var(--muted);
+    margin-top: 3px;
+    letter-spacing: 0;
+}
+
+/* 无外框：表格本来就长在纸上，再套一层容器只会多两条线 */
+.table-wrap { padding: 0; }
+
+/* 表尾：口径与出口，像论文的表注 */
+.table-foot {
+    margin-top: 14px;
+    padding-top: 12px;
+    border-top: 1px solid var(--line-2);
+    font-size: 11.5px;
+    line-height: 1.7;
+    color: var(--sub);
+}
+
+/* ============================================================
+   7. 状态（原彩色药丸标签）
+   ============================================================ */
+/* 点 + 深色字。彩底药丸在状态密集的表格里会连成彩色条纹，
+   读者只能靠"猜颜色"读状态；点+字让文字承担语义，颜色只做辅助。 */
+.tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0;
+    font-size: 12.5px;
+    line-height: 1.5;
+    border-radius: 0;
+    background: none;
+    white-space: nowrap;
+    vertical-align: baseline;
+}
+
+.tag::before {
+    content: "";
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    flex: 0 0 5px;
+    background: currentColor;
+    /* 点比字略低，与汉字的视觉中线对齐 */
+    transform: translateY(-1px);
+}
+
+.tag-blue   { color: var(--navy); }
+.tag-teal   { color: var(--teal-deep); }
+.tag-green  { color: var(--ok-text); }
+.tag-amber  { color: var(--warn-text); }
+.tag-red    { color: var(--bad-text); }
+.tag-gray   { color: var(--sub); }
+
+/* 需要真正的方框标签时（极少，例如"只读"权限标记）用这个。
+   方框只做"这是一个人工标记"的提示，不承载情绪。 */
+.chip {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 7px;
+    font-size: 11px;
+    line-height: 1.65;
+    border: 1px solid var(--line);
+    border-radius: var(--r-sm);
+    color: var(--text-2);
+    background: transparent;
     white-space: nowrap;
 }
 
-.tag-blue { background: var(--primary-light); color: var(--primary); }
-.tag-teal { background: var(--teal-light); color: var(--teal-dark); }
-.tag-green { background: var(--success-bg); color: var(--success-text); }
-.tag-amber { background: var(--warning-bg); color: var(--warning-text); }
-.tag-red { background: var(--danger-bg); color: var(--danger-text); }
-.tag-gray { background: #F1F2F5; color: #4B5563; }
+.chip-navy { border-color: var(--navy-line); color: var(--navy); background: var(--navy-tint); }
+.chip-ok { border-color: #C9DFD2; color: var(--ok-text); background: var(--ok-bg); }
+.chip-warn { border-color: #E3D2B4; color: var(--warn-text); background: var(--warn-bg); }
+.chip-bad { border-color: #E4C8C6; color: var(--bad-text); background: var(--bad-bg); }
 
-/* 空状态 */
-.empty {
-    padding: 44px 20px;
-    text-align: center;
-    color: var(--sub-dark);
-}
-
-.empty .icon {
-    width: 44px;
-    height: 44px;
-    margin: 0 auto 12px;
-    border-radius: 50%;
-    background: var(--line-2);
-    display: flex;
+/* ============================================================
+   8. 按钮
+   ============================================================ */
+/* 按钮不用字距。中文按钮靠"查 询"里的那个空格分词就够了，
+   再加 2px 字距会让两个字的按钮裂成两个独立方块。 */
+.btn {
+    display: inline-flex;
     align-items: center;
     justify-content: center;
-    font-size: 18px;
-    color: var(--muted);
+    height: 34px;
+    padding: 0 15px;
+    font-size: 13px;
+    font-family: inherit;
+    font-weight: 400;
+    color: var(--text-2);
+    background: #FFFFFF;
+    border: 1px solid var(--line);
+    border-radius: var(--r);
+    cursor: pointer;
+    transition: background-color .14s, border-color .14s, color .14s;
+    white-space: nowrap;
 }
 
-.empty .t { font-size: 14px; color: var(--text); margin-bottom: 4px; }
-.empty .d { font-size: 12px; }
+.btn:hover { background: #F8FAFB; border-color: #C2CCD7; color: var(--text); }
+.btn:active { background: #F1F4F7; }
 
-/* 未实现提示条：明确标注占位，避免把空壳当成已完成 */
+/* 主按钮：墨蓝实底，无阴影、无渐变、无发光 */
+.btn-primary {
+    background: var(--navy);
+    border-color: var(--navy);
+    color: #FFFFFF;
+    font-weight: 500;
+}
+
+.btn-primary:hover { background: var(--navy-hover); border-color: var(--navy-hover); color: #FFFFFF; }
+.btn-primary:active { background: var(--navy-active); border-color: var(--navy-active); }
+
+.btn-primary:disabled,
+.btn:disabled {
+    background: #F0F2F5;
+    border-color: var(--line);
+    color: var(--muted);
+    cursor: not-allowed;
+}
+
+/* 危险动作：先给次级外观，鼠标移上去才现红 */
+.btn-danger { color: var(--bad-text); }
+.btn-danger:hover { background: var(--bad-bg); border-color: #DDB5B2; color: var(--bad-text); }
+
+.btn-sm { height: 28px; padding: 0 10px; font-size: 12px; }
+.btn-block { width: 100%; }
+
+/* 页头主按钮更高一档，与标题基线对齐 */
+.page-head .btn { height: 34px; }
+
+/* ============================================================
+   9. 表单
+   ============================================================ */
+.field { margin-bottom: 18px; }
+
+.field label {
+    display: block;
+    font-size: 11.5px;
+    letter-spacing: 0;
+    color: var(--sub);
+    margin-bottom: 6px;
+}
+
+.field label .req { color: var(--bad-text); margin-left: 2px; }
+
+.field input[type=text],
+.field input[type=password],
+.field input[type=number],
+.field input[type=date],
+.field select,
+.field textarea,
+.form-input {
+    width: 100%;
+    height: 36px;
+    padding: 0 10px;
+    font-size: 13px;
+    font-family: inherit;
+    color: var(--text);
+    background: var(--input-bg);
+    border: 1px solid var(--line);
+    border-radius: var(--r-sm);
+    outline: none;
+    transition: border-color .14s, box-shadow .14s;
+    -webkit-appearance: none;
+    appearance: none;
+}
+
+.field textarea { height: auto; padding: 9px 10px; line-height: 1.65; resize: vertical; }
+
+/* 下拉箭头用两条细线画，不用背景图：图形在 1 倍屏上不会糊 */
+.field select {
+    background-image:
+        linear-gradient(45deg, transparent 50%, var(--sub) 50%),
+        linear-gradient(135deg, var(--sub) 50%, transparent 50%);
+    background-position: calc(100% - 14px) 15px, calc(100% - 9px) 15px;
+    background-size: 5px 5px, 5px 5px;
+    background-repeat: no-repeat;
+    padding-right: 26px;
+}
+
+.field input:focus,
+.field select:focus,
+.field textarea:focus,
+.form-input:focus {
+    border-color: var(--navy);
+    box-shadow: 0 0 0 3px rgba(27, 58, 92, .09);
+}
+
+.field input::placeholder,
+.field textarea::placeholder { color: var(--muted); }
+
+.field input:disabled,
+.field select:disabled { background: #F5F7F9; color: var(--muted); }
+
+/* 范围输入（下限 – 上限）：中间那个连字符要能一眼看出是"至"，不是负号 */
+.range { display: flex; align-items: center; gap: 6px; }
+.range > span { font-size: 12px; color: var(--muted); flex: 0 0 auto; }
+.range input,
+.range select { min-width: 0; flex: 1 1 0%; }
+
+.chk {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12.5px;
+    color: var(--text-2);
+    cursor: pointer;
+}
+
+.chk input[type=checkbox] {
+    width: 13px;
+    height: 13px;
+    accent-color: var(--navy);
+    margin: 0;
+}
+
+/* 表单网格：常规两列，宽字段跨行 */
+.form-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 18px 20px;
+    align-items: end;
+}
+
+.form-grid .field { margin: 0; }
+.form-grid .wide { grid-column: 1 / -1; }
+
+.form-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-top: 22px;
+    padding-top: 18px;
+    border-top: 1px solid var(--line-2);
+}
+
+.form-actions .spacer { margin-left: auto; }
+
+/* 表单错误：原因 + 出口。不使用纯红色块 */
+.form-error {
+    margin-top: 14px;
+    padding: 10px 12px;
+    font-size: 12.5px;
+    line-height: 1.65;
+    color: var(--bad-text);
+    background: var(--bad-bg);
+    border-left: 3px solid var(--bad);
+}
+
+/* 就地错误（筛选条件、构建失败）与 .form-error 同一形态 */
+.filter-error {
+    margin-top: 14px;
+    padding: 10px 12px;
+    font-size: 12.5px;
+    line-height: 1.65;
+    color: var(--bad-text);
+    background: var(--bad-bg);
+    border-left: 3px solid var(--bad);
+    border-radius: 0;
+}
+
+/* ============================================================
+   10. 提示条（说明 / 降级 / 失败）
+   ============================================================ */
+/* 左侧色条 + 一行小标题。默认的整块黄条会让人以为是"警告"，
+   而这三条提示的性质完全不同，必须靠形态区分。 */
 .notice {
     display: flex;
-    gap: 10px;
     align-items: flex-start;
-    padding: 12px 14px;
-    font-size: 12px;
+    gap: 12px;
+    padding: 11px 14px;
+    margin-bottom: 20px;
+    font-size: 12.5px;
     line-height: 1.7;
-    color: var(--warning-text);
-    background: var(--warning-bg);
-    border-radius: var(--radius-sm);
-    margin-bottom: 16px;
+    color: var(--text-2);
+    background: #F7F9FB;
+    border-left: 3px solid var(--navy-line);
 }
 
-.notice b { font-weight: 600; }
+.notice > .k {
+    flex: 0 0 auto;
+    font-size: 11px;
+    letter-spacing: 0;
+    color: var(--navy);
+    padding-top: 1px;
+    white-space: nowrap;
+}
 
-/* 进度条 */
+.notice > .b { flex: 1 1 auto; min-width: 0; }
+.notice b { font-weight: 500; color: var(--ink); }
+
+/* 说明类：数据是真数据，但不全 / 口径需说明 */
+.notice.n-warn {
+    background: var(--warn-bg);
+    border-left-color: var(--warn);
+}
+.notice.n-warn > .k,
+.notice.n-warn b { color: var(--warn-text); }
+
+/* 失败类：数据没上来。与"还在用假数据"必须一眼可分 */
+.notice.n-bad {
+    background: var(--bad-bg);
+    border-left-color: var(--bad);
+}
+.notice.n-bad > .k,
+.notice.n-bad b { color: var(--bad-text); }
+
+/* 演示数据类：数据根本不是真的 */
+.notice.n-info {
+    background: #F4F7FA;
+    border-left-color: var(--navy);
+}
+
+/* ============================================================
+   11. 空状态 / 加载
+   ============================================================ */
+.empty {
+    padding: 56px 0 48px;
+    text-align: left;
+    color: var(--sub);
+}
+
+/* 不用单字圆形徽章。一个空心方框 + 里面一条线，是排版意义上的"空"，
+   比"未""据""空"这种把答案写在图标里的做法更克制。 */
+.empty .icon {
+    width: 40px;
+    height: 30px;
+    margin: 0 0 14px;
+    border: 1px solid var(--line);
+    position: relative;
+    font-size: 0;
+    color: transparent;
+}
+
+.empty .icon::after {
+    content: "";
+    position: absolute;
+    left: 10px;
+    right: 10px;
+    top: 50%;
+    height: 1px;
+    background: var(--line);
+}
+
+.empty .t {
+    font-family: var(--serif);
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--ink-2);
+    margin-bottom: 6px;
+}
+
+.empty .d {
+    font-size: 12.5px;
+    line-height: 1.72;
+    color: var(--sub);
+    max-width: 52ch;
+}
+
+.empty .acts { margin-top: 16px; }
+
+/* 骨架屏：局部脉冲块，不用全屏转圈 */
+.skel {
+    height: 11px;
+    background: #EDF0F3;
+    animation: skelPulse 1.5s ease-in-out infinite;
+}
+
+@keyframes skelPulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: .5; }
+}
+
+/* ============================================================
+   12. 进度
+   ============================================================ */
 .bar {
-    height: 6px;
+    height: 4px;
     background: var(--line-2);
-    border-radius: 3px;
     overflow: hidden;
+    margin-bottom: 5px;
+    position: relative;
 }
 
 .bar > i {
     display: block;
     height: 100%;
-    background: var(--primary);
-    border-radius: 3px;
+    background: var(--navy);
 }
 
-/* 简易柱状图（纯 CSS，不引外部图表库） */
+/* 表格内的进度条：更矮，因为它只是辅助说明，不是主角 */
+.bar.inline { width: 96px; height: 3px; margin-bottom: 5px; }
+
+/* ============================================================
+   13. 图表
+   ============================================================ */
+.chart-wrap {
+    position: relative;
+    height: 340px;
+    padding: 6px 0 0;
+}
+
+/* 图表下的图注：一句话说清"这条线是什么、口径是什么"，
+   像论文图下的 Figure 1 说明。 */
+.chart-legend {
+    display: flex;
+    align-items: center;
+    gap: 20px;
+    padding: 12px 0 0;
+    margin-top: 4px;
+    border-top: 1px solid var(--line-2);
+    font-size: 11.5px;
+    color: var(--sub);
+}
+
+.chart-legend i {
+    display: inline-block;
+    width: 12px;
+    height: 2px;
+    margin-right: 6px;
+    vertical-align: middle;
+    background: var(--navy);
+}
+
+/* 纯 CSS 柱状图（保留给无图表库场景） */
 .chart {
     display: flex;
     align-items: flex-end;
     gap: 10px;
     height: 150px;
-    padding: 10px 4px 0;
+    padding: 10px 0 0;
     border-bottom: 1px solid var(--line);
-    /* 让子项的百分比高度有明确基准 */
     position: relative;
 }
 
@@ -492,43 +987,356 @@ tbody tr:hover { background: #FAFCFE; }
     flex-direction: column;
     justify-content: flex-end;
     align-items: center;
-    /* 关键：这里不能用 height:100%——它会让柱子的 height:x% 相对整条 .col，
-       而不是相对图表区，实测导致所有柱子都顶满 100%。
-       改为让 .col 撑满容器高度、柱子按百分比在 col 内部计算。 */
     align-self: stretch;
 }
 
 .chart .col > b {
     display: block;
     width: 100%;
-    max-width: 44px;
-    background: var(--primary);
-    border-radius: 3px 3px 0 0;
+    max-width: 42px;
+    background: var(--navy);
     transition: height .2s;
 }
 
-.chart .col:first-child > b { background: var(--primary); }
 .chart .col.n2 > b { background: var(--teal); }
 
 .chart-axis {
     display: flex;
     gap: 10px;
-    padding-top: 6px;
+    padding-top: 7px;
 }
 
 .chart-axis span {
     flex: 1;
     text-align: center;
     font-size: 11px;
+    color: var(--sub);
+}
+
+/* ============================================================
+   14. 登录页
+   ============================================================ */
+/* 左右分栏：左侧是机构封面，右侧是表单。
+   纯白居中卡片是最容易被识别为"模板生成"的登录页形态。 */
+.login-wrap {
+    min-height: 100vh;
+    display: grid;
+    grid-template-columns: minmax(0, 1.15fr) minmax(400px, .85fr);
+    background: #FFFFFF;
+}
+
+.login-aside {
+    background: var(--side-bg);
+    color: #E7EDF3;
+    padding: 52px 64px 44px;
+    display: flex;
+    flex-direction: column;
+    position: relative;
+    overflow: hidden;
+}
+
+/* 细密斜纹：极低透明度，只为让深底不"死"，不参与信息表达 */
+.login-aside::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: repeating-linear-gradient(
+        118deg,
+        rgba(255, 255, 255, .022) 0 1px,
+        transparent 1px 34px
+    );
+    pointer-events: none;
+}
+
+.login-aside .top {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    font-size: 12px;
+    color: #A9BCCE;
+}
+
+/* 封面主体在左栏的垂直三分之二处——略高于正中，
+   下方留给那组规模数字，视线落点才不会被下半部分的空白拉走。 */
+.login-aside .mid {
+    position: relative;
+    margin: auto 0;
+    padding-bottom: 24px;
+    max-width: 480px;
+}
+
+.login-aside .top .mark {
+    width: 30px;
+    height: 30px;
+    border: 1px solid var(--brass-soft);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: var(--serif);
+    font-size: 15px;
+    color: var(--brass-soft);
+    letter-spacing: 0;
+}
+
+.login-aside .cap {
+    position: relative;
+    font-size: 11px;
+    color: var(--brass-soft);
+    margin-bottom: 18px;
+    letter-spacing: 0;
+}
+
+.login-aside h1 {
+    position: relative;
+    font-family: var(--serif);
+    font-size: 42px;
+    line-height: 1.42;
+    font-weight: 600;
+    letter-spacing: 2px;
+    color: #F4F7FA;
+    margin: 0;
+}
+
+/* 分隔线刻意做得短：它是句读，不是装饰条 */
+.login-aside .rule {
+    position: relative;
+    width: 44px;
+    height: 2px;
+    background: var(--brass);
+    margin: 26px 0 22px;
+}
+
+.login-aside .desc {
+    position: relative;
+    font-size: 12.5px;
+    line-height: 1.95;
+    color: #9FB2C4;
+    max-width: 420px;
+    margin: 0;
+}
+
+.login-aside .facts {
+    position: relative;
+    display: flex;
+    gap: 52px;
+    margin-top: 40px;
+    padding-top: 22px;
+    border-top: 1px solid rgba(255, 255, 255, .1);
+}
+
+.login-aside .facts div { font-size: 11px; color: #7E93A8; }
+.login-aside .facts b {
+    display: block;
+    font-family: var(--mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 20px;
+    font-weight: 400;
+    color: #E7EDF3;
+    letter-spacing: 0;
+    margin-bottom: 6px;
+}
+
+.login-main {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 56px 48px;
+    background: #FFFFFF;
+}
+
+.login-card {
+    width: 340px;
+    max-width: 100%;
+}
+
+.login-card .cap {
+    font-size: 11px;
+    color: var(--brass-text);
+    margin-bottom: 9px;
+}
+
+.login-brand {
+    font-family: var(--serif);
+    font-size: 24px;
+    line-height: 1.4;
+    font-weight: 600;
+    color: var(--ink);
+    letter-spacing: 0;
+    margin: 0 0 8px;
+}
+
+.login-sub {
+    font-size: 12.5px;
+    color: var(--sub);
+    margin: 0 0 32px;
+}
+
+.login-card .field { margin-bottom: 18px; }
+.login-card .field input { height: 40px; }
+
+.login-error {
+    display: none;
+    align-items: flex-start;
+    gap: 9px;
+    padding: 10px 12px;
+    margin-bottom: 20px;
+    font-size: 12.5px;
+    line-height: 1.6;
+    color: var(--bad-text);
+    background: var(--bad-bg);
+    border-left: 3px solid var(--bad);
+}
+
+.login-error.show { display: flex; }
+
+.login-foot {
+    margin-top: 28px;
+    padding-top: 16px;
+    border-top: 1px solid var(--line-2);
+    font-size: 11.5px;
+    line-height: 1.8;
+    color: var(--sub);
+}
+
+.login-foot span + span::before {
+    content: "·";
+    margin: 0 7px;
+    color: var(--line);
+}
+
+/* ============================================================
+   15. 弹层
+   ============================================================ */
+.modal-mask {
+    position: fixed;
+    inset: 0;
+    background: rgba(20, 40, 61, .48);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 40;
+    padding: 24px;
+}
+
+.modal {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: var(--r);
+    width: min(1100px, 92vw);
+    max-height: 84vh;
+    display: flex;
+    flex-direction: column;
+    box-shadow: var(--shadow-pop);
+    overflow: hidden;
+}
+
+.modal-head {
+    padding: 18px 24px 14px;
+    border-bottom: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+}
+
+.modal-head .t {
+    font-family: var(--serif);
+    font-size: 16px;
+    font-weight: 600;
+    color: var(--ink);
+}
+
+.modal-body { padding: 0; overflow: auto; }
+.modal-body table { margin: 0; }
+
+.modal-foot {
+    padding: 12px 24px;
+    border-top: 1px solid var(--line);
+    font-size: 11.5px;
+    color: var(--sub);
+    background: #FBFCFD;
+}
+
+/* ============================================================
+   16. 通用小工具
+   ============================================================ */
+.muted { color: var(--muted); }
+.sub { color: var(--sub); }
+.nowrap { white-space: nowrap; }
+.mono { font-family: var(--mono); }
+
+/* 表格空值：一个短横，不用"暂无""未填"这类词——空就是空 */
+.dash { color: var(--muted); }
+
+/* 筛选条件回显：不用彩色 chip 堆叠，用一行浅色文字 */
+.filter-echo {
+    margin-top: 18px;
+    padding-top: 14px;
+    border-top: 1px solid var(--line-2);
+    font-size: 11.5px;
+    color: var(--sub);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 8px;
+}
+
+.filter-echo .lead-label {
     color: var(--muted);
+    margin-right: 2px;
+}
+
+/* ============================================================
+   17. 自适应
+   ============================================================ */
+@media (max-width: 1280px) {
+    .main { padding: 32px 36px 80px; }
+    .kpis { grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .kpi { padding: 18px 24px 16px; }
+    .kpi:nth-child(odd) { border-left: none; padding-left: 0; }
+    .kpi:nth-child(even) { padding-right: 0; }
+    .kpi:nth-child(n+3) { border-top: 1px solid var(--line-2); }
+}
+
+@media (max-width: 1020px) {
+    .login-wrap { grid-template-columns: 1fr; }
+    .login-aside { display: none; }
+    .login-main { padding: 48px 32px; }
 }
 
 @media (max-width: 980px) {
     .shell { flex-direction: column; }
-    .side { width: 100%; flex: none; flex-direction: row; align-items: center; overflow-x: auto; }
-    .side-brand { border-bottom: none; height: 52px; }
-    .side-nav { display: flex; padding: 6px; flex: none; }
-    .side-nav a { white-space: nowrap; margin-bottom: 0; }
-    .side-user { border-top: none; white-space: nowrap; }
-    .main { padding: 16px 14px 32px; }
+    .side {
+        width: 100%;
+        flex: none;
+        min-width: 0;
+        flex-direction: row;
+        align-items: center;
+        overflow-x: auto;
+    }
+    .side-brand { border-bottom: none; height: 56px; flex: 0 0 auto; }
+    .side-brand::after { display: none; }
+    .side-nav { display: flex; padding: 6px 10px; flex: none; }
+    .side-nav .grp { display: none; }
+    .side-nav a {
+        white-space: nowrap;
+        height: 34px;
+        padding: 0 12px;
+        border-left: none;
+        border-bottom: 2px solid transparent;
+    }
+    .side-nav a.active { border-left-color: transparent; border-bottom-color: var(--brass-soft); }
+    .side-user { border-top: none; white-space: nowrap; padding: 0 16px; }
+
+    .main { padding: 24px 20px 56px; }
+    .page-title { font-size: 23px; }
+    .kpis { grid-template-columns: 1fr; }
+    .kpi { border-left: none !important; padding-left: 0 !important; padding-right: 0 !important; }
+    .kpi + .kpi { border-top: 1px solid var(--line-2); }
+    thead th, tbody td { padding-right: 14px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    * { animation-duration: .001ms !important; transition-duration: .001ms !important; }
 }

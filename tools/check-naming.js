@@ -249,9 +249,16 @@ for (const file of files) {
     const code = lines.map(l => l.replace(/--.*$/, '')).join('\n');
 
     // 1. 收集建表
-    // CREATE TABLE [schema.]tbl ( ... );
+    // CREATE TABLE [IF NOT EXISTS] [schema.]tbl ( ... );
+    //
+    // 【`IF NOT EXISTS` 必须显式吃掉，否则整张表被静默跳过】
+    // 实测踩到：早期正则没有这一段，导致 deploy/sql/mysql/016_research_export.sql
+    // 与 mysql/021_dataset_manifest.sql 两张表被识别为 0 张——
+    // 表名、字段、注释三项校验对它们全部没跑，而门禁照样报「通过」。
+    // 这比缺注释更坏：缺注释至少看得见，漏检是「检查器替你签了字」。
+    // DM 侧不写 IF NOT EXISTS，故实际只影响 MySQL，但正则两侧通用。
     const tables = [];
-    const reTable = /CREATE\s+TABLE\s+(?:[A-Za-z0-9_]+\s*\.\s*)?([A-Za-z0-9_]+)\s*\(/gi;
+    const reTable = /CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:[A-Za-z0-9_]+\s*\.\s*)?([A-Za-z0-9_]+)\s*\(/gi;
     let m;
     while ((m = reTable.exec(code))) {
         const lineNo = code.slice(0, m.index).split('\n').length;

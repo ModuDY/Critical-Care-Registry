@@ -451,9 +451,9 @@ fi
 # 而这里每项都绑定了具体脚本，将来脚本变动只需同步这份清单。
 # ⚠️ 新增脚本时必须同时改三处：这里、下面的 SQL_FILES、以及 tools/pack.js 的 expected。
 #    只改其中一处会出现「脚本执行了但复核不查」或「打包时判定缺脚本」两种不一致。
-KEY_TABLES="map_patient,job_etl_task,dim_stay,fact_observation,derived_sofa,stg_observe_module_item_record,stg_patient_info_lis_item,stg_advice_execute,stg_doc_record_score,job_etl_checkpoint,job_table_stat,fact_medication,job_sys_user,fact_observation_revision,research_project,research_dataset,research_export,job_etl_watermark,derived_fluid"
-KEY_TOTAL=19
-# 17 份建表脚本，按编号顺序执行（顺序 = 依赖顺序，不要随意调整）
+KEY_TABLES="map_patient,job_etl_task,dim_stay,fact_observation,derived_sofa,stg_observe_module_item_record,stg_patient_info_lis_item,stg_advice_execute,stg_doc_record_score,job_etl_checkpoint,job_table_stat,fact_medication,job_sys_user,fact_observation_revision,research_project,research_dataset,research_export,job_etl_watermark,derived_fluid,research_dataset_manifest"
+KEY_TOTAL=20
+# 18 份建表脚本，按编号顺序执行（顺序 = 依赖顺序，不要随意调整）
 SQL_FILES=(
   "001_schemas.sql"
   "002_p1_identity.sql"
@@ -476,6 +476,12 @@ SQL_FILES=(
   # 而它曾是「新建了但没登记」，部署路径下静默不建表，install-all.sql 路径下却有——
   # 两条部署路径装出来的库不一致，属于最难查的一类现场问题。
   "019_etl_watermark.sql"
+  # 021 是数据集快照 manifest。**必须自动建**：
+  # 不加这句时，manifest 取证会静默降级为「无证据链」——
+  # 数据集照建、导出照出，只是每个数据集都没有 evidence_status，
+  # 而研究者不会去查库，他会在投稿时才发现「无法证明用的是哪版算法」。
+  # 纯建表、不重建任何既有表、不改数据，故没有任何理由延迟执行。
+  "021_dataset_manifest.sql"
 )
 # 可选脚本：**刻意不放进 SQL_FILES**，部署时绝不自动执行。
 #

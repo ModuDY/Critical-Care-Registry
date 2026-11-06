@@ -12,16 +12,28 @@
 <main class="main">
     <div class="page-head">
         <div>
+            <div class="eyebrow">研究设计</div>
             <h1 class="page-title">队列检索</h1>
-            <p class="page-desc">按条件筛选 ICU 停留记录，构建研究队列</p>
+            <p class="page-desc">按条件筛选 ICU 停留记录，构建研究队列。条件会保留在导出物中，可复现同一批患者。</p>
+        </div>
+        <div class="page-actions">
+            <a class="btn" href="/app/datasets">保存为数据集</a>
         </div>
     </div>
 
     <div id="noticeSlot"></div>
 
-    <div class="card">
-        <h2 class="card-title">筛选条件</h2>
-        <form id="filterForm" class="filter-grid">
+    <!-- 筛选条件：折叠式。11 个字段全展开有 500px 高，
+         研究者每次进来第一眼看到的是"表单"而不是"结果"。
+         默认收起，只显示已生效条件与查询入口。 -->
+    <section class="card" id="filterSection">
+        <h2 class="card-title">
+            筛选条件
+            <span class="count" id="filterCount"></span>
+            <button class="link-btn toggle" id="toggleFilter" type="button">展开</button>
+        </h2>
+
+        <form id="filterForm" class="filter-grid" hidden>
             <div class="field">
                 <label for="q">关键词</label>
                 <input id="q" type="text" placeholder="患者号 / 住院次">
@@ -38,7 +50,7 @@
 
             <div class="field">
                 <label>性别</label>
-                <div class="range" style="align-items:center;gap:14px">
+                <div class="range" style="align-items:center;gap:16px">
                     <label class="chk"><input id="sexM" type="checkbox" value="男"> 男</label>
                     <label class="chk"><input id="sexF" type="checkbox" value="女"> 女</label>
                 </div>
@@ -90,13 +102,6 @@
             </div>
 
             <div class="field">
-                <label>其他</label>
-                <div class="range" style="align-items:center;gap:14px">
-                    <label class="chk"><input id="onlyDeceased" type="checkbox"> 仅已故</label>
-                </div>
-            </div>
-
-            <div class="field">
                 <label for="sortBy">排序</label>
                 <div class="range">
                     <select id="sortBy">
@@ -114,50 +119,171 @@
                 </div>
             </div>
 
-            <div class="field filter-actions">
+            <div class="field">
+                <label>结局</label>
+                <div class="range" style="align-items:center;gap:16px">
+                    <label class="chk"><input id="onlyDeceased" type="checkbox"> 仅已故</label>
+                </div>
+            </div>
+
+            <div class="field actions">
                 <button class="btn btn-primary" type="submit">查 询</button>
-                <button class="btn" type="button" id="resetBtn"
-                        style="border-color:var(--line);color:var(--text-2)">重 置</button>
+                <button class="btn" type="button" id="resetBtn">重 置</button>
             </div>
         </form>
 
+        <!-- 收起时展示已生效条件：从"我需要改哪个条件"出发，
+             而不是"我要重新填一遍"。 -->
         <div id="filterEcho" class="filter-echo"></div>
         <div id="filterError" class="filter-error" hidden></div>
-    </div>
+    </section>
 
-    <div class="card">
-        <h2 class="card-title">结果 <span class="num" id="total" style="font-weight:400;color:var(--sub-dark)"></span></h2>
-        <div id="resultNote" class="page-desc" style="margin:4px 0 10px"></div>
+    <!-- 纳排归因：回答「为什么只有这么多例」。
+         放在结果表之前——表格可能长达 200 行，归因被压到后面等于没有。 -->
+    <section class="card" id="funnelSection">
+        <h2 class="card-title">
+            纳排归因
+            <span class="meta" id="funnelMeta"></span>
+        </h2>
+        <div id="funnelSlot"></div>
+    </section>
+
+    <section class="card">
+        <h2 class="card-title">
+            结果
+            <span class="meta" id="total"></span>
+        </h2>
+        <div id="resultNote"></div>
         <div id="tableSlot"></div>
-    </div>
+    </section>
 </main>
 </div>
 
 <style>
-    /* 只放本页需要的排版：把 11 个字段排成栅格，窄屏自动落成单列 */
+    /* 11 个字段排成栅格，窄屏自动落成单列 */
     .filter-grid {
         display: grid;
         grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
-        gap: 14px 18px;
+        gap: 16px 20px;
         align-items: end;
+        padding: 0 0 4px;
     }
     .filter-grid .field { margin: 0; }
-    .filter-grid .range { display: flex; align-items: center; gap: 6px; }
-    .filter-grid .range input,
-    .filter-grid .range select { min-width: 0; flex: 1; }
-    .filter-grid .chk { display: flex; align-items: center; gap: 6px; font-size: 14px; }
-    .filter-actions { display: flex; gap: 10px; }
-    .filter-echo {
-        margin-top: 12px; font-size: 13px; color: var(--sub-dark);
-        display: flex; flex-wrap: wrap; gap: 6px;
+    .filter-grid .actions { display: flex; gap: 10px; }
+
+    /* 展开/收起是一个正文里的动作，不是按钮：
+       它不改变数据，只改变"要不要看"。做成按钮会与「查询」抢重量。 */
+    .card-title .toggle {
+        font-size: 12px;
+        color: var(--sub);
+        font-weight: 400;
     }
-    .filter-echo .chip {
-        background: var(--line-2); color: var(--text-2);
-        border-radius: 10px; padding: 2px 8px;
+    .card-title .toggle:hover { color: var(--navy); }
+
+    /* ---------- 纳排漏斗 ----------
+       这是本页的图形主体：长度以「基数」为共同基准，逐行可核对。
+       若每条都按自身最大值铺满，形状会看起来都差不多长，
+       而真实含义是「还剩多少」——那样等于把信息抹掉。 */
+    .fn-row {
+        display: grid;
+        grid-template-columns: 172px 1fr 208px;
+        align-items: center;
+        gap: 16px;
+        padding: 10px 0;
+        border-bottom: 1px solid var(--line-2);
     }
-    .filter-error {
-        margin-top: 10px; padding: 8px 12px; border-radius: 6px;
-        background: #fff1f0; color: #a8071a; font-size: 13px;
+    .fn-row:last-child { border-bottom: none; }
+    .fn-row:hover { background: #FAFBFC; }
+
+    .fn-label {
+        font-size: 13px;
+        color: var(--text-2);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    .fn-track {
+        position: relative;
+        height: 18px;
+        background: #F2F4F6;
+        overflow: hidden;
+    }
+
+    /* 剩余量：实心条。宽度 = remaining / base */
+    .fn-keep {
+        position: absolute;
+        left: 0;
+        top: 0;
+        bottom: 0;
+        background: var(--navy);
+    }
+
+    /* 本步排除量：紧贴剩余条右侧的一段斜纹，
+       让人一眼看出「这一段是被这一步排掉的」而不是本来就没有 */
+    .fn-drop {
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        background: repeating-linear-gradient(
+            45deg, var(--brass-soft) 0 3px, transparent 3px 7px);
+        border-left: 1px solid var(--brass);
+        opacity: .62;
+    }
+
+    .fn-nums {
+        display: flex;
+        align-items: baseline;
+        gap: 8px;
+        font-family: var(--mono);
+        font-variant-numeric: tabular-nums;
+        font-size: 12.5px;
+        justify-content: flex-end;
+        white-space: nowrap;
+    }
+    .fn-nums .rem { font-size: 14px; font-weight: 600; color: var(--ink); }
+    .fn-nums .drop { color: var(--bad-text); }
+    .fn-nums .pct { color: var(--sub); min-width: 48px; text-align: right; }
+
+    .fn-base .fn-keep { background: var(--ink-2); }
+    .fn-base .fn-label { color: var(--ink); font-weight: 600; }
+
+    /* 末行：最终规模。给一个大号数字，但只用一条线把它与上文的步进分开，
+       不做彩色底——一屏只能有一个"结论"，底色会让它变成两块。 */
+    .fn-final {
+        margin-top: 14px;
+        padding-top: 12px;
+        border-top: 1px solid var(--line);
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 16px;
+        font-size: 13px;
+        color: var(--sub);
+    }
+    .fn-final .v {
+        font-family: var(--mono);
+        font-variant-numeric: tabular-nums;
+        font-size: 26px;
+        font-weight: 600;
+        color: var(--ink);
+        letter-spacing: -0.2px;
+    }
+
+    .fn-bad {
+        margin-top: 14px;
+        padding: 10px 12px;
+        background: var(--bad-bg);
+        color: var(--bad-text);
+        font-size: 12.5px;
+        line-height: 1.7;
+        border-left: 3px solid var(--bad);
+    }
+    .fn-bad ul { margin: 6px 0 0; padding-left: 18px; }
+
+    @media (max-width: 860px) {
+        .fn-row { grid-template-columns: 1fr; gap: 6px; }
+        .fn-nums { justify-content: flex-start; }
     }
 </style>
 
@@ -212,17 +338,48 @@
             return f;
         }
 
+        /**
+         * 加载漏斗。
+         *
+         * 用请求序号丢弃过期响应：研究者改条件时会连续敲几次查询，
+         * 若先发的慢请求后返回，漏斗就会显示「上一组条件」的排除数，
+         * 而结果表已经是新条件的——两个数字并排错位，比不显示更糟。
+         */
+        var funnelSeq = 0;
+        async function loadFunnel(f) {
+            var seq = ++funnelSeq;
+            var qs = Object.keys(f).length
+                ? '?filter=' + encodeURIComponent(JSON.stringify(f))
+                : '';
+            var slot = document.getElementById('funnelSlot');
+            try {
+                var d = await CCR.api('/api/cohort/funnel' + qs);
+                if (seq !== funnelSeq) return;
+                renderFunnel(d);
+            } catch (e) {
+                if (seq !== funnelSeq) return;
+                document.getElementById('funnelMeta').textContent = '';
+                slot.innerHTML = '<div class="fn-bad">纳排归因计算失败：'
+                    + CCR.escape(e.detail || e.message) + '</div>';
+            }
+        }
+
+        /** 已生效条件回显。收起表单时，这行文字就是当前队列的定义。 */
         function renderEcho(list, isEmpty) {
             var slot = document.getElementById('filterEcho');
             if (!list || !list.length) {
                 slot.innerHTML = isEmpty
-                    ? '<span class="chip">未设置筛选条件（显示全部停留）</span>'
+                    ? '<span class="lead-label">当前条件</span>' +
+                      '<span>未设置，覆盖全部停留记录</span>'
                     : '';
+                document.getElementById('filterCount').textContent = '';
                 return;
             }
-            slot.innerHTML = list.map(function (s) {
-                return '<span class="chip">' + CCR.escape(s) + '</span>';
-            }).join('');
+            document.getElementById('filterCount').textContent = list.length + ' 条生效';
+            slot.innerHTML = '<span class="lead-label">当前条件</span>' +
+                list.map(function (s) {
+                    return '<span class="chip">' + CCR.escape(s) + '</span>';
+                }).join('');
         }
 
         function showError(msg) {
@@ -234,6 +391,106 @@
             }
             box.hidden = false;
             box.textContent = msg;
+        }
+
+        /**
+         * 渲染纳排漏斗。
+         *
+         * 三个数字的语义必须分清，混用会直接导致误读：
+         * - remaining  本步之后还剩多少人
+         * - excluded   本步「额外」排掉多少人（边际排除，不是累计排除）
+         * - excludedPercent 相对「上一步剩余」，不是相对基数
+         *
+         * 相对基数算排除率会让靠后的步骤显得无害：某步在 1800 人里排掉 900
+         * 其实是砍掉一半，但按 6600 的基数算只有 13.6%，看不出它才是主因。
+         */
+        function renderFunnel(d) {
+            var meta = document.getElementById('funnelMeta');
+            var slot = document.getElementById('funnelSlot');
+
+            if (d.error) {
+                meta.textContent = '';
+                slot.innerHTML = '<div class="fn-bad">' + CCR.escape(d.error) + '</div>';
+                return;
+            }
+
+            var base = d.baseAvailable || 0;
+            var steps = d.steps || [];
+
+            if (!steps.length) {
+                // 没设条件时不应画一条「100%」的假漏斗，那看起来像做过纳排分析。
+                meta.textContent = '';
+                slot.innerHTML =
+                    '<div class="empty">' +
+                    '<div class="t">尚未设置纳排条件</div>' +
+                    '<div class="d">填写条件并查询后，这里会逐条列出每一步排除了多少人，' +
+                    '数字可直接用于 STROBE 流程图。</div></div>';
+                return;
+            }
+
+            meta.textContent = CCR.n(base) + ' → ' + CCR.n(d.finalCount) + ' 例';
+
+            var html = '';
+
+            // 基数行：全部可用停留，作为所有条形的共同长度基准
+            html += '<div class="fn-row fn-base">' +
+                '<div class="fn-label">全部可用停留</div>' +
+                '<div class="fn-track"><div class="fn-keep" style="width:100%"></div></div>' +
+                '<div class="fn-nums"><span class="rem">' + CCR.n(base) + '</span>' +
+                '<span class="pct">基数</span></div>' +
+                '</div>';
+
+            steps.forEach(function (s) {
+                // 条形按基数缩放：剩余实心 + 本步排除斜纹，两者相接，
+                // 长度和恒等于上一步剩余，视觉上可逐行核对
+                var keepPct = base > 0 ? (s.remaining / base) * 100 : 0;
+                var dropPct = base > 0 ? (s.excluded / base) * 100 : 0;
+                var dropLeft = base > 0 ? (s.remaining / base) * 100 : 0;
+
+                var pctText = (s.excludedPercent === null || s.excludedPercent === undefined)
+                    ? '—'
+                    : '−' + s.excludedPercent + '%';
+
+                html += '<div class="fn-row">' +
+                    '<div class="fn-label" title="' + CCR.escape(s.label) + '">' +
+                        CCR.escape(s.label) + '</div>' +
+                    '<div class="fn-track">' +
+                        '<div class="fn-keep" style="width:' + keepPct + '%"></div>' +
+                        '<div class="fn-drop" style="left:' + dropLeft + '%;width:' + dropPct + '%"></div>' +
+                    '</div>' +
+                    '<div class="fn-nums">' +
+                        '<span class="rem">' + CCR.n(s.remaining) + '</span>' +
+                        (s.excluded > 0
+                            ? '<span class="drop">−' + CCR.n(s.excluded) + '</span>'
+                            : '<span class="pct">未排除</span>') +
+                        (s.excluded > 0 ? '<span class="pct">' + pctText + '</span>' : '') +
+                    '</div>' +
+                    '</div>';
+            });
+
+            html += '<div class="fn-final">' +
+                '<span>最终可纳入队列</span>' +
+                '<span class="v">' + CCR.n(d.finalCount) + ' 例</span>' +
+                '</div>';
+
+            // 自洽性必须显式暴露，而不是悄悄画一个看起来正常的漏斗。
+            // 数字对不上时每一格都不可信，界面不能替后端隐瞒这一点。
+            // 后端返回 consistent（正向语义），这里判否定形态，避免两处语义分叉。
+            if (d.consistent === false) {
+                html += '<div class="fn-bad">漏斗数字自相矛盾，下列各格不可用于申报材料：<ul>' +
+                    (d.inconsistencies || []).map(function (m) {
+                        return '<li>' + CCR.escape(m) + '</li>';
+                    }).join('') +
+                    '</ul></div>';
+            }
+
+            // 口径说明放在数字之后、作为表注，而不是标题下的小字。
+            // 读者要先看到数字，"基数是什么"才有对象。
+            if (d.note) {
+                html += CCR.caption(CCR.escape(d.note));
+            }
+
+            slot.innerHTML = html;
         }
 
         async function render() {
@@ -253,18 +510,25 @@
             }
 
             renderEcho(data.filter, data.filterEmpty);
-            document.getElementById('total').textContent = '共 ' + data.total + ' 条';
-            document.getElementById('resultNote').textContent = data.note || '';
+            document.getElementById('total').textContent =
+                data.total ? CCR.n(data.total) + ' 条记录' : '';
+            document.getElementById('resultNote').innerHTML =
+                data.note ? CCR.caption(CCR.escape(data.note)) : '';
+
+            // 漏斗与队列必须用同一份 filter：若两处各自拼条件，
+            // 就会出现「漏斗末步 1807 / 队列 1805」，而两边单独看都正常。
+            // 因此共用同一个 f，且不阻塞结果表——表先出来更有用。
+            loadFunnel(f);
 
             var slot = document.getElementById('tableSlot');
             slot.innerHTML = '';
 
             if (!data.rows.length) {
                 slot.innerHTML =
-                    '<div class="empty"><div class="icon">空</div>' +
+                    '<div class="empty">' +
                     '<div class="t">没有匹配的记录</div>' +
                     '<div class="d">' +
-                    (data.filterEmpty ? '队列为空，可能尚未装载数据' : '条件可能过严，放宽后重试') +
+                    (data.filterEmpty ? '队列为空，可能尚未装载数据。' : '条件可能过严，放宽后重试。') +
                     '</div></div>';
                 return;
             }
@@ -273,13 +537,16 @@
             // 之前这里写的是 unit / admitDate / los，而后端返回 ward / inDepart / losDays，
             // 三列会静默显示为空——表格看起来「有数据」，只是那几格没值。
             var cols = [
-                ['patientId', '患者号'], ['sex', '性别'], ['age', '年龄'],
-                ['ward', '病区'], ['inDepart', '入 ICU 日期'], ['losDays', '停留(天)'],
-                ['diagnosis', '主要诊断'], ['outcome', '结局']
+                ['patientId', '患者号', ''], ['sex', '性别', ''], ['age', '年龄', 'num'],
+                ['ward', '病区', ''], ['inDepart', '入 ICU 日期', 'num'],
+                ['losDays', '停留（天）', 'num'], ['diagnosis', '主要诊断', ''],
+                ['outcome', '结局', '']
             ];
 
             var html = '<table><thead><tr>' +
-                cols.map(function (c) { return '<th>' + c[1] + '</th>'; }).join('') +
+                cols.map(function (c) {
+                    return '<th' + (c[2] === 'num' ? ' class="num"' : '') + '>' + c[1] + '</th>';
+                }).join('') +
                 '</tr></thead><tbody>';
 
             data.rows.forEach(function (r) {
@@ -287,19 +554,18 @@
                 cols.forEach(function (c) {
                     var raw = r[c[0]];
                     var v = (raw === null || raw === undefined || raw === '')
-                        ? '<span style="color:var(--sub-dark,#9aa4b2)">—</span>'
+                        ? CCR.dash
                         : CCR.escape(raw);
-                    if (c[0] === 'losDays') v = '<span class="num">' + v + '</span>';
-                    if (c[0] === 'age' && r.ageApproximate && v !== '—') {
+                    if (c[2] === 'num') v = '<span class="num">' + v + '</span>';
+                    if (c[0] === 'age' && r.ageApproximate && v !== CCR.dash) {
                         // 年龄是「入科年 − 出生年」推算的，误差 ≤1 岁。
                         // 不加这个标记，读者会把它当精确年龄写进论文。
-                        v = v + '<span style="font-size:12px;color:var(--sub-dark,#9aa4b2)">≈</span>';
+                        v = v + '<span class="muted" style="font-size:11px">≈</span>';
                     }
-                    if (c[0] === 'outcome' && v !== '—') {
-                        v = '<span class="tag ' + outcomeClass(raw) + '">'
-                            + CCR.escape(outcomeLabel(raw)) + '</span>';
+                    if (c[0] === 'outcome' && v !== CCR.dash) {
+                        v = CCR.tag(outcomeLabel(raw), outcomeTone(raw));
                     }
-                    html += '<td>' + v + '</td>';
+                    html += '<td' + (c[2] === 'num' ? ' class="num"' : '') + '>' + v + '</td>';
                 });
                 html += '</tr>';
             });
@@ -315,14 +581,14 @@
          * unknown 是一等公民——未结算时它就是 unknown，
          * 不能为了让界面好看而染成绿色（那等于把「不知道」说成「存活」）。
          */
-        function outcomeClass(raw) {
+        function outcomeTone(raw) {
             switch (String(raw).toLowerCase()) {
-                case 'death': return 'tag-red';
-                case 'hospice': return 'tag-red';
-                case 'discharge': return 'tag-green';
-                case 'transfer_ward': return 'tag-blue';
-                case 'transfer_hospital': return 'tag-blue';
-                default: return 'tag-gray';
+                case 'death': return 'red';
+                case 'hospice': return 'red';
+                case 'discharge': return 'green';
+                case 'transfer_ward': return 'blue';
+                case 'transfer_hospital': return 'blue';
+                default: return 'gray';
             }
         }
 
@@ -340,15 +606,31 @@
 
         (async function () {
             await CCR.shell('cohort');
+
+            var form = document.getElementById('filterForm');
+            var toggle = document.getElementById('toggleFilter');
+
+            // 展开状态记住：研究者连续调条件时不该每次都重新点开
+            var open = sessionStorage.getItem('ccr.cohort.filterOpen') === '1';
+            form.hidden = !open;
+            toggle.textContent = open ? '收起' : '展开';
+
+            toggle.addEventListener('click', function () {
+                var willOpen = form.hidden;
+                form.hidden = !willOpen;
+                toggle.textContent = willOpen ? '收起' : '展开';
+                sessionStorage.setItem('ccr.cohort.filterOpen', willOpen ? '1' : '0');
+            });
+
             await render();
 
-            document.getElementById('filterForm').addEventListener('submit', async function (e) {
+            form.addEventListener('submit', async function (e) {
                 e.preventDefault();
                 await render();
             });
 
             document.getElementById('resetBtn').addEventListener('click', async function () {
-                document.getElementById('filterForm').reset();
+                form.reset();
                 await render();
             });
         })();

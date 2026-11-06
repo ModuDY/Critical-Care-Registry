@@ -3,7 +3,7 @@
 重症医学科研数据平台。**一套程序 + 一份配置，装到一家医院只连该院的库。**
 
 - 工程方案（唯一设计依据）：[docs/重症科研数据库工程方案.md](docs/重症科研数据库工程方案.md)
-- 视觉规范：[docs/design/视觉设计规范.md](docs/design/视觉设计规范.md)
+- 视觉规范（v4.0「墨蓝学术」）：[docs/design/视觉设计规范.md](docs/design/视觉设计规范.md)
 - **打包与版本管理**：[docs/打包与版本管理规范.md](docs/打包与版本管理规范.md)
 - **表与字段命名**：[docs/表与字段命名规范.md](docs/表与字段命名规范.md)
 - **事实层与 DQ 列契约**：[docs/事实层与DQ列契约.md](docs/事实层与DQ列契约.md)
@@ -42,11 +42,13 @@ node tools/scan-secrets.js               # 涉密与敏感信息扫描
 | 启动自检（9 项） | ✅ | 缺配置/只读错/占位符/指纹不符均拒绝启动 |
 | 目标 schema 命名约束 | ✅ | 「误填存量库」事故已拦 |
 | **登录 + 服务端鉴权** | ✅ | 浏览器实测：未登录 302、API 401 |
-| **7 个功能页面** | ✅ | 浏览器逐页导航 43 项通过 |
-| **视觉规范 B 落地** | ✅ | 字号/主色/字体实测符合 |
+| **8 个功能页面** | ✅ | 浏览器逐页导航 8 页，无 JS 报错 |
+| **视觉规范 v4.0「墨蓝学术」落地** | ✅ | 令牌/字号/骨架实测符合；`[5]` 段 16 项断言全通过 |
 | 单容器部署产物 | ⚠️ | jar 可构建；本机无 Docker，镜像与健康检查未实测 |
-| 页面接入真实数据 | ⬜ | 现有页面为占位数据（界面已标注） |
+| 页面接入真实数据 | 🔄 | 主要页面已接真实数据；`projects` 仍显式占位 |
 | ETL / 事实层 / 派生层 | 🔄 | 单一科研库已建；STG 落地与对账开发中，真实数据链路尚未闭环 |
+| **纳排漏斗（T5.6）** | ✅ | `/api/cohort/funnel` 逐级累加 + 自洽校验，15 项新测试 |
+| **派生装载骨架收编（T5.7）** | ✅ | 4 份 → 1 份；四加载器内 addBatch/DELETE/Tally 计数归零 |
 
 ## 构建与测试
 
@@ -54,11 +56,16 @@ node tools/scan-secrets.js               # 涉密与敏感信息扫描
 mvn clean package            # 运行全量单测并产出 target/app.jar
 mvn test                     # 仅运行全量单测
 
-# 以下需先启动服务（见「演示模式」）；脚本放在 tests/e2e/，从仓库根执行
-node tests/e2e/e2e-test.js         # 61 项：登录→7 页→鉴权→退出
-node tests/e2e/e2e-dom-test.js     # 62 项：脚本语法、页面结构、规范符合性
-node tests/e2e/browser-verify.js   # 43 项：真实 Chrome 逐页导航
+# 以下需先启动服务（连真实库，见下方「演示模式」说明）；脚本在 tests/e2e/，从仓库根执行
+node tests/e2e/e2e-test.js         # 102 项：登录→8 页→鉴权→各接口契约→退出
+node tests/e2e/e2e-dom-test.js     # 89 项：脚本语法、页面结构、规范符合性
+node tests/e2e/browser-verify.js   # 真实 Chrome 逐页导航 8 页（需 agent-browser）
 ```
+
+> **`e2e-test.js` 只断言结构，不断言数量**（如「KPI 每项都带单位」而非「KPI 共 4 项」）。
+> 数据量会随 ETL 装载进度变化，把数量写进断言会导致每次装载都要改测试。
+> 它必须连真实库才有意义；只验证页面与样式时跑 `e2e-dom-test.js`。
+> 账号口令可用环境变量 `CCR_TEST_USER` / `CCR_TEST_PASS` 覆盖（默认 `admin` / `zing@123`）。
 
 前置：JDK 21、Maven 3.9+。达梦驱动不在 Maven 中央仓库，首次需装入本地仓库：
 
@@ -162,10 +169,10 @@ src/main/java/com/ccr/
 src/main/resources/dialect/    SQL 模板：common/ 通用，dm/ 与 mysql/ 仅覆盖 5 类分叉
 src/main/resources/static/
 ├── login.html          登录页
-├── css/app.css         视觉规范 B 落地（所有 token 与字号阶梯）
-├── js/app.js           共享骨架 / 鉴权跳转 / 占位标识
-└── app/                7 个功能页面
-    dashboard / cohort / datasets / variables / projects / quality / settings
+├── css/app.css         视觉规范 v4.0 落地（全部令牌、字号阶梯、分节与度量带）
+├── js/app.js           共享骨架 / 鉴权跳转 / 度量带与表注构造器
+└── app/                8 个功能页面
+    dashboard / cohort / datasets / variables / projects / etl / quality / settings
 
 tests/e2e/               HTTP / DOM / 真实浏览器三层端到端验证
 tools/                   三项校验（命名 / 版本 / 涉密）+ dm-probe 数据探针

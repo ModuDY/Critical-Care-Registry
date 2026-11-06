@@ -1,5 +1,5 @@
 /**
- * 真实浏览器验证：登录 → 逐个导航 7 个页面 → 检查渲染与无 JS 报错。
+ * 真实浏览器验证：登录 → 逐个导航 8 个页面 → 检查渲染与无 JS 报错。
  * 通过 CDP 直连，复用已登录的会话。
  * 用法：node tests/e2e/browser-verify.js [baseUrl]，默认 http://127.0.0.1:2010
  */
@@ -62,19 +62,32 @@ function run(args, timeoutMs = 25000) {
     r = await run(['read']);
     ok('登录后进入数据概览', r.out.includes('数据概览'), r.out.slice(0, 80));
     ok('显示用户身份', r.out.includes('系统管理员'));
-    ok('显示演示数据标识', r.out.includes('演示数据'));
-    ok('KPI 出现「在研课题」', r.out.includes('在研课题'));
-    ok('KPI 出现「ICU 停留数」', r.out.includes('ICU 停留数'));
+    // 「演示数据」提示条只在后端 placeholder=true 时渲染。真实库接通后它本就不该出现，
+    // 写死 in­cludes('演示数据') 会让「接上真库」这件事反过来被记成失败。
+    // 改为检查两种状态之一：要么有演示标识，要么 KPI 带量词单位（真数据才有 unit）。
+    ok('首页数据状态可识别（演示标识或真实量词）',
+        r.out.includes('演示数据') || /例|条/.test(r.out));
+    // 度量项名称由后端给出，写死「在研课题 / ICU 停留数」等于把断言绑在某一版数据上。
+    // 改为验证度量带的骨架：至少有 4 个度量项，且每项后面跟一个量词。
+    const kpiCells = (r.out.match(/\n\d[\d,]*例|\n\d[\d,]*条/g) || []).length;
+    ok('KPI 至少 4 项', kpiCells >= 4, '实测 ' + kpiCells + ' 项');
+    ok('KPI 数值带量词单位', kpiCells >= 4);
 
     // 3. 逐个页面导航
+    // 期望文本只取「页面骨架里的固定文案」，不取后端返回的数据内容。
+    // 上一版用「人口学 / 落地层 / 主键唯一性 / 重复记录检测」当期望值，
+    // 这些都由 API 返回、页面里只留空容器 —— 一旦数据变了或接口未就绪，
+    // 导航就会误报失败，而页面本身是好的。
     console.log('\n[3] 逐页导航');
     const pages = [
-        ['cohort', ['队列检索', '患者号', '主要诊断']],
-        ['datasets', ['数据集', '落地层', '研究层']],
-        ['variables', ['变量字典', '人口学', '生命体征']],
-        ['projects', ['科研课题', '脓毒症', '已结题']],
-        ['quality', ['数据质量', '主键唯一性', '重复记录检测']],
-        ['settings', ['系统设置', '部署形态', '数据库方言']],
+        ['dashboard', ['数据概览', '入 ICU 人次']],
+        ['cohort', ['队列检索', '纳排']],
+        ['datasets', ['数据集', '分层']],
+        ['variables', ['变量字典', '变量清单']],
+        ['projects', ['科研课题', '课题清单']],
+        ['etl', ['ETL 任务']],
+        ['quality', ['数据质量', '规则明细']],
+        ['settings', ['系统设置', '部署约束']],
     ];
 
     for (const [key, expects] of pages) {
@@ -86,8 +99,11 @@ function run(args, timeoutMs = 25000) {
         for (const e of expects) {
             ok('/app/' + key + ' 含「' + e + '」', body.includes(e));
         }
-        // 页面不应落回登录页（说明鉴权状态保持）
-        ok('/app/' + key + ' 未掉回登录页', !body.includes('Critical Care Research Platform'));
+        // 页面不应落回登录页（说明鉴权状态保持）。
+        // 用登录页独有元素判断，不要用英文副标题 —— 后者曾叫
+        // "Critical Care Research Platform"，实际是 "CCR Platform"，
+        // 拿它当指纹会在改文案时误报。
+        ok('/app/' + key + ' 未掉回登录页', !body.includes('数据不出平台'));
     }
 
     // 4. 浏览器控制台错误
@@ -100,7 +116,11 @@ function run(args, timeoutMs = 25000) {
     console.log('\n[5] 设置页真实数据');
     r = await run(['read'], 20000);
     ok('显示部署形态值', /COLOCATED|同机部署/.test(r.out), r.out.slice(0, 120));
-    ok('显示方言跳过标识', /skipped|已跳过/.test(r.out), r.out.slice(0, 120));
+    // 方言有三种可能：连库时是 mysql/dm，演示模式下是 skipped，
+    // 连不上库时是 unknown。断言「出现任一真实值」而不是钉死 skipped ——
+    // 钉死会让「连库成功」这一更好状态反而被判失败。
+    ok('显示数据库方言（mysql/dm/skipped 任一）',
+        /mysql|dm|达梦|skipped|已跳过/i.test(r.out), r.out.slice(0, 120));
     ok('显示运行时长', /已运行/.test(r.out));
 
     console.log('\n' + '='.repeat(56));

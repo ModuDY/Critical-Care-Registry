@@ -96,19 +96,30 @@ public class ApiController {
         try {
             com.ccr.web.cohort.CohortFilter parsed =
                     com.ccr.web.cohort.CohortFilterParser.parse(filter);
-            // 关键词与结构化条件合并：filter 里已有 keyword 时以 filter 为准
-            com.ccr.web.cohort.CohortFilter effective =
-                    (q == null || q.isBlank() || parsed.keyword() != null)
-                            ? parsed
-                            : new com.ccr.web.cohort.CohortFilter(
-                                    q.trim(), parsed.ageMin(), parsed.ageMax(), parsed.genders(),
-                                    parsed.sofaMin(), parsed.sofaMax(),
-                                    parsed.apache2Min(), parsed.apache2Max(),
-                                    parsed.kdigoMin(), parsed.kdigoMax(),
-                                    parsed.inDepartFrom(), parsed.inDepartTo(),
-                                    parsed.losDaysMin(), parsed.losDaysMax(),
-                                    parsed.onlyDeceased(), parsed.sortBy(), parsed.sortDesc());
-            return query.cohort(effective, limit);
+            return query.cohort(parsed.withKeyword(q), limit);
+        } catch (com.ccr.web.cohort.CohortFilterParser.InvalidFilterException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "筛选条件不合法：" + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * 纳排漏斗：每一步排除多少人。
+     *
+     * <p>与 {@code /cohort} 共用同一份条件解析与条件定义（{@code CohortFilterSql.compileSteps}），
+     * 因此漏斗末步的剩余人数必然等于队列接口的 {@code total}。
+     * 若两处各写一遍条件，这个等式会在某个条件上悄悄失效，
+     * 而两个接口单独看都正常——那是最难查的一类错误。
+     *
+     * <p>不接收 {@code limit}：漏斗只关心人数，不返回患者明细。
+     */
+    @GetMapping("/cohort/funnel")
+    public Map<String, Object> cohortFunnel(@RequestParam(defaultValue = "") String q,
+                                            @RequestParam(defaultValue = "") String filter) {
+        try {
+            com.ccr.web.cohort.CohortFilter parsed =
+                    com.ccr.web.cohort.CohortFilterParser.parse(filter);
+            return query.funnel(parsed.withKeyword(q));
         } catch (com.ccr.web.cohort.CohortFilterParser.InvalidFilterException e) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "筛选条件不合法：" + e.getMessage(), e);
@@ -306,12 +317,16 @@ public class ApiController {
         resp.setHeader("X-Desensitize-Note", urlEncode(note.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
 
         // 第 4 步：流式写。此处起失败无法再改状态码，只能断开连接
+        //
+        // 传入 code 让导出文件自带快照证据：CSV 写注释头，XLSX 写「数据说明」sheet。
+        // 证据不另发文件——导出后的文件会被转发、改名，附带的说明必然与数据分离，
+        // 半年后拿到这份表的人不会回来查接口，他只会看文件本身。
         long rows;
         ByteCounter counter = new ByteCounter(resp.getOutputStream());
         try (java.sql.Connection c = exporter.openConnection()) {
             rows = "csv".equals(fmt)
-                    ? exporter.writeCsv(c, p.tableName(), p.columns(), counter)
-                    : exporter.writeXlsx(c, p.tableName(), p.columns(), counter);
+                    ? exporter.writeCsv(c, p.tableName(), p.columns(), counter, code)
+                    : exporter.writeXlsx(c, p.tableName(), p.columns(), counter, code);
         } catch (java.sql.SQLException | java.io.IOException e) {
             throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
                     "导出中断：" + e.getMessage());

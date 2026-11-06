@@ -40,10 +40,26 @@ public final class XlsxWriter implements AutoCloseable {
 
     private final ZipOutputStream zip;
     private final List<String> columns;
+    /**
+     * 「数据说明」sheet 的内容：每行是 {标签, 值}。
+     *
+     * <p><b>为什么证据要放进同一个文件，而不是附一个单独的 txt：</b>
+     * 数据一旦导出，文件会被转发、改名、丢进共享盘。附带的说明文件几乎必然
+     * 与数据分离，半年后没人知道手里这份 xlsx 对应哪一版算法。
+     * 把证据写进同一个工作簿，是唯一能保证「数据与自证材料不分离」的做法。
+     *
+     * <p>为空时不生成该 sheet，保持与旧调用兼容（旧调用只要一张数据表）。
+     */
+    private final List<String[]> notes;
     private int rowIndex = 0;
     private boolean finished = false;
 
     public XlsxWriter(OutputStream out, List<String> columns) throws IOException {
+        this(out, columns, List.of());
+    }
+
+    public XlsxWriter(OutputStream out, List<String> columns, List<String[]> notes)
+            throws IOException {
         if (columns == null || columns.isEmpty()) {
             throw new IllegalArgumentException("列不能为空");
         }
@@ -52,6 +68,7 @@ public final class XlsxWriter implements AutoCloseable {
                     + " 超过 Excel 上限 " + MAX_COLS + "，请改用 CSV");
         }
         this.columns = List.copyOf(columns);
+        this.notes = notes == null ? List.of() : List.copyOf(notes);
         this.zip = new ZipOutputStream(out);
         this.zip.setLevel(6);
         writePackageSkeleton();
@@ -191,6 +208,7 @@ public final class XlsxWriter implements AutoCloseable {
      * 内容为空都会被 Excel 判为损坏。
      */
     private void writePackageSkeleton() throws IOException {
+        boolean hasNotes = !notes.isEmpty();
         entry("[Content_Types].xml", """
                 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
                 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
@@ -198,6 +216,11 @@ public final class XlsxWriter implements AutoCloseable {
                   <Default Extension="xml" ContentType="application/xml"/>
                   <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
                   <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+                """
+                + (hasNotes ? """
+                  <Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+                """ : "")
+                + """
                   <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
                 </Types>
                 """);
@@ -213,7 +236,16 @@ public final class XlsxWriter implements AutoCloseable {
                 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
                 <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
                           xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
-                  <sheets><sheet name="数据" sheetId="1" r:id="rId1"/></sheets>
+                  <sheets><sheet name="数据" sheetId="1" r:id="rId1"/>
+                """
+                // 「说明」放第二个 sheet 且置于数据之前可见的位置不可行（顺序即 tab 顺序），
+                // 故仍在数据之后；但名称用「数据说明」而非「说明」，
+                // 让使用者在 tab 栏上就能看出这是关于数据的证据
+                + (hasNotes ? """
+                    <sheet name="数据说明" sheetId="2" r:id="rId3"/>
+                """ : "")
+                + """
+                  </sheets>
                 </workbook>
                 """);
 
@@ -222,6 +254,11 @@ public final class XlsxWriter implements AutoCloseable {
                 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
                   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
                   <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+                """
+                + (hasNotes ? """
+                  <Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>
+                """ : "")
+                + """
                 </Relationships>
                 """);
 
@@ -271,9 +308,55 @@ public final class XlsxWriter implements AutoCloseable {
         try {
             zip.write("</sheetData></worksheet>".getBytes(StandardCharsets.UTF_8));
             zip.closeEntry();
+            // 说明 sheet 必须在 sheet1 关闭之后写：ZIP 是顺序流，
+            // 先关 sheet1 再开 sheet2 才能保证条目顺序与内容类型声明一致
+            if (!notes.isEmpty()) {
+                writeNotesSheet();
+            }
             zip.finish();
         } finally {
             zip.close();
         }
+    }
+
+    /**
+     * 写「数据说明」sheet：两列，标签 + 值。
+     *
+     * <p>只放纯文本，不放公式、不做合并单元格 —— 这个 sheet 的目的是
+     * 让人在拿到文件的第一时间读到「这份数据是哪一版」，
+     * 任何需要点击/计算的呈现方式都会削弱这一点。
+     */
+    private void writeNotesSheet() throws IOException {
+        ZipEntry sheet2 = new ZipEntry("xl/worksheets/sheet2.xml");
+        zip.putNextEntry(sheet2);
+        StringBuilder sb = new StringBuilder();
+        sb.append("""
+                <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+                <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+                  <cols><col min="1" max="1" width="26" customWidth="1"/><col min="2" max="2" width="90" customWidth="1"/></cols>
+                  <sheetData>
+                """);
+        // 首行做列标题，让「标签/值」这种朴素结构也能被一眼读懂
+        sb.append("<row r=\"1\">")
+                .append("<c r=\"A1\" t=\"inlineStr\"><is><t>项目</t></is></c>")
+                .append("<c r=\"B1\" t=\"inlineStr\"><is><t>值</t></is></c>")
+                .append("</row>");
+        int r = 2;
+        for (String[] kv : notes) {
+            String k = kv.length > 0 && kv[0] != null ? kv[0] : "";
+            String v = kv.length > 1 && kv[1] != null ? kv[1] : "";
+            sb.append("<row r=\"").append(r).append("\">")
+                    .append("<c r=\"A").append(r).append("\" t=\"inlineStr\"><is><t xml:space=\"preserve\">")
+                    .append(xmlEscape(k)).append("</t></is></c>")
+                    // 值全部按文本写：哈希、批次号、算法版本都不是数值，
+                    // 让 Excel 猜类型会把 20261105 变成 2.0261105E7
+                    .append("<c r=\"B").append(r).append("\" t=\"inlineStr\"><is><t xml:space=\"preserve\">")
+                    .append(xmlEscape(v)).append("</t></is></c>")
+                    .append("</row>");
+            r++;
+        }
+        sb.append("</sheetData></worksheet>");
+        zip.write(sb.toString().getBytes(StandardCharsets.UTF_8));
+        zip.closeEntry();
     }
 }

@@ -1,0 +1,702 @@
+package com.ccr.web.stats;
+
+import com.ccr.db.DataSourceRegistry;
+import com.ccr.stats.Descriptive;
+import com.ccr.stats.EffectSize;
+import com.ccr.stats.HypothesisTest;
+import com.ccr.web.QueryDialect;
+import com.ccr.web.cohort.CohortFilter;
+import com.ccr.web.cohort.CohortFilterSql;
+import com.ccr.config.DataSourceProperties;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Table 1（基线特征表）的取数与统计。
+ *
+ * <p><b>本服务只做一件事：把同一个队列的人，按一个分组变量切开，逐变量比较。</b>
+ * 不做回归、不做倾向性评分、不做亚组交互——那些需要模型与收敛诊断，
+ * 塞进这里会让「这张表的每个数字怎么来的」变得不可解释。
+ *
+ * <p><b>核心不变量：整体列与各分组列的样本必须来自同一次查询。</b>
+ * 若整体列单独查一次、分组列再查一次，期间有人重跑了派生层，
+ * 两次查到的 SOFA 可能是不同版本。本服务用<b>一条 SQL 取全部行</b>，
+ * 在内存里分组，因此「整体 n = 各组 n 之和」恒成立，
+ * 且所有数字对应同一个数据快照。
+ *
+ * <p><b>分组变量的缺失必须单独成组。</b>把分组变量缺失的行悄悄丢掉，
+ * 会让总样本量与队列 total 对不上；把它们并入某一组则是伪造归类。
+ * 本服务把缺失单独作为一组，标签显式写「缺失」。
+ */
+@Service
+public class Table1Service {
+
+    private static final Logger log = LoggerFactory.getLogger(Table1Service.class);
+
+    private final DataSourceRegistry registry;
+    private final String db;
+
+    /** 一次取数的上限。超过则拒绝——Table 1 求的是"准确"，不是"能跑"。 */
+    static final int MAX_ROWS = 50000;
+
+    public Table1Service(DataSourceRegistry registry, DataSourceProperties props) {
+        this.registry = registry;
+        this.db = props.getResearch().getSchemas().getCore();
+    }
+
+    /**
+     * 生成 Table 1。
+     *
+     * @param filter     队列筛选条件（与队列页、漏斗共用同一份编译结果）
+     * @param groupKey   分组变量 key（如 "deceased"），null 表示只出整体列
+     */
+    public Map<String, Object> build(CohortFilter filter, String groupKey) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("placeholder", false);
+
+        Table1Variables.Variable groupVar = null;
+        if (groupKey != null && !groupKey.isBlank()) {
+            groupVar = Table1Variables.byKey(groupKey).orElse(null);
+            if (groupVar == null) {
+                out.put("error", "未知的分组变量：" + groupKey
+                        + "。可选：" + Table1Variables.all().stream()
+                        .filter(v -> v.kind() != Table1Variables.Kind.CONTINUOUS)
+                        .map(Table1Variables.Variable::key).toList());
+                return out;
+            }
+            if (groupVar.kind() == Table1Variables.Kind.CONTINUOUS) {
+                out.put("error", "分组变量不能是连续变量：" + groupKey
+                        + "（连续变量需要先离散化，本版未实现）");
+                return out;
+            }
+        }
+
+        try (Connection c = registry.getResearch().getConnection()) {
+            boolean mysql = QueryDialect.isMysql(c);
+            CohortFilterSql.Compiled where = CohortFilterSql.compile(filter, db, mysql);
+
+            List<Map<String, Object>> raw = loadRows(c, where, mysql, groupVar);
+            if (raw == null) {
+                out.put("error", "取数行数超过上限 " + MAX_ROWS
+                        + "，请缩小队列范围后再生成 Table 1");
+                return out;
+            }
+            if (raw.isEmpty()) {
+                out.put("error", "队列为空，无法生成 Table 1");
+                out.put("total", 0);
+                return out;
+            }
+
+            List<String> groupLabels = groupVar == null
+                    ? List.of()
+                    : collectGroupLabels(raw, groupVar.key(), groupVar.orderedDisplayLabels());
+
+            // 分组变量自己不作为一行出现。
+            // 【为什么必须排除】把 deceased 分组后，「住院死亡」这一行会变成
+            // 「存活 6455 (100.0%) | 死亡 168 (100.0%)」——每一格都是该组的
+            // 100%，因为它就是分组的定义本身。这种恒值行不提供任何信息，
+            // 却会让读者以为「两组里死亡比例都是 100%」。
+            // 分组变量的信息已经在列标题里（groupValues + groupSizes），
+            // 不需要再占一行。
+            List<Map<String, Object>> rows = new ArrayList<>();
+            for (Table1Variables.Variable v : Table1Variables.all()) {
+                if (groupVar != null && v.key().equals(groupVar.key())) {
+                    continue;
+                }
+                rows.add(buildVariableRow(v, raw, groupVar == null ? null : groupVar.key(), groupLabels));
+            }
+
+            out.put("groupKey", groupVar == null ? null : groupVar.key());
+            out.put("groupLabel", groupVar == null ? null : groupVar.label());
+            out.put("groupValues", groupLabels);
+            // 各组 n 必须与整体 n 对得上，这里显式给出以便前端校验
+            out.put("groupSizes", groupSizes(raw, groupVar == null ? null : groupVar.key(), groupLabels));
+            out.put("total", raw.size());
+            out.put("rows", rows);
+            out.put("filter", filter.describe());
+            out.put("filterEmpty", filter.isEmpty());
+            out.put("note", note(raw.size(), groupVar));
+            // columnCount 必须与真实行数一致：前端与导出按它校验表体行数，
+            // 若仍报「注册表全量」而实际少了一行（排除分组变量自身），
+            // 前端会以为少了数据而报错，或按错的列数分配宽度。
+            out.put("columnCount", rows.size());
+        } catch (SQLException e) {
+            log.error("Table 1 取数失败", e);
+            out.put("error", "数据库查询失败：" + e.getMessage());
+        }
+        return out;
+    }
+
+    // ---------- 取数 ----------
+
+    /**
+     * 一条 SQL 取出全部需要的列，在内存里分组。
+     *
+     * <p><b>为什么不在 SQL 里做统计（SUM/AVG/GROUP BY）。</b>
+     * 那些能在数据库里算，但算不出 p 值、CI、SMD 与检验方法选择，
+     * 而且各数据库的分位数实现不一致（MySQL 8 有 PERCENTILE_CONT，
+     * MariaDB 10.5 没有）。把原始值取回来统一用 {@link Descriptive} 计算，
+     * 口径只有一处，且与导出文件里的数字必然一致。
+     *
+     * <p><b>为什么设上限。</b>Table 1 的语义是「这批人的基线特征」。
+     * 5 万行的队列本身说明筛选条件没起作用，此时算 p 值已无意义
+     * （任何微小差异都会显著）。拒绝比静默给出一个爆炸的表更负责。
+     */
+    private List<Map<String, Object>> loadRows(Connection c,
+                                               CohortFilterSql.Compiled where,
+                                               boolean mysql,
+                                               Table1Variables.Variable groupVar) throws SQLException {
+        String sql = selectSql(mysql, where);
+        List<Map<String, Object>> rows = new ArrayList<>();
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
+            bindAll(ps, where.params());
+            ps.setMaxRows(MAX_ROWS + 1);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    if (rows.size() > MAX_ROWS) {
+                        return null;
+                    }
+                    Map<String, Object> r = new LinkedHashMap<>();
+                    for (Table1Variables.Variable v : Table1Variables.all()) {
+                        r.put(v.key(), readValue(rs, v));
+                    }
+                    rows.add(r);
+                }
+            }
+        }
+        return rows;
+    }
+
+    /**
+     * 拼 SELECT。派生指标用 LEFT JOIN 子查询取「该停留最重的一次」。
+     *
+     * <p><b>用子查询而非直接 JOIN 派生表。</b>派生表一个停留可能有多行
+     * （多次装载未清理干净时），直接 JOIN 会让该停留扇出成多行，
+     * Table 1 的 n 凭空变大且不报错。子查询取 MAX 保证一行一停留。
+     *
+     * <p>这与 {@code DatasetBuilderService.scoreSub} 是同一形态，
+     * 但刻意不复用那个私有方法：两处的失败代价不同（那里影响导出文件的列，
+     * 这里影响分母），各自持有一份更容易在改动时被看见。
+     */
+    String selectSql(boolean mysql, CohortFilterSql.Compiled where) {
+        StringBuilder sb = new StringBuilder("SELECT ");
+        List<String> cols = new ArrayList<>();
+        for (Table1Variables.Variable v : Table1Variables.all()) {
+            cols.add(v.sql() + " AS " + alias(v.key()));
+        }
+        sb.append(String.join(", ", cols));
+        sb.append(" FROM ").append(db).append(".dim_stay s")
+                .append(" LEFT JOIN ").append(db).append(".dim_patient p ON p.id = s.patient_id");
+        // 派生层：每张表一个子查询，取 MAX 保证一停留一行
+        sb.append(" LEFT JOIN (SELECT stay_id, MAX(sofa_total) AS sofa_total,"
+                + " MAX(missing_item_count) AS missing_item_count"
+                + " FROM ").append(db).append(".derived_sofa WHERE del_flag='0'"
+                + " GROUP BY stay_id) sofa ON sofa.stay_id = s.id");
+        sb.append(" LEFT JOIN (SELECT stay_id, MAX(total_score) AS total_score"
+                + " FROM ").append(db).append(".derived_apache2 WHERE del_flag='0'"
+                + " GROUP BY stay_id) apache2 ON apache2.stay_id = s.id");
+        sb.append(" LEFT JOIN (SELECT stay_id, MAX(stage) AS stage"
+                + " FROM ").append(db).append(".derived_kdigo WHERE del_flag='0'"
+                + " GROUP BY stay_id) kdigo ON kdigo.stay_id = s.id");
+        sb.append(" LEFT JOIN (SELECT stay_id, MAX(net_72h_ml) AS net_72h_ml"
+                + " FROM ").append(db).append(".derived_fluid WHERE del_flag='0'"
+                + " GROUP BY stay_id) fluid ON fluid.stay_id = s.id");
+        sb.append(" WHERE s.del_flag = '0'");
+        if (where.hasWhere()) {
+            sb.append(" AND (").append(where.whereClause()).append(")");
+        }
+        return sb.toString();
+    }
+
+    /** 列别名：加前缀避免与 SQL 关键字或派生表列名冲突 */
+    static String alias(String key) {
+        return "c_" + key;
+    }
+
+    /**
+     * 读一列的值，并把库里的原值翻译成报表标签。
+     *
+     * <p><b>翻译必须在「读入内存」这一步做，不能留到序列化时做。</b>
+     * 分类变量的计算链路是「原始标签 → 分组成列 → 类别对齐 → 计数矩阵 → 卡方」，
+     * 其中类别对齐依赖<b>字符串相等</b>。若一部分值在内存里是 "0"、
+     * 另一部分被序列化成「存活」，对齐就会失败，两组矩阵出现错位，
+     * 卡方值算出来是错的却不会报错。所以在唯一的入口
+     * （本方法）翻译一次，下游全部看到同一套标签。
+     *
+     * <p>连续变量不受影响（{@code valueLabels} 只对分类有意义）。
+     */
+    private Object readValue(ResultSet rs, Table1Variables.Variable v) throws SQLException {
+        String a = alias(v.key());
+        switch (v.kind()) {
+            case CONTINUOUS:
+                double d = rs.getDouble(a);
+                // getDouble 对 NULL 返回 0，必须配 wasNull 才区分得开
+                return rs.wasNull() ? null : (Object) d;
+            case BINARY:
+                // 二分类在库里可能是 tinyint(1)、'0'/'1' 或布尔；统一转成字符串标签
+                String b = rs.getString(a);
+                if (b == null || b.isBlank()) {
+                    return null;
+                }
+                return v.displayLabel(b.trim());
+            case CATEGORICAL:
+            default:
+                String s = rs.getString(a);
+                return s == null || s.isBlank() ? null : v.displayLabel(s.trim());
+        }
+    }
+
+    private static void bindAll(PreparedStatement ps, List<Object> params) throws SQLException {
+        for (int i = 0; i < params.size(); i++) {
+            ps.setObject(i + 1, params.get(i));
+        }
+    }
+
+    // ---------- 分组 ----------
+
+    /**
+     * 分组标签，按「自然序」排列但把缺失放最后。
+     *
+     * <p><b>缺失组永远在最后</b>，不能按字典序插在中间：读者需要先看到
+     * 真实分组之间的比较，缺失组是补充信息。放在中间会让人误以为
+     * 它是一个正常的分组。
+     *
+     * <p><b>有取值映射时改用声明顺序</b>（见 {@link Table1Variables.Variable#orderedDisplayLabels()}）。
+     * 映射后按标签自然序排虽然恰好也可能得到「存活 → 死亡」，
+     * 但那依赖 Unicode 码点（存 U+5B58 &lt; 死 U+6B7B），
+     * 换个字段（如「非计划」U+975E vs「计划」U+8BA1）顺序就反了。
+     * 声明顺序才是可预期的：与库值 0→1 一一对应。
+     */
+    static List<String> collectGroupLabels(List<Map<String, Object>> rows, String groupKey) {
+        return collectGroupLabels(rows, groupKey, List.of());
+    }
+
+    static List<String> collectGroupLabels(List<Map<String, Object>> rows, String groupKey,
+                                           List<String> declaredOrder) {
+        java.util.Set<String> present = new java.util.LinkedHashSet<>();
+        boolean hasMissing = false;
+        for (Map<String, Object> r : rows) {
+            Object v = r.get(groupKey);
+            if (v == null) {
+                hasMissing = true;
+            } else {
+                present.add(String.valueOf(v));
+            }
+        }
+        List<String> out = new ArrayList<>();
+        // 先按声明顺序放已出现的类别，再补声明里没有但实际出现的（防映射漏登记）
+        for (String d : declaredOrder) {
+            if (present.contains(d)) {
+                out.add(d);
+            }
+        }
+        java.util.TreeSet<String> rest = new java.util.TreeSet<>(present);
+        rest.removeAll(declaredOrder);
+        out.addAll(rest);
+        if (hasMissing) {
+            out.add(MISSING_GROUP);
+        }
+        return out;
+    }
+
+    /** 缺失组的标签。用全角括号避免与真实类别名冲突 */
+    public static final String MISSING_GROUP = "（缺失）";
+
+    static Map<String, Integer> groupSizes(List<Map<String, Object>> rows,
+                                           String groupKey, List<String> labels) {
+        Map<String, Integer> m = new LinkedHashMap<>();
+        if (groupKey == null) {
+            return m;
+        }
+        for (String lb : labels) {
+            int n = 0;
+            for (Map<String, Object> r : rows) {
+                Object v = r.get(groupKey);
+                String actual = v == null ? MISSING_GROUP : String.valueOf(v);
+                if (actual.equals(lb)) {
+                    n++;
+                }
+            }
+            m.put(lb, n);
+        }
+        return m;
+    }
+
+    private static List<Double> valuesOf(List<Map<String, Object>> rows, String key,
+                                         String groupKey, String groupLabel) {
+        List<Double> out = new ArrayList<>();
+        for (Map<String, Object> r : rows) {
+            if (groupKey != null) {
+                Object g = r.get(groupKey);
+                String actual = g == null ? MISSING_GROUP : String.valueOf(g);
+                if (!actual.equals(groupLabel)) {
+                    continue;
+                }
+            }
+            Object v = r.get(key);
+            // 【不能写成 out.add(v == null ? null : (Double) v)】
+            // 三元表达式在这里会触发拆箱：`null` 字面量与 `(Double) v` 混合时，
+            // 编译器把整个表达式推断为 double 类型，于是 null 分支被强制 doubleValue()，
+            // 运行时抛 NullPointerException，而报错信息是
+            // 「Cannot invoke Double.doubleValue() because Iterator.next() is null」——
+            // 完全指不到这三元表达式上，排查花了不少时间。
+            // 显式 if 赋值给 Object 类型变量，绕过类型推断。
+            Double d = null;
+            if (v != null) {
+                d = (Double) v;
+            }
+            out.add(d);
+        }
+        return out;
+    }
+
+    private static List<String> labelsOf(List<Map<String, Object>> rows, String key,
+                                         String groupKey, String groupLabel) {
+        List<String> out = new ArrayList<>();
+        for (Map<String, Object> r : rows) {
+            if (groupKey != null) {
+                Object g = r.get(groupKey);
+                String actual = g == null ? MISSING_GROUP : String.valueOf(g);
+                if (!actual.equals(groupLabel)) {
+                    continue;
+                }
+            }
+            Object v = r.get(key);
+            out.add(v == null ? null : String.valueOf(v));
+        }
+        return out;
+    }
+
+    // ---------- 单行装配 ----------
+
+    /**
+     * 装配一个变量的 Table 1 行。
+     *
+     * <p>结构：
+     * <pre>
+     * { key, label, group, kind, unit, note,
+     *   overall: {...},               // 整体列
+     *   byGroup: { "死亡": {...}, ... },  // 各分组列
+     *   test: { method, statistic, df, p, note },   // 组间检验（仅两组时算）
+     *   smd: { value, note }          // 标准化差异
+     * }
+     * </pre>
+     *
+     * <p><b>三组及以上只算 SMD、不算 p 值。</b>多组比较需要方差分析或
+     * Kruskal-Wallis，本版未实现（见 {@link HypothesisTest} 的类注释）；
+     * 而 SMD 对多组仍可逐组算「该组 vs 其余」，于是照给。
+     * 给一个错误的 p 值比不给更糟。
+     */
+    private Map<String, Object> buildVariableRow(Table1Variables.Variable v,
+                                                 List<Map<String, Object>> rows,
+                                                 String groupKey,
+                                                 List<String> groupLabels) {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("key", v.key());
+        row.put("label", v.label());
+        row.put("group", v.group());
+        row.put("kind", v.kind().name().toLowerCase());
+        row.put("unit", v.unit());
+        row.put("note", v.note());
+
+        if (v.kind() == Table1Variables.Kind.CONTINUOUS) {
+            buildContinuousRow(row, v, rows, groupKey, groupLabels);
+        } else {
+            buildCategoricalRow(row, v, rows, groupKey, groupLabels);
+        }
+        return row;
+    }
+
+    private void buildContinuousRow(Map<String, Object> row, Table1Variables.Variable v,
+                                    List<Map<String, Object>> rows,
+                                    String groupKey, List<String> groupLabels) {
+        List<Double> all = valuesOf(rows, v.key(), null, null);
+        Descriptive.Continuous overall =
+                Descriptive.describeContinuous(all, v.integer());
+        row.put("overall", continuousMap(overall));
+
+        Map<String, Object> byGroup = new LinkedHashMap<>();
+        List<Descriptive.Continuous> descs = new ArrayList<>();
+        List<List<Double>> rawByGroup = new ArrayList<>();
+        for (String lb : groupLabels) {
+            List<Double> vals = valuesOf(rows, v.key(), groupKey, lb);
+            Descriptive.Continuous d = Descriptive.describeContinuous(vals, v.integer());
+            byGroup.put(lb, continuousMap(d));
+            descs.add(d);
+            rawByGroup.add(vals);
+        }
+        row.put("byGroup", byGroup);
+
+        if (groupLabels.size() == 2) {
+            // 【必须剔除 null 再交给检验】valuesOf 保留了 null（供 describeContinuous
+            // 统计缺失数），但 HypothesisTest 内部用 `for (double x : v)` 遍历，
+            // null 元素会在此处拆箱抛 NPE，报错信息是
+            //「Cannot invoke Double.doubleValue() because Iterator.next() is null」——
+            // 指向 Iterator 而不指向这里，极难定位。
+            // 语义上也应剔除：缺失不参与检验，只影响该组的 describe 结果。
+            List<Double> e1 = withoutNull(rawByGroup.get(0));
+            List<Double> e2 = withoutNull(rawByGroup.get(1));
+            // 【显式传报表级最小样本量】不传即退回「数学可算就算」（minN=2）。
+            // 这里明确表达本表不发布不稳定的 p 值：完整度过滤后死亡组常常只剩几例，
+            // 那种 p 值与 n=3000 的 p 在版面上无法区分。SMD 不受样本量影响，照给。
+            row.put("test", testResultMap(HypothesisTest.compareContinuous(
+                    e1, e2, descs.get(0).normal(), descs.get(1).normal(),
+                    HypothesisTest.MIN_GROUP_N)));
+            row.put("smd", smdMap(EffectSize.continuous(
+                    e1, e2,
+                    descs.get(0).mean(), descs.get(0).sd(),
+                    descs.get(1).mean(), descs.get(1).sd())));
+        } else if (groupLabels.size() > 2) {
+            row.put("test", testResultMap(HypothesisTest.TestResult.none(
+                    "共 " + groupLabels.size() + " 组，多组比较需方差分析或 Kruskal-Wallis，"
+                            + "本版未实现；SMD 按「该组 vs 其余」给出")));
+            row.put("smd", smdMap(multiGroupSmd(rawByGroup)));
+        }
+    }
+
+    /**
+     * 多组时取「各组 vs 其余」的最大 SMD。
+     *
+     * <p>与 {@link EffectSize#categoricalMax} 同一思路：Table 1 一行一行看，
+     * 逐组展开会让行数爆炸，而最大值回答「最不平衡的是哪一组」。
+     */
+    private EffectSize.Smd multiGroupSmd(List<List<Double>> groups) {
+        double max = 0;
+        boolean any = false;
+        for (int i = 0; i < groups.size(); i++) {
+            // 同 2 组路径：null 必须剔除，否则 running mean 会拆箱抛 NPE
+            List<Double> self = withoutNull(groups.get(i));
+            List<Double> rest = new ArrayList<>();
+            for (int j = 0; j < groups.size(); j++) {
+                if (j != i) {
+                    rest.addAll(withoutNull(groups.get(j)));
+                }
+            }
+            Descriptive.Continuous ds = Descriptive.describeContinuous(self, false);
+            Descriptive.Continuous dr = Descriptive.describeContinuous(rest, false);
+            EffectSize.Smd s = EffectSize.continuous(
+                    self, rest, ds.mean(), ds.sd(), dr.mean(), dr.sd());
+            if (s.computed()) {
+                any = true;
+                max = Math.max(max, s.value());
+            }
+        }
+        if (!any) {
+            return EffectSize.Smd.none("所有组间均无法计算 SMD");
+        }
+        return new EffectSize.Smd(max, "多组时取「该组 vs 其余」的最大 SMD");
+    }
+
+    /**
+     * 剔除 null，返回只含有效值的列表。
+     *
+     * <p><b>这是一个反复踩到的坑的显式封装。</b>{@link #valuesOf} 保留 null
+     * 是为了让 {@code describeContinuous} 能统计缺失数；但下游的
+     * {@code HypothesisTest.mean/sampleVar} 用 {@code for (double x : v)}
+     * 遍历，遇到 null 立刻拆箱抛 NPE，报错栈指向 {@code Iterator.next()}
+     * 而不是这里。封成一个具名方法后，调用点一眼能看出「这里在剔缺失」，
+     * 而不是散落在各处的临时 filter。
+     */
+    private static List<Double> withoutNull(List<Double> v) {
+        List<Double> out = new ArrayList<>(v.size());
+        for (Double x : v) {
+            if (x != null) {
+                out.add(x);
+            }
+        }
+        return out;
+    }
+
+    /**
+     * 分类变量行。
+     *
+     * <p><b>类别集合取「整体」的类别，不做跨组对齐的并集。</b>
+     * 若某类别只在整体里出现（两组都没有），它是空行；
+     * 若用并集，会出现两组都是 0 的行，读者无从判断「是不是都没发生」。
+     * 以整体为准的好处是每一行都至少有一例，且 n(%) 的分母清晰。
+     */
+    private void buildCategoricalRow(Map<String, Object> row, Table1Variables.Variable v,
+                                     List<Map<String, Object>> rows,
+                                     String groupKey, List<String> groupLabels) {
+        List<String> all = labelsOf(rows, v.key(), null, null);
+        Descriptive.Categorical overall = Descriptive.describeCategorical(all);
+        row.put("overall", categoricalMap(overall));
+
+        List<String> categoryLabels = overall.categories().stream()
+                .map(Descriptive.Category::label).toList();
+        row.put("categories", categoryLabels);
+
+        Map<String, Object> byGroup = new LinkedHashMap<>();
+        List<int[]> countsByGroup = new ArrayList<>();
+        List<Integer> totalsByGroup = new ArrayList<>();
+        for (String lb : groupLabels) {
+            // 关键：按「整体」的类别顺序统计，保证各行对齐同一类别
+            List<String> vals = labelsOf(rows, v.key(), groupKey, lb);
+            Descriptive.Categorical d = Descriptive.describeCategorical(vals);
+            Map<String, Object> m = categoricalMap(d);
+            byGroup.put(lb, m);
+            int[] counts = new int[categoryLabels.size()];
+            for (int i = 0; i < categoryLabels.size(); i++) {
+                final String cat = categoryLabels.get(i);
+                counts[i] = d.categories().stream()
+                        .filter(x -> x.label().equals(cat))
+                        .mapToInt(Descriptive.Category::n).sum();
+            }
+            countsByGroup.add(counts);
+            totalsByGroup.add(d.total());
+        }
+        row.put("byGroup", byGroup);
+
+        if (groupLabels.size() == 2) {
+            row.put("test", testResultMap(
+                    HypothesisTest.compareCategorical(countsByGroup.get(0), countsByGroup.get(1))));
+            row.put("smd", smdMap(EffectSize.categoricalMax(
+                    countsByGroup.get(0), countsByGroup.get(1))));
+        } else if (groupLabels.size() > 2) {
+            row.put("test", testResultMap(HypothesisTest.TestResult.none(
+                    "共 " + groupLabels.size() + " 组，多组分类比较需 R×C 卡方，本版未实现")));
+            row.put("smd", smdMap(categoricalMultiSmd(countsByGroup, totalsByGroup)));
+        }
+    }
+
+    private EffectSize.Smd categoricalMultiSmd(List<int[]> counts, List<Integer> totals) {
+        double max = 0;
+        boolean any = false;
+        for (int i = 0; i < counts.size(); i++) {
+            int[] rest = new int[counts.get(i).length];
+            int restTotal = 0;
+            for (int j = 0; j < counts.size(); j++) {
+                if (j == i) {
+                    continue;
+                }
+                for (int k = 0; k < rest.length; k++) {
+                    rest[k] += counts.get(j)[k];
+                }
+                restTotal += totals.get(j);
+            }
+            EffectSize.Smd s = EffectSize.categoricalMax(counts.get(i), rest);
+            if (s.computed()) {
+                any = true;
+                max = Math.max(max, s.value());
+            }
+        }
+        if (!any) {
+            return EffectSize.Smd.none("所有组间均无法计算 SMD");
+        }
+        return new EffectSize.Smd(max, "多组时取「该组 vs 其余」的最大 SMD");
+    }
+
+    // ---------- 序列化 ----------
+
+    private static Map<String, Object> continuousMap(Descriptive.Continuous d) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("n", d.n());
+        m.put("missing", d.missing());
+        m.put("mean", round(d.mean(), 2));
+        m.put("sd", round(d.sd(), 2));
+        m.put("median", round(d.median(), 2));
+        m.put("q1", round(d.q1(), 2));
+        m.put("q3", round(d.q3(), 2));
+        m.put("min", round(d.min(), 2));
+        m.put("max", round(d.max(), 2));
+        m.put("normal", d.normal());
+        m.put("display", d.format());
+        // 缺失率显式给出：读者需要知道这行的分母是不是完整的
+        m.put("missingRate", d.n() + d.missing() == 0
+                ? null
+                : round(d.missing() * 100.0 / (d.n() + d.missing()), 1));
+        return m;
+    }
+
+    private static Map<String, Object> categoricalMap(Descriptive.Categorical d) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("total", d.total());
+        m.put("missing", d.missing());
+        List<Map<String, Object>> cats = new ArrayList<>();
+        for (Descriptive.Category cat : d.categories()) {
+            Map<String, Object> cm = new LinkedHashMap<>();
+            cm.put("label", cat.label());
+            cm.put("n", cat.n());
+            cm.put("pct", round(cat.pct(), 1));
+            cm.put("display", cat.format());
+            cats.add(cm);
+        }
+        m.put("categories", cats);
+        m.put("missingRate", d.total() + d.missing() == 0
+                ? null
+                : round(d.missing() * 100.0 / (d.total() + d.missing()), 1));
+        return m;
+    }
+
+    private static Map<String, Object> testResultMap(HypothesisTest.TestResult r) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("method", r.method());
+        m.put("computed", r.computed());
+        m.put("statistic", r.statistic() == null ? null : round(r.statistic(), 3));
+        m.put("df", r.df() == null ? null : round(r.df(), 2));
+        m.put("p", r.pValue() == null ? null : round(r.pValue(), 4));
+        m.put("pDisplay", r.formatP());
+        m.put("significant", r.significant());
+        m.put("note", r.note());
+        return m;
+    }
+
+    private static Map<String, Object> smdMap(EffectSize.Smd s) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("value", s.value() == null ? null : round(s.value(), 3));
+        m.put("computed", s.computed());
+        m.put("balanced", s.balanced());
+        m.put("display", s.format());
+        m.put("note", s.note());
+        return m;
+    }
+
+    private static double round(double v, int digits) {
+        if (Double.isNaN(v) || Double.isInfinite(v)) {
+            return v;
+        }
+        double f = Math.pow(10, digits);
+        return Math.round(v * f) / f;
+    }
+
+    // ---------- 说明 ----------
+
+    private static String note(int total, Table1Variables.Variable groupVar) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("整体列与各分组列均来自同一次查询（共 ").append(total).append(" 次停留），")
+                .append("因此「整体 n = 各组 n 之和」恒成立。");
+        if (groupVar != null) {
+            sb.append("分组变量「").append(groupVar.label()).append("」的缺失单独成组，不并入任何一组；")
+                    .append("该变量自身不重复成行，其分布见列标题的分组例数。");
+        }
+        sb.append("连续变量按分布自动选择描述方式：正态用 mean ± SD，偏态用 median [Q1, Q3]；")
+                .append("检验方法随之选择（Welch t / Mann-Whitney U）。")
+                .append("分类变量用 n(%)，期望频数 < 5 时自动切 Fisher 精确检验。")
+                .append("SMD（标准化差异）与样本量无关，< 0.1 视为两组可比，")
+                .append("建议与 p 值并列解读——大样本下 p 会因微小差异而显著。")
+                .append("较小一组例数 < ").append(HypothesisTest.MIN_GROUP_N)
+                .append(" 时不计算 p 值（此时 p 对单个观测的去留过于敏感），SMD 仍给出。");
+        // 【完整度过滤与两项评分不可用的说明必须出现在脚注里】
+        // 评分行的 n 远小于整体 n，若不解释，读者第一反应是「取数漏了」，
+        // 而真实原因是「不同完整度的已知项之和不可比」。这属于口径，
+        // 不是数据缺失，不能只写在代码注释里——导出 Excel 的人看不到代码。
+        sb.append("SOFA 与 APACHE II 的总分均为「已知项之和」，")
+                .append("不同完整度之间不可比，故按完整度过滤后计入：")
+                .append("SOFA 依方案 §5.1 要求「完整度 ≥5/6」取缺项 ≤1，")
+                .append("实测 6,623 例中仅 145 例达标（缺失率 97.8%）；")
+                .append("APACHE II 因 14 项中最高只有 8 项有值（完整 0 例）、")
+                .append("且缺失组合在各档内部亦不同质，任一子集都不构成可解释的 APACHE II，")
+                .append("故本表不列该行——这是事实层待补的缺口，不是本表取舍。");
+        return sb.toString();
+    }
+}

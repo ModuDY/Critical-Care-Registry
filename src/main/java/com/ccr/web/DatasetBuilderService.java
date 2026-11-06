@@ -4,6 +4,7 @@ import com.ccr.config.DataSourceProperties;
 import com.ccr.db.DataSourceRegistry;
 import com.ccr.web.cohort.CohortFilter;
 import com.ccr.web.cohort.CohortFilterSql;
+import com.ccr.web.cohort.MetricRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -56,10 +57,13 @@ public class DatasetBuilderService {
             DateTimeFormatter.ofPattern("yyyyMMddHHmmss");
 
     private final DataSourceRegistry registry;
+    private final ManifestService manifest;
     private final String db;
 
-    public DatasetBuilderService(DataSourceRegistry registry, DataSourceProperties props) {
+    public DatasetBuilderService(DataSourceRegistry registry, DataSourceProperties props,
+                                 ManifestService manifest) {
         this.registry = registry;
+        this.manifest = manifest;
         this.db = props.getResearch().getSchemas().getResearch();
     }
 
@@ -119,11 +123,26 @@ public class DatasetBuilderService {
 
                 markReady(c, code, rows, cols);
 
+                // 快照 manifest 必须紧跟 markReady：此时宽表已存在、行数已确定，
+                // 哈希才有对象可算。提前调用等于对一张还不存在的表取指纹。
+                //
+                // 【证据缺失不得使构建失败】record() 内部吞掉 SQL 异常：
+                // 数据集已经建好，因为「自证材料」取不到就报失败，等于让研究者
+                // 无法使用数据。缺失会挂在数据集的 evidence_status 上，导出可见。
+                recordManifest(c, code, tableName, filterJson, where);
+
                 Map<String, Object> ok = new LinkedHashMap<>();
                 ok.put("datasetCode", code);
                 ok.put("tableName", tableName);
                 ok.put("rowCount", rows);
                 ok.put("columnCount", cols);
+                // 把证据状态一并返回前端：研究者需要在建完当下就知道
+                // 「这份数据能不能直接写进论文」，而不是导出时才发现有缺口
+                if (manifest != null) {
+                    Map<String, Object> ev = manifest.load(code);
+                    ok.put("evidenceStatus", ev.get("evidenceStatus"));
+                    ok.put("missingEvidence", ev.get("missingEvidence"));
+                }
                 ok.put("note", rows == 0
                         ? "构建成功但结果为空：当前筛选条件下没有匹配的停留。"
                         + "条件可能过严，或对应数据尚未装载。"
@@ -164,7 +183,26 @@ public class DatasetBuilderService {
                 + " WHERE s.del_flag = '0'"
                 + (where.hasWhere() ? " AND (" + where.whereClause() + ")" : "");
 
-        String select = "SELECT s.id AS stay_id_key,"
+        String ddl = "CREATE TABLE " + db + "." + tableName + " AS "
+                + wideSelect(where, mysql);
+
+        try (PreparedStatement ps = c.prepareStatement(ddl)) {
+            bindAll(ps, where.params());
+            ps.execute();
+        }
+    }
+
+    /**
+     * 宽表的 SELECT 主体，<b>抽成包可见的静态方法以便单测</b>。
+     *
+     * <p>之所以要能单测这个字符串：列拼接的逗号边界只有真库会报错。
+     * 第一次把 {@code p.is_deceased,} 留在原处、又让 {@code metricColumns}
+     * 自带前置逗号，生成的是「, , (SELECT ...)」——单元测试全绿，
+     * 只有在真实 MariaDB 上执行时才暴露为语法错误。这类错误无法靠
+     * 「逻辑正确」保证，只能把最终字符串钉在断言里。
+     */
+    String wideSelect(CohortFilterSql.Compiled where, boolean mysql) {
+        return "SELECT s.id AS stay_id_key,"
                 + " p.patient_hash AS subject_id,"
                 + " p.gender,"
                 + " (YEAR(s.in_depart_time) - p.birth_year) AS age_est,"
@@ -177,19 +215,18 @@ public class DatasetBuilderService {
                 + " s.is_readmit_48h,"
                 + " s.outcome,"
                 + " s.is_finalized,"
-                + " p.is_deceased,"
-                + scoreSub(mysql, "derived_sofa", "sofa_total") + " AS sofa_total,"
-                + scoreSub(mysql, "derived_sofa", "missing_item_count") + " AS sofa_missing,"
-                + scoreSub(mysql, "derived_apache2", "total_score") + " AS apache2_total,"
-                + scoreSub(mysql, "derived_kdigo", "stage") + " AS kdigo_stage"
-                + from;
-
-        String ddl = "CREATE TABLE " + db + "." + tableName + " AS " + select;
-
-        try (PreparedStatement ps = c.prepareStatement(ddl)) {
-            bindAll(ps, where.params());
-            ps.execute();
-        }
+                + " p.is_deceased"
+                // 按注册表逐列拼接：新增指标自动进入宽表。
+                // 此前这里硬编码三张表的四列，导致新指标「能筛不能导」——
+                // 而宽表是本平台唯一的对外产物，导不出去等于该指标不存在。
+                //
+                // 注意：上面最后一列不带尾逗号，由 metricColumns 自带前置逗号。
+                // 两边都带会生成「, , (SELECT ...)」，MySQL 直接报语法错。
+                + metricColumns(mysql)
+                + " FROM " + db + ".dim_stay s"
+                + " LEFT JOIN " + db + ".dim_patient p ON p.id = s.patient_id"
+                + " WHERE s.del_flag = '0'"
+                + (where.hasWhere() ? " AND (" + where.whereClause() + ")" : "");
     }
 
     /** 停留小时数：与 CohortFilterSql 的 losDaysExpr 同一形态，保证宽表与筛选口径一致 */
@@ -202,6 +239,61 @@ public class DatasetBuilderService {
     private String scoreSub(boolean mysql, String table, String column) {
         return "(SELECT MAX(d." + column + ") FROM " + db + "." + table
                 + " d WHERE d.stay_id = s.id AND d.del_flag = '0')";
+    }
+
+    /**
+     * 派生指标的宽表列，按 {@link MetricRegistry} 生成。
+     *
+     * <p><b>列名沿用历史命名，不能顺手统一。</b>已登记的宽表与使用者的
+     * 分析脚本都按 {@code sofa_total / apache2_total / kdigo_stage} 取列，
+     * 改成 {@code sofa / apache2 / kdigo} 会让既有数据集静默错列。
+     * 因此列名由 {@link MetricRegistry.Metric#column()} 决定——
+     * 它就是派生表的真实列名，筛选与导出读同一列，口径不会分叉。
+     *
+     * <p><b>SOFA 额外导出一列 missing_item_count</b>：这是缺失项计数，
+     * 决定该例的 SOFA 是否可判读。不给这一列，使用者无法区分
+     * 「SOFA=2」与「只测了 1 项所以 SOFA=2」，两者的可信度完全不同。
+     * 这类「伴随的质量列」通过 {@code companion} 概念表达，
+     * 不塞进指标定义里，否则每个指标都要为它加一个特殊分支。
+     */
+    private String metricColumns(boolean mysql) {
+        StringBuilder sb = new StringBuilder();
+        for (MetricRegistry.Metric m : MetricRegistry.all()) {
+            sb.append(", ").append(scoreSub(mysql, m.table(), m.column()))
+                    .append(" AS ").append(m.column());
+        }
+        // 质量伴随列：只对存在缺失项计数的表追加
+        sb.append(", ").append(scoreSub(mysql, "derived_sofa", "missing_item_count"))
+                .append(" AS sofa_missing");
+        return sb.toString();
+    }
+
+    // ---------- 快照 manifest ----------
+
+    /**
+     * 取证并登记 manifest。
+     *
+     * <p><b>整体吞异常、只记日志。</b>这里失败的代价是「证据缺失」，
+     * 而抛出去会让一个已经建好的数据集被标记为 failed——两者严重性完全不同：
+     * 数据集不可用是研究者当下的损失，证据缺失是论文阶段的损失。
+     * 用大的代价去防小的风险，方向是错的。
+     *
+     * <p>但异常不能静默：{@link ManifestService} 内部已在每个证据点上
+     * 单独 log.warn，并把它转成 {@code missing_evidence} 的显式条目。
+     */
+    private void recordManifest(Connection c, String code, String tableName,
+                                String filterJson, CohortFilterSql.Compiled where) {
+        if (manifest == null) {
+            // 构造上允许 null（纯字符串单测不走取证路径）。
+            // 生产路径由 Spring 注入，这里只是让「没接 manifest」的情形不抛空指针
+            return;
+        }
+        try {
+            List<String> columns = manifest.wideColumns(c, tableName);
+            manifest.record(c, code, tableName, filterJson, where, columns, "web");
+        } catch (SQLException | RuntimeException e) {
+            log.error("数据集 {} 的快照 manifest 取证失败，该数据集将没有证据链", code, e);
+        }
     }
 
     // ---------- 登记 ----------

@@ -12,27 +12,127 @@
 <main class="main">
     <div class="page-head">
         <div>
+            <div class="eyebrow">全院 ICU 数据</div>
             <h1 class="page-title">数据概览</h1>
-            <p class="page-desc" id="greet">临床科研数据总览</p>
+            <p class="page-desc" id="greet">停留记录、研究变量与接入状态的总量。每个数字下面注明口径。</p>
         </div>
-        <div id="rangeSlot"></div>
     </div>
 
     <div id="noticeSlot"></div>
 
+    <!-- 度量带：四条事实。不是四张"业绩卡"，是一条连续的数表。 -->
     <div class="kpis" id="kpis"></div>
+    <div id="kpiNote"></div>
 
-    <div class="card">
-        <h2 class="card-title" id="trendTitle">入 ICU 人次趋势</h2>
-        <div class="chart-wrap"><canvas id="trendChart"></canvas></div>
-    </div>
+    <!-- 本节是这一页的重心：入 ICU 人次的时间序列。 -->
+    <section class="card" style="margin-top:44px">
+        <h2 class="card-title" id="trendTitle">
+            入 ICU 人次
+            <span class="meta" id="trendMeta"></span>
+        </h2>
+
+        <div class="trend-layout">
+            <div class="trend-figure">
+                <div class="chart-wrap"><canvas id="trendChart"></canvas></div>
+                <div class="chart-legend">
+                    <span><i></i>入 ICU 人次</span>
+                    <span style="margin-left:auto" id="trendCaption"></span>
+                </div>
+                <p class="caption" id="axisNote">
+                    <b>纵轴不从零起</b>：为便于分辨月度波动，刻度区间贴合实际取值，
+                    各月数值以左侧数字与右侧「最新月份」为准。
+                </p>
+            </div>
+
+            <aside class="trend-side" id="trendSide" hidden>
+                <div class="side-row">
+                    <span class="k">最新月份</span>
+                    <span class="v num" id="sLatest">—</span>
+                </div>
+                <div class="side-row">
+                    <span class="k">区间峰值</span>
+                    <span class="v num" id="sPeak">—</span>
+                    <span class="n" id="sPeakAt"></span>
+                </div>
+                <div class="side-row">
+                    <span class="k">月均</span>
+                    <span class="v num" id="sMean">—</span>
+                </div>
+                <div class="side-row">
+                    <span class="k">末月较首月</span>
+                    <span class="v num" id="sDelta">—</span>
+                </div>
+                <p class="side-note">
+                    以上均由同一序列直接算出，不做平滑、不补齐缺失月份。
+                </p>
+            </aside>
+        </div>
+    </section>
 </main>
 </div>
 
 <style>
-    /* Chart.js 需要一个有确定高度的容器，否则高度为 0 画不出来。
-       同时给它 position:relative 让图表能正确响应容器尺寸变化。 */
-    .chart-wrap { position: relative; height: 320px; }
+    /* 图表是本节的主角，右侧一列只放由同一序列算出的四个数。
+       两栏比例刻意不对称：主图 4/5，侧列 1/5，读者一眼就知道先看哪边。 */
+    .trend-layout {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 208px;
+        gap: 44px;
+        align-items: start;
+    }
+
+    .trend-side {
+        border-left: 1px solid var(--line-2);
+        padding-left: 22px;
+    }
+
+    .trend-side .side-row {
+        padding: 9px 0 10px;
+        border-bottom: 1px solid var(--line-2);
+    }
+    .trend-side .side-row:last-of-type { border-bottom: none; }
+
+    .trend-side .k {
+        display: block;
+        font-size: 11.5px;
+        color: var(--sub);
+        margin-bottom: 3px;
+    }
+
+    .trend-side .v {
+        font-size: 19px;
+        font-weight: 600;
+        color: var(--ink);
+        letter-spacing: -0.2px;
+    }
+
+    .trend-side .n {
+        display: block;
+        font-size: 11px;
+        color: var(--muted);
+        margin-top: 1px;
+    }
+
+    .trend-side .side-note {
+        margin: 12px 0 0;
+        font-size: 11px;
+        line-height: 1.7;
+        color: var(--muted);
+    }
+
+    @media (max-width: 1100px) {
+        .trend-layout { grid-template-columns: 1fr; gap: 28px; }
+        .trend-side {
+            border-left: none;
+            padding-left: 0;
+            border-top: 1px solid var(--line-2);
+            padding-top: 16px;
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 0 32px;
+        }
+        .trend-side .side-note { grid-column: 1 / -1; }
+    }
 </style>
 
 <script src="/js/vendor/chart.umd.js"></script>
@@ -43,12 +143,26 @@
 
         var chart = null;
 
+        /* 图表配色取自令牌：线用墨蓝，网格用最浅一条，
+           刻度字用次级字色。图表里出现四种以上颜色，读者就分不清哪个是重点。 */
+        var C = {
+            line: '#1B3A5C',
+            fill: 'rgba(27, 58, 92, .07)',
+            grid: '#EDF0F3',
+            axis: '#D8DFE6',
+            tick: '#59697B'
+        };
+
         function fmtNum(n) {
-            return Number(n).toLocaleString();
+            return Number(n).toLocaleString('zh-CN');
         }
 
-        /** 渲染趋势图。切换月份范围时复用同一个 Chart 实例并更新数据，避免重复创建泄漏。 */
-        function renderChart(labels, values, months) {
+        /**
+         * 渲染趋势图。
+         * 切换月份范围时复用同一个 Chart 实例并更新数据，避免重复创建泄漏。
+         * 动画关闭：院内机器配置低，且这一页是"读结论"不是"看特效"。
+         */
+        function renderChart(labels, values) {
             var ctx = document.getElementById('trendChart').getContext('2d');
 
             if (chart) {
@@ -65,29 +179,34 @@
                     datasets: [{
                         label: '入 ICU 人次',
                         data: values,
-                        borderColor: '#1668DC',
-                        backgroundColor: 'rgba(22, 104, 220, .12)',
-                        borderWidth: 2,
-                        pointRadius: 3,
-                        pointHoverRadius: 5,
-                        pointBackgroundColor: '#1668DC',
+                        borderColor: C.line,
+                        backgroundColor: C.fill,
+                        borderWidth: 1.5,
+                        pointRadius: 0,
+                        pointHoverRadius: 4,
+                        pointHoverBorderWidth: 0,
+                        pointHoverBackgroundColor: C.line,
                         fill: true,
-                        tension: .28
+                        tension: .25
                     }]
                 },
                 options: {
                     responsive: true,
                     maintainAspectRatio: false,
-                    // 医院用 IE/低配机器多，关掉动画能显著降低首屏卡顿
                     animation: { duration: 0 },
                     interaction: { mode: 'index', intersect: false },
+                    layout: { padding: { top: 8, right: 2 } },
                     plugins: {
                         legend: { display: false },
                         tooltip: {
                             padding: 10,
+                            displayColors: false,
+                            backgroundColor: '#16222E',
+                            titleFont: { size: 11, weight: '400' },
+                            bodyFont: { size: 12 },
                             callbacks: {
                                 label: function (c) {
-                                    return ' ' + fmtNum(c.parsed.y) + ' 人次';
+                                    return fmtNum(c.parsed.y) + ' 人次';
                                 }
                             }
                         }
@@ -95,20 +214,55 @@
                     scales: {
                         x: {
                             grid: { display: false },
-                            ticks: { color: '#6B7C8F', font: { size: 11 }, maxRotation: 0 }
+                            border: { color: C.axis },
+                            ticks: {
+                                color: C.tick,
+                                font: { size: 11 },
+                                maxRotation: 0,
+                                autoSkipPadding: 18
+                            }
                         },
                         y: {
-                            beginAtZero: true,
-                            grid: { color: '#EDF1F6' },
+                            /* 不从 0 起：月度人次在 468–587 之间波动，
+                               从 0 起会把整条曲线压成顶部一条平线，
+                               读者看不出"最近三个月在涨"这个真正要看的事。
+                               刻度仍由 Chart.js 取向整，不加装饰性截断标注。 */
+                            beginAtZero: false,
+                            grace: '12%',
+                            grid: { color: C.grid, drawTicks: false },
+                            border: { display: false },
                             ticks: {
-                                color: '#6B7C8F',
+                                color: C.tick,
                                 font: { size: 11 },
+                                padding: 8,
+                                maxTicksLimit: 5,
                                 callback: function (v) { return fmtNum(v); }
                             }
                         }
                     }
                 }
             });
+        }
+
+        /** 右侧四个数全部由序列直接算出，不引入任何假设 */
+        function renderSide(labels, values) {
+            if (!values.length) return;
+
+            var last = values[values.length - 1];
+            var peak = Math.max.apply(null, values);
+            var peakAt = labels[values.indexOf(peak)] || '';
+            var mean = values.reduce(function (a, b) { return a + b; }, 0) / values.length;
+            var first = values[0];
+            var delta = first ? ((last - first) / first) * 100 : null;
+
+            document.getElementById('sLatest').textContent = fmtNum(last);
+            document.getElementById('sPeak').textContent = fmtNum(peak);
+            document.getElementById('sPeakAt').textContent = peakAt;
+            document.getElementById('sMean').textContent = fmtNum(Math.round(mean));
+            document.getElementById('sDelta').textContent =
+                delta === null ? '—' : (delta > 0 ? '+' : '') + delta.toFixed(1) + '%';
+
+            document.getElementById('trendSide').hidden = false;
         }
 
         async function loadTrend() {
@@ -118,21 +272,29 @@
                     CCR.errorNotice('趋势数据加载失败：' + t.error));
                 return;
             }
+
+            var values = t.values || [];
+            var labels = t.labels || [];
+
             if (t.months) {
-                document.getElementById('trendTitle').textContent =
-                    '近 ' + t.months + ' 个月入 ICU 人次';
+                document.getElementById('trendMeta').textContent =
+                    '近 ' + t.months + ' 个月 · 按入科月份归集';
             }
-            if (!t.values || !t.values.length) {
-                document.getElementById('trendTitle').textContent = '入 ICU 人次趋势（暂无数据）';
+            document.getElementById('trendCaption').textContent =
+                '口径：已结算停留，按入 ICU 月份归集';
+
+            if (!values.length) {
+                document.getElementById('trendTitle').innerHTML =
+                    '入 ICU 人次 <span class="meta">暂无数据</span>';
                 return;
             }
-            renderChart(t.labels || [], t.values, t.months);
+
+            renderChart(labels, values);
+            renderSide(labels, values);
         }
 
         (async function () {
-            var session = await CCR.shell('dashboard');
-            document.getElementById('greet').textContent =
-                session.displayName + '，欢迎回来。以下为平台数据总览。';
+            await CCR.shell('dashboard');
 
             var slot = document.getElementById('noticeSlot');
 
@@ -145,17 +307,25 @@
                 if (k.degraded && k.note) {
                     slot.appendChild(CCR.warnNotice(k.note));
                 }
-                var box = document.getElementById('kpis');
-                (k.items || []).forEach(function (it) {
-                    box.appendChild(CCR.el('div', 'kpi',
-                        '<div class="ico ' + CCR.escape(it.iconClass || 'i1') + '">' +
-                        CCR.escape(it.icon) + '</div>' +
-                        '<div><div class="t">' + CCR.escape(it.label) + '</div>' +
-                        '<div class="v num">' + CCR.escape(it.value) + '</div>' +
-                        '<div class="d">' + CCR.escape(it.delta) + '</div></div>'));
-                });
+
+                var items = k.items || [];
+                // 后端给的是 "较上月 +37" 这类文案，直接落在第三行当口径用。
+                // 量词（例/条/个）必须渲染成小一号的字：1,130,878 后面若跟同字号
+                // 的"条"，读者会把它读成数字的一部分。
+                CCR.renderKpiBand(document.getElementById('kpis'),
+                    items.map(function (it) {
+                        return {
+                            label: it.label,
+                            value: CCR.escape(it.value) +
+                                (it.unit ? '<small>' + CCR.escape(it.unit) + '</small>' : ''),
+                            note: it.delta ? CCR.escape(it.delta) : '',
+                            tone: /^\-|减少|下降/.test(it.delta || '') ? 'down' : ''
+                        };
+                    }));
+
                 if (k.dataNote) {
-                    slot.appendChild(CCR.warnNotice(k.dataNote));
+                    document.getElementById('kpiNote').innerHTML =
+                        CCR.caption(CCR.escape(k.dataNote));
                 }
             }
 

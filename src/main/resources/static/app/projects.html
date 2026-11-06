@@ -12,10 +12,11 @@
     <main class="main">
         <div class="page-head">
             <div>
+                <div class="eyebrow">研究管理</div>
                 <h1 class="page-title">科研课题</h1>
-                <p class="page-desc">课题从方案设计到结题的进度跟踪</p>
+                <p class="page-desc">从方案设计到结题的进度跟踪。阶段可原地修改，进度条只表示当前自评完成度。</p>
             </div>
-            <div>
+            <div class="page-actions">
                 <button class="btn btn-primary" id="newBtn" type="button">新建课题</button>
             </div>
         </div>
@@ -23,9 +24,13 @@
         <div id="noticeSlot"></div>
 
         <div class="kpis" id="kpis"></div>
+        <div id="kpiNote"></div>
 
-        <div class="card" id="formCard" hidden>
-            <h2 class="card-title" id="formTitle">新建课题</h2>
+        <section class="card" id="formCard" hidden style="margin-top:40px">
+            <h2 class="card-title" id="formTitle">
+                新建课题
+                <span class="count">登记后可在列表中原地改阶段</span>
+            </h2>
             <form id="projectForm" class="pf-grid">
                 <div class="field">
                     <label for="pName">课题名称 <span class="req">*</span></label>
@@ -63,37 +68,66 @@
                 </div>
             </form>
             <div id="formError" class="filter-error" hidden></div>
-        </div>
+        </section>
 
-        <div class="card">
-            <h2 class="card-title">课题列表 <span class="num" id="total"
-                style="font-weight:400;color:var(--sub-dark)"></span></h2>
+        <section class="card">
+            <h2 class="card-title">
+                课题清单
+                <span class="count" id="total"></span>
+            </h2>
             <div id="tableSlot"></div>
-        </div>
+        </section>
     </main>
 </div>
 
 <style>
-    /* 只放本页需要的排版 */
     .pf-grid {
         display: grid;
         grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-        gap: 14px 18px;
+        gap: 16px 20px;
         align-items: end;
     }
     .pf-grid .field { margin: 0; }
     .pf-wide { grid-column: 1 / -1; }
     .pf-actions { display: flex; gap: 10px; }
-    .req { color: var(--danger); font-weight: 400; }
-    .filter-error {
-        margin-top: 10px; padding: 8px 12px; border-radius: 6px;
-        background: #fff1f0; color: #a8071a; font-size: 13px;
-    }
-    /* 阶段选择器嵌在表格里，比每行弹窗更快 */
+    .req { color: var(--bad-text); }
+
+    /* 阶段选择器嵌在表格里，比每行弹窗更快。
+       它长得像文本而不是控件——只在悬停时露出边框，
+       避免整列变成一排下拉框，把表格读成表单。 */
     .stage-sel {
-        font-size: 12px; padding: 2px 6px; border: 1px solid var(--line);
-        border-radius: 4px; background: var(--input-bg); font-family: inherit;
+        font-size: 12.5px;
+        font-family: inherit;
+        padding: 3px 22px 3px 6px;
+        border: 1px solid transparent;
+        color: var(--text-2);
+        background-color: transparent;
+        background-image:
+            linear-gradient(45deg, transparent 50%, var(--sub) 50%),
+            linear-gradient(135deg, var(--sub) 50%, transparent 50%);
+        background-position: calc(100% - 11px) 12px, calc(100% - 7px) 12px;
+        background-size: 4px 4px, 4px 4px;
+        background-repeat: no-repeat;
+        cursor: pointer;
+        transition: border-color .14s, background-color .14s;
+        -webkit-appearance: none;
+        appearance: none;
+        max-width: 116px;
     }
+    .stage-sel:hover { border-color: var(--line); background-color: #FFFFFF; }
+    .stage-sel:focus { outline: none; border-color: var(--navy); }
+
+    /* 进度：条 + 百分数同格。条只占 84px，不拉满整列——
+       进度是辅助信息，不该比课题名更显眼。 */
+    .prog { display: flex; align-items: center; gap: 10px; }
+    .prog .bar { width: 84px; margin: 0; }
+    .prog .pct { font-size: 12px; color: var(--sub); min-width: 32px; }
+
+    /* 已结题的课题整行降权：它不再需要被关注，但仍要可查 */
+    tr.is-closed td { color: var(--sub); }
+    tr.is-closed .p-title { color: var(--sub); font-weight: 400; }
+
+    .p-title { color: var(--text); font-weight: 500; }
 </style>
 
 <script src="/js/app.js"></script>
@@ -102,16 +136,16 @@
         'use strict';
 
         var STAGE_LABEL = {
-            draft: ['方案设计', 'tag-gray'],
-            data_prep: ['数据准备', 'tag-blue'],
-            analysis: ['统计分析', 'tag-teal'],
-            writing: ['论文撰写', 'tag-blue'],
-            closed: ['已结题', 'tag-green']
+            draft: ['方案设计', 'gray'],
+            data_prep: ['数据准备', 'blue'],
+            analysis: ['统计分析', 'teal'],
+            writing: ['论文撰写', 'blue'],
+            closed: ['已结题', 'green']
         };
         var STATUS_LABEL = {
-            active: ['在研', 'tag-blue'],
-            paused: ['暂停', 'tag-amber'],
-            closed: ['已结题', 'tag-green']
+            active: ['在研', 'blue'],
+            paused: ['暂停', 'amber'],
+            closed: ['已结题', 'green']
         };
 
         function showError(msg) {
@@ -133,7 +167,8 @@
 
         function openForm() {
             resetForm();
-            document.getElementById('formTitle').textContent = '新建课题';
+            document.getElementById('formTitle').innerHTML =
+                '新建课题 <span class="count">登记后可在列表中原地改阶段</span>';
             document.getElementById('formCard').hidden = false;
             document.getElementById('pName').focus();
         }
@@ -143,13 +178,13 @@
             resetForm();
         }
 
-        /** 阶段/状态标签。未识别的取值原样显示，不猜也不吞掉 */
+        /** 阶段标签。未识别的取值原样显示，不猜也不吞掉 */
         function tagOf(map, key) {
             var hit = map[key];
             if (!hit) {
-                return '<span class="tag tag-gray">' + CCR.escape(key || '—') + '</span>';
+                return CCR.tag(key || '—', 'gray');
             }
-            return '<span class="tag ' + hit[1] + '">' + CCR.escape(hit[0]) + '</span>';
+            return CCR.tag(hit[0], hit[1]);
         }
 
         async function load() {
@@ -166,6 +201,10 @@
             var slot = document.getElementById('noticeSlot');
             slot.innerHTML = '';
 
+            // 演示数据提示：课题登记尚未接真实数据
+            slot.appendChild(CCR.placeholderNotice(
+                '课题登记为演示数据，用于验证阶段流转与进度展示。'));
+
             // 表未创建时给出可执行提示，而不是让用户面对一个空列表
             if (data.degraded && data.note) {
                 slot.appendChild(CCR.warnNotice(data.note));
@@ -176,39 +215,55 @@
             }
 
             var rows = data.rows || [];
+            var byStatus = data.byStatus || {};
 
-            document.getElementById('kpis').innerHTML =
-                '<div class="kpi"><div class="ico i1">题</div><div>' +
-                '<div class="t">课题总数</div>' +
-                '<div class="v num">' + (data.total || 0) + '</div>' +
-                '<div class="d">含已结题</div></div></div>' +
-                '<div class="kpi"><div class="ico i2">研</div><div>' +
-                '<div class="t">在研</div>' +
-                '<div class="v num">' + ((data.byStatus && data.byStatus.active) || 0) + '</div>' +
-                '<div class="d">进行中</div></div></div>' +
-                '<div class="kpi"><div class="ico i3">结</div><div>' +
-                '<div class="t">已结题</div>' +
-                '<div class="v num">' + ((data.byStatus && data.byStatus.closed) || 0) + '</div>' +
-                '<div class="d">含手动结题</div></div></div>';
+            // 度量：只放三件事——总数、在研、结题。
+            // 第四格用"需跟进"（在研但进度不足 50%），这是管理者真正要看的
+            var lagging = rows.filter(function (p) {
+                return p.projectStatus === 'active' && (p.progress || 0) < 50;
+            }).length;
 
-            document.getElementById('total').textContent = rows.length ? '共 ' + rows.length + ' 个' : '';
+            CCR.renderKpiBand(document.getElementById('kpis'), [
+                { label: '课题总数', value: CCR.n(data.total || 0), note: '含已结题' },
+                { label: '在研', value: CCR.n(byStatus.active || 0), note: '进行中' },
+                { label: '已结题', value: CCR.n(byStatus.closed || 0), note: '已归档' },
+                {
+                    label: '进度不足一半',
+                    value: CCR.n(lagging),
+                    note: lagging > 0 ? '在研且自评进度 < 50%' : '无',
+                    tone: lagging > 0 ? 'down' : ''
+                }
+            ]);
+
+            document.getElementById('total').textContent =
+                rows.length ? rows.length + ' 个' : '';
 
             if (!rows.length) {
                 document.getElementById('tableSlot').innerHTML =
-                    '<div class="empty"><div class="icon">题</div>' +
+                    '<div class="empty">' +
                     '<div class="t">还没有课题</div>' +
-                    '<div class="d">点右上角「新建课题」开始</div></div>';
+                    '<div class="d">点右上角「新建课题」开始登记。</div></div>';
                 return;
             }
 
-            var html = '<table><thead><tr><th>课题名称</th><th style="width:96px">负责人</th>' +
-                '<th style="width:120px">阶段</th><th style="width:180px">进度</th>' +
-                '<th style="width:96px">状态</th><th style="width:100px">队列规模</th>' +
-                '<th style="width:110px">伦理批件</th><th style="width:150px">创建时间</th>' +
-                '<th style="width:70px">操作</th></tr></thead><tbody>';
+            // 列序按阅读顺序：先"这是什么"（名称、负责人），
+            // 再"到哪一步了"（阶段、进度、状态），最后是标识与操作。
+            var html = '<table><thead><tr>' +
+                '<th>课题</th>' +
+                '<th style="width:88px">负责人</th>' +
+                '<th style="width:132px">阶段</th>' +
+                '<th style="width:150px">进度</th>' +
+                '<th style="width:84px">状态</th>' +
+                '<th style="width:88px" class="num">队列规模</th>' +
+                '<th style="width:124px">伦理批件</th>' +
+                '<th style="width:128px" class="num">登记时间</th>' +
+                '<th style="width:64px">操作</th>' +
+                '</tr></thead><tbody>';
 
             rows.forEach(function (p) {
                 var code = p.projectCode;
+                var closed = p.projectStatus === 'closed';
+
                 // 阶段可原地改：科研进度天天变，每次都要点进详情太慢
                 var sel = '<select class="stage-sel" data-code="' + CCR.escape(code) + '">' +
                     Object.keys(STAGE_LABEL).map(function (k) {
@@ -217,26 +272,27 @@
                             STAGE_LABEL[k][0] + '</option>';
                     }).join('') + '</select>';
 
-                html += '<tr>' +
-                    '<td>' + CCR.escape(p.projectName) +
-                    (p.description ? '<div style="font-size:12px;color:var(--sub-dark)">'
-                        + CCR.escape(p.description) + '</div>' : '') + '</td>' +
-                    '<td>' + (p.ownerName ? CCR.escape(p.ownerName)
-                        : '<span style="color:var(--muted)">—</span>') + '</td>' +
+                html += '<tr' + (closed ? ' class="is-closed"' : '') + '>' +
+                    '<td><span class="p-title">' + CCR.escape(p.projectName) + '</span>' +
+                    (p.description
+                        ? '<div class="cell-sub">' + CCR.escape(p.description) + '</div>'
+                        : '') +
+                    '<div class="cell-code">' + CCR.escape(code) + '</div></td>' +
+                    '<td>' + (p.ownerName ? CCR.escape(p.ownerName) : CCR.dash) + '</td>' +
                     '<td>' + sel + '</td>' +
-                    '<td><div class="bar"><i style="width:' + (p.progress || 0) + '%"></i></div>' +
-                    '<span class="num" style="font-size:11px;color:var(--sub-dark)">' +
-                    (p.progress || 0) + '%</span></td>' +
+                    '<td><div class="prog">' + CCR.bar(p.progress || 0, true) +
+                    '<span class="pct num">' + (p.progress || 0) + '%</span></div></td>' +
                     '<td>' + tagOf(STATUS_LABEL, p.projectStatus) + '</td>' +
-                    '<td>' + (p.cohortSize != null
-                        ? '<span class="num">' + Number(p.cohortSize).toLocaleString() + '</span>'
-                        : '<span style="color:var(--muted)">未绑定</span>') + '</td>' +
-                    '<td>' + (p.ethicNo ? CCR.escape(p.ethicNo)
-                        : '<span style="color:var(--muted)">—</span>') + '</td>' +
-                    '<td>' + (p.createTime
+                    '<td class="num">' + (p.cohortSize != null
+                        ? '<span class="num">' + Number(p.cohortSize).toLocaleString('zh-CN') + '</span>'
+                        : '<span class="muted">未绑定</span>') + '</td>' +
+                    '<td>' + (p.ethicNo
+                        ? '<span class="num" style="font-size:12px">' + CCR.escape(p.ethicNo) + '</span>'
+                        : CCR.dash) + '</td>' +
+                    '<td class="num">' + (p.createTime
                         ? '<span class="num" style="font-size:12px">'
-                            + CCR.escape(String(p.createTime).replace('T', ' ').substring(0, 16)) + '</span>'
-                        : '—') + '</td>' +
+                            + CCR.escape(CCR.time(p.createTime)) + '</span>'
+                        : CCR.dash) + '</td>' +
                     '<td><button class="link-btn" data-del="' + CCR.escape(code) + '">删除</button></td>' +
                     '</tr>';
             });

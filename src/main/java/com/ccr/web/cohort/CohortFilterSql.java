@@ -40,23 +40,40 @@ public final class CohortFilterSql {
     }
 
     /**
-     * 编译 WHERE 条件（不含 {@code WHERE} 关键字）。
+     * 一个可单独成步的筛选条件。
      *
-     * @param f       筛选条件
-     * @param db      目标库名，用于子查询里的库名限定
-     * @param mysql   目标库是否 MySQL 系。<b>必须由连接元数据判定</b>，
-     *                不能用库名判断——研究库名 {@code zing_ccr_db_prod} 里
-     *                既没有 mysql 也没有 dm 字样，按名字猜必然猜错。
+     * <p><b>为什么按"条件"而不是按"SQL 片段"分组：</b>一个条件可能编译成多个片段
+     * （年龄区间是 {@code >=} 与 {@code <=} 两条；SOFA 区间同理）。
+     * 漏斗要的是「这一步排掉多少人」，所以这两条必须归为同一步——
+     * 拆成两步行会让「年龄 18 岁以上排除 30 人」这种无意义的中转结果出现在图上。
+     *
+     * @param label     中文步骤名，用于漏斗回显
+     * @param fragments WHERE 片段（按出现顺序）
+     * @param params    与片段一一对应的参数值
      */
-    public static Compiled compile(CohortFilter f, String db, boolean mysql) {
-        List<String> parts = new ArrayList<>();
-        List<Object> params = new ArrayList<>();
+    public record Condition(String label, List<String> fragments, List<Object> params) {
+        public Condition {
+            fragments = fragments == null ? List.of() : List.copyOf(fragments);
+            params = params == null ? List.of() : List.copyOf(params);
+        }
+    }
+
+    /**
+     * 编译成<b>有序的步骤列表</b>，供漏斗逐级累加。
+     *
+     * <p>这是条件定义的<b>唯一来源</b>：{@link #compile} 由本方法拼接而成，
+     * 因此漏斗与队列查询不可能用不同的口径——若两处各写一遍，
+     * 「漏斗末步剩余 120」与「队列总数 118」会在某个条件上悄悄分叉，
+     * 而两边都跑得通，只能靠人工比对数字才能发现。
+     */
+    public static List<Condition> compileSteps(CohortFilter f, String db, boolean mysql) {
+        List<Condition> steps = new ArrayList<>();
 
         if (f.keyword() != null) {
-            parts.add("(CAST(s.patient_id AS CHAR) LIKE ? OR CAST(s.encounter_id AS CHAR) LIKE ?)");
             String like = "%" + f.keyword() + "%";
-            params.add(like);
-            params.add(like);
+            steps.add(new Condition("关键词「" + f.keyword() + "」",
+                    List.of("(CAST(s.patient_id AS CHAR) LIKE ? OR CAST(s.encounter_id AS CHAR) LIKE ?)"),
+                    List.of(like, like)));
         }
 
         // 年龄：dim_patient 只有 birth_year，按入科年相减，误差 ≤1 岁。
@@ -64,13 +81,19 @@ public final class CohortFilterSql {
         // 「列表显示 64 岁但按 65 岁筛不到」的矛盾。
         // YEAR() 两侧都支持；注意 birth_year 可能为 NULL，比较结果会变成
         // NULL（被 WHERE 当作不匹配），这正是想要的：缺出生年的人无法按年龄筛。
+        List<String> ageFrag = new ArrayList<>();
+        List<Object> ageParams = new ArrayList<>();
         if (f.ageMin() != null) {
-            parts.add(ageExpr() + " >= ?");
-            params.add(f.ageMin());
+            ageFrag.add(ageExpr() + " >= ?");
+            ageParams.add(f.ageMin());
         }
         if (f.ageMax() != null) {
-            parts.add(ageExpr() + " <= ?");
-            params.add(f.ageMax());
+            ageFrag.add(ageExpr() + " <= ?");
+            ageParams.add(f.ageMax());
+        }
+        if (!ageFrag.isEmpty()) {
+            steps.add(new Condition("年龄 " + rangeText(f.ageMin(), f.ageMax(), "岁"),
+                    ageFrag, ageParams));
         }
 
         if (!f.genders().isEmpty()) {
@@ -92,42 +115,135 @@ public final class CohortFilterSql {
                     raws.add("'女'");
                 }
             }
-            parts.add("p.gender IN (" + String.join(", ", raws) + ")");
+            steps.add(new Condition("性别 " + String.join("、", f.genders()),
+                    List.of("p.gender IN (" + String.join(", ", raws) + ")"), List.of()));
         }
 
         // 派生表都是「每个停留多行」。用相关子查询取最值，
         // 而不是 JOIN —— 直接 JOIN 会让一个停留按评分条数扇出成多行，
         // 队列总数凭空变大且不会报错。
-        addScoreRange(parts, params, db, "derived_sofa", "sofa_total",
-                f.sofaMin(), f.sofaMax());
-        addScoreRange(parts, params, db, "derived_apache2", "total_score",
-                f.apache2Min(), f.apache2Max());
-        addScoreRange(parts, params, db, "derived_kdigo", "stage",
-                f.kdigoMin(), f.kdigoMax());
+        //
+        // 按注册表生成：新增指标只要在 MetricRegistry 加一行，
+        // 筛选、回显、宽表三处自动跟随。
+        for (MetricRegistry.Metric m : MetricRegistry.all()) {
+            addScoreStep(steps, db, m.table(), m.column(), m.label(),
+                    f.metricRange(m.key(), true), f.metricRange(m.key(), false));
+        }
 
+        List<String> dateFrag = new ArrayList<>();
+        List<Object> dateParams = new ArrayList<>();
         if (f.inDepartFrom() != null) {
-            parts.add("s.in_depart_time >= ?");
-            params.add(f.inDepartFrom() + " 00:00:00");
+            dateFrag.add("s.in_depart_time >= ?");
+            dateParams.add(f.inDepartFrom() + " 00:00:00");
         }
         if (f.inDepartTo() != null) {
             // 结束日含当天：用 < 次日 00:00 而不是 <= 当日 23:59:59，
             // 后者会漏掉 23:59:59.5 这类带毫秒的记录。
-            parts.add("s.in_depart_time < " + nextDay(mysql));
-            params.add(f.inDepartTo() + " 00:00:00");
+            dateFrag.add("s.in_depart_time < " + nextDay(mysql));
+            dateParams.add(f.inDepartTo() + " 00:00:00");
         }
+        if (!dateFrag.isEmpty()) {
+            steps.add(new Condition("入 ICU 日期 " + rangeText(f.inDepartFrom(), f.inDepartTo(), ""),
+                    dateFrag, dateParams));
+        }
+
+        List<String> losFrag = new ArrayList<>();
+        List<Object> losParams = new ArrayList<>();
         if (f.losDaysMin() != null) {
-            parts.add(losDaysExpr(mysql) + " >= ?");
-            params.add(f.losDaysMin());
+            losFrag.add(losDaysExpr(mysql) + " >= ?");
+            losParams.add(f.losDaysMin());
         }
         if (f.losDaysMax() != null) {
-            parts.add(losDaysExpr(mysql) + " <= ?");
-            params.add(f.losDaysMax());
+            losFrag.add(losDaysExpr(mysql) + " <= ?");
+            losParams.add(f.losDaysMax());
+        }
+        if (!losFrag.isEmpty()) {
+            steps.add(new Condition("停留时长 " + rangeText(f.losDaysMin(), f.losDaysMax(), "天"),
+                    losFrag, losParams));
         }
 
         if (f.onlyDeceased()) {
-            parts.add("p.is_deceased = '1'");
+            steps.add(new Condition("仅已故", List.of("p.is_deceased = '1'"), List.of()));
         }
 
+        return steps;
+    }
+
+    /** 区间的中文回显：两端都空时为"不限"，只有一端时写开区间 */
+    private static String rangeText(Object min, Object max, String unit) {
+        if (min == null && max == null) {
+            return "不限";
+        }
+        if (min == null) {
+            return "≤" + numText(max) + unit;
+        }
+        if (max == null) {
+            return "≥" + numText(min) + unit;
+        }
+        return numText(min) + "–" + numText(max) + unit;
+    }
+
+    /**
+     * 数值转自然文本：整数不带小数位。
+     *
+     * <p>JSON 数字经 Jackson 反序列化后一律是 {@code Double}，直接拼接会得到
+     * 「SOFA ≥2.0」「停留 ≥1.0天」。这些标签会被原样抄进标书与本论文的
+     * STROBE 流程图，多一位无意义小数属于可见瑕疵。此处统一收口。
+     */
+    private static String numText(Object v) {
+        if (v == null) {
+            return "—";
+        }
+        if (v instanceof Number n) {
+            double d = n.doubleValue();
+            if (d == Math.rint(d) && Math.abs(d) < 1e15) {
+                return String.valueOf((long) d);
+            }
+            // 非整数（如停留 0.5 天）去掉末尾多余的 0，最多保留两位
+            return String.valueOf(Math.round(d * 100) / 100.0);
+        }
+        return String.valueOf(v);
+    }
+
+    /** 评分区间作为一个整体步骤，不拆成两步 */
+    private static void addScoreStep(List<Condition> steps, String db, String table,
+                                     String column, String label, Double min, Double max) {
+        if (min == null && max == null) {
+            return;
+        }
+        String sub = scoreSub(db, table, column);
+        List<String> frag = new ArrayList<>();
+        List<Object> params = new ArrayList<>();
+        if (min != null) {
+            frag.add(sub + " >= ?");
+            params.add(min);
+        }
+        if (max != null) {
+            frag.add(sub + " <= ?");
+            params.add(max);
+        }
+        steps.add(new Condition(label + " " + rangeText(min, max, ""), frag, params));
+    }
+
+    /**
+     * 编译 WHERE 条件（不含 {@code WHERE} 关键字）。
+     *
+     * <p>由 {@link #compileSteps} 拼接而成——<b>刻意不在这里重写一遍条件</b>：
+     * 两处各写一遍是「漏斗与总数悄悄不一致」的唯一成因。
+     *
+     * @param f       筛选条件
+     * @param db      目标库名，用于子查询里的库名限定
+     * @param mysql   目标库是否 MySQL 系。<b>必须由连接元数据判定</b>，
+     *                不能用库名判断——研究库名 {@code zing_ccr_db_prod} 里
+     *                既没有 mysql 也没有 dm 字样，按名字猜必然猜错。
+     */
+    public static Compiled compile(CohortFilter f, String db, boolean mysql) {
+        List<String> parts = new ArrayList<>();
+        List<Object> params = new ArrayList<>();
+        for (Condition cond : compileSteps(f, db, mysql)) {
+            parts.addAll(cond.fragments());
+            params.addAll(cond.params());
+        }
         return new Compiled(String.join(" AND ", parts), params);
     }
 
@@ -155,31 +271,6 @@ public final class CohortFilterSql {
      */
     static String nextDay(boolean mysql) {
         return mysql ? "DATE_ADD(?, INTERVAL 1 DAY)" : "DATEADD(DAY, 1, ?)";
-    }
-
-    /**
-     * 评分区间：相关子查询取该停留的最值。
-     *
-     * <p>写成 {@code (SELECT MAX(x) FROM derived WHERE stay_id = s.id) >= ?}：
-     * 每行一次索引查找（走 {@code idx_derived_*_stay}），6,600 个停留量级下
-     * 代价可接受；换成 JOIN + GROUP BY 则要物化整张派生表。
-     */
-    private static void addScoreRange(List<String> parts, List<Object> params, String db,
-                                      String table, String column,
-                                      Number min, Number max) {
-        if (min == null && max == null) {
-            return;
-        }
-        String sub = "(SELECT MAX(d." + column + ") FROM " + db + "." + table
-                + " d WHERE d.stay_id = s.id AND d.del_flag = '0')";
-        if (min != null) {
-            parts.add(sub + " >= ?");
-            params.add(min);
-        }
-        if (max != null) {
-            parts.add(sub + " <= ?");
-            params.add(max);
-        }
     }
 
     /**

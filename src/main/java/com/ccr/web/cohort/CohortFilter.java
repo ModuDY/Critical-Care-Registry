@@ -80,6 +80,27 @@ public record CohortFilter(
                 null, null, null, null, null, null, false, DEFAULT_SORT, true);
     }
 
+    /**
+     * 把自由文本关键词并入条件。
+     *
+     * <p><b>为什么单独成方法：</b>这段逻辑此前手写在控制器里，用 17 个参数
+     * 逐位重排 {@code new CohortFilter(...)}。加第 18 个字段时漏一处不会报错，
+     * 只会让某个条件静默丢失。队列接口与漏斗接口都要用它，
+     * 两处各写一遍则「同一组条件在漏斗里的人数与列表里不一致」。
+     *
+     * <p>已存在 {@code keyword} 时以条件内的为准：结构化条件比 URL 上的
+     * 自由文本更明确，后者的用途只是快速定位。
+     */
+    public CohortFilter withKeyword(String q) {
+        if (q == null || q.isBlank() || keyword != null) {
+            return this;
+        }
+        return new CohortFilter(q.trim(), ageMin, ageMax, genders,
+                sofaMin, sofaMax, apache2Min, apache2Max,
+                kdigoMin, kdigoMax, inDepartFrom, inDepartTo,
+                losDaysMin, losDaysMax, onlyDeceased, sortBy, sortDesc);
+    }
+
     /** 条件是否全部为空——用于区分「没筛选」与「筛出 0 条」 */
     public boolean isEmpty() {
         return keyword == null && ageMin == null && ageMax == null && genders.isEmpty()
@@ -87,6 +108,50 @@ public record CohortFilter(
                 && kdigoMin == null && kdigoMax == null
                 && inDepartFrom == null && inDepartTo == null
                 && losDaysMin == null && losDaysMax == null && !onlyDeceased;
+    }
+
+    /**
+     * 按指标 key 取筛选区间，供内核按 {@link MetricRegistry} 循环。
+     *
+     * <p><b>这是把「新增指标要改四处」降为「改两处」的关键一跳。</b>
+     * 此前 SQL 编译器、宽表构建、条件回显各有三到六行 if，
+     * 每加一个指标就要在三处各抄一遍——漏抄不会报错，
+     * 只会让新指标「填了但不生效」或「筛得进去、导不出来」。
+     *
+     * <p>有了这个访问器，上述三处都改成 {@code for (Metric m : MetricRegistry.all())}，
+     * 新增指标时它们自动跟随，无需重写。
+     *
+     * <p><b>仍存的局限必须说清楚：</b>record 的六个命名字段没有被替换成通用容器。
+     * 因此新增指标仍要改 record 签名与构造点。之所以不一次换掉，
+     * 是因为 {@code kdigoMin} 是 {@code Integer} 而其余是 {@code Double}，
+     * 换成统一的 {@code Double} 会改变已发布接口的类型，
+     * 并让「KDIGO 分期填 2.5」这类非法输入从「解析期拒绝」退化为「运行期取整」。
+     * 当前取舍是：先消除重复逻辑（收益确定、风险可控），
+     * record 泛化留待第二个专科真正落地时连同契约一起改。
+     *
+     * @param key 指标 key，如 {@code sofa}
+     * @param min true 取下限，false 取上限
+     * @return 该指标的边界值；指标不存在或未设置时返回 {@code null}
+     */
+    public Double metricRange(String key, boolean min) {
+        MetricRegistry.Metric m = MetricRegistry.byKey(key);
+        if (m == null) {
+            return null;
+        }
+        // 临时换成 Double 仅用于统一出口；未设置的边界仍是 null，
+        // 不能补 0——「不限」与「下限为 0」在纳排上是两件事
+        Number v = switch (key) {
+            case "sofa" -> min ? sofaMin : sofaMax;
+            case "apache2" -> min ? apache2Min : apache2Max;
+            case "kdigo" -> min ? kdigoMin : kdigoMax;
+            default -> null;
+        };
+        return v == null ? null : v.doubleValue();
+    }
+
+    /** 该指标是否设置了任一边界 */
+    public boolean hasMetric(String key) {
+        return metricRange(key, true) != null || metricRange(key, false) != null;
     }
 
     /**
@@ -101,20 +166,20 @@ public record CohortFilter(
             out.add("关键词：" + keyword);
         }
         if (ageMin != null || ageMax != null) {
-            out.add("年龄：" + (ageMin == null ? "不限" : ageMin) + "–"
-                    + (ageMax == null ? "不限" : ageMax) + " 岁");
+            // 与评分区间用同一套口径：只填一侧就只说那一侧。
+            // 「不限–80 岁」读起来像一个区间，实际是「≤80 岁」的单一约束。
+            out.add("年龄 " + range(ageMin, ageMax) + " 岁");
         }
         if (!genders.isEmpty()) {
             out.add("性别：" + String.join("、", genders));
         }
-        if (sofaMin != null || sofaMax != null) {
-            out.add("SOFA：" + range(sofaMin, sofaMax));
-        }
-        if (apache2Min != null || apache2Max != null) {
-            out.add("APACHE II：" + range(apache2Min, apache2Max));
-        }
-        if (kdigoMin != null || kdigoMax != null) {
-            out.add("KDIGO 分期：" + range(kdigoMin, kdigoMax));
+        // 按注册表回显：新指标自动出现，不必在这里补一行
+        for (MetricRegistry.Metric m : MetricRegistry.all()) {
+            Double lo = metricRange(m.key(), true);
+            Double hi = metricRange(m.key(), false);
+            if (lo != null || hi != null) {
+                out.add(m.label() + "：" + range(lo, hi) + m.unit());
+            }
         }
         if (inDepartFrom != null || inDepartTo != null) {
             out.add("入 ICU 日期：" + (inDepartFrom == null ? "不限" : inDepartFrom)
@@ -130,7 +195,35 @@ public record CohortFilter(
     }
 
     private static String range(Object min, Object max) {
-        return "≥" + (min == null ? "不限" : min) + " 且 ≤" + (max == null ? "不限" : max);
+        // 只有一侧有限制时，不说「且 ≤不限」。
+        // 「≥2.0 且 ≤不限」等于「≥2.0」，多出来的那半句会让读者以为系统
+        // 还加了某个上限——回显的意义是让用户核对系统到底筛了什么，
+        // 多说一句就等于多给一个可能被误信的约束。
+        if (min == null && max != null) {
+            return "≤" + numText(max);
+        }
+        if (min != null && max == null) {
+            return "≥" + numText(min);
+        }
+        if (min == null) {
+            return "不限";
+        }
+        return numText(min) + "–" + numText(max);
+    }
+
+    /** 整数不带小数位：JSON 数字反序列化后是 Double，直拼会出现「2.0」 */
+    private static String numText(Object v) {
+        if (v == null) {
+            return "不限";
+        }
+        if (v instanceof Number n) {
+            double d = n.doubleValue();
+            if (d == Math.rint(d) && Math.abs(d) < 1e15) {
+                return String.valueOf((long) d);
+            }
+            return String.valueOf(Math.round(d * 100) / 100.0);
+        }
+        return String.valueOf(v);
     }
 
     /**

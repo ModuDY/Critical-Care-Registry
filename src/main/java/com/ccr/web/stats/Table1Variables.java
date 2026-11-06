@@ -1,0 +1,364 @@
+package com.ccr.web.stats;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+/**
+ * Table 1 的变量注册表：声明「基线表里有哪些行、每行怎么取数」。
+ *
+ * <p><b>为什么要有这张表，而不是在 SQL 里写死一批列。</b>
+ * Table 1 的行集在不同课题里不同（ARDS 课题看氧合指数，脓毒症课题看乳酸），
+ * 写死意味着每来一个课题就要改服务代码。而声明式的收益是确定的：
+ * 新增一行只需在这里加一条，取数、格式、检验、SMD 全部自动跟随。
+ *
+ * <p>这与 {@link com.ccr.web.cohort.MetricRegistry} 的分工：
+ * MetricRegistry 管「能筛选什么」，本类管「能展示什么」。
+ * 两者刻意分开——筛选条件必须可编译成 WHERE（有 floor/ceil 与取值域），
+ * 而展示变量可以是一个派生表达式（如 BMI），不必可筛选。
+ * 合并成一张表会让「可展示」与「可筛选」两个能力互相牵制。
+ *
+ * <p><b>变量类型决定三件事，因此必须显式声明而不是从数据推断：</b>
+ * <ol>
+ *   <li>描述方式：连续 → mean±SD 或 median[IQR]；分类 → n(%)</li>
+ *   <li>检验方法：连续 → t 或 U；分类 → 卡方或 Fisher</li>
+ *   <li>缺失处理：连续变量缺失率要显示，分类变量缺失要单列一行</li>
+ * </ol>
+ * 从数据推断类型看似省事，但「KDIGO 分期」是连续的整数、
+ * 「结局」是分类字符串——一旦某次查询恰好只有一类值，
+ * 推断就会把分类变量当连续的算，而这种错误在报表上看不出来。
+ */
+public final class Table1Variables {
+
+    /** 变量类型 */
+    public enum Kind {
+        /** 连续数值，可用均值/中位数描述 */
+        CONTINUOUS,
+        /** 分类（字符串或有限枚举），用 n(%) 描述 */
+        CATEGORICAL,
+        /** 二分类（是/否），单独一类以便用比例算 SMD */
+        BINARY
+    }
+
+    /**
+     * 一个 Table 1 变量。
+     *
+     * @param key        稳定标识（前端与导出用它对齐，不随 label 变）
+     * @param label      中文展示名
+     * @param kind       类型，决定描述与检验
+     * @param sql        取数表达式（在源表或派生层子查询上可用，不含别名前缀）
+     * @param unit       单位（"岁" / "天" / ""）
+     * @param integer    连续变量是否只能取整数（影响正态判据）
+     * @param note       口径说明（写进报表脚注，解释这个数字怎么来的）
+     * @param group      报表分组（"人口学" / "入科情况" / "评分" / "结局"）
+     * @param valueLabels 数据库原值 → 报表标签的映射；空 Map 表示原值即可读
+     */
+    public record Variable(
+            String key,
+            String label,
+            Kind kind,
+            String sql,
+            String unit,
+            boolean integer,
+            String note,
+            String group,
+            Map<String, String> valueLabels
+    ) {
+        public Variable {
+            if (key == null || key.isBlank()) {
+                throw new IllegalArgumentException("变量 key 不能为空");
+            }
+            if (label == null || label.isBlank()) {
+                throw new IllegalArgumentException("变量 " + key + " 缺少 label");
+            }
+            if (sql == null || sql.isBlank()) {
+                throw new IllegalArgumentException("变量 " + key + " 缺少取数表达式");
+            }
+            unit = unit == null ? "" : unit;
+            note = note == null ? "" : note;
+            group = group == null ? "其他" : group;
+            valueLabels = valueLabels == null ? Map.of() : orderedCopy(valueLabels);
+        }
+
+        /**
+         * 保序复制。
+         *
+         * <p><b>{@code Map.copyOf} 不能用在这里。</b>它对「是否保序」
+         * 没有任何承诺——实测传入 {@code LinkedHashMap} 后，
+         * {@code values()} 给出的顺序是「死亡 → 存活」，与声明顺序相反，
+         * 于是分组列标题变成「死亡 | 存活」。而这个错误不抛异常、
+         * 不改任何数字，只是把列顺序换了一下，肉眼很容易接受。
+         *
+         * <p>用 {@code LinkedHashMap} 复制后包成不可修改视图，
+         * 既保住插入顺序，也保住不可变性。
+         */
+        private static Map<String, String> orderedCopy(Map<String, String> src) {
+            return java.util.Collections.unmodifiableMap(new java.util.LinkedHashMap<>(src));
+        }
+
+        /** 简化构造：无取值映射 */
+        public Variable(String key, String label, Kind kind, String sql,
+                        String unit, boolean integer, String note, String group) {
+            this(key, label, kind, sql, unit, integer, note, group, Map.of());
+        }
+
+        /**
+         * 把数据库原值翻译成报表标签。
+         *
+         * <p><b>二分类变量必须映射。</b>库里存的是 {@code 0/1}，
+         * 直接显示成「6623 (100.0%)」时读者不知道 0 代表「否」还是「是」，
+         * 也不知道这行说的到底是哪个状态。而真实库的 {@code is_planned}
+         * 全表都是 0——若不做映射，表上会出现「6623 (100.0%)」一个孤立数字，
+         * 读者完全无法判断是「计划入科」还是「非计划入科」。
+         *
+         * <p>未登记映射时回退为原值，不让变量因为缺映射而消失。
+         */
+        public String displayLabel(String raw) {
+            return valueLabels.getOrDefault(raw, raw);
+        }
+
+        /**
+         * 该变量的类别显示顺序（已翻译），用于固定类别行序。
+         *
+         * <p><b>为什么类别顺序要声明，而不是让描述统计按标签排序。</b>
+         * 映射成中文后按自然序排，「存活」与「死亡」的先后取决于
+         * <b>Unicode 码点</b>（存 E5 AD 98 / 死 E6 AD BB → 存活在前），
+         * 而「是/否」则可能反过来。换个字段、换个语言就变一次顺序，
+         * 读者看到的两版报表行序不同，会以为数据结构变了。
+         * 而临床报表的惯例是固定的：<b>「否/未发生」在前，「是/发生」在后</b>，
+         * 结局类指标把「死亡」放在最后。
+         *
+         * <p>有映射时按 {@code valueLabels} 的<b>声明顺序</b>返回，
+         * 保证与库值 0 → 1 一一对应；无映射时返回空列表，
+         * 调用方回退到「按标签自然序」。
+         */
+        public List<String> orderedDisplayLabels() {
+            if (valueLabels.isEmpty()) {
+                return List.of();
+            }
+            return List.copyOf(valueLabels.values());
+        }
+    }
+
+    /**
+     * 构造<b>有序</b>的取值映射。
+     *
+     * <p><b>不能直接用 {@code Map.of}。</b>{@code Map.of} 返回的是
+     * {@code ImmutableCollections$MapN}，其<b>迭代顺序在规范上是未定义的</b>
+     * （实现里按哈希桶分布，且刻意在每次 JVM 启动时打乱以暴露依赖顺序的代码）。
+     * 用它存「0=存活 / 1=死亡」，{@link Variable#orderedDisplayLabels()}
+     * 返回的类别顺序每次启动都可能不同，报表行序随之漂移——
+     * 而这种漂移不会报错，只能靠肉眼比对历史导出才发现。
+     *
+     * @param pairs 交替的「原值, 标签」，顺序即报表顺序
+     */
+    static Map<String, String> orderedPairs(String... pairs) {
+        if (pairs.length % 2 != 0) {
+            throw new IllegalArgumentException(
+                    "orderedPairs 需要成对的「原值, 标签」，实际传入 " + pairs.length + " 个");
+        }
+        Map<String, String> m = new java.util.LinkedHashMap<>();
+        for (int i = 0; i < pairs.length; i += 2) {
+            m.put(pairs[i], pairs[i + 1]);
+        }
+        return m;
+    }
+
+    /**
+     * 本期已落地的基线变量。
+     *
+     * <p><b>每一行都必须能在真实库上取到值，且来源已核实。</b>
+     * 不预先登记「计划中」的变量：注册表里出现一个恒为 NULL 的行，
+     * 会让 Table 1 出现一整行破折号，读者会以为「这些病人恰好都没测」，
+     * 而真相是「我们还没接这个字段」——两者在方法学上完全不同。
+     *
+     * <p><b>已刻意排除的变量与本轮缺口（写在这里而不是悄悄省略）：</b>
+     * <ul>
+     *   <li><b>入科来源（{@code admission_source}）</b>：本轮已从注册表移除。
+     *       实测该列在 6,623 行停留上<b>全部为 NULL</b>（{@code null_cnt=6623}）。
+     *       保留它会让 Table 1 出现一整行破折号——读者看到的是「这些病人恰好
+     *       都没记录来源」，而真相是「这个字段从未被接入」。两者在方法学上完全
+     *       不同：前者是数据缺失，后者是能力缺失，报表却长得一模一样。
+     *       等源系统把 {@code admission_source} 搬进 {@code dim_stay} 后再加回来。</li>
+     *   <li><b>BMI</b>：需要身高体重。{@code dim_patient} 无身高列，
+     *       {@code stg_patient_info} 未搬运，源 {@code patient_info.height}
+     *       实测覆盖率极低。不放。</li>
+     *   <li><b>液体平衡过负荷百分比</b>：{@code derived_fluid} 已有
+     *       {@code net_72h_ml}，但 {@code overload_percent} 因体重缺失
+     *       全表为 NULL。只放绝对量，不放百分比——放一个全 NULL 的列
+     *       等于在表里写「不知道」而不解释。</li>
+     *   <li><b>血管活性药当量、通气参数</b>：派生层未产出，不放。</li>
+     *   <li><b>合并症、感染部位</b>：事实层无结构化来源，不放。</li>
+     *   <li><b>APACHE II 评分</b>：本轮从注册表移除，但<b>理由与前几项都不同</b>。
+     *       它不是全 NULL，也不是能力缺失，而是<b>完整度根本上不去</b>：
+     *       实测 6,623 例中最高完整度仅 8/14（217 例），14 项齐全 0 例；
+     *       缺 13 项的 3,294 例其 total 均值 4.41、最大 6，实际只剩年龄分。
+     *       由于总分是「已知项之和」，各档「已知项」不同（缺 10 项那 2,903 例
+     *       内部还有 2 种不同组合），任一子集都不是可解释的 APACHE II。
+     *       明细与决策依据见 BUILTIN 中该项原位置的长注释。</li>
+     * </ul>
+     *
+     * <p><b>与上面相反，{@code ward_name} 虽然有 62.8% 的空值，仍然保留。</b>
+     * 它的问题是「部分缺失」而不是「全部缺失」：2,466 行有真实病区
+     * （1-3B 1111 / A-4 960 / 1-2B 394 / 1-15B 1），其余 4,157 行为空串。
+     * 空串会被 {@link Descriptive#describeCategorical} 计入缺失并给出缺失率，
+     * 读者能看见「这一行只覆盖 37% 的病人」——这正是缺失率该起的作用。
+     * 全 NULL 与部分缺失的处置差别，就在这里。
+     */
+    private static final List<Variable> BUILTIN = List.of(
+            // ---------- 人口学 ----------
+            new Variable("age", "年龄", Kind.CONTINUOUS,
+                    "(YEAR(s.in_depart_time) - p.birth_year)", "岁", true,
+                    "由入科年份减出生年份推算；源无精确出生日期，故为整数近似",
+                    "人口学"),
+            new Variable("gender", "性别", Kind.CATEGORICAL,
+                    "p.gender", "", false,
+                    "取源系统原值（中文「男」「女」）", "人口学"),
+
+            // ---------- 入科情况 ----------
+            new Variable("ward", "入科病区", Kind.CATEGORICAL,
+                    "s.ward_name", "", false,
+                    "取停留记录的 ward_name；空串计为缺失（实测约 63% 停留无病区名）",
+                    "入科情况"),
+            // 注：admissionSource 已移除。实测 admission_source 在 6623 行上全为 NULL，
+            // 保留会让表格出现一整行破折号（见类级 javadoc 的说明）。
+            new Variable("plannedAdmission", "计划入科", Kind.BINARY,
+                    "s.is_planned", "", false,
+                    "择期手术等计划内入科为 1；0=非计划入科", "入科情况",
+                    orderedPairs("0", "非计划", "1", "计划")),
+            new Variable("losDays", "ICU 停留天数", Kind.CONTINUOUS,
+                    "(COALESCE(s.los_hours, TIMESTAMPDIFF(HOUR, s.in_depart_time,"
+                            + " s.out_depart_time)) / 24.0)", "天", false,
+                    "优先用已结算的 los_hours；未出科者按当前时刻推算（见缺失说明）",
+                    "入科情况"),
+
+            // ---------- 评分 ----------
+            // 【这两条 CASE 是本表最重要的口径约束，且理由与「假 0」无关】
+            //
+            // 必须先把机制说准，否则改法会跟着错。SofaScore.total() 的语义是
+            // 「已知项之和」——缺项不计入、也不当作 0 分计入（见其类注释）。
+            // 所以六项全缺时 total=0 是算术必然，不是实现缺陷；派生层是对的。
+            // 真正的约束来自更普遍的一条：**不同完整度的「已知项之和」彼此不可比，
+            // 把它们放进同一个均值，等于把几个不同的量取平均。**
+            //
+            // 实测缺失分层（derived_sofa，每停留取最差）：
+            //   缺 1 项 145 例、2 项 1894、3 项 1010、4 项 197、5 项 52、6 项 3325。
+            // 各组 total 的量纲完全不同：缺 6 项者的 0 是空值算术结果，
+            // 缺 2 项者的 4.9 是「四项之和」，两者均值不可比。
+            // 修正前把全部 6623 例混算，得整体 2.3±2.9、SMD 1.554、p<0.001，
+            // 看起来「死亡组显著更重」；其中相当部分是「死亡组更少发生全项缺失」
+            // 造成的选择效应，不是病情差异。
+            //
+            // 【阈值只用方案里给定的那个，不自己发明】
+            // 方案 §5.1 第 3 条：研究导出提供「完整度 ≥ 5/6」过滤。
+            // 对应 SofaScore.researchUsable()（缺项 ≤1），是系统内既有口径。
+            // 我最初写的 `>= 6`（只剔全缺）没有任何出处，而且把缺 2–5 项的
+            // 3153 例（47.6%）全部留下——恰恰是「不同完整度混算」最严重的那批。
+            // 一个自己发明的阈值在评审时无法辩护，这比它想防的偏差更危险。
+            //
+            // 代价是样本量骤降（缺项 ≤1 仅 145 例），这是数据现状而非实现选择：
+            // 实验室四项与循环项的事实层尚未装载。如实显示 97.8% 缺失，
+            // 比给一个跨完整度可比性存疑的漂亮数字要好。
+            new Variable("sofa", "SOFA 评分", Kind.CONTINUOUS,
+                    "CASE WHEN sofa.missing_item_count <= 1 THEN sofa.sofa_total ELSE NULL END",
+                    "分", true,
+                    "入科 24 小时内最差值。按方案 §5.1「完整度 ≥5/6」过滤"
+                            + "（缺项 ≤1），缺项 ≥2 者不计入——总分是「已知项之和」，"
+                            + "不同完整度不可比。实测仅 145/6623 例达标，缺失率 97.8%，"
+                            + "原因是实验室四项与循环项事实层未装载，非本表取舍",
+                    "评分"),
+            new Variable("sofaMissing", "SOFA 缺失项数", Kind.CONTINUOUS,
+                    "sofa.missing_item_count", "项", true,
+                    "六项中缺几项。实测：1 项 145 例、2 项 1894、3 项 1010、"
+                            + "4 项 197、5 项 52、6 项 3325（全缺）；"
+                            + "六项齐全者为 0 例，故上文只能按 ≥5/6 过滤", "评分"),
+
+            // 【APACHE II 已整行移除，原因是「没有任何一例构成有效 APACHE II」】
+            // 这不是「数据缺失」，也不是我先前以为的「假 0」，而是完整度根本上不去。
+            // 实测 derived_apache2（每停留取最差，共 6,623 例）：
+            //   缺 14 项（0 项有值）10 例 ／ 缺 13 项（只剩年龄）3,294 例
+            //   缺 12 项 55 例 ／ 缺 11 项 132 例 ／ 缺 10 项（4 项有值）2,903 例
+            //   缺 9 项 1 例 ／ 缺 8 项 9 例 ／ 缺 7 项（7 项有值）217 例 ／ 缺 6 项 2 例
+            // 即 **最高完整度只有 8/14（217 例）**，14 项齐全 0 例。
+            // 而 15 项里的生理 12 项中，体温/心率/呼吸/血压/氧合/pH/钠/钾/
+            // 肌酐/红细胞压积/白细胞 大部分无数据源（见 DerivedApache2Loader 列表），
+            // GCS 与慢性健康分也缺。缺 13 项那 3,294 例的 total 实测均值 4.41、
+            // 最大 6，正落在年龄分 0–6 区间内——也就是说它不是病情评分，只是年龄分。
+            //
+            // 后果：任何一档的 total 都是「若干个已知项之和」，而各档「已知项」
+            // 不同（缺 10 项那 2,903 例内部还有 2 种不同组合），彼此量纲不同。
+            // 把它们混在一起算 mean±SD 得到的 SMD 2.029 不是「死亡组更重」，
+            // 而是「几个不同的量被平均」——这种数字无法向审稿人解释。
+            //
+            // 【为什么是整行移除，而不是给个过滤条件】
+            // 唯一同质的档是缺 7 项的 217 例，但它的死亡组仅 9 例，
+            // p 值会被 HypothesisTest.MIN_GROUP_N 拒算；剩下的就只有 217 例的
+            // 一个均值，它能回答的问题远小于「本队列 APACHE II 不可用」这句结论。
+            // 按本类已确立的守则（不登记恒为 NULL 的行，见 admissionSource 的先例），
+            // 过滤后必然全空的行不该留在表体里——那会让读者以为「病人都没测」，
+            // 而真相是「测了但凑不成一份 APACHE II」。
+            // 这个结论已写进 note() 的口径脚注，研究团队需要知道去补事实层。
+
+            new Variable("kdigo", "KDIGO 分期", Kind.CATEGORICAL,
+                    "kdigo.stage", "期", false,
+                    "0=未达 AKI（合法值，不是未测）；按 n(%) 给出各期构成，不按连续变量描述", "评分",
+                    orderedPairs("0", "0 期", "1", "1 期", "2", "2 期", "3", "3 期")),
+
+            // ---------- 结局 ----------
+            new Variable("outcome", "出科结局", Kind.CATEGORICAL,
+                    "s.outcome", "", false,
+                    "death / discharge / transfer_ward / transfer_hospital / unknown",
+                    "结局"),
+            new Variable("deceased", "住院死亡", Kind.BINARY,
+                    "p.is_deceased", "", false,
+                    "取患者级标记；与停留级 outcome=death 可能不一致，两列并示以便核对",
+                    "结局", orderedPairs("0", "存活", "1", "死亡")),
+
+            // ---------- 液体平衡 ----------
+            new Variable("fluidNet72h", "72h 液体净平衡", Kind.CONTINUOUS,
+                    "fluid.net_72h_ml", "ml", false,
+                    "入科后 72 小时累积入量减出量；约半数停留无出入量记录，缺失率须一并显示",
+                    "液体平衡")
+    );
+
+    private Table1Variables() {
+    }
+
+    /** 全部已登记的基线变量 */
+    public static List<Variable> all() {
+        return BUILTIN;
+    }
+
+    /** 按 key 查找 */
+    public static Optional<Variable> byKey(String key) {
+        return BUILTIN.stream().filter(v -> v.key().equals(key)).findFirst();
+    }
+
+    /** 按分组聚合，保持注册顺序（组的顺序即报表顺序） */
+    public static List<String> groups() {
+        return BUILTIN.stream().map(Variable::group).distinct().toList();
+    }
+
+    /** 该组的变量 */
+    public static List<Variable> byGroup(String group) {
+        return BUILTIN.stream().filter(v -> v.group().equals(group)).toList();
+    }
+
+    /**
+     * 分组的稳定排序键。
+     *
+     * <p><b>不能用 {@code distinct()} 的结果直接当顺序保证。</b>
+     * 那样顺序取决于注册表的书写顺序，一旦有人调整注册表里两行的位置，
+     * 报表的行序会变，而历史导出文件与新报表就对不上了。
+     * 这里显式给出顺序。
+     */
+    public static List<String> orderedGroups() {
+        List<String> declared = groups();
+        List<String> preferred = List.of("人口学", "入科情况", "评分", "液体平衡", "结局", "其他");
+        return preferred.stream().filter(declared::contains).toList();
+    }
+
+    /** 派生层子查询的别名要求：SQL 里用这些别名引用派生表 */
+    public static final List<String> DERIVED_ALIASES =
+            List.of("sofa", "apache2", "kdigo", "fluid");
+}

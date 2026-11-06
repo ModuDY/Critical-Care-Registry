@@ -16,7 +16,6 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -109,75 +108,78 @@ public class DerivedFluidLoader {
         this.db = db;
     }
 
+    /**
+     * 装载一批。
+     *
+     * <p>装载骨架统一由 {@link DerivedLoadTemplate} 承担（事务、分批提交、批次清理、
+     * 对账、回滚），本类只保留「72 小时液体平衡怎么算」。
+     *
+     * <p>本类保留自己的 {@link StayWindow}：液体平衡只需要 {@code stayId} 与起止时刻，
+     * 不需要 {@code patientId}（出入量事实表本身带 {@code stay_id}，无需按患者回挂）。
+     * 字段集不同属合理差异。
+     */
     public Reconciliation load(String loadBatch) throws SQLException {
         if (loadBatch == null || loadBatch.isBlank()) {
             throw new IllegalArgumentException("loadBatch 不能为空");
         }
+        return DerivedLoadTemplate.load(researchProvider, db, new FluidSpec(), loadBatch);
+    }
 
-        try (Connection c = researchProvider.get().getConnection()) {
-            c.setAutoCommit(false);
-            try {
-                List<StayWindow> stays = readStays(c);
-                if (stays.isEmpty()) {
-                    return new Reconciliation(TASK_CODE, loadBatch, 0, 0, 0, 0,
-                            List.of("无有效停留，dim_stay 为空"));
-                }
+    /**
+     * 液体平衡与骨架之间的差异点。
+     *
+     * <p>入量/出量是<b>流式扫</b>而非全量进内存：两张表合计 127 万行，
+     * 全读进内存要上百 MB，容器里未必够；按停留逐个查又是 1.3 万次往返。
+     * 折中是单条查询流式扫、读到即按窗口过滤，只保留窗口内的点。
+     */
+    private final class FluidSpec implements DerivedLoadTemplate.Spec<StayWindow, Row> {
 
-                Flows flows = readFlows(c, stays);
-                Map<Long, Double> weights = readWeights(c);
+        private Flows flows;
+        private Map<Long, Double> weights = Map.of();
 
-                long deleted = deleteBatch(c, loadBatch);
-                if (deleted > 0) {
-                    log.info("derived_fluid 清理批次 {} 的旧数据 {} 行", loadBatch, deleted);
-                }
+        @Override
+        public String taskCode() {
+            return TASK_CODE;
+        }
 
-                Tally tally = new Tally();
-                Instant now = Instant.now();
-                try (PreparedStatement ps = c.prepareStatement(insertSql())) {
-                    int pending = 0;
-                    for (StayWindow stay : stays) {
-                        Instant end = windowEnd(stay);
-                        Row row = compute(stay, end, flows.in(stay.stayId()),
-                                flows.out(stay.stayId()), weights.get(stay.stayId()),
-                                flows.unitExcluded(stay.stayId()),
-                                flows.nonPositiveExcluded(stay.stayId()));
-                        tally.count(row.missing().size());
+        @Override
+        public String targetTable() {
+            return "derived_fluid";
+        }
 
-                        bind(ps, stay, row, loadBatch, now);
-                        ps.addBatch();
-                        pending++;
-                        tally.loaded++;
-                        if (pending >= 1_000) {
-                            ps.executeBatch();
-                            pending = 0;
-                            c.commit();
-                        }
-                    }
-                    if (pending > 0) {
-                        ps.executeBatch();
-                    }
-                    c.commit();
-                }
-
-                // 每个停留产出恰好一行（缺数据时写 NULL，不是写 0，也不是跳过该停留）。
-                // 若写出行数 != 停留数，说明循环漏了某个停留，必须暴露出来。
-                Reconciliation rec = new Reconciliation(TASK_CODE, loadBatch,
-                        stays.size(), tally.loaded, 0, 0, List.of(tally.describe()));
-                if (rec.balanced()) {
-                    log.info("derived_fluid 生成完成：{}；{}", rec.describeImbalance(),
-                            tally.describe());
-                } else {
-                    log.error(rec.describeImbalance());
-                }
-                return rec;
-            } catch (SQLException | RuntimeException e) {
-                try {
-                    c.rollback();
-                } catch (SQLException | RuntimeException rollbackFailure) {
-                    e.addSuppressed(rollbackFailure);
-                }
-                throw e;
+        @Override
+        public List<StayWindow> readStays(Connection c) throws SQLException {
+            List<StayWindow> stays = DerivedFluidLoader.this.readStays(c);
+            if (!stays.isEmpty()) {
+                this.flows = readFlows(c, stays);
+                this.weights = readWeights(c);
             }
+            return stays;
+        }
+
+        @Override
+        public String insertSql() {
+            return DerivedFluidLoader.this.insertSql();
+        }
+
+        @Override
+        public Row compute(StayWindow stay) {
+            return DerivedFluidLoader.this.compute(stay, windowEnd(stay),
+                    flows.in(stay.stayId()), flows.out(stay.stayId()),
+                    weights.get(stay.stayId()),
+                    flows.unitExcluded(stay.stayId()),
+                    flows.nonPositiveExcluded(stay.stayId()));
+        }
+
+        @Override
+        public void bind(PreparedStatement ps, StayWindow stay, Row row,
+                         String loadBatch, Instant now) throws SQLException {
+            DerivedFluidLoader.this.bind(ps, stay, row, loadBatch, now);
+        }
+
+        @Override
+        public int missingCount(Row row) {
+            return row.missing().size();
         }
     }
 
@@ -198,7 +200,7 @@ public class DerivedFluidLoader {
     /**
      * 把入量/出量明细切成按「入科后第 N 个 24 小时」划分的日桶。
      *
-     * <p><b>桶宽从入科时刻起算，不从自然日零点起算。</b>自然日切法会让
+     * <p><b>桶宽从入科时间起算，不从自然日零点起算。</b>自然日切法会让
      * 「入 ICU 后 24 小时累积平衡」随入科钟点变化：20:00 入科的患者，
      * 第一个自然日桶只有 4 小时，第二个却是整 24 小时，而两个都被记成「一天」。
      * 入科相对切法让 at24h 恰好等于第一个桶，指标在患者之间可比。
@@ -209,7 +211,7 @@ public class DerivedFluidLoader {
      * <p><b>桶边界用左闭右开</b>，避免正好落在边界上的记录被两个桶重复计入。
      * 因此「正好第 24 小时」的记录属于第 2 个桶，与临床「第 25 小时开始新的一天」一致。
      *
-     * @param from       入科时刻
+     * @param from       入科时间
      * @param to         窗口右端（已按出科/72h 截断）
      * @param intake     窗内入量明细，含窗外点由本方法自行过滤
      * @param output     窗内出量明细
@@ -452,14 +454,6 @@ public class DerivedFluidLoader {
         return Map.of();
     }
 
-    private long deleteBatch(Connection c, String loadBatch) throws SQLException {
-        String sql = "DELETE FROM " + db + ".derived_fluid WHERE load_batch = ?";
-        try (PreparedStatement ps = c.prepareStatement(sql)) {
-            ps.setString(1, loadBatch);
-            return ps.executeUpdate();
-        }
-    }
-
     private String insertSql() {
         return "INSERT INTO " + db + ".derived_fluid (stay_id, score_time,"
                 + " intake_total_ml, output_total_ml, net_total_ml,"
@@ -663,25 +657,4 @@ public class DerivedFluidLoader {
     }
 
     /** 缺项分布，进对账理由 */
-    private static final class Tally {
-        private long loaded;
-        private final Map<Integer, Long> missingDistribution = new LinkedHashMap<>();
-
-        private void count(int missing) {
-            missingDistribution.merge(missing, 1L, Long::sum);
-        }
-
-        private String describe() {
-            StringBuilder sb = new StringBuilder("缺项分布：");
-            missingDistribution.entrySet().stream()
-                    .sorted(Map.Entry.comparingByKey())
-                    .limit(MAX_DETAIL_CODES)
-                    .forEach(e -> sb.append(e.getKey()).append(" 项=")
-                            .append(e.getValue()).append(" 个；"));
-            if (missingDistribution.isEmpty()) {
-                sb.append("（无）");
-            }
-            return sb.toString();
-        }
-    }
 }

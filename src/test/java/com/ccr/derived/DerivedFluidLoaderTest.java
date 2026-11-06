@@ -71,7 +71,7 @@ class DerivedFluidLoaderTest {
     class Buckets {
 
         @Test
-        @DisplayName("桶宽从入科时刻起算，不从自然日零点起算")
+        @DisplayName("桶宽从入科时间起算，不从自然日零点起算")
         void bucketsStartAtAdmission() {
             List<FluidBalance.Day> days = DerivedFluidLoader.buildDays(
                     List.of(in(2, 1000.0)), List.of(out(2, 500.0)),

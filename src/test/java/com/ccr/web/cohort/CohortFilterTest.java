@@ -98,6 +98,43 @@ class CohortFilterTest {
         assertTrue(d.stream().anyMatch(s -> s.contains("已故")));
     }
 
+    @Test
+    @DisplayName("回显只填下限时不得出现「且 ≤不限」")
+    void describeSingleSidedDoesNotInventBound() {
+        // 回显的意义是让用户核对「系统到底筛了什么」。
+        // 只填了下限却回显「≥2 且 ≤不限」，等于多告诉用户一个约束条件，
+        // 而这个条件根本没有生效——比少说更危险。
+        CohortFilter f = CohortFilterParser.parse("{\"sofaMin\":2,\"losDaysMin\":1}");
+        List<String> d = f.describe();
+
+        assertTrue(d.stream().noneMatch(s -> s.contains("不限") && s.contains("且")),
+                "单侧条件不应出现「且 … 不限」，实际：" + d);
+        assertTrue(d.stream().anyMatch(s -> s.contains("SOFA") && s.contains("≥2")),
+                "SOFA 下限应显示为 ≥2，实际：" + d);
+    }
+
+    @Test
+    @DisplayName("回显数字不得带多余小数位（JSON 数字解析成 Double 会显示 2.0）")
+    void describeNumbersHaveNoSpuriousDecimal() {
+        // 这些回显会被原样抄进标书与 STROBE 流程图
+        CohortFilter f = CohortFilterParser.parse(
+                "{\"ageMin\":18,\"sofaMax\":10,\"kdigoMin\":2}");
+        List<String> d = f.describe();
+        String joined = String.join(" | ", d);
+
+        assertTrue(!joined.contains(".0"), "整数不应显示 .0，实际：" + joined);
+        assertTrue(joined.contains("18"), "年龄下限应保留，实际：" + joined);
+    }
+
+    @Test
+    @DisplayName("回显两侧都有值时仍是完整区间")
+    void describeTwoSidedKeepsBothBounds() {
+        CohortFilter f = CohortFilterParser.parse("{\"ageMin\":18,\"ageMax\":80}");
+        List<String> d = f.describe();
+        assertTrue(d.stream().anyMatch(s -> s.contains("18") && s.contains("80")),
+                "双边界限必须两个都显示，实际：" + d);
+    }
+
     // ---------- 解析：非法输入必须报错，不得静默忽略 ----------
 
     @Test

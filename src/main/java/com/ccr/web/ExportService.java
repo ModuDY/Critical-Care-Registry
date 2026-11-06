@@ -83,10 +83,13 @@ public class ExportService {
     private static final byte[] UTF8_BOM = {(byte) 0xEF, (byte) 0xBB, (byte) 0xBF};
 
     private final DataSourceRegistry registry;
+    private final ManifestService manifest;
     private final String db;
 
-    public ExportService(DataSourceRegistry registry, DataSourceProperties props) {
+    public ExportService(DataSourceRegistry registry, DataSourceProperties props,
+                         ManifestService manifest) {
         this.registry = registry;
+        this.manifest = manifest;
         this.db = props.getResearch().getSchemas().getResearch();
     }
 
@@ -251,7 +254,24 @@ public class ExportService {
      */
     public long writeCsv(Connection c, String tableName, List<String> columns,
                          OutputStream out) throws SQLException, IOException {
+        return writeCsv(c, tableName, columns, out, null);
+    }
+
+    /**
+     * 流式写 CSV，并在文件头附上证据注释。
+     *
+     * <p><b>注释头写在 BOM 之后、表头之前</b>：BOM 必须是文件的第一个字节，
+     * 否则 Excel 不认。注释放在两者之间既不破坏 BOM 的识别，
+     * 也保证「打开文件先看到口径、再看到列名」。
+     *
+     * @param datasetCode 数据集编码；为 null 时不写证据注释头（供无 manifest 的旧路径）
+     */
+    public long writeCsv(Connection c, String tableName, List<String> columns,
+                         OutputStream out, String datasetCode) throws SQLException, IOException {
         out.write(UTF8_BOM); // 三字节 UTF-8 BOM：EF BB BF
+        if (datasetCode != null) {
+            out.write(csvEvidenceHeader(datasetCode).getBytes(StandardCharsets.UTF_8));
+        }
         out.write(CsvFormatter.header(columns).getBytes(StandardCharsets.UTF_8));
 
         long rows = 0;
@@ -278,8 +298,22 @@ public class ExportService {
      */
     public long writeXlsx(Connection c, String tableName, List<String> columns,
                           OutputStream out) throws SQLException, IOException {
+        return writeXlsx(c, tableName, columns, out, null);
+    }
+
+    /**
+     * 流式写 XLSX，并附「数据说明」sheet。
+     *
+     * <p>证据放在同一个工作簿的第二个 sheet，不另发文件：
+     * 导出后的文件会被转发、改名，附带的说明几乎必然与数据分离。
+     *
+     * @param datasetCode 数据集编码；为 null 时只写数据 sheet（旧路径兼容）
+     */
+    public long writeXlsx(Connection c, String tableName, List<String> columns,
+                          OutputStream out, String datasetCode) throws SQLException, IOException {
         long rows = 0;
-        try (XlsxWriter x = new XlsxWriter(out, columns);
+        List<String[]> notes = datasetCode == null ? List.of() : manifestRows(datasetCode);
+        try (XlsxWriter x = new XlsxWriter(out, columns, notes);
              PreparedStatement ps = c.prepareStatement("SELECT * FROM " + db + "." + tableName)) {
             ps.setFetchSize(FETCH_SIZE);
             try (ResultSet rs = ps.executeQuery()) {
@@ -379,6 +413,88 @@ public class ExportService {
         }
     }
 
+    /**
+     * 把 manifest 摊成「标签/值」两列，供 XLSX 的数据说明 sheet 与 CSV 的注释头使用。
+     *
+     * <p><b>为什么证据必须跟着文件走，而不是提供一个查询接口就够：</b>
+     * 数据一旦导出就脱离本系统，文件会被转发、改名、丢进共享盘。
+     * 半年后拿到这份 xlsx 的人不会回来查接口，他只会看文件本身。
+     * 文件里没有的口径，对他来说就不存在。
+     *
+     * <p><b>缺失项在导出里必须显眼。</b>{@code evidence_status=partial} 时，
+     * 第一行就是醒目提示，而不是把缺口埋在若干行证据后面 ——
+     * 论文方法学章节里被漏掉的那句话，往往就是这里没被看见。
+     */
+    public List<String[]> manifestRows(String datasetCode) {
+        List<String[]> rows = new ArrayList<>();
+        Map<String, Object> m = manifest.load(datasetCode);
+
+        boolean available = Boolean.TRUE.equals(m.get("available"));
+        String status = available ? String.valueOf(m.get("evidenceStatus")) : null;
+        boolean complete = "complete".equals(status);
+
+        rows.add(new String[]{"证据状态", !available
+                ? "无快照 manifest —— 无法证明用的是哪批数据、哪版算法，不应声称可复现"
+                : complete
+                ? "完整"
+                : "不完整（缺项见下方清单；数据集可用，但论文须声明缺口）"});
+
+        if (available) {
+            rows.add(new String[]{"数据集编码", String.valueOf(m.get("datasetCode"))});
+            rows.add(new String[]{"物理表名", String.valueOf(m.get("tableName"))});
+            rows.add(new String[]{"基线停留数（分母）", String.valueOf(m.get("baseRowCount"))});
+            rows.add(new String[]{"队列筛选条件", String.valueOf(m.get("cohortFilter"))});
+            rows.add(new String[]{"编译后 WHERE", String.valueOf(m.get("cohortWhereSql"))});
+            rows.add(new String[]{"绑定参数", String.valueOf(m.get("cohortParams"))});
+            rows.add(new String[]{"源抽取水位", String.valueOf(m.get("sourceWatermark"))});
+            rows.add(new String[]{"ETL 批次", String.valueOf(m.get("loadBatches"))});
+            rows.add(new String[]{"算法版本（算法:窗口:基线）", String.valueOf(m.get("algorithmVersions"))});
+            rows.add(new String[]{"应用版本", String.valueOf(m.get("appVersion"))});
+            rows.add(new String[]{"源码提交", String.valueOf(m.get("gitCommit"))});
+            rows.add(new String[]{"字典版本", String.valueOf(m.get("dictionaryVersion"))});
+            rows.add(new String[]{"内容哈希（" + m.get("hashAlgorithm") + "）",
+                    String.valueOf(m.get("contentHash"))});
+            rows.add(new String[]{"哈希覆盖列", String.valueOf(m.get("hashColumns"))});
+            rows.add(new String[]{"构建时区", String.valueOf(m.get("buildTimezone"))});
+            rows.add(new String[]{"构建时间", String.valueOf(m.get("buildTime"))});
+            rows.add(new String[]{"构建人", String.valueOf(m.get("buildBy"))});
+            rows.add(new String[]{"缺失证据项", String.valueOf(m.get("missingEvidence"))});
+            rows.add(new String[]{"证据说明", String.valueOf(m.get("evidenceNote"))});
+        } else {
+            rows.add(new String[]{"说明", String.valueOf(m.get("note"))});
+        }
+
+        // 「null」字符串是 Java 的 Map.get 返回 null 被 String.valueOf 后的产物。
+        // 换成更明确的写法：读者需要知道这一项是「没取到」而不是「值恰好是 null」
+        List<String[]> fixed = new ArrayList<>(rows.size());
+        for (String[] r : rows) {
+            fixed.add(new String[]{r[0], r[1] == null || "null".equals(r[1]) ? "(未取到)" : r[1]});
+        }
+        return fixed;
+    }
+
+    /**
+     * CSV 的证据注释头。
+     *
+     * <p><b>为什么 CSV 也必须有：</b>CSV 是研究者最常用的格式（SPSS/R 直读），
+     * 而它没有多 sheet 可用。若只在 XLSX 放证据，等于「用 CSV 的人拿不到证据」——
+     * 而实际情况恰恰相反：统计分析几乎都用 CSV。
+     *
+     * <p>写成 {@code #} 前缀的注释行（不是独立文件），原因同 XLSX：
+     * 证据要与数据同生同灭。多数 CSV 读入工具支持跳过注释行
+     * （R 的 {@code comment.char='#'}、pandas 的 {@code comment='#'}）。
+     * 这一段的代价是几行额外内容，收益是「文件自带口径」。
+     */
+    public String csvEvidenceHeader(String datasetCode) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("# 数据集快照证据（由系统生成，请勿删除）\n");
+        for (String[] kv : manifestRows(datasetCode)) {
+            sb.append("# ").append(kv[0]).append(": ").append(kv[1]).append('\n');
+        }
+        sb.append("#\n");
+        return sb.toString();
+    }
+
     /** 数据集元数据 + 导出所需字段，供 Controller 一次性取得 */
     public Map<String, Object> exportOptions(String datasetCode) {
         Map<String, Object> m = new LinkedHashMap<>();
@@ -389,6 +505,9 @@ public class ExportService {
             m.put("tableName", p.tableName());
             m.put("columns", p.columns());
             m.put("desensitizeNote", desensitizeNote(p.columns()));
+            // 把证据一并给前端：使用者在点「导出」之前就应看到
+            // 这份数据能不能自证，而不是导出后才发现
+            m.put("manifest", manifest.load(datasetCode));
         } catch (ExportException e) {
             m.put("error", e.getMessage());
         }

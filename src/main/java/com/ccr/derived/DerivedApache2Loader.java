@@ -93,71 +93,82 @@ public class DerivedApache2Loader {
         this.creatinineCode = creatinineCode;
     }
 
+    /**
+     * 装载一批。
+     *
+     * <p>装载骨架统一由 {@link DerivedLoadTemplate} 承担（事务、分批提交、批次清理、
+     * 对账、回滚）。此前这段在四个派生加载器里各有一份，任何一处写错都不会报错。
+     *
+     * <p>本类保留自己的 {@link StayWindow}：APACHE II 的窗口比其他三个多一个
+     * {@code age}（年龄分档要用），字段集不同属合理差异。
+     */
     public Reconciliation load(String loadBatch) throws SQLException {
         if (loadBatch == null || loadBatch.isBlank()) {
             throw new IllegalArgumentException("loadBatch 不能为空");
         }
+        return DerivedLoadTemplate.load(researchProvider, db, new Apache2Spec(), loadBatch);
+    }
 
-        try (Connection c = researchProvider.get().getConnection()) {
-            c.setAutoCommit(false);
-            try {
-                List<StayWindow> stays = readStays(c);
-                if (stays.isEmpty()) {
-                    return new Reconciliation(TASK_CODE, loadBatch, 0, 0, 0, 0,
-                            List.of("无有效停留，dim_stay 为空"));
-                }
+    /**
+     * APACHE II 与骨架之间的差异点。
+     *
+     * <p>{@code facts} 在 {@code readStays} 阶段一并读全：生命体征/血气/肌酐/GCS
+     * 是一次性全量读（6,600 个停留逐个查询要几十分钟，全量读只要几秒），
+     * 而骨架只提供按停留逐次回调的 {@code compute}。
+     */
+    private final class Apache2Spec implements DerivedLoadTemplate.Spec<StayWindow, Row> {
 
-                Facts facts = readFacts(c, stays);
+        private Facts facts;
 
-                long deleted = deleteBatch(c, loadBatch);
-                if (deleted > 0) {
-                    log.info("derived_apache2 清理批次 {} 的旧数据 {} 行", loadBatch, deleted);
-                }
+        @Override
+        public String taskCode() {
+            return TASK_CODE;
+        }
 
-                Tally tally = new Tally();
-                Instant now = Instant.now();
-                try (PreparedStatement ps = c.prepareStatement(insertSql())) {
-                    int pending = 0;
-                    for (StayWindow stay : stays) {
-                        Instant windowEnd = windowEnd(stay);
-                        Row row = compute(stay, facts, windowEnd);
-                        tally.count(row.result().missingItems().size());
+        @Override
+        public String targetTable() {
+            return "derived_apache2";
+        }
 
-                        bind(ps, stay, row, loadBatch, now);
-                        ps.addBatch();
-                        pending++;
-                        tally.loaded++;
-                        if (pending >= 1_000) {
-                            ps.executeBatch();
-                            pending = 0;
-                            c.commit();
-                        }
-                    }
-                    if (pending > 0) {
-                        ps.executeBatch();
-                    }
-                    c.commit();
-                }
-
-                Reconciliation rec = new Reconciliation(TASK_CODE, loadBatch,
-                        stays.size(), tally.loaded, 0, 0,
-                        List.of(tally.describe(), Apache2Score.Result.mortalityNote()));
-                if (rec.balanced()) {
-                    log.info("derived_apache2 生成完成：{}；{}", rec.describeImbalance(),
-                            tally.describe());
-                } else {
-                    log.error(rec.describeImbalance());
-                }
-                return rec;
-            } catch (SQLException | RuntimeException e) {
-                // 回滚不能覆盖主因（连接断掉时回滚也会失败），详见 SafeRollback 的注释
-                try {
-                    c.rollback();
-                } catch (SQLException | RuntimeException rollbackFailure) {
-                    e.addSuppressed(rollbackFailure);
-                }
-                throw e;
+        @Override
+        public List<StayWindow> readStays(Connection c) throws SQLException {
+            List<StayWindow> stays = DerivedApache2Loader.this.readStays(c);
+            if (!stays.isEmpty()) {
+                this.facts = readFacts(c, stays);
             }
+            return stays;
+        }
+
+        @Override
+        public String insertSql() {
+            return DerivedApache2Loader.this.insertSql();
+        }
+
+        @Override
+        public Row compute(StayWindow stay) {
+            return DerivedApache2Loader.this.compute(stay, facts, windowEnd(stay));
+        }
+
+        @Override
+        public void bind(PreparedStatement ps, StayWindow stay, Row row,
+                         String loadBatch, Instant now) throws SQLException {
+            DerivedApache2Loader.this.bind(ps, stay, row, loadBatch, now);
+        }
+
+        @Override
+        public int missingCount(Row row) {
+            return row.result().missingItems().size();
+        }
+
+        /**
+         * 死亡率预估的适用性提示，随对账说明一起落库。
+         *
+         * <p>保留在差异点里而不是骨架里：这是 APACHE II 特有的口径告诫
+         * （原模型校准用院内死亡，本院只有 ICU 死亡），骨架不该知道这件事。
+         */
+        @Override
+        public String extraNote() {
+            return Apache2Score.Result.mortalityNote();
         }
     }
 
@@ -484,14 +495,6 @@ public class DerivedApache2Loader {
         return found;
     }
 
-    private long deleteBatch(Connection c, String loadBatch) throws SQLException {
-        String sql = "DELETE FROM " + db + ".derived_apache2 WHERE load_batch = ?";
-        try (PreparedStatement ps = c.prepareStatement(sql)) {
-            ps.setString(1, loadBatch);
-            return ps.executeUpdate();
-        }
-    }
-
     private String insertSql() {
         return "INSERT INTO " + db + ".derived_apache2 (stay_id, score_time, age_score,"
                 + " chronic_score, gcs_score, physiology_score, total_score, temp_score,"
@@ -512,7 +515,15 @@ public class DerivedApache2Loader {
         List<Apache2Score.Band> ph = r.physiology();
 
         ps.setLong(1, stay.stayId());
-        ps.setTimestamp(2, Timestamp.from(now));
+        // score_time = 评分窗口起点 = 入科时间，与 SOFA / KDIGO / 液体平衡同构。
+        // 【不能写 now】此前这里写的是装载时刻，导致全表 6,623 行 score_time 全等于
+        // 同一次装载的 23:08:08 ——那一列记的是「这批数据什么时候跑出来的」，
+        // 不是「这个分算的是哪一段」。两个后果都无法从数据里看出来：
+        //   ① 按 score_time 排序取「最早/最晚一次评分」的查询会全部退化成按 id 排序；
+        //   ② 同一个病人在两次装载里会得到两行 score_time 不同、可分项完全相同的记录，
+        //      去重与「同一次评分的再装载」判断都失去依据。
+        // 装载时刻本身已有 create_time 承载，不占用语义列。
+        ps.setTimestamp(2, Timestamp.from(stay.inDepart()));
         setInt(ps, 3, r.agePoints() == null ? null : r.agePoints().points());
         setInt(ps, 4, r.chronicPoints() == null ? null : r.chronicPoints().points());
         setInt(ps, 5, ph.get(11) == null ? null : ph.get(11).points());
@@ -738,24 +749,4 @@ public class DerivedApache2Loader {
         }
     }
 
-    private static final class Tally {
-        private long loaded;
-        private final Map<Integer, Long> missingDistribution = new LinkedHashMap<>();
-
-        private void count(int missing) {
-            missingDistribution.merge(missing, 1L, Long::sum);
-        }
-
-        private String describe() {
-            StringBuilder sb = new StringBuilder("缺项分布：");
-            missingDistribution.entrySet().stream()
-                    .sorted(Map.Entry.comparingByKey())
-                    .forEach(e -> sb.append(e.getKey()).append(" 项=")
-                            .append(e.getValue()).append(" 个；"));
-            if (missingDistribution.isEmpty()) {
-                sb.append("（无）");
-            }
-            return sb.toString();
-        }
-    }
 }

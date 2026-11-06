@@ -9,32 +9,64 @@
 <body>
 
 <div class="login-wrap">
-    <div class="login-card">
-        <h1 class="login-brand">重症科研数据平台</h1>
-        <p class="login-sub">Critical Care Research Platform</p>
 
-        <div class="login-error" id="err">
-            <span>●</span><span id="errText"></span>
+    <!-- 左侧：机构封面。用真实规模数字排成一组事实，
+         不用插画、不用图标、不用渐变——这一栏本身就是这份材料的分量。 -->
+    <aside class="login-aside">
+        <div class="top">
+            <span class="mark">症</span>
+            <span>重症医学科 · 科研数据组</span>
         </div>
 
-        <form id="loginForm" autocomplete="off">
-            <div class="field">
-                <label for="username">账号</label>
-                <input id="username" name="username" type="text" placeholder="请输入账号"
-                       autocomplete="username" required>
-            </div>
-            <div class="field">
-                <label for="password">密码</label>
-                <input id="password" name="password" type="password" placeholder="请输入密码"
-                       autocomplete="current-password" required>
-            </div>
-            <button class="btn btn-primary btn-block" id="submitBtn" type="submit">登 录</button>
-        </form>
+        <div class="mid">
+            <div class="cap">Critical Care Research Database</div>
+            <h1>重症科研<br>数据平台</h1>
+            <div class="rule"></div>
+            <p class="desc">
+                把 ICU 住院过程整理成可检索、可导出、可复现的研究队列。
+                所有指标带口径说明，导出留审批痕迹。
+            </p>
 
-        <div class="login-foot">
-            数据不出平台 · 导出需审批 · 违规使用将追究责任
+            <div class="facts">
+                <div><b class="num">6,927</b>ICU 停留记录</div>
+                <div><b class="num">2,486</b>可用研究变量</div>
+                <div><b class="num">7</b>分层数据资产</div>
+            </div>
         </div>
-    </div>
+    </aside>
+
+    <!-- 右侧：表单。没有卡片外框，直接落在白纸上。
+         品牌名只出现在左侧封面一次，这里不再重复——同一屏说两遍产品名，
+         读者会以为这是两份不同的东西。 -->
+    <main class="login-main">
+        <div class="login-card">
+            <div class="cap">入口</div>
+            <h2 class="login-brand">使用院内账号登录</h2>
+            <p class="login-sub">权限按角色分配：管理员可执行 ETL 与导出审批，科研人员可检索与建库</p>
+
+            <div class="login-error" id="err">
+                <span id="errText"></span>
+            </div>
+
+            <form id="loginForm" autocomplete="off">
+                <div class="field">
+                    <label for="username">账号</label>
+                    <input id="username" name="username" type="text" placeholder="请输入账号"
+                           autocomplete="username" required>
+                </div>
+                <div class="field">
+                    <label for="password">密码</label>
+                    <input id="password" name="password" type="password" placeholder="请输入密码"
+                           autocomplete="current-password" required>
+                </div>
+                <button class="btn btn-primary btn-block" id="submitBtn" type="submit">登 录</button>
+            </form>
+
+            <div class="login-foot">
+                <span>数据不出平台</span><span>导出需审批</span><span>违规使用将追究责任</span>
+            </div>
+        </div>
+    </main>
 </div>
 
 <script>

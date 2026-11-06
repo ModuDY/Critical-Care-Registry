@@ -81,8 +81,6 @@ public class ResearchQueryService {
     public Map<String, Object> kpis() {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("placeholder", false);
-        // 每次查询把配色序号归零：否则同一页刷新两次 KPI 颜色会跳变
-        KPI_SEQ.set(0);
         List<Map<String, Object>> items = new ArrayList<>();
 
         try (Connection c = registry.getResearch().getConnection()) {
@@ -395,6 +393,129 @@ public class ResearchQueryService {
         }
     }
 
+    /**
+     * 纳排漏斗：每一步排除多少人（场景 S2 / S3）。
+     *
+     * <p><b>它回答的是「为什么只剩这些」，而不是「一共多少」。</b>
+     * 后者 {@link #cohort} 已经在做。写标书和伦理申报时真正卡住人的是前者：
+     * 样本量不够时要知道是哪条标准砍得最狠，否则只能放宽标准瞎试。
+     * 发表时 STROBE 流程图要的也正是这份逐级排除数据。
+     *
+     * <p><b>逐级累加而不是各步独立计数。</b>独立计数会把被两个条件同时排除的停留
+     * 算两次，导致「各步排除之和 > 总停留数」。这里每一步的 SQL 都包含前面所有条件，
+     * 差额才是边际排除量，因此「总数 − 各步排除之和 = 最终剩余」恒成立。
+     *
+     * <p><b>分母口径固定为 {@code del_flag='0'} 且入科时间非空。</b>
+     * 加后一个条件是因为没有入科时间的停留，所有与时间相关的条件
+     * （日期窗、停留时长、评分窗口）都无法计算，把它们算进分母
+     * 会让「排除」变成一个无法解释的差值。
+     *
+     * <p>与 {@link #cohort} 共用 {@code CohortFilterSql.compileSteps}，
+     * 因此漏斗末步剩余必然等于队列 total——两处各写一遍条件，
+     * 这个等式会在某个条件上悄悄失效，而两个接口单独看都正常。
+     */
+    public Map<String, Object> funnel(com.ccr.web.cohort.CohortFilter filter) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("placeholder", false);
+
+        try (Connection c = registry.getResearch().getConnection()) {
+            boolean mysql = QueryDialect.isMysql(c);
+
+            String from = " FROM " + db + ".dim_stay s"
+                    + " LEFT JOIN " + db + ".dim_patient p ON p.id = s.patient_id"
+                    + " WHERE s.del_flag = '0' AND s.in_depart_time IS NOT NULL";
+
+            long base = countCohort(c, "SELECT COUNT(*)" + from, List.of());
+
+            List<com.ccr.web.cohort.CohortFilterSql.Condition> conditions =
+                    com.ccr.web.cohort.CohortFilterSql.compileSteps(filter, db, mysql);
+
+            List<com.ccr.web.cohort.CohortFunnel.Step> steps = new ArrayList<>();
+            List<String> accumulatedFrag = new ArrayList<>();
+            List<Object> accumulatedParams = new ArrayList<>();
+            long previous = base;
+
+            for (com.ccr.web.cohort.CohortFilterSql.Condition cond : conditions) {
+                accumulatedFrag.addAll(cond.fragments());
+                accumulatedParams.addAll(cond.params());
+
+                String whereClause = String.join(" AND ", accumulatedFrag);
+                long remaining = countCohort(c, "SELECT COUNT(*)" + from
+                                + (whereClause.isEmpty() ? "" : " AND (" + whereClause + ")"),
+                        accumulatedParams);
+
+                steps.add(new com.ccr.web.cohort.CohortFunnel.Step(
+                        cond.label(), remaining, previous - remaining));
+                previous = remaining;
+            }
+
+            com.ccr.web.cohort.CohortFunnel funnel =
+                    new com.ccr.web.cohort.CohortFunnel(base, steps, previous, List.of());
+
+            m.put("baseAvailable", base);
+            m.put("finalCount", previous);
+            m.put("consistent", funnel.consistent());
+            m.put("inconsistencies", funnel.inconsistencies());
+
+            // 每步附排除率：相对「上一步剩余」，不是相对基数。
+            // 相对基数会让后面步骤看起来排除得很少，掩盖它才是真凶。
+            List<Map<String, Object>> stepRows = new ArrayList<>();
+            long prev = base;
+            for (com.ccr.web.cohort.CohortFunnel.Step s : steps) {
+                Map<String, Object> row = new LinkedHashMap<>();
+                row.put("label", s.label());
+                row.put("remaining", s.remaining());
+                row.put("excluded", s.excluded());
+                row.put("excludedPercent", s.excludedPercent(prev));
+                stepRows.add(row);
+                prev = s.remaining();
+            }
+            m.put("steps", stepRows);
+            m.put("note", funnelNote(base, steps, previous, filter));
+        } catch (SQLException e) {
+            log.error("漏斗计算失败", e);
+            m.put("error", "数据库查询失败：" + e.getMessage());
+            m.put("steps", List.of());
+            m.put("baseAvailable", 0);
+            m.put("finalCount", 0);
+        }
+        return m;
+    }
+
+    /**
+     * 漏斗结果说明。
+     *
+     * <p>三种情况必须给出不同的话，否则同一个「0 例」会被误读：
+     * ① 没有任何条件 → 「未设置纳排条件」；② 基数就是 0 →
+     * 问题在数据覆盖而不是纳排；③ 某个条件排掉绝大部分 → 指出是哪一条。
+     */
+    private static String funnelNote(long base, List<com.ccr.web.cohort.CohortFunnel.Step> steps,
+                                     long finalCount, com.ccr.web.cohort.CohortFilter filter) {
+        if (filter.isEmpty()) {
+            return "未设置纳排条件，当前为全部可用停留（" + base + " 例）。"
+                    + "加条件后可看到每一步排除多少人。";
+        }
+        if (base == 0) {
+            return "科研库内没有可用的 ICU 停留记录。"
+                    + "这不是纳排条件的问题——请先确认事实层装载是否完成。";
+        }
+        if (finalCount == 0) {
+            // 找出排掉最多的那一步：研究者最需要知道的是「哪条标准砍死了」
+            com.ccr.web.cohort.CohortFunnel.Step worst = null;
+            for (com.ccr.web.cohort.CohortFunnel.Step s : steps) {
+                if (worst == null || s.excluded() > worst.excluded()) {
+                    worst = s;
+                }
+            }
+            String hint = worst == null ? "" : "排除最多的是「" + worst.label()
+                    + "」（排掉 " + worst.excluded() + " 例）。";
+            return "按当前条件筛出 0 例。" + hint
+                    + "建议先放宽该条件，或检查对应变量的覆盖率。";
+        }
+        return "共 " + base + " 例可用停留，按 " + steps.size() + " 步纳排后剩 "
+                + finalCount + " 例。各步排除量已逐级累加，可直接核对。";
+    }
+
     private long countCohort(Connection c, String sql, List<Object> params) throws SQLException {
         try (PreparedStatement ps = c.prepareStatement(sql)) {
             bindAll(ps, params);
@@ -665,27 +786,23 @@ public class ResearchQueryService {
     }
 
     /**
-     * 配色轮转序号。Atomic 是因为将来可能多线程并发查询（缓存预热、定时任务）。
-     * <p>每次 {@link #kpis()} 开头重置为 0，保证同一批 KPI 配色稳定 ——
-     * 否则两次刷新同一页，卡片颜色会变，看起来像数据变了。
-     */
-    private static final java.util.concurrent.atomic.AtomicInteger KPI_SEQ =
-            new java.util.concurrent.atomic.AtomicInteger();
-
-    /**
-     * KPI 卡片组装。
+     * KPI 度量项组装。
      *
-     * <p>{@code iconClass} 按插入顺序轮转 i1..i4：调用点有 8 处以上，
-     * 每处手写配色必漏（漏了就全变同色，卡片区分度消失）。
+     * <p><b>第四个参数是 {@code unit}，不是图标。</b>它原先叫 {@code icon}，
+     * 而调用点传进来的全是 "例 / 条 / 个" 这类量词 —— 前端因为字段名叫 icon
+     * 就把它们整个丢弃了，页面上八个数字一个单位都没有，
+     * 读者无法判断 "1,130,878" 是次数、行数还是人数。
+     *
+     * <p>量词单独成字段而不是拼进 {@code value}：前端要用小一号的字渲染它
+     * （见 app.css 的 {@code .kpi .v small}），拼进去只会变成一整坨同字号数字。
      */
     private static Map<String, Object> item(String label, String value, String delta,
-                                            String icon) {
+                                            String unit) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("label", label);
         m.put("value", value);
+        m.put("unit", unit);
         m.put("delta", delta);
-        m.put("icon", icon);
-        m.put("iconClass", "i" + (KPI_SEQ.getAndIncrement() % 4 + 1));
         return m;
     }
 

@@ -15,6 +15,8 @@ const BASE = process.argv[2] || 'http://127.0.0.1:2010';
 // 本脚本位于 tests/e2e/，静态资源在仓库根的 src/main/resources/static。
 // 用 __dirname 逐级回推，保证从任何工作目录执行都能定位（原写法假设脚本就在根目录）。
 const STATIC = path.resolve(__dirname, '../../src/main/resources/static');
+// 仓库根。断言需要读 Java 源码（校验前后端字段契约）时用。
+const ROOT = path.resolve(__dirname, '../..');
 
 let pass = 0, fail = 0;
 const failures = [];
@@ -69,11 +71,14 @@ function inlineScripts(html) {
     section('[2] 页面结构');
 
     const required = {
-        'dashboard.html': ['kpis', 'chart', 'axis', 'greet'],
-        'cohort.html': ['searchForm', 'tableSlot', 'total'],
+        // dashboard 的图表容器是 canvas#trendChart，挂载点按实际 DOM 断言；
+        // 旧断言里的 'chart'/'axis' 是 v3.1 模板的残留（那两条 id 从未存在过）
+        'dashboard.html': ['kpis', 'trendChart', 'greet'],
+        // cohort 的筛选表单 id 是 filterForm（旧断言写的是 searchForm）
+        'cohort.html': ['filterForm', 'tableSlot', 'total', 'funnelSlot'],
         'datasets.html': ['layerSlot', 'dsSlot'],
         'variables.html': ['groupSlot', 'kpis'],
-        'projects.html': ['tableSlot'],
+        'projects.html': ['tableSlot', 'kpis'],
         'quality.html': ['tableSlot', 'kpis'],
         'settings.html': ['runtimeSlot', 'warnSlot'],
     };
@@ -125,22 +130,30 @@ function inlineScripts(html) {
     ok('含错误提示区', login.includes('id="err"'));
     ok('含免责文案', login.includes('数据不出平台'));
 
-    // ---------- 5. 规范符合性 ----------
+    // ---------- 5. 视觉规范符合（v4.0「墨蓝学术」） ----------
     section('[5] 视觉规范符合');
 
     const css = fs.readFileSync(path.join(STATIC, 'css/app.css'), 'utf8');
     const cssCode = css.replace(/\/\*[\s\S]*?\*\//g, '');
 
-    ok('主色为医疗蓝 #1668DC', cssCode.includes('#1668DC'));
+    // 主题令牌。v4.0 的主色是墨蓝 #1B3A5C，不再是 v3.1 的亮蓝 #1668DC：
+    // 亮蓝铺满全站会让所有交互同等显眼，反而没有重点。
+    ok('主色为墨蓝 #1B3A5C', cssCode.includes('#1B3A5C'));
+    ok('强调色为古铜 #9A7B3F', cssCode.includes('#9A7B3F'));
     ok('使用系统字体栈', cssCode.includes('Microsoft YaHei'));
+    ok('标题用衬线族', cssCode.includes('--serif:'));
     ok('数字用 Consolas', cssCode.includes('Consolas'));
-    ok('未使用外部字体/CDN', !cssCode.includes('@import') && !cssCode.includes('fonts.googleapis'));
-    ok('青字用 teal-dark', cssCode.includes('#0B7575'));
-    ok('必读说明用 sub-dark', cssCode.includes('#5B6B7E'));
+    ok('未使用外部字体/CDN', !cssCode.includes('@import') && !cssCode.includes('fonts.googleapis') && !cssCode.includes('cdn.'));
+    ok('青字用 teal-deep', cssCode.includes('#0E4A47'));
+    ok('必读说明用 sub', /--sub:\s*#59697B/.test(cssCode));
+
+    // 旧主题的亮蓝不得回流：它曾同时用于导航/按钮/链接/图标/图表，
+    // 是全站"AI 味"的主要来源之一。
+    ok('不再使用 v3.1 亮蓝 #1668DC', !cssCode.toUpperCase().includes('1668DC'));
 
     // muted 按规范应存在（占位符/时间戳），但不得用于必读说明类
     // 判定方式：找到所有使用 var(--muted) 的声明块，确认其选择器不属于必读文本类
-    ok('定义了 muted token', cssCode.includes('--muted: #93A3B4'));
+    ok('定义了 muted token', /--muted:\s*#93A0AE/.test(cssCode));
     const mutedUses = [];
     const reMuted = /([^{}]*)\{[^{}]*var\(--muted\)[^{}]*\}/g;
     let mm;
@@ -148,16 +161,118 @@ function inlineScripts(html) {
     // 必读说明的容器不应使用 muted。注意 .empty 内的 .t/.d 是必读文案，
     // 但 .empty .icon 是纯装饰图标，用 muted 合规，故需排除 .icon 这类装饰选择器。
     const badMuted = mutedUses.filter(sel => {
-        if (/(\.icon|\.ico|\.dot|\.bar)/.test(sel)) return false;  // 装饰元素，允许
-        return /(login-sub|login-foot|page-desc|\.empty|th\b|field label|side-user)/.test(sel);
+        if (/(\.icon|\.ico|\.dot|\.bar|\.dash)/.test(sel)) return false;  // 装饰/占位，允许
+        return /(login-sub|login-foot|page-desc|\.empty\s\.d|th\b|field label|side-user)/.test(sel);
     });
     ok('muted 未用于必读说明', badMuted.length === 0, '违规选择器: ' + badMuted.join(' | '));
 
-    // 字号阶梯：登录产品名 32px、H1 20px、KPI 27px
-    ok('登录产品名 32px', cssCode.includes('font-size: 32px'));
-    ok('页面标题 20px', cssCode.includes('font-size: 20px'));
-    ok('KPI 数值 27px', cssCode.includes('font-size: 27px'));
-    ok('主按钮字距 3px', cssCode.includes('letter-spacing: 3px'));
+    // 字号阶梯：登录封面 42px、页面标题 28px、KPI 数值 30px
+    ok('登录封面 42px', cssCode.includes('font-size: 42px'));
+    ok('页面标题 28px', cssCode.includes('font-size: 28px'));
+    ok('KPI 数值 30px', cssCode.includes('font-size: 30px'));
+
+    // 中文界面不得使用"大写 + 宽字距"的英文标签体例：
+    // 中文没有大写形态，加宽字距只会把词拆散。
+    // 唯一的例外是侧栏的品牌西文副标题（CCR PLATFORM），那是拉丁缩写，
+    // 大写是正确的写法；因此只允许 .side-brand .name span 这一处。
+    ok('无大写化标签', !cssCode.includes('text-transform: uppercase') ||
+        (cssCode.match(/text-transform:\s*uppercase/g) || []).length === 1);
+
+    // 内容区不用阴影（阴影只留给弹层），也不铺灰底
+    ok('主区底色为白纸', /--paper:\s*#FFFFFF/.test(cssCode));
+
+    // ---------- v4.0 的三条结构性硬约束 ----------
+    // 这三条是"墨蓝学术"与 v3.1「临床白」的分界线。任何一条被改回去，
+    // 八个页面会立刻退化成同一套卡片模板（规范 §1 / §6.3 / §6.5 / §12）。
+
+    // 1) 分节不再包盒子：.card 必须是透明底 + 1px 顶线 + 无圆角
+    const cardBlock = (cssCode.match(/\.card\s*\{[^}]*\}/g) || []).join('\n');
+    ok('.card 不画盒子（透明底）', /background:\s*transparent/.test(cardBlock),
+        '分节被加回白底，即退回 v3.1 卡片语言');
+    ok('.card 无圆角', /border-radius:\s*0/.test(cardBlock));
+    ok('.card 用顶线分节', /border-top:\s*1px\s+solid/.test(cardBlock));
+
+    // 2) 度量带不用彩色图标块：.kpi .ico 必须被隐藏
+    ok('度量带隐藏图标块', /\.kpi\s\.ico\s*\{\s*display:\s*none/.test(cssCode.replace(/\s+/g, ' '))
+        || /\.kpi\s+\.ico\s*\{\s*display:\s*none/.test(cssCode),
+        'v3.1 的 40×40 彩色单字方块不得回归');
+    const kpiBlock = (cssCode.match(/\.kpi\s*\{[^}]*\}/g) || []).join('\n');
+    // 允许显式写 box-shadow: none（用于把继承/旧值清零），禁止任何实值阴影
+    ok('度量带无实值阴影', !/box-shadow:\s*(?!none)[^;]+/.test(kpiBlock.replace(/box-shadow:\s*none/g, '')),
+        '内容区不得出现阴影，白卡观感的阴影是 v3.1 特征');
+
+    // 3) 状态标记为「点 + 深色字」，不是彩底药丸：.tag 必须无背景色
+    const tagBlock = (cssCode.match(/\.tag\s*\{[^}]*\}/g) || []).join('\n');
+    ok('状态标记无彩底', /background:\s*none/.test(tagBlock), '彩底药丸不得回归');
+    ok('状态标记用圆点', /\.tag::before/.test(cssCode) && /border-radius:\s*50%/.test(cssCode));
+
+    // ---------- v4.0 补充：铜色文字与图形分档 ----------
+    // --brass #9A7B3F 在白纸只有 3.98:1，不足以承载 11px 文字。
+    ok('铜色文字另设达标档', /--brass-text:\s*#8F7238/.test(cssCode));
+    const brassTextUses = [];
+    const reBrass = /([^{}]*)\{[^{}]*color:\s*var\(--brass\)[^{}]*\}/g;
+    let bm;
+    while ((bm = reBrass.exec(cssCode))) brassTextUses.push(bm[1].trim());
+    ok('--brass 未用作文字色', brassTextUses.length === 0,
+        '应改用 --brass-text，违规选择器: ' + brassTextUses.join(' | '));
+
+    // ---------- 字号阶梯：规范 §3.2 与代码必须逐值一致 ----------
+    // 规范写了"只允许 N 个取值"，就必须能被机器核对。过去 v3.1 文档声称
+    // 八级、代码实际有十七个值，规范因此失去约束力。
+    const SPEC_SIZES = [9, 11, 11.5, 12, 12.5, 13, 13.5, 14, 15, 16, 17,
+                        19, 20, 23, 24, 26, 28, 30, 42];
+    const used = new Set();
+    cssCode.replace(/font-size:\s*([0-9.]+)px/g, (_, v) => used.add(Number(v)));
+    for (const f of ['cohort', 'datasets', 'variables', 'projects', 'etl', 'quality', 'settings', 'dashboard']) {
+        const h = fs.readFileSync(path.join(STATIC, 'app/' + f + '.html'), 'utf8');
+        h.replace(/font-size:\s*([0-9.]+)px/g, (_, v) => used.add(Number(v)));
+    }
+    const stray = Array.from(used).filter(v => !SPEC_SIZES.includes(v)).sort((a, b) => a - b);
+    ok('字号全部落在规范阶梯内', stray.length === 0, '越界字号: ' + stray.join(' / '));
+    ok('规范阶梯无未使用值', SPEC_SIZES.every(v => used.has(v)),
+        '规范列出了但代码未用: ' + SPEC_SIZES.filter(v => !used.has(v)).join(' / '));
+
+    // ---------- 度量带单位：后端给了就必须显示 ----------
+    // 后端 item() 的第 4 个参数一直传 "例 / 条 / 个"，但字段名曾叫 icon，
+    // 前端据此把整个字段丢掉，八个数字全无单位。"1,130,878" 到底是
+    // 行数、次数还是人数，读者无法判断 —— 这是桩数据掩盖不了的语义缺陷。
+    // 双向锁定：后端仍须产出 unit；前端仍须消费它。
+    const querySrc = fs.readFileSync(
+        path.join(ROOT, 'src/main/java/com/ccr/web/ResearchQueryService.java'), 'utf8');
+    ok('后端度量项产出 unit 字段', /m\.put\("unit",\s*unit\)/.test(querySrc));
+    ok('后端不再产出废弃的 iconClass', !/iconClass/.test(querySrc));
+    const dashSrc = fs.readFileSync(path.join(STATIC, 'app/dashboard.html'), 'utf8');
+    ok('概览页渲染度量单位', /it\.unit/.test(dashSrc) && /<small>/.test(dashSrc));
+
+    // ---------- 度量带列数：不许留孤格 ----------
+    // 真实后端给 9 项。单行放 9 项每列只剩 139px，放不下 "1,130,878"；
+    // 四列放 9 项会剩一个孤零零的末格。故 9 项必须走 3×3。
+    // 入口是 renderKpiBand（内容 + 列数一体），不再分两步调 —— 分两步就会有人漏掉设类。
+    const appJs = fs.readFileSync(path.join(STATIC, 'js/app.js'), 'utf8');
+    ok('概览页用统一度量带入口', /CCR\.renderKpiBand/.test(dashSrc),
+        '概览页必须调用 CCR.renderKpiBand');
+    ok('度量带列数按项数决定', /count === 9/.test(appJs) && /kpis\.k3/.test(cssCode),
+        'fitKpiBand 应支持 9 项三列，且 .kpis.k3 有样式');
+    // 六页都不许再各写 innerHTML，否则列数类会漏
+    const oldStyle = [];
+    for (const f of ['cohort', 'datasets', 'variables', 'projects', 'etl', 'quality', 'settings', 'dashboard']) {
+        const h = fs.readFileSync(path.join(STATIC, 'app/' + f + '.html'), 'utf8');
+        if (/innerHTML\s*=\s*CCR\.kpiBand/.test(h)) oldStyle.push(f);
+    }
+    ok('全站无绕过入口的度量带写法', oldStyle.length === 0,
+        '应改用 CCR.renderKpiBand: ' + oldStyle.join(' / '));
+
+    // ---------- 时间戳：任一后端格式都必须能被 CCR.time 正确截断 ----------
+    // LocalDateTime.toString() 在秒为 0 时会省略秒（"2026-11-06T10:30"），
+    // 带毫秒时又会长到 23 字符。CCR.time 靠 substring 截断，必须对两种都正确。
+    const timeBody = appJs.match(
+        /CCR\.time\s*=\s*function\s*\([^)]*\)\s*\{([\s\S]*?)\n\s*\};/)[1];
+    const timeFn = new Function('t', 'withSeconds', timeBody);
+    ok('时间戳截断：省略秒的形态', timeFn('2026-11-06T10:30') === '2026-11-06 10:30',
+        '实际: ' + timeFn('2026-11-06T10:30'));
+    ok('时间戳截断：带毫秒的形态', timeFn('2026-11-06T10:30:15.123') === '2026-11-06 10:30',
+        '实际: ' + timeFn('2026-11-06T10:30:15.123'));
+    ok('时间戳截断：空值显示占位', timeFn(null) === '—');
 
     // ---------- 6. 服务端静态资源可达（含实际渲染验证） ----------
     section('[6] 服务端渲染');
@@ -184,7 +299,7 @@ function inlineScripts(html) {
 
     // 页面返回的 HTML 必须包含挂载点（说明 forward 到正确文件）
     for (const [key, ids] of Object.entries({
-        dashboard: ['kpis', 'chart'],
+        dashboard: ['kpis', 'trendChart'],
         cohort: ['filterForm', 'tableSlot'],
         settings: ['runtimeSlot'],
     })) {
@@ -195,12 +310,23 @@ function inlineScripts(html) {
     }
 
     // settings 页面数据必须是真实运行态
+    // 注意：断言失败必须报 FAIL 而不是抛异常——一旦抛出去，后面的汇总与
+    // 失败清单都打不出来，读者只看到一行「异常」却不知道还错了几项。
     r = await req('/api/settings/runtime');
-    const rt = JSON.parse(r.text);
-    ok('运行态含 mode', typeof rt.mode === 'string');
-    ok('运行态含 dialect', typeof rt.dialect === 'string');
-    ok('运行态 uptime 为正数', rt.uptimeSeconds >= 0);
-    ok('运行态 activeSessions ≥ 1', rt.activeSessions >= 1);
+    let rt = null;
+    try {
+        rt = JSON.parse(r.text);
+    } catch (e) {
+        ok('运行态返回 JSON', false,
+            'HTTP ' + r.status + '，响应非 JSON：' + r.text.slice(0, 60).replace(/\s+/g, ' '));
+    }
+    if (rt) {
+        ok('运行态返回 JSON', true);
+        ok('运行态含 mode', typeof rt.mode === 'string');
+        ok('运行态含 dialect', typeof rt.dialect === 'string');
+        ok('运行态 uptime 为正数', rt.uptimeSeconds >= 0);
+        ok('运行态 activeSessions ≥ 1', rt.activeSessions >= 1);
+    }
 
     console.log('\n' + '='.repeat(56));
     console.log('通过 ' + pass + ' 项，失败 ' + fail + ' 项');

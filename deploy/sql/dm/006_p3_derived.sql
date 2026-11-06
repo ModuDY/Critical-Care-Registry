@@ -67,6 +67,7 @@ CREATE TABLE zing_ccr_db_prod.derived_sofa (
 );
 
 COMMENT ON TABLE zing_ccr_db_prod.derived_sofa IS 'SOFA 评分（按算法版本并行保留，不覆盖历史）';
+COMMENT ON COLUMN zing_ccr_db_prod.derived_sofa.score_time IS '评分窗口起点=入科时间；装载时刻见 create_time';
 COMMENT ON COLUMN zing_ccr_db_prod.derived_sofa.sofa_total IS '总分；分项缺失时不做 0 填充';
 COMMENT ON COLUMN zing_ccr_db_prod.derived_sofa.missing_item_count IS '缺失项数，DQ 6 判据（>=2 告警）';
 COMMENT ON COLUMN zing_ccr_db_prod.derived_sofa.algorithm_version IS 'sofa_1996 / sofa2_2025，同一停留可并存';
@@ -133,6 +134,7 @@ CREATE TABLE zing_ccr_db_prod.derived_kdigo (
 );
 
 COMMENT ON TABLE zing_ccr_db_prod.derived_kdigo IS 'KDIGO AKI 分期（基线口径与算法版本并行保留）';
+COMMENT ON COLUMN zing_ccr_db_prod.derived_kdigo.score_time IS '分期窗口起点=入科时间；装载时刻见 create_time';
 COMMENT ON COLUMN zing_ccr_db_prod.derived_kdigo.stage IS '总期 0-3；NULL 表示双项都缺，不是 0 期';
 COMMENT ON COLUMN zing_ccr_db_prod.derived_kdigo.creatinine_stage IS '仅肌酐标准的期，保留以区分触发来源';
 COMMENT ON COLUMN zing_ccr_db_prod.derived_kdigo.urine_stage IS '仅尿量标准的期';
@@ -222,6 +224,7 @@ CREATE TABLE zing_ccr_db_prod.derived_apache2 (
 );
 
 COMMENT ON TABLE zing_ccr_db_prod.derived_apache2 IS 'APACHE II 评分（12 项生理分逐列保留，供与 doctor 记录逐项核对）';
+COMMENT ON COLUMN zing_ccr_db_prod.derived_apache2.score_time IS '评分窗口起点=入科时间；装载时刻见 create_time';
 COMMENT ON COLUMN zing_ccr_db_prod.derived_apache2.gcs_score IS '15-GCS 线性映射；与 SOFA 的 5 档不同，不可互换';
 COMMENT ON COLUMN zing_ccr_db_prod.derived_apache2.creatinine_score IS '已含急性肾衰加倍（ARF 时基础分×2）';
 COMMENT ON COLUMN zing_ccr_db_prod.derived_apache2.predicted_mortality IS '院内死亡预测；缺项时为 NULL，不写默认值';
@@ -242,7 +245,7 @@ CREATE INDEX idx_derived_apache2_ver ON zing_ccr_db_prod.derived_apache2 (algori
 CREATE TABLE zing_ccr_db_prod.derived_fluid (
     id                  BIGINT IDENTITY(1,1) NOT NULL,
     stay_id             BIGINT        NOT NULL,
-    -- 窗口起点 = 入科时刻，与 derived_sofa 的 score_time 同构造
+    -- 窗口起点 = 入科时间，与 derived_sofa 的 score_time 同构造
     score_time          TIMESTAMP     NOT NULL,
 
     -- 连续覆盖段的合计；三项都要，只存净值无法区分「大进大出」与「小进小出」
@@ -295,7 +298,7 @@ CREATE TABLE zing_ccr_db_prod.derived_fluid (
 COMMENT ON TABLE zing_ccr_db_prod.derived_fluid IS '液体平衡（日桶从入科起连续切分，空桶中断，不足时点写 NULL）';
 COMMENT ON COLUMN zing_ccr_db_prod.derived_fluid.id IS '自增主键';
 COMMENT ON COLUMN zing_ccr_db_prod.derived_fluid.stay_id IS 'dim_stay.id';
-COMMENT ON COLUMN zing_ccr_db_prod.derived_fluid.score_time IS '窗口起点=入科时刻，与 derived_sofa 同构造';
+COMMENT ON COLUMN zing_ccr_db_prod.derived_fluid.score_time IS '窗口起点=入科时间，与 derived_sofa 同构造；装载时刻见 create_time';
 COMMENT ON COLUMN zing_ccr_db_prod.derived_fluid.intake_total_ml IS '连续覆盖段入量合计 mL';
 COMMENT ON COLUMN zing_ccr_db_prod.derived_fluid.output_total_ml IS '连续覆盖段出量合计 mL';
 COMMENT ON COLUMN zing_ccr_db_prod.derived_fluid.net_total_ml IS '连续覆盖段净平衡=入-出；空桶不计 0，段被空桶中断';

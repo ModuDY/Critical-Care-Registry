@@ -3,6 +3,7 @@ package com.ccr.web.cohort;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
@@ -125,23 +126,25 @@ public final class CohortFilterParser {
         Integer ageMin = intField(root, "ageMin");
         Integer ageMax = intField(root, "ageMax");
         requireRange(ageMin, ageMax, "年龄", CohortFilter.ageFloor(),
-                (double) CohortFilter.ageCeil());
+                (double) CohortFilter.ageCeil(), "");
 
-        Double sofaMin = doubleField(root, "sofaMin");
-        Double sofaMax = doubleField(root, "sofaMax");
-        // SOFA 单项 0–4、六项合计 0–24。留 0–24 是硬边界：
-        // 填 30 说明用户把别的评分看成了 SOFA，查出来必然为空，不如直接说清楚。
-        requireRange(sofaMin, sofaMax, "SOFA", 0, 24.0);
+        // 指标取值域由注册表提供，不再为每个指标手写一套边界。
+        // 此前 0–24 / 0–71 / 0–3 三套上限与各自的解释话术散落在这里，
+        // 加第四个指标时最容易漏的就是这一处——而漏了不会报错，
+        // 只会让「SOFA 填 30」这类明显录错的输入查出一片空白。
+        //
+        // 类型也按注册表判断：integral 的指标走整数解析，填 2.5 当场拒绝；
+        // 其余走数值解析。这样新增整数指标不必回来补分支。
+        Map<String, Double> bounds = readMetricBounds(root);
 
-        Double apacheMin = doubleField(root, "apache2Min");
-        Double apacheMax = doubleField(root, "apache2Max");
-        // APACHE II 理论 0–71（生理 0–60 + 年龄 0–6 + 慢性健康 0–5）
-        requireRange(apacheMin, apacheMax, "APACHE II", 0, 71.0);
-
-        Integer kdigoMin = intField(root, "kdigoMin");
-        Integer kdigoMax = intField(root, "kdigoMax");
-        // KDIGO 分期 0–3；0 表示未达 AKI，是合法筛选值
-        requireRange(kdigoMin, kdigoMax, "KDIGO 分期", 0, 3.0);
+        Double sofaMin = bounds.get("sofaMin");
+        Double sofaMax = bounds.get("sofaMax");
+        Double apacheMin = bounds.get("apache2Min");
+        Double apacheMax = bounds.get("apache2Max");
+        // KDIGO 在 record 里是 Integer（分期本就是整数），
+        // 校验已保证取值为整，此处转换不会丢精度
+        Integer kdigoMin = intOf(bounds.get("kdigoMin"));
+        Integer kdigoMax = intOf(bounds.get("kdigoMax"));
 
         Double losMin = doubleField(root, "losDaysMin");
         Double losMax = doubleField(root, "losDaysMax");
@@ -173,6 +176,51 @@ public final class CohortFilterParser {
     }
 
     // ---------- 取值辅助：类型与取值域统一在这里拒绝 ----------
+
+    /**
+     * 按注册表读取并校验所有指标边界。
+     *
+     * <p>返回以字段名（如 {@code sofaMin}）为键的映射；未设置的边界不入表。
+     * 返回 Map 而不是六个变量，是为了让「新增指标」不再需要改本方法——
+     * 这也是注册表存在的意义所在。
+     *
+     * <p><b>类型由注册表决定：</b>{@code integral} 的指标走整数解析。
+     * 分期填 2.5、SOFA 填 3.7 这类输入必须在进入 SQL 之前拒绝，
+     * 而不是让驱动悄悄截断成 2 或 3——那会让「我明明填了 3.7」
+     * 与「系统按 3 筛的」成为无法解释的分歧。
+     */
+    private static Map<String, Double> readMetricBounds(JsonNode root) {
+        Map<String, Double> out = new LinkedHashMap<>();
+        for (MetricRegistry.Metric m : MetricRegistry.all()) {
+            Double lo = bound(root, m, true);
+            Double hi = bound(root, m, false);
+            if (lo != null || hi != null) {
+                requireRange(lo, hi, m.label(), m.floor(), m.ceil(), m.note());
+            }
+            if (lo != null) {
+                out.put(m.minField(), lo);
+            }
+            if (hi != null) {
+                out.put(m.maxField(), hi);
+            }
+        }
+        return out;
+    }
+
+    /** 读单个边界，按指标的 integral 决定整数/数值解析 */
+    private static Double bound(JsonNode root, MetricRegistry.Metric m, boolean min) {
+        String field = min ? m.minField() : m.maxField();
+        if (m.integral()) {
+            Integer v = intField(root, field);
+            return v == null ? null : v.doubleValue();
+        }
+        return doubleField(root, field);
+    }
+
+    /** 校验通过的整数值转 Integer；null 原样返回 */
+    private static Integer intOf(Double v) {
+        return v == null ? null : Integer.valueOf(v.intValue());
+    }
 
     private static String textField(JsonNode root, String name) {
         JsonNode n = root.get(name);
@@ -313,19 +361,23 @@ public final class CohortFilterParser {
      * 区间校验：上下限各自合法，且下限不得大于上限。
      *
      * @param ceil 上限；{@code null} 表示不设上限
+     * @param note 越界时的解释（如「SOFA 六项合计满分为 24」）。
+     *             由指标自己声明，不在本方法里按标签名猜——
+     *             此前写的是 {@code label.startsWith("APACHE")} 这种判断，
+     *             加指标时必须回来改这里，漏改则超界提示缺一句话。
      */
     private static void requireRange(Number min, Number max, String label,
-                                     double floor, Double ceil) {
-        requireRange0(min, max, label, floor, ceil);
+                                     double floor, Double ceil, String note) {
+        requireRange0(min, max, label, floor, ceil, note);
     }
 
     /** 无上限的重载：停留天数没有天然上界（住 200 天是可能的） */
     private static void requireRange(Number min, Number max, String label, double floor) {
-        requireRange0(min, max, label, floor, null);
+        requireRange0(min, max, label, floor, null, "");
     }
 
     private static void requireRange0(Number min, Number max, String label,
-                                      double floor, Double ceil) {
+                                      double floor, Double ceil, String note) {
         for (Number v : new Number[]{min, max}) {
             if (v == null) {
                 continue;
@@ -338,8 +390,7 @@ public final class CohortFilterParser {
             if (ceil != null && d > ceil) {
                 throw new InvalidFilterException(label + " 不能大于 " + trimNum(ceil)
                         + "，实际 " + trimNum(d)
-                        + (d > 24 && "SOFA".equals(label) ? "（SOFA 六项合计满分为 24）" : "")
-                        + (d > 71 && label.startsWith("APACHE") ? "（APACHE II 满分为 71）" : ""));
+                        + (note == null || note.isBlank() ? "" : "（" + note + "）"));
             }
         }
         if (min != null && max != null && min.doubleValue() > max.doubleValue()) {

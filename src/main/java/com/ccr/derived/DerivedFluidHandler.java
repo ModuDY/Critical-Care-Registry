@@ -15,7 +15,7 @@ import java.util.concurrent.ConcurrentHashMap;
  *
  * <p><b>前置必须同时声明四张事实表与维表。</b>液体平衡依赖：
  * <ul>
- *   <li>{@code etl_core_dims}：停留窗口（入科时刻决定日桶起点，缺它整个算法无从谈起）；</li>
+ *   <li>{@code etl_core_dims}：停留窗口（入科时间决定日桶起点，缺它整个算法无从谈起）；</li>
  *   <li>{@code etl_fact_input}：入量来源；</li>
  *   <li>{@code etl_fact_output}：出量来源（尿量、引流、超滤）。</li>
  * </ul>

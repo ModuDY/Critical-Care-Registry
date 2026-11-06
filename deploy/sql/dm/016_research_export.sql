@@ -51,15 +51,29 @@ CREATE TABLE zing_ccr_db_prod.research_export (
 );
 
 COMMENT ON TABLE zing_ccr_db_prod.research_export IS '数据集导出审计（一行一次导出，用于事后追溯外发）';
+COMMENT ON COLUMN zing_ccr_db_prod.research_export.id IS '自增主键';
 COMMENT ON COLUMN zing_ccr_db_prod.research_export.export_code IS '导出批次号';
 COMMENT ON COLUMN zing_ccr_db_prod.research_export.dataset_code IS '被导出的数据集编码';
 COMMENT ON COLUMN zing_ccr_db_prod.research_export.table_name IS '导出时的物理表名快照';
 COMMENT ON COLUMN zing_ccr_db_prod.research_export.row_count IS '导出时真实行数快照';
+COMMENT ON COLUMN zing_ccr_db_prod.research_export.column_count IS '导出时列数快照';
 COMMENT ON COLUMN zing_ccr_db_prod.research_export.file_format IS 'CSV / XLSX';
+COMMENT ON COLUMN zing_ccr_db_prod.research_export.file_size IS '导出文件字节数';
 COMMENT ON COLUMN zing_ccr_db_prod.research_export.recipient IS '数据接收方（审计必填）';
 COMMENT ON COLUMN zing_ccr_db_prod.research_export.purpose IS '用途说明（审计必填）';
+COMMENT ON COLUMN zing_ccr_db_prod.research_export.desensitize_note IS '脱敏处理说明快照；导出院外时须能回答「做过哪些处理」';
 COMMENT ON COLUMN zing_ccr_db_prod.research_export.export_by IS '导出人';
 COMMENT ON COLUMN zing_ccr_db_prod.research_export.export_ip IS '导出请求来源 IP';
+COMMENT ON COLUMN zing_ccr_db_prod.research_export.tenant_id IS '租户标识';
+COMMENT ON COLUMN zing_ccr_db_prod.research_export.del_flag IS '删除标志：0 未删除，1 已删除';
+COMMENT ON COLUMN zing_ccr_db_prod.research_export.del_by IS '删除人';
+COMMENT ON COLUMN zing_ccr_db_prod.research_export.del_time IS '删除时间';
+COMMENT ON COLUMN zing_ccr_db_prod.research_export.create_by IS '创建人';
+COMMENT ON COLUMN zing_ccr_db_prod.research_export.create_time IS '创建时间';
+COMMENT ON COLUMN zing_ccr_db_prod.research_export.update_by IS '更新人';
+COMMENT ON COLUMN zing_ccr_db_prod.research_export.update_time IS '更新时间';
+COMMENT ON COLUMN zing_ccr_db_prod.research_export.sort_no IS '排序号';
+COMMENT ON COLUMN zing_ccr_db_prod.research_export.status IS '状态';
 
 CREATE INDEX idx_research_export_dataset ON zing_ccr_db_prod.research_export (dataset_code, create_time);
 CREATE INDEX idx_research_export_time ON zing_ccr_db_prod.research_export (create_time);

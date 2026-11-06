@@ -18,7 +18,6 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
@@ -78,73 +77,77 @@ public class DerivedSofaLoader {
         this.db = db;
     }
 
+    /**
+     * 装载一批。
+     *
+     * <p><b>装载骨架委托给 {@link DerivedLoadTemplate}</b>：事务、分批提交、
+     * 批次清理、对账、回滚这五件事在四个派生加载器里逐行同构，留在本地实现
+     * 意味着四处都有各自写错的机会（漏 {@code load_batch} 条件、commit 位置错、
+     * 回滚覆盖主因）。收编后本类只剩「SOFA 怎么算」这一件真正属于它的差异。
+     *
+     * <p>本类保留自己的 {@link StayWindow} 与 {@link Stays}：它们的字段集与其他
+     * 加载器不同（需要 {@code patientId} 来把无 {@code stay_id} 的检验挂回唯一停留），
+     * 合并成"万能窗口"会让口径不可读。这是合理差异，不是重复。
+     */
     public Reconciliation load(String loadBatch) throws SQLException {
         if (loadBatch == null || loadBatch.isBlank()) {
             throw new IllegalArgumentException("loadBatch 不能为空");
         }
+        return DerivedLoadTemplate.load(researchProvider, db, new SofaSpec(), loadBatch);
+    }
 
-        try (Connection c = researchProvider.get().getConnection()) {
-            c.setAutoCommit(false);
-            try {
-                Stays stays = readStays(c);
-                if (stays.all().isEmpty()) {
-                    return new Reconciliation(TASK_CODE, loadBatch, 0, 0, 0, 0,
-                            List.of("无有效停留，dim_stay 为空"));
-                }
+    /**
+     * SOFA 与骨架之间的差异点。
+     *
+     * <p>{@code facts} 用字段缓存：检验/血气/评分是<b>一次性全量读</b>的
+     * （6,600 个停留逐次查询要 2 分钟以上，全量读只要几百毫秒），
+     * 而骨架的 {@code compute} 是按停留逐个回调，没有"批次级准备"钩子。
+     * 因此把读事实放在 {@code readStays} 里一并完成——它拿到的是同一个 Connection，
+     * 且只在批次开始时被调用一次。
+     */
+    private final class SofaSpec implements DerivedLoadTemplate.Spec<StayWindow, Row> {
 
-                Facts facts = readFacts(c, stays);
-                long deleted = deleteBatch(c, loadBatch);
-                if (deleted > 0) {
-                    log.info("derived_sofa 清理批次 {} 的旧数据 {} 行", loadBatch, deleted);
-                }
+        private Facts facts;
 
-                Tally tally = new Tally();
-                Instant now = Instant.now();
-                try (PreparedStatement ps = c.prepareStatement(insertSql())) {
-                    int pending = 0;
-                    for (StayWindow stay : stays.all()) {
-                        Instant windowEnd = windowEnd(stay);
-                        Row row = compute(stay, facts, windowEnd);
-                        tally.count(row.score().missingItemCount());
+        @Override
+        public String taskCode() {
+            return TASK_CODE;
+        }
 
-                        bind(ps, stay, row, loadBatch, now);
-                        ps.addBatch();
-                        pending++;
-                        tally.loaded++;
-                        if (pending >= 1_000) {
-                            ps.executeBatch();
-                            pending = 0;
-                            c.commit();
-                        }
-                    }
-                    if (pending > 0) {
-                        ps.executeBatch();
-                    }
-                    c.commit();
-                }
+        @Override
+        public String targetTable() {
+            return "derived_sofa";
+        }
 
-                // 对账：源 = 停留数，入仓 = 写出行数。
-                // 每个停留都产出恰好一行，没有过滤/隔离概念——缺项由 NULL 表达。
-                // 若写出行数 != 停留数，说明循环漏了某个停留，必须暴露。
-                Reconciliation rec = new Reconciliation(TASK_CODE, loadBatch,
-                        stays.all().size(), tally.loaded, 0, 0,
-                        List.of(tally.describe()));
-                if (rec.balanced()) {
-                    log.info("derived_sofa 生成完成：{}；{}", rec.describeImbalance(), tally.describe());
-                } else {
-                    log.error(rec.describeImbalance());
-                }
-                return rec;
-            } catch (SQLException | RuntimeException e) {
-                // 回滚不能覆盖主因：连接断掉时回滚本身也会失败，
-                // 直接调用会把「装载失败」覆盖成「回滚时连接已关闭」。
-                try {
-                    c.rollback();
-                } catch (SQLException | RuntimeException rollbackFailure) {
-                    e.addSuppressed(rollbackFailure);
-                }
-                throw e;
+        @Override
+        public List<StayWindow> readStays(Connection c) throws SQLException {
+            Stays stays = DerivedSofaLoader.this.readStays(c);
+            // 停留为空时不必读事实：模板会先判定并返回「上游未就绪」，不走 compute
+            if (!stays.all().isEmpty()) {
+                this.facts = readFacts(c, stays);
             }
+            return stays.all();
+        }
+
+        @Override
+        public String insertSql() {
+            return DerivedSofaLoader.this.insertSql();
+        }
+
+        @Override
+        public Row compute(StayWindow stay) {
+            return DerivedSofaLoader.this.compute(stay, facts, windowEnd(stay));
+        }
+
+        @Override
+        public void bind(PreparedStatement ps, StayWindow stay, Row row,
+                         String loadBatch, Instant now) throws SQLException {
+            DerivedSofaLoader.this.bind(ps, stay, row, loadBatch, now);
+        }
+
+        @Override
+        public int missingCount(Row row) {
+            return row.score().missingItemCount();
         }
     }
 
@@ -319,14 +322,6 @@ public class DerivedSofaLoader {
             ps.setNull(idx, Types.INTEGER);
         } else {
             ps.setInt(idx, v);
-        }
-    }
-
-    private long deleteBatch(Connection c, String loadBatch) throws SQLException {
-        try (PreparedStatement ps = c.prepareStatement(
-                "DELETE FROM " + db + ".derived_sofa WHERE load_batch = ?")) {
-            ps.setString(1, loadBatch);
-            return ps.executeUpdate();
         }
     }
 
@@ -655,20 +650,4 @@ public class DerivedSofaLoader {
                String cardioData, String cnsData, String renalData) {
     }
 
-    private static final class Tally {
-        private long loaded;
-        private final Map<Integer, Long> byMissing = new LinkedHashMap<>();
-
-        private void count(int missingCount) {
-            byMissing.merge(missingCount, 1L, Long::sum);
-        }
-
-        private String describe() {
-            StringBuilder sb = new StringBuilder("缺项分布：");
-            for (Map.Entry<Integer, Long> e : byMissing.entrySet()) {
-                sb.append(e.getKey()).append(" 项=").append(e.getValue()).append(" 个；");
-            }
-            return sb.toString();
-        }
-    }
 }

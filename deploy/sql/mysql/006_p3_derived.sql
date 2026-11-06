@@ -11,7 +11,9 @@
 CREATE TABLE zing_ccr_db_prod.derived_sofa (
     id                 BIGINT AUTO_INCREMENT NOT NULL,
     stay_id            BIGINT       NOT NULL,
-    score_time         TIMESTAMP    NOT NULL,
+    -- 评分窗口起点 = 入科时间，不是装载时刻。装载时刻由 create_time 承载：
+    -- 若写装载时刻，全表会退化成同一个常量，按 score_time 排序等于按 id 排序。
+    score_time         TIMESTAMP    NOT NULL COMMENT '评分窗口起点=入科时间；装载时刻见 create_time',
 
     -- 缺项写 NULL 不写 0：§6.3 实测「null 仍给 0 分」导致缺 3 项者得 3 分，
     -- 误跨 Sepsis-3 阈值。写 0 让"没测"和"正常"无法区分。
@@ -63,7 +65,7 @@ CREATE TABLE zing_ccr_db_prod.derived_sofa (
 CREATE TABLE zing_ccr_db_prod.derived_kdigo (
     id                  BIGINT AUTO_INCREMENT NOT NULL,
     stay_id             BIGINT        NOT NULL,
-    score_time          TIMESTAMP     NOT NULL,
+    score_time          TIMESTAMP     NOT NULL COMMENT '分期窗口起点=入科时间；装载时刻见 create_time',
 
     stage               INT,
     creatinine_stage    INT,
@@ -107,7 +109,7 @@ CREATE TABLE zing_ccr_db_prod.derived_kdigo (
 CREATE TABLE zing_ccr_db_prod.derived_apache2 (
     id                  BIGINT AUTO_INCREMENT NOT NULL,
     stay_id             BIGINT        NOT NULL,
-    score_time          TIMESTAMP     NOT NULL,
+    score_time          TIMESTAMP     NOT NULL COMMENT '评分窗口起点=入科时间；装载时刻见 create_time',
 
     age_score           INT,
     chronic_score       INT,
@@ -188,8 +190,8 @@ CREATE TABLE zing_ccr_db_prod.derived_apache2 (
 CREATE TABLE zing_ccr_db_prod.derived_fluid (
     id                  BIGINT AUTO_INCREMENT NOT NULL COMMENT '自增主键',
     stay_id             BIGINT        NOT NULL COMMENT 'dim_stay.id',
-    -- 窗口起点：入科时刻（与 derived_sofa 的 score_time 同构造，便于按时点关联）
-    score_time          TIMESTAMP     NOT NULL COMMENT '窗口起点=入科时刻，与 derived_sofa 同构造',
+    -- 窗口起点：入科时间（与 derived_sofa 的 score_time 同构造，便于按时点关联）
+    score_time          TIMESTAMP     NOT NULL COMMENT '窗口起点=入科时间，与 derived_sofa 同构造；装载时刻见 create_time',
 
     -- 连续覆盖段的合计。三项缺一不可：只存净平衡会让「入出都很大」与「入出都小」
     -- 两种情况无法区分，而临床意义完全不同

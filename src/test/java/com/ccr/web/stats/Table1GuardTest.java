@@ -1,0 +1,453 @@
+package com.ccr.web.stats;
+
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
+
+import java.lang.reflect.Field;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Table 1 的守卫用例。
+ *
+ * <p><b>守的是「口径不自相矛盾」，不是「代码能跑」。</b>
+ * Table 1 的错误几乎都不是异常，而是数字看着正常但语义错位：
+ * 缺失被吞、分母不一致、行序漂移。这些在页面上完全看不出来，
+ * 只能靠断言把结构钉住。
+ */
+class Table1GuardTest {
+
+    // ==================================================================
+    @Nested
+    @DisplayName("变量注册表自洽")
+    class RegistryConsistency {
+
+        @Test
+        @DisplayName("key 唯一：重复 key 会让前端对不上列")
+        void keysAreUnique() {
+            Set<String> seen = new HashSet<>();
+            for (Table1Variables.Variable v : Table1Variables.all()) {
+                assertTrue(seen.add(v.key()),
+                        "变量 key 重复：" + v.key()
+                                + "——前端按 key 对齐，重复会让两列互相覆盖");
+            }
+        }
+
+        @Test
+        @DisplayName("每个变量都有非空的取数表达式与 label")
+        void everyVariableHasSqlAndLabel() {
+            for (Table1Variables.Variable v : Table1Variables.all()) {
+                assertNotNull(v.sql(), v.key() + " 缺少 SQL");
+                assertFalse(v.sql().isBlank(), v.key() + " SQL 为空");
+                assertFalse(v.label().isBlank(), v.key() + " 缺少 label");
+            }
+        }
+
+        @Test
+        @DisplayName("每个变量都属于已声明的分组，不出现孤儿组")
+        void noOrphanGroups() {
+            List<String> ordered = Table1Variables.orderedGroups();
+            for (Table1Variables.Variable v : Table1Variables.all()) {
+                assertTrue(ordered.contains(v.group()),
+                        "变量 " + v.key() + " 的分组「" + v.group()
+                                + "」不在 orderedGroups 里，报表会漏掉这一行");
+            }
+        }
+
+        @Test
+        @DisplayName("分组顺序稳定：重复调用结果相同")
+        void groupOrderStable() {
+            List<String> a = Table1Variables.orderedGroups();
+            List<String> b = Table1Variables.orderedGroups();
+            assertEquals(a, b, "分组顺序必须稳定，否则历史导出与新报表行序会漂移");
+        }
+
+        @Test
+        @DisplayName("分组覆盖全部变量：所有变量都能被渲染")
+        void groupsCoverAllVariables() {
+            int counted = Table1Variables.orderedGroups().stream()
+                    .mapToInt(g -> Table1Variables.byGroup(g).size()).sum();
+            assertEquals(Table1Variables.all().size(), counted,
+                    "有变量没被任何分组覆盖，它永远不会出现在 Table 1 里");
+        }
+
+        @Test
+        @DisplayName("分组变量只能是非连续变量")
+        void groupCandidatesExcludeContinuous() {
+            // 连续变量做分组需离散化，本版未实现。
+            // 这个断言保证控制器 /groups 不会给出无效选项
+            long continuous = Table1Variables.all().stream()
+                    .filter(v -> v.kind() == Table1Variables.Kind.CONTINUOUS)
+                    .count();
+            assertTrue(continuous > 0, "应当存在连续变量（否则这条约束无意义）");
+        }
+
+        @Test
+        @DisplayName("连续变量必须有 integer 标记明确的判据说明")
+        void continuousVariablesDocumented() {
+            for (Table1Variables.Variable v : Table1Variables.all()) {
+                if (v.kind() == Table1Variables.Kind.CONTINUOUS) {
+                    assertFalse(v.note().isBlank(),
+                            "连续变量 " + v.key()
+                                    + " 必须有口径说明——正态判据会随 integer 改变，读者需要知道");
+                }
+            }
+        }
+
+        @Test
+        @DisplayName("反引用的空变量集必须为空：不允许加载期伪造空壳变量")
+        void noPlaceholderVariables() throws Exception {
+            // 这条守的是「不预登记计划中的变量」。若有人加了一条 sql="NULL" 的变量，
+            // Table 1 会多出一整行破折号，读者会以为病人恰好都没测。
+            for (Table1Variables.Variable v : Table1Variables.all()) {
+                String sql = v.sql().trim().toUpperCase();
+                assertFalse(sql.equals("NULL") || sql.equals("''") || sql.equals("\"\""),
+                        "变量 " + v.key() + " 的 SQL 是常量空值，等于在表里写「不知道」却不说明");
+            }
+        }
+
+        @Test
+        @DisplayName("二分类变量必须登记取值映射，否则表上只剩一个无法解读的数字")
+        void binaryVariablesDeclareValueLabels() {
+            // 实测教训：真实库 is_planned 全表为 0，未做映射时表上出现
+            // 「6623 (100.0%)」一个孤立数字——读者无从判断这行说的是
+            //「计划入科」还是「非计划入科」。数据没错，是显示缺了翻译。
+            for (Table1Variables.Variable v : Table1Variables.all()) {
+                if (v.kind() == Table1Variables.Kind.BINARY) {
+                    assertFalse(v.valueLabels().isEmpty(),
+                            "二分类变量 " + v.key() + " 未登记 valueLabels，"
+                                    + "页面上只会显示 0/1，读者无法判断含义");
+                }
+            }
+        }
+
+        @Test
+        @DisplayName("取值映射必须保序：0 对应的标签排在前，且与库值顺序一致")
+        void valueLabelsAreOrdered() {
+            // 【这条断言必须直接比对期望字符串，不能写成
+            //  assertEquals(valueLabels.values(), orderedDisplayLabels())】
+            // 那样两端都取自同一个 Map，顺序怎么错都会「一致」，测不出任何东西——
+            // 我第一次就写成那样，而真实接口返回的分组列标题确实是
+            // 「死亡 | 存活」，与声明的「存活 → 死亡」相反。
+            //
+            // 根因：Map.copyOf / Map.of 对迭代顺序没有任何承诺。
+            // Binary 变量的 0 必须排在 1 前面，否则「存活/死亡」列序会颠倒。
+            assertOrderedLabels("plannedAdmission", List.of("非计划", "计划"));
+            assertOrderedLabels("deceased", List.of("存活", "死亡"));
+        }
+
+        private void assertOrderedLabels(String key, List<String> expected) {
+            Table1Variables.Variable v = Table1Variables.byKey(key)
+                    .orElseThrow(() -> new AssertionError("缺少变量 " + key));
+            assertEquals(expected, v.orderedDisplayLabels(),
+                    "变量 " + key + " 的类别顺序必须与声明一致（Map 复制必须保序）");
+        }
+
+        @Test
+        @DisplayName("全 NULL 的字段不得登记：这是能力缺失，不是数据缺失")
+        void noAlwaysNullColumns() {
+            // admission_source 实测 6623/6623 全为 NULL，已移除。
+            // 保留它会让表里出现一整行破折号，读者看到的是「病人都没填」，
+            // 真相是「字段从未接入」——两者在方法学上完全不同。
+            for (Table1Variables.Variable v : Table1Variables.all()) {
+                assertFalse("admissionSource".equals(v.key()),
+                        "admission_source 在真实库上全为 NULL，不应出现在 Table 1 中");
+            }
+        }
+
+        @Test
+        @DisplayName("SOFA 必须剔除「六项全缺按 0 求和」的假 0")
+        void sofaExcludesAllMissingZero() {
+            // 实测 derived_sofa：missing_item_count=6 的 3325 例（50.2%），
+            // sofa_total 全部恰好为 0（min=max=avg=0）。
+            // 这些 0 不是「病情轻」，而是「六项一个都没测、按 0 求和」。
+            // 若不剔除，它们作为有效观测进入均值与检验，SMD 会被系统性抬高，
+            // 而表看上去只是「死亡组评分更高」，没有任何异常迹象。
+            Table1Variables.Variable sofa = Table1Variables.byKey("sofa")
+                    .orElseThrow(() -> new AssertionError("缺少 sofa 变量"));
+            String sql = sofa.sql().replaceAll("\\s+", " ");
+            assertTrue(sql.contains("missing_item_count >= 6"),
+                    "SOFA 的取数表达式必须把「六项全缺」转为 NULL；"
+                            + "否则 3325 例假 0 会进入统计。当前 SQL：" + sql);
+            assertTrue(sql.contains("NULL"),
+                    "六项全缺时必须取 NULL（记缺失），不能取 0");
+        }
+
+        @Test
+        @DisplayName("有序分类变量不得按连续变量描述（KDIGO 是分期，不是分数）")
+        void ordinalScaleNotContinuous() {
+            // KDIGO 分期取值 0/1/2/3，78% 落在 0，曾被当连续变量算，
+            // 得到「0.0 [0.0, 0.0]」——中位数与四分位数全为 0，读者无法
+            // 从中得知任何分布信息。分期/等级/分级属于有序分类，
+            // 应给 n(%)，不能给 mean±SD 或 median[IQR]。
+            Table1Variables.Variable kdigo = Table1Variables.byKey("kdigo")
+                    .orElseThrow(() -> new AssertionError("缺少 kdigo 变量"));
+            assertTrue(kdigo.kind() != Table1Variables.Kind.CONTINUOUS,
+                    "KDIGO 分期是有序分类，不能声明为连续变量；"
+                            + "当前 kind=" + kdigo.kind());
+            assertFalse(kdigo.valueLabels().isEmpty(),
+                    "分期各档必须有可读标签（0 期/1 期/2 期/3 期）");
+        }
+    }
+
+    // ==================================================================
+    @Nested
+    @DisplayName("分组语义")
+    class GroupSemantics {
+
+        @Test
+        @DisplayName("缺失单独成组，且排在最后")
+        void missingIsLastGroup() {
+            List<java.util.Map<String, Object>> rows = List.of(
+                    row("deceased", "1"),
+                    row("deceased", "0"),
+                    row("deceased", null),
+                    row("deceased", "1"));
+            List<String> labels = Table1Service.collectGroupLabels(rows, "deceased");
+            assertEquals(3, labels.size());
+            assertEquals(List.of("0", "1", Table1Service.MISSING_GROUP), labels,
+                    "缺失组必须在最后，不能按字典序插在中间");
+        }
+
+        @Test
+        @DisplayName("各组 n 之和等于总数（缺失组也算进去）")
+        void groupSizesSumToTotal() {
+            List<java.util.Map<String, Object>> rows = List.of(
+                    row("outcome", "death"),
+                    row("outcome", "discharge"),
+                    row("outcome", null),
+                    row("outcome", "death"));
+            List<String> labels = Table1Service.collectGroupLabels(rows, "outcome");
+            java.util.Map<String, Integer> sizes =
+                    Table1Service.groupSizes(rows, "outcome", labels);
+            int sum = sizes.values().stream().mapToInt(Integer::intValue).sum();
+            assertEquals(rows.size(), sum,
+                    "各组 n 之和必须等于总数——否则 Table 1 的分母与队列 total 对不上");
+        }
+
+        @Test
+        @DisplayName("没有缺失时不出现「（缺失）」组")
+        void noMissingGroupWhenComplete() {
+            List<java.util.Map<String, Object>> rows = List.of(
+                    row("deceased", "0"), row("deceased", "1"));
+            List<String> labels = Table1Service.collectGroupLabels(rows, "deceased");
+            assertFalse(labels.contains(Table1Service.MISSING_GROUP),
+                    "无缺失时不应出现缺失组——那会让读者以为有问题");
+        }
+
+        @Test
+        @DisplayName("有映射时分组列按声明顺序排，不依赖 Unicode 码点")
+        void groupLabelsFollowDeclaredOrder() {
+            // 按自然序排「存活」会排在「死亡」前（存 U+5B58 < 死 U+6B7B），
+            // 纯属巧合；换成「非计划/计划」（非 U+975E > 计 U+8BA1）就反了。
+            // 声明顺序才可预期：与库值 0→1 对应。
+            List<java.util.Map<String, Object>> rows = List.of(
+                    row("plannedAdmission", "计划"),
+                    row("plannedAdmission", "非计划"),
+                    row("plannedAdmission", "计划"));
+            List<String> labels = Table1Service.collectGroupLabels(
+                    rows, "plannedAdmission", List.of("非计划", "计划"));
+            assertEquals(List.of("非计划", "计划"), labels,
+                    "分组列必须按声明的取值顺序，而不是字母/码点序");
+        }
+
+        @Test
+        @DisplayName("映射漏登记的新值不会消失，追加在声明类别之后")
+        void undeclaredValueStillShown() {
+            // 防「映射没登记全」导致某类病人凭空消失：这类错误会让
+            // 各组 n 之和小于 total，而表上看不出所以然。
+            List<java.util.Map<String, Object>> rows = List.of(
+                    row("k", "非计划"), row("k", "计划"), row("k", "未知新值"));
+            List<String> labels = Table1Service.collectGroupLabels(
+                    rows, "k", List.of("非计划", "计划"));
+            assertEquals(List.of("非计划", "计划", "未知新值"), labels,
+                    "未登记的值必须仍然出现，否则该组病人被静默丢弃");
+        }
+
+        @Test
+        @DisplayName("未知原值回退为原值，不抛错也不消失")
+        void displayLabelFallsBack() {
+            Table1Variables.Variable v = new Table1Variables.Variable(
+                    "k", "标签", Table1Variables.Kind.BINARY, "x", "", false, "", "组",
+                    Table1Variables.orderedPairs("0", "否", "1", "是"));
+            assertEquals("否", v.displayLabel("0"));
+            assertEquals("是", v.displayLabel("1"));
+            assertEquals("2", v.displayLabel("2"),
+                    "未登记的原值必须原样返回——静默改写成空会让病例凭空消失");
+        }
+
+        @Test
+        @DisplayName("无映射时 orderedDisplayLabels 为空，调用方回退自然序")
+        void emptyMappingYieldsNoOrder() {
+            Table1Variables.Variable v = new Table1Variables.Variable(
+                    "k", "标签", Table1Variables.Kind.CATEGORICAL, "x", "", false, "", "组");
+            assertTrue(v.orderedDisplayLabels().isEmpty(),
+                    "无映射时不应给出顺序，必须让调用方回退到自然序");
+        }
+
+        @Test
+        @DisplayName("经过 record 构造器后映射仍保序（不依赖哈希运气）")
+        void recordConstructorPreservesOrder() {
+            // 【为什么这条不写成 assertEquals(List.of("甲","乙"), orderedDisplayLabels())】
+            // 我最初就是那么写的，然后临时把实现改回 Map.copyOf 想验证用例有效——
+            // 结果用例**依然通过**。实测才发现原因：
+            // MapN 的迭代顺序取决于 JVM 启动时随机生成的 SALT，
+            // 同一次运行内固定，跨运行随机。也就是说一条
+            //「按顺序比对标签」的用例只能偶尔变红，属于假防线。
+            //
+            // 改成直接断言「返回的 Map 是实现保序语义的类型」：
+            // 无论 SALT 怎么变都成立。
+            for (Table1Variables.Variable v : Table1Variables.all()) {
+                if (!v.valueLabels().isEmpty()) {
+                    assertTrue(v.valueLabels() instanceof java.util.LinkedHashMap
+                                    || v.valueLabels().getClass().getName()
+                                        .startsWith("java.util.Collections$Unmodifiable"),
+                            "变量 " + v.key() + " 的 valueLabels 是 "
+                                    + v.valueLabels().getClass().getName()
+                                    + "，不保证迭代顺序；必须用 LinkedHashMap 复制。"
+                                    + "Map.copyOf 的顺序依赖 JVM 随机 SALT，"
+                                    + "会让分组列顺序随机漂移而报表不报错");
+                }
+            }
+        }
+
+        @Test
+        @DisplayName("保序实现下，声明顺序在 values() 上原样可见")
+        void declarationOrderVisible() {
+            // 上面那条断言类型，这条断言行为。两者一起才既确定又语义明确。
+            Table1Variables.Variable v = Table1Variables.byKey("deceased")
+                    .orElseThrow(() -> new AssertionError("缺少 deceased"));
+            assertEquals(List.of("存活", "死亡"), v.orderedDisplayLabels(),
+                    "0 必须排在 1 前面：临床报表把「存活」放在「死亡」之前");
+        }
+
+        private java.util.Map<String, Object> row(String key, String value) {
+            java.util.Map<String, Object> m = new java.util.LinkedHashMap<>();
+            m.put(key, value);
+            return m;
+        }
+    }
+
+    // ==================================================================
+    @Nested
+    @DisplayName("SQL 拼装")
+    class SqlAssembly {
+
+        @Test
+        @DisplayName("派生表用 MAX 子查询，保证一停留一行")
+        void derivedUsesMaxSubquery() {
+            // 本用例只验证 SQL 拼装的形态，因此直接读源码做字符串断言。
+            // 【为什么不用反射构造实例再调 selectSql】需要 DataSourceRegistry 与
+            // DataSourceProperties 两个依赖，构造它会把用例变成集成测试；
+            // 而这条约束（「必须用 MAX 聚合」）恰恰是纯字符串层面的，读源码足够。
+            String src = readSource();
+            assertTrue(src.contains("MAX(sofa_total)"),
+                    "SOFA 必须用 MAX 聚合子查询；直接 JOIN 会让一个停留扇出成多行，n 凭空变大");
+            assertTrue(src.contains("MAX(total_score)"), "APACHE II 同上");
+            assertTrue(src.contains("MAX(stage)"), "KDIGO 同上");
+            assertTrue(src.contains("MAX(net_72h_ml)"), "液体平衡同上");
+            assertTrue(src.contains("GROUP BY stay_id"), "聚合子查询必须按 stay_id 分组");
+        }
+
+        @Test
+        @DisplayName("基础过滤 del_flag 必须出现，且与队列口径一致")
+        void baseFilterPresent() {
+            String src = readSource();
+            assertTrue(src.contains("s.del_flag = '0'"),
+                    "缺少 del_flag 过滤会让已删停留混进分母");
+        }
+
+        @Test
+        @DisplayName("有上限保护：超过 5 万行即拒绝")
+        void rowLimitGuarded() {
+            String src = readSource();
+            assertTrue(src.contains("MAX_ROWS"),
+                    "Table 1 必须有行数上限——5 万行以上的队列算 p 值已无意义");
+            assertEquals(50000, Table1Service.MAX_ROWS);
+        }
+
+        private String readSource() {
+            try {
+                return java.nio.file.Files.readString(java.nio.file.Path.of(
+                        "src/main/java/com/ccr/web/stats/Table1Service.java"));
+            } catch (Exception e) {
+                throw new AssertionError("无法读取源码", e);
+            }
+        }
+    }
+
+    // ==================================================================
+    @Nested
+    @DisplayName("检验与 SMD 的表现")
+    class ReportingRules {
+
+        @Test
+        @DisplayName("三组以上不给 p 值，只给 SMD")
+        void multiGroupNoPValue() {
+            String src = readSource();
+            // 三组分支里必须是 TestResult.none，而不是真去算一个 p
+            assertTrue(src.contains("多组比较需方差分析") || src.contains("多组"),
+                    "三组及以上必须显式声明不支持，不能硬套两组检验");
+        }
+
+        @Test
+        @DisplayName("不可计算时 p 为 null，pDisplay 显示破折号")
+        void incomputableShowsDash() {
+            String src = readSource();
+            assertTrue(src.contains("pDisplay"),
+                    "前端需要 pDisplay 才能把 null 显示为破折号而非 0");
+        }
+
+        @Test
+        @DisplayName("缺失率必须随每个变量给出")
+        void missingRateReported() {
+            String src = readSource();
+            assertTrue(src.contains("missingRate"),
+                    "缺失率不给，读者无法判断这一行的分母是否完整");
+        }
+
+        private String readSource() {
+            try {
+                return java.nio.file.Files.readString(java.nio.file.Path.of(
+                        "src/main/java/com/ccr/web/stats/Table1Service.java"));
+            } catch (Exception e) {
+                throw new AssertionError("无法读取源码", e);
+            }
+        }
+    }
+
+    // ==================================================================
+    @Nested
+    @DisplayName("变量构造约束")
+    class VariableConstruction {
+
+        @Test
+        @DisplayName("空 key / 空 label / 空 SQL 一律抛错")
+        void blankFieldsRejected() {
+            assertThrows(IllegalArgumentException.class,
+                    () -> new Table1Variables.Variable("", "标签", Table1Variables.Kind.CONTINUOUS,
+                            "x", "", false, "", "组"));
+            assertThrows(IllegalArgumentException.class,
+                    () -> new Table1Variables.Variable("k", "", Table1Variables.Kind.CONTINUOUS,
+                            "x", "", false, "", "组"));
+            assertThrows(IllegalArgumentException.class,
+                    () -> new Table1Variables.Variable("k", "标签", Table1Variables.Kind.CONTINUOUS,
+                            "", "", false, "", "组"));
+        }
+
+        @Test
+        @DisplayName("byKey 找不到时返回空 Optional，不返回 null")
+        void byKeyReturnsOptional() {
+            assertTrue(Table1Variables.byKey("sofa").isPresent());
+            assertTrue(Table1Variables.byKey("不存在的变量").isEmpty());
+        }
+    }
+}

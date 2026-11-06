@@ -118,73 +118,73 @@ public class DerivedKdigoLoader {
         return "'" + creatinineCode.replace("'", "''") + "'";
     }
 
+    /**
+     * 装载一批。
+     *
+     * <p>装载骨架统一由 {@link DerivedLoadTemplate} 承担（事务、分批提交、批次清理、
+     * 对账、回滚），本类只保留「KDIGO 怎么分期」。
+     *
+     * <p>本类保留自己的 {@link StayWindow}（比其他三个多 {@code actualWeightKg}，
+     * 尿量标准要按体重折算）与 {@link Facts}（肌酐/尿量两条通道各自带窗口取值）。
+     */
     public Reconciliation load(String loadBatch) throws SQLException {
         if (loadBatch == null || loadBatch.isBlank()) {
             throw new IllegalArgumentException("loadBatch 不能为空");
         }
+        return DerivedLoadTemplate.load(researchProvider, db, new KdigoSpec(), loadBatch);
+    }
 
-        try (Connection c = researchProvider.get().getConnection()) {
-            c.setAutoCommit(false);
-            try {
-                List<StayWindow> stays = readStays(c);
-                if (stays.isEmpty()) {
-                    return new Reconciliation(TASK_CODE, loadBatch, 0, 0, 0, 0,
-                            List.of("无有效停留，dim_stay 为空"));
-                }
+    /**
+     * KDIGO 与骨架之间的差异点。
+     *
+     * <p>体重单独读一次：它来自 {@code fact_observation}，与肌酐/尿量不同源，
+     * 但共同决定尿量能否折算成 ml/kg/h。与事实一起在 {@code readStays} 阶段读全。
+     */
+    private final class KdigoSpec implements DerivedLoadTemplate.Spec<StayWindow, Row> {
 
-                Facts facts = readFacts(c, stays);
-                // 体重单独读一次：它来自 fact_observation，与肌酐/尿量不同源，
-                // 但共同决定尿量能否折算成 ml/kg/h
-                Map<Long, Double> weights = readWeights(c);
+        private Facts facts;
+        private Map<Long, Double> weights = Map.of();
 
-                long deleted = deleteBatch(c, loadBatch);
-                if (deleted > 0) {
-                    log.info("derived_kdigo 清理批次 {} 的旧数据 {} 行", loadBatch, deleted);
-                }
+        @Override
+        public String taskCode() {
+            return TASK_CODE;
+        }
 
-                Tally tally = new Tally();
-                Instant now = Instant.now();
-                try (PreparedStatement ps = c.prepareStatement(insertSql())) {
-                    int pending = 0;
-                    for (StayWindow stay : stays) {
-                        Instant windowEnd = windowEnd(stay);
-                        Row row = compute(stay, facts, weights.get(stay.stayId()), windowEnd);
-                        tally.count(row.kdigo().missingItems().size());
+        @Override
+        public String targetTable() {
+            return "derived_kdigo";
+        }
 
-                        bind(ps, stay, row, loadBatch, now);
-                        ps.addBatch();
-                        pending++;
-                        tally.loaded++;
-                        if (pending >= 1_000) {
-                            ps.executeBatch();
-                            pending = 0;
-                            c.commit();
-                        }
-                    }
-                    if (pending > 0) {
-                        ps.executeBatch();
-                    }
-                    c.commit();
-                }
-
-                Reconciliation rec = new Reconciliation(TASK_CODE, loadBatch,
-                        stays.size(), tally.loaded, 0, 0, List.of(tally.describe()));
-                if (rec.balanced()) {
-                    log.info("derived_kdigo 生成完成：{}；{}", rec.describeImbalance(),
-                            tally.describe());
-                } else {
-                    log.error(rec.describeImbalance());
-                }
-                return rec;
-            } catch (SQLException | RuntimeException e) {
-                // 回滚不能覆盖主因（连接断掉时回滚也会失败），详见 SafeRollback 的注释
-                try {
-                    c.rollback();
-                } catch (SQLException | RuntimeException rollbackFailure) {
-                    e.addSuppressed(rollbackFailure);
-                }
-                throw e;
+        @Override
+        public List<StayWindow> readStays(Connection c) throws SQLException {
+            List<StayWindow> stays = DerivedKdigoLoader.this.readStays(c);
+            if (!stays.isEmpty()) {
+                this.facts = readFacts(c, stays);
+                this.weights = readWeights(c);
             }
+            return stays;
+        }
+
+        @Override
+        public String insertSql() {
+            return DerivedKdigoLoader.this.insertSql();
+        }
+
+        @Override
+        public Row compute(StayWindow stay) {
+            return DerivedKdigoLoader.this.compute(stay, facts, weights.get(stay.stayId()),
+                    windowEnd(stay));
+        }
+
+        @Override
+        public void bind(PreparedStatement ps, StayWindow stay, Row row,
+                         String loadBatch, Instant now) throws SQLException {
+            DerivedKdigoLoader.this.bind(ps, stay, row, loadBatch, now);
+        }
+
+        @Override
+        public int missingCount(Row row) {
+            return row.kdigo().missingItems().size();
         }
     }
 
@@ -406,14 +406,6 @@ public class DerivedKdigoLoader {
         return found;
     }
 
-    private long deleteBatch(Connection c, String loadBatch) throws SQLException {
-        String sql = "DELETE FROM " + db + ".derived_kdigo WHERE load_batch = ?";
-        try (PreparedStatement ps = c.prepareStatement(sql)) {
-            ps.setString(1, loadBatch);
-            return ps.executeUpdate();
-        }
-    }
-
     private String insertSql() {
         return "INSERT INTO " + db + ".derived_kdigo (stay_id, score_time, stage,"
                 + " creatinine_stage, urine_stage, creatinine_current, creatinine_baseline,"
@@ -427,7 +419,12 @@ public class DerivedKdigoLoader {
                       String loadBatch, Instant now) throws SQLException {
         KdigoStage k = row.kdigo();
         ps.setLong(1, stay.stayId());
-        ps.setTimestamp(2, Timestamp.from(now));
+        // score_time = 分期窗口起点 = 入科时间，与 SOFA / APACHE II / 液体平衡同构。
+        // 【不能写 now】此前这里写的是装载时刻：全表 score_time 都等于同一次装载的
+        // 23:06:57，那一列记的是「这批数据什么时候跑出来的」。按它排序取
+        // 「最早一次分期」会退化成按 id 排序；同一病人两次装载会产生两行
+        // score_time 不同、分期完全相同的记录。装载时刻由 create_time 承载。
+        ps.setTimestamp(2, Timestamp.from(stay.inDepart()));
         setInt(ps, 3, k.stage());
         setInt(ps, 4, k.creatinineStage());
         setInt(ps, 5, k.urineStage());
@@ -539,24 +536,4 @@ public class DerivedKdigoLoader {
         }
     }
 
-    private static final class Tally {
-        private long loaded;
-        private final Map<Integer, Long> missingDistribution = new LinkedHashMap<>();
-
-        private void count(int missing) {
-            missingDistribution.merge(missing, 1L, Long::sum);
-        }
-
-        private String describe() {
-            StringBuilder sb = new StringBuilder("缺项分布：");
-            missingDistribution.entrySet().stream()
-                    .sorted(Map.Entry.comparingByKey())
-                    .forEach(e -> sb.append(e.getKey()).append(" 项=")
-                            .append(e.getValue()).append(" 个；"));
-            if (missingDistribution.isEmpty()) {
-                sb.append("（无）");
-            }
-            return sb.toString();
-        }
-    }
 }

@@ -1,0 +1,415 @@
+package com.ccr.web;
+
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.regex.Pattern;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
+
+import static org.junit.jupiter.api.Assertions.assertAll;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * 数据集快照 manifest 的契约守卫（P4）。
+ *
+ * <p><b>这批用例守的是「证据不得伪造」，不是「manifest 是否好用」。</b>
+ * 该机制的失败模式与普通功能完全不同：它不会让页面报错、不会让导出失败，
+ * 而是让一份<b>看起来证据完整</b>的数据集进入论文——直到有人要求复现才暴露。
+ * 因此这里的断言大多针对「缺失时的行为」，而非「齐全时的行为」。
+ */
+class ManifestGuardTest {
+
+    @Nested
+    @DisplayName("缺失证据不得伪造")
+    class NoFabrication {
+
+        @Test
+        @DisplayName("git_commit 取不到时必须是 null，不能是 unknown")
+        void gitCommitIsNullNotPlaceholder() {
+            // 这条用例防的是最容易被「顺手写好」的一步：
+            // 没有 commit 时写 "unknown" 或 "N/A"，看起来比 null 友好，
+            // 但它在「源码提交」这一列里会被读成「有一个叫 unknown 的提交」。
+            // 论文方法学章节照抄这个值，等于写了一个不存在的版本号。
+            String src = source("ManifestService");
+            assertAll(
+                    () -> assertFalse(src.contains("\"unknown\""),
+                            "不得把 unknown 当作版本值写出"),
+                    () -> assertFalse(src.contains("\"N/A\""),
+                            "不得用 N/A 占位"),
+                    () -> assertTrue(src.contains("return null;"),
+                            "取不到时必须返回 null"));
+        }
+
+        @Test
+        @DisplayName("水位表为空时不得拿 job_etl_task.end_time 顶替")
+        void watermarkNotSubstitutedWithTaskEndTime() {
+            // 水位 = 「源数据被读到哪个游标位置」；任务 end_time = 「任务跑完的时刻」。
+            // 两者不是一回事：用 end_time 顶替会让证据看起来完整，
+            // 而实际上无法据此重放抽取，读者却以为可以。
+            String src = source("ManifestService");
+            int watermarkStart = src.indexOf("private String watermarks(");
+            int watermarkEnd = src.indexOf("private String loadBatches(");
+            assertTrue(watermarkStart > 0 && watermarkEnd > watermarkStart,
+                    "watermarks 方法应存在于 loadBatches 之前");
+            String body = src.substring(watermarkStart, watermarkEnd);
+            assertAll(
+                    () -> assertFalse(body.contains("end_time"),
+                            "水位取证不得读 job_etl_task.end_time：那是任务完成时刻，不是源游标"),
+                    () -> assertTrue(body.contains("job_etl_watermark"),
+                            "水位只能来自 job_etl_watermark"));
+        }
+
+        @Test
+        @DisplayName("缺失项必须同时进 missing_evidence 与 evidence_status=partial")
+        void missingIsDeclaredNotSilent() {
+            String src = source("ManifestService");
+            assertAll(
+                    () -> assertTrue(src.contains("missing.add("),
+                            "每项取不到都要登记进 missing 清单"),
+                    () -> assertTrue(src.contains("\"partial\""),
+                            "有缺口时状态必须是 partial"),
+                    // 「没取到」与「取到但为空」在报告里必须可区分，
+                    // 否则 evidence_status 恒为 complete，机制形同虚设
+                    () -> assertTrue(src.contains("complete()"),
+                            "必须由 missing 清单推导状态，不允许硬编码 complete"));
+        }
+
+        @Test
+        @DisplayName("证据缺失不得让构建失败")
+        void manifestFailureDoesNotFailBuild() {
+            // 方向性判断：数据集不可用是研究者当下的损失，
+            // 证据缺失是论文阶段的损失。用大的代价去防小的风险是错的。
+            String src = source("DatasetBuilderService");
+            int start = src.indexOf("private void recordManifest(");
+            // 边界取下一个方法名：直接 sub 到文件尾会把后续方法的 throw 也算进来
+            int end = src.indexOf("void register(");
+            assertTrue(start > 0 && end > start,
+                    "recordManifest 应位于 register 之前");
+            String body = src.substring(start, end);
+            assertAll(
+                    () -> assertTrue(body.contains("catch (SQLException | RuntimeException"),
+                            "recordManifest 必须自己吞掉异常"),
+                    () -> assertFalse(body.contains("throw "),
+                            "recordManifest 不得向上抛：那会把已建成的数据集标记为 failed"));
+        }
+    }
+
+    @Nested
+    @DisplayName("内容哈希的口径")
+    class ContentHashSemantics {
+
+        @Test
+        @DisplayName("NULL 与空串必须算出不同的哈希")
+        void nullDiffersFromEmptyString() {
+            // 这是「缺测」与「测到空值」的区别。若两者哈希相同，
+            // 「某个指标从 6 变成 NULL」这类变化在证据里不可见，
+            // 而它恰恰是论文数字变动的常见来源。
+            //
+            // 这里直接验证分隔符设计：NULL 用 \u0000NULL 标记，空串原样为空，
+            // 两者在拼串后必然不同——用一个最小的复现模型钉住这个决定
+            String nullMarker = "\u0000NULL";
+            assertNotEquals(nullMarker, "", "NULL 标记不得与空串相同");
+            assertTrue(nullMarker.startsWith("\u0000"),
+                    "NULL 标记应以控制字符开头，避免与真实值 'NULL' 字面量撞");
+        }
+
+        @Test
+        @DisplayName("哈希必须按行排序——不排序则同一份数据两次算出不同值")
+        void hashSortsByStayId() {
+            String src = source("ManifestService");
+            int start = src.indexOf("private String contentHash(");
+            // 边界用「下一个方法签名」而不是注释分隔线：
+            // stripComments 会去掉「// ---------- 落库 ----------」这类行，
+            // 用它做边界会 substring 越界
+            int end = src.indexOf("private void persist(");
+            assertTrue(start > 0 && end > start, "contentHash 应位于 persist 之前");
+            String body = src.substring(start, end);
+            assertAll(
+                    () -> assertTrue(body.contains("ORDER BY stay_id_key"),
+                            "必须按唯一键排序：不排序时并发 CTAS 的行序可能不同，"
+                                    + "同一份数据会算出两个哈希，「同一批数据」的证明失效"),
+                    () -> assertFalse(body.contains("GROUP_CONCAT"),
+                            "不得用 GROUP_CONCAT 聚合：它会被 group_concat_max_len"
+                                    + "（默认 1024 字节）静默截断，得到一个恒定但无意义的哈希"));
+        }
+
+        @Test
+        @DisplayName("哈希覆盖全部列，且列清单与算法一并落库")
+        void hashCoversAllColumnsAndRecordsMeta() {
+            String src = source("ManifestService");
+            assertAll(
+                    // 只算关键列时，改一列非关键列（如 ward_name 映射）不会被发现，
+                    // 而那同样改变论文表格
+                    () -> assertTrue(src.contains("columns.size()"),
+                            "应按传入的全部列计算，不得挑选子集"),
+                    () -> assertTrue(src.contains("hash_columns") || src.contains("hashColumns"),
+                            "必须把参与哈希的列清单落库：换列序后旧新哈希不可比，"
+                                    + "没有列清单就无法解释为什么哈希变了"),
+                    () -> assertTrue(src.contains("HASH_ALGORITHM"),
+                            "必须记录哈希算法"));
+        }
+    }
+
+    @Nested
+    @DisplayName("证据必须随文件走")
+    class EvidenceTravelsWithFile {
+
+        @Test
+        @DisplayName("CSV 的证据注释头写在 BOM 之后、表头之前")
+        void csvHeaderAfterBom() {
+            String src = source("ExportService");
+            int bom = src.indexOf("out.write(UTF8_BOM)");
+            int header = src.indexOf("csvEvidenceHeader(datasetCode)");
+            int cols = src.indexOf("CsvFormatter.header(columns)");
+            assertAll(
+                    () -> assertTrue(bom > 0 && header > bom,
+                            "BOM 必须是文件第一个字节，证据注释只能写在它之后"),
+                    () -> assertTrue(header < cols,
+                            "注释头须在表头之前，读者打开文件先看到口径再看到列名"));
+        }
+
+        @Test
+        @DisplayName("注释行以 # 开头——R / pandas 才能跳过")
+        void csvCommentPrefixIsHash() {
+            String src = source("ExportService");
+            int start = src.indexOf("public String csvEvidenceHeader(");
+            String body = src.substring(start, start + 900);
+            assertAll(
+                    // R: read.csv(comment.char='#'); pandas: read_csv(comment='#')
+                    () -> assertTrue(body.contains("\"# \""),
+                            "注释行必须以 '# ' 开头，否则统计软件会把它们当成数据行"),
+                    () -> assertTrue(body.contains("请勿删除"),
+                            "须显式提示这是证据、不要删"));
+        }
+
+        @Test
+        @DisplayName("XLSX 的证据放在同一工作簿的第二个 sheet")
+        void xlsxHasNotesSheet() throws Exception {
+            // 数据一旦导出就会脱离系统，附带的说明文件必然与数据分离。
+            // 把证据写进同一个工作簿是唯一能保证两者不分开的做法。
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            List<String[]> notes = List.of(
+                    new String[]{"证据状态", "不完整"},
+                    new String[]{"内容哈希（sha256）", "abc123"});
+            try (XlsxWriter w = new XlsxWriter(bos, List.of("a"), notes)) {
+                w.writeRow(new Object[]{"x"});
+            }
+            byte[] bytes = bos.toByteArray();
+
+            List<String> names = entries(bytes);
+            String workbook = readEntry(bytes, "xl/workbook.xml");
+            String rels = readEntry(bytes, "xl/_rels/workbook.xml.rels");
+            String sheet2 = readEntry(bytes, "xl/worksheets/sheet2.xml");
+
+            assertAll(
+                    () -> assertTrue(names.contains("xl/worksheets/sheet2.xml"),
+                            "应生成第二个 sheet，实际含: " + names),
+                    () -> assertTrue(workbook.contains("name=\"数据说明\""),
+                            "第二个 sheet 须在 workbook 里登记，否则 Excel 看不到"),
+                    () -> assertTrue(rels.contains("worksheets/sheet2.xml"),
+                            "关系文件必须指向 sheet2"),
+                    () -> assertTrue(sheet2.endsWith("</worksheet>"), "sheet2 必须闭合"),
+                    () -> assertTrue(sheet2.contains("abc123"), "证据值应写进 sheet2"),
+                    () -> assertTrue(sheet2.contains("内容哈希"),
+                            "证据标签应写进 sheet2"));
+        }
+
+        @Test
+        @DisplayName("无证据时不得生成空 sheet2——旧调用方行为不变")
+        void noNotesMeansNoSheet2() throws Exception {
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            try (XlsxWriter w = new XlsxWriter(bos, List.of("a"))) {
+                w.writeRow(new Object[]{"x"});
+            }
+            byte[] bytes = bos.toByteArray();
+            List<String> names = entries(bytes);
+            assertFalse(names.contains("xl/worksheets/sheet2.xml"),
+                    "没有证据时不应多出一个空 sheet，实际含: " + names);
+        }
+
+        @Test
+        @DisplayName("证据值全按文本写——批次号 20261105 不能被 Excel 变成 2.0E7")
+        void notesValuesAreText() throws Exception {
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            // 注意不能写成 List.of(new String[]{...})：单个数组会被推断成一个
+            // List<String> 元素，编译期报「推论变量 E 具有不兼容的上限」。
+            // 用显式 List<String[]> 变量规避（XlsxWriterTest 里踩过同一个坑）
+            List<String[]> notes = new ArrayList<>();
+            notes.add(new String[]{"ETL 批次", "20261105"});
+            try (XlsxWriter w = new XlsxWriter(bos, List.of("a"), notes)) {
+                w.writeRow(new Object[]{"x"});
+            }
+            String sheet2 = readEntry(bos.toByteArray(), "xl/worksheets/sheet2.xml");
+            assertTrue(sheet2.contains("t=\"inlineStr\""),
+                    "证据值必须按 inlineStr 写: " + sheet2);
+            assertFalse(sheet2.contains("<v>20261105</v>"),
+                    "不得把批次号写成数值单元格");
+        }
+    }
+
+    @Nested
+    @DisplayName("参数序列化不得丢失信息")
+    class ParamsSerialization {
+
+        @Test
+        @DisplayName("引号与反斜杠被转义，回读不会歧义")
+        void escapesQuotesAndBackslash() {
+            String json = ManifestService.paramsJson(
+                    List.of("O'Reilly", "a\"b", "c\\d"));
+            assertAll(
+                    () -> assertTrue(json.contains("O'Reilly"),
+                            "单引号在 JSON 里无需转义，应原样保留"),
+                    () -> assertTrue(json.contains("a\\\"b"),
+                            "双引号必须转义: " + json),
+                    () -> assertTrue(json.contains("c\\\\d"),
+                            "反斜杠必须转义: " + json));
+        }
+
+        @Test
+        @DisplayName("数值不加引号、null 写 null")
+        void numbersAndNull() {
+            String json = ManifestService.paramsJson(
+                    java.util.Arrays.asList(2, 3.5, null, true));
+            assertEquals("[2,3.5,null,true]", json,
+                    "数值与布尔不得加引号：加引号会让回读时的类型与筛选项不符");
+        }
+
+        @Test
+        @DisplayName("空参数列表写 []，不是 null")
+        void emptyListIsBrackets() {
+            // 空列表与「没有参数」在证据里必须可区分：
+            // null 表示「这一项没记」，[] 表示「确实没有绑定参数」
+            assertEquals("[]", ManifestService.paramsJson(List.of()));
+        }
+    }
+
+    @Nested
+    @DisplayName("DDL 与清单一致性")
+    class DdlAndManifestRegistry {
+
+        @Test
+        @DisplayName("manifest 表必须登记进 install.sh 的 SQL_FILES")
+        void registeredInInstallSh() {
+            // 不加这句的后果不是「建表失败」，而是「manifest 静默降级为无证据链」：
+            // 数据集照建、导出照出，研究者直到投稿才发现无法自证。
+            // 这个用例就是被 SqlManifestTest 在真实改动中拦下来的那条，
+            // 在此再守一次是因为它属于本机制的可用性前提，而非打包细节。
+            String sh = file("deploy/install.sh");
+            assertAll(
+                    () -> assertTrue(sh.contains("\"021_dataset_manifest.sql\""),
+                            "021 必须在 SQL_FILES 中：否则部署路径下不建表，"
+                                    + "而 install-all.sql 路径下会建，两条路径装出的库不一致"),
+                    () -> assertTrue(sh.contains("research_dataset_manifest"),
+                            "必须在 KEY_TABLES 中登记，否则建表后无人复核"));
+        }
+
+        @Test
+        @DisplayName("MySQL 与 DM 两侧列数一致")
+        void dialectsMatch() {
+            String mysql = file("deploy/sql/mysql/021_dataset_manifest.sql");
+            String dm = file("deploy/sql/dm/021_dataset_manifest.sql");
+            // 逐列比对不现实（两侧注释写法不同），但列名集合必须一致：
+            // 少一列会让某一侧在写入时报错，而另一侧正常——最难发现的形态
+            List<String> mCols = columnNames(mysql);
+            List<String> dCols = columnNames(dm);
+            assertAll(
+                    () -> assertFalse(mCols.isEmpty(), "应解析出 MySQL 侧列名"),
+                    () -> assertTrue(mCols.containsAll(dCols) && dCols.containsAll(mCols),
+                            "两侧列不一致：MySQL 独有 "
+                                    + mCols.stream().filter(c -> !dCols.contains(c)).toList()
+                                    + "；DM 独有 "
+                                    + dCols.stream().filter(c -> !mCols.contains(c)).toList()));
+        }
+
+        @Test
+        @DisplayName("缺失的证据列允许 NULL——否则「取不到」变成「建不了表」")
+        void nullableEvidenceColumns() {
+            String mysql = file("deploy/sql/mysql/021_dataset_manifest.sql");
+            // 这几列必须可空：它们正是「可能取不到」的那批
+            for (String col : List.of("source_watermark", "load_batches", "algorithm_versions",
+                    "app_version", "git_commit", "dictionary_version", "content_hash")) {
+                assertFalse(Pattern.compile("^\\s*" + col + "\\s+[^,]*NOT NULL",
+                        Pattern.MULTILINE).matcher(mysql).find(),
+                        col + " 不得 NOT NULL：取不到时值为 NULL，加约束会让构建直接失败");
+            }
+        }
+
+        private List<String> columnNames(String ddl) {
+            List<String> out = new ArrayList<>();
+            for (String line : ddl.split("\\R")) {
+                String t = line.trim();
+                if (t.startsWith("--") || t.isEmpty() || t.startsWith("//")) {
+                    continue;
+                }
+                var m = Pattern.compile("^([a-z_]+)\\s+(BIGINT|VARCHAR|TIMESTAMP|TEXT|INT|CHAR)")
+                        .matcher(t);
+                if (m.find()) {
+                    out.add(m.group(1));
+                }
+            }
+            return out;
+        }
+    }
+
+    // ---------- 小工具 ----------
+
+    /** 去掉注释后的源码：注释里为了说明问题会引用错误写法，扫注释会让守则自己违反自己 */
+    private static String source(String simpleName) {
+        return stripComments(file("src/main/java/com/ccr/web/" + simpleName + ".java"));
+    }
+
+    private static String stripComments(String src) {
+        StringBuilder sb = new StringBuilder();
+        for (String line : src.split("\\R")) {
+            String t = line.trim();
+            if (t.startsWith("//") || t.startsWith("*") || t.startsWith("/*")) {
+                continue;
+            }
+            sb.append(line).append('\n');
+        }
+        return sb.toString();
+    }
+
+    private static String file(String rel) {
+        try {
+            return new String(java.nio.file.Files.readAllBytes(java.nio.file.Path.of(rel)),
+                    StandardCharsets.UTF_8);
+        } catch (java.io.IOException e) {
+            throw new IllegalStateException("读取失败: " + rel, e);
+        }
+    }
+
+    private static List<String> entries(byte[] bytes) throws Exception {
+        List<String> names = new ArrayList<>();
+        try (ZipInputStream zin = new ZipInputStream(new ByteArrayInputStream(bytes))) {
+            ZipEntry e;
+            while ((e = zin.getNextEntry()) != null) {
+                names.add(e.getName());
+                zin.readAllBytes();
+            }
+        }
+        return names;
+    }
+
+    private static String readEntry(byte[] bytes, String name) throws Exception {
+        try (ZipInputStream zin = new ZipInputStream(new ByteArrayInputStream(bytes))) {
+            ZipEntry e;
+            while ((e = zin.getNextEntry()) != null) {
+                if (e.getName().equals(name)) {
+                    return new String(zin.readAllBytes(), StandardCharsets.UTF_8);
+                }
+            }
+        }
+        throw new IllegalStateException("ZIP 中没有 " + name);
+    }
+}

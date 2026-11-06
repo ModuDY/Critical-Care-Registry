@@ -12,28 +12,132 @@
     <main class="main">
         <div class="page-head">
             <div>
+                <div class="eyebrow">方法学</div>
                 <h1 class="page-title">变量字典</h1>
-                <p class="page-desc">可用研究变量与方法学定义，含类型、单位、参考区间与覆盖率</p>
+                <p class="page-desc">可用研究变量与方法学定义，含类型、单位、参考区间。覆盖率需按模块单独计算，因为它要扫事实表。</p>
             </div>
         </div>
 
         <div id="noticeSlot"></div>
 
         <div class="kpis" id="kpis"></div>
+        <div id="kpiNote"></div>
 
-        <div class="card">
-            <div style="display:flex;align-items:center;gap:12px;margin-bottom:14px;flex-wrap:wrap">
-                <input id="vSearch" type="text" placeholder="按变量名或编码筛选…"
-                       style="flex:1;min-width:200px;padding:8px 10px;border:1px solid var(--line);border-radius:var(--radius-sm);font-size:13px">
-                <select id="vModule" style="padding:8px 10px;border:1px solid var(--line);border-radius:var(--radius-sm);font-size:13px">
+        <section class="card" style="margin-top:40px">
+            <h2 class="card-title">
+                变量清单
+                <span class="count" id="vFilterInfo"></span>
+            </h2>
+
+            <!-- 筛选栏：搜索框与模块选择排在同一行，右侧显示当前结果数。
+                 搜索框不放在页头，因为它只作用于本节。 -->
+            <div class="v-toolbar">
+                <input id="vSearch" type="text" class="form-input" placeholder="按变量名或编码筛选">
+                <select id="vModule" class="form-input v-select">
                     <option value="">全部模块</option>
                 </select>
-                <span id="vFilterInfo" class="num" style="font-size:12px;color:var(--sub-dark)"></span>
             </div>
+
             <div id="groupSlot"></div>
-        </div>
+        </section>
     </main>
 </div>
+
+<style>
+    /* 筛选栏：输入框吃掉剩余宽度，下拉定宽。两者高度一致、基线对齐。 */
+    .v-toolbar {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding-bottom: 18px;
+        border-bottom: 1px solid var(--line-2);
+    }
+    .v-toolbar .form-input { height: 32px; font-size: 12.5px; }
+    .v-toolbar input.form-input { flex: 1 1 auto; min-width: 0; max-width: 320px; }
+    .v-toolbar .v-select { flex: 0 0 168px; }
+
+    /* 模块分组：组头是一条跨栏的细线 + 组名 + 三项计数 + 覆盖率入口。
+       组与组之间 40px，组内行距 0（表格自己带行高）。 */
+    .v-group { margin-top: 34px; }
+    .v-group:first-of-type { margin-top: 22px; }
+
+    .v-group-head {
+        display: flex;
+        align-items: baseline;
+        gap: 14px;
+        padding-bottom: 8px;
+        border-bottom: 1px solid var(--line);
+        flex-wrap: wrap;
+    }
+
+    .v-group-head .g-name {
+        font-family: var(--serif);
+        font-size: 15px;
+        font-weight: 600;
+        color: var(--ink);
+    }
+
+    .v-group-head .g-meta {
+        font-family: var(--mono);
+        font-variant-numeric: tabular-nums;
+        font-size: 11.5px;
+        color: var(--sub);
+    }
+
+    .v-group-head .g-act { margin-left: auto; }
+
+    /* 覆盖率结果：一条清单式的小字，附在组下而不是表格里，
+       因为它描述的是"这个模块被统计了没有"，不是某个变量的属性。 */
+    .v-stats {
+        padding: 10px 0 0;
+        font-size: 11.5px;
+        line-height: 1.75;
+        color: var(--sub);
+    }
+    .v-stats .warn { color: var(--warn-text); }
+    .v-stats .bad { color: var(--bad-text); }
+
+    /* 变量表：名称占大部分宽度，其余列定宽收窄。
+       密度是第一位的：一张字典要让读者能一屏扫过十几行做比较。 */
+    .var-table {
+        table-layout: fixed;
+    }
+    .var-table th:first-child,
+    .var-table td:first-child { padding-right: 32px; }
+    .var-table td { vertical-align: top; padding-top: 11px; padding-bottom: 11px; }
+    .var-table .v-name {
+        color: var(--text);
+        font-weight: 500;
+    }
+    .var-table .v-type,
+    .var-table .v-unit,
+    .var-table .v-ref {
+        font-size: 12px;
+        color: var(--sub);
+    }
+    .var-table .v-code {
+        font-size: 11.5px;
+        color: var(--muted);
+    }
+    /* 单位与参考区间用等宽：mg/L 与 mmol/L 这类串竖着看要能对齐 */
+    .var-table .v-unit,
+    .var-table .v-ref { font-family: var(--mono); letter-spacing: 0; }
+
+    /* 覆盖率附着在变量名下方，不新增一列：本例只对当前模块计算，
+       给整张表加一列会让其余模块那列全空。 */
+    .v-cov {
+        display: block;
+        margin-top: 4px;
+        font-size: 11px;
+        line-height: 1.6;
+        color: var(--sub);
+        font-family: var(--sans);
+        font-weight: 400;
+    }
+    .v-cov.hot { color: var(--bad-text); }
+    .v-cov.mid { color: var(--warn-text); }
+    .v-cov.none { color: var(--warn-text); }
+</style>
 
 <script src="/js/app.js"></script>
 <script>
@@ -71,19 +175,36 @@
                 });
             });
             var undeclared = Math.max(0, total - numeric - text);
-            document.getElementById('kpis').innerHTML =
-                '<div class="kpi"><div class="ico i1">变</div><div><div class="t">变量总数</div>' +
-                '<div class="v num">' + total + '</div>' +
-                '<div class="d">跨 ' + DATA.groups.length + ' 个来源模块</div></div></div>' +
-                '<div class="kpi"><div class="ico i2">数</div><div><div class="t">数值型</div>' +
-                '<div class="v num">' + numeric + '</div>' +
-                '<div class="d">字典明确声明可计算</div></div></div>' +
-                '<div class="kpi"><div class="ico i3">文</div><div><div class="t">文本型</div>' +
-                '<div class="v num">' + text + '</div>' +
-                '<div class="d">需先编码才能建模</div></div></div>' +
-                '<div class="kpi"><div class="ico i4">未</div><div><div class="t">类型未声明</div>' +
-                '<div class="v num">' + undeclared + '</div>' +
-                '<div class="d">字典无 is_number，实际取值见覆盖率</div></div></div>';
+
+            CCR.renderKpiBand(document.getElementById('kpis'), [
+                {
+                    label: '变量总数',
+                    value: CCR.n(total),
+                    note: '跨 ' + DATA.groups.length + ' 个来源模块'
+                },
+                {
+                    label: '数值型',
+                    value: CCR.n(numeric),
+                    note: '字典明确声明可计算'
+                },
+                {
+                    label: '文本型',
+                    value: CCR.n(text),
+                    note: '需先编码才能建模'
+                },
+                {
+                    label: '类型未声明',
+                    value: CCR.n(undeclared),
+                    note: '字典无 is_number，实际取值见覆盖率'
+                }
+            ]);
+
+            if (undeclared > 0) {
+                document.getElementById('kpiNote').innerHTML = CCR.caption(
+                    '「类型未声明」不是缺陷，是来源库的事实：' +
+                    '只有观察项写了 is_number，检验、药品、出入量均为空。' +
+                    '这些变量能否计算，要看覆盖率一节的实际取值，不能按字典类型判定。');
+            }
         }
 
         function matchItem(v, q) {
@@ -96,39 +217,33 @@
         }
 
         /**
-         * 渲染变量卡片。
+         * 变量行。
          *
-         * <p>每张卡给出：名称、编码、类型、单位、参考区间。
-         * 没有单位或参考区间时显示「—」而不是隐藏 —— 缺字段本身是
-         * 一条值得看的信息（说明字典同步没带过来），藏掉就看不出来了。
+         * 表格而不是卡片：两千多个变量用卡片铺开要滚几十屏，
+         * 且「单位」「参考区间」在两行卡片里对不齐，读者无法竖着比较。
+         * 表格让同一列的值天然可比，这正是字典的用途。
          */
-        function itemCard(module, v) {
-            var badges = '';
-            if (v.type) {
-                badges += '<span class="tag ' +
-                    (v.type.indexOf('数值') === 0 ? 'tag-blue' : 'tag-gray') + '" ' +
-                    'style="font-size:10px">' + esc(v.type) + '</span>';
-            }
-            if (v.direction) {
-                badges += '<span class="tag tag-green" style="font-size:10px">' +
-                    esc(v.direction) + '</span>';
-            }
+        function itemRow(module, v) {
+            var typeCell = v.type
+                ? '<span class="v-type">' + esc(v.type) + '</span>'
+                : CCR.dash;
 
-            var meta = [];
-            meta.push('单位 ' + (v.unit ? esc(v.unit) : '—'));
-            meta.push('参考 ' + (v.referenceRange ? esc(v.referenceRange) : '—'));
+            // 方向（升高代表恶化/好转）只在字典声明时显示，不猜
+            var dirCell = v.direction
+                ? '<span class="tag ' +
+                  (v.direction.indexOf('↑') === 0 ? 'tag-red' : 'tag-green') + '">' +
+                  esc(v.direction) + '</span>'
+                : CCR.dash;
 
-            return '<div class="var-card" data-module="' + esc(module) + '"' +
-                ' data-code="' + esc(v.code) + '"' +
-                ' style="border:1px solid var(--line);border-radius:var(--radius-sm);' +
-                'padding:10px 12px;margin-bottom:8px;background:var(--card)">' +
-                '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
-                '<span style="font-size:13px;font-weight:600;color:var(--text)">' +
-                esc(v.name || v.code) + '</span>' + badges +
-                '<span class="num" style="font-size:11px;color:var(--sub-dark)">' +
-                esc(v.code) + '</span></div>' +
-                '<div style="font-size:11px;color:var(--sub-dark);margin-top:5px">' +
-                meta.join(' · ') + '</div></div>';
+            return '<tr class="var-row" data-module="' + esc(module) + '"' +
+                ' data-code="' + esc(v.code) + '">' +
+                '<td><span class="v-name">' + esc(v.name || v.code) + '</span></td>' +
+                '<td><span class="num v-code">' + esc(v.code) + '</span></td>' +
+                '<td>' + typeCell + '</td>' +
+                '<td><span class="num v-unit">' + (v.unit ? esc(v.unit) : CCR.dash) + '</span></td>' +
+                '<td><span class="num v-ref">' + (v.referenceRange ? esc(v.referenceRange) : CCR.dash) + '</span></td>' +
+                '<td>' + dirCell + '</td>' +
+                '</tr>';
         }
 
         function renderGroups() {
@@ -148,27 +263,42 @@
                 shown += items.length;
 
                 var statBtn = g.statsSupported
-                    ? '<button class="link-btn" data-stats="' + esc(g.module) + '">' +
+                    ? '<button class="link-btn g-act" data-stats="' + esc(g.module) + '">' +
                       (STATS[g.module] ? '刷新覆盖率' : '计算覆盖率') + '</button>'
-                    : '<span style="font-size:11px;color:var(--muted)">无对应事实表</span>';
+                    : '<span class="g-meta g-act">无对应事实表，不计算覆盖率</span>';
 
-                html += '<div style="margin-bottom:20px">' +
-                    '<div style="display:flex;align-items:baseline;gap:10px;margin-bottom:8px;flex-wrap:wrap">' +
-                    '<span style="font-size:14px;font-weight:600;color:var(--text)">' +
-                    esc(g.name) + '</span>' +
-                    '<span class="num" style="font-size:11px;color:var(--sub-dark)">' +
-                    items.length + (items.length < g.count ? ' / ' + g.count : '') + ' 项</span>' +
-                    statBtn + '</div>' +
+                // 组计数：显示"当前筛出 / 全组总数"，两者不等时才有意义
+                var countText = items.length < g.count
+                    ? CCR.n(items.length) + ' / ' + CCR.n(g.count) + ' 项'
+                    : CCR.n(g.count) + ' 项';
+
+                html += '<div class="v-group">' +
+                    '<div class="v-group-head">' +
+                    '<span class="g-name">' + esc(g.name) + '</span>' +
+                    '<span class="g-meta">' + countText + '</span>' +
+                    statBtn +
+                    '</div>' +
                     '<div id="stats-' + esc(g.module) + '"></div>' +
-                    items.map(function (v) { return itemCard(g.module, v); }).join('') +
+                    '<table class="var-table"><thead><tr>' +
+                    '<th>变量</th>' +
+                    '<th style="width:132px">编码</th>' +
+                    '<th style="width:88px">类型</th>' +
+                    '<th style="width:104px">单位</th>' +
+                    '<th style="width:132px">参考区间</th>' +
+                    '<th style="width:104px">方向</th>' +
+                    '</tr></thead><tbody>' +
+                    items.map(function (v) { return itemRow(g.module, v); }).join('') +
+                    '</tbody></table>' +
                     '</div>';
             });
 
             document.getElementById('groupSlot').innerHTML = html ||
-                '<div style="padding:20px;text-align:center;color:var(--sub-dark);font-size:13px">' +
-                '没有匹配的变量</div>';
+                '<div class="empty">' +
+                '<div class="t">没有匹配的变量</div>' +
+                '<div class="d">清空搜索词，或换一个模块再看。</div></div>';
+
             document.getElementById('vFilterInfo').textContent =
-                q ? '筛出 ' + shown + ' 项' : '';
+                q ? CCR.n(shown) + ' 项命中' : '';
 
             bindActions();
             // 已算过统计的模块，立即把结果贴回去（切换筛选时不会丢）
@@ -192,8 +322,7 @@
                 return;
             }
             if (data.unsupported) {
-                box.innerHTML = '<div style="font-size:11px;color:var(--sub-dark);margin-bottom:8px">' +
-                    esc(data.note) + '</div>';
+                box.innerHTML = '<div class="v-stats">' + esc(data.note) + '</div>';
                 return;
             }
             // 【部分失败不应吃掉已算出的结果】原实现是
@@ -204,66 +333,71 @@
             // 顶部加一条说明，同时把已算出的项照常渲染，
             // 失败的项由 notCounted 标记显示「未统计」。
             if (!data.items || data.items.length === 0) {
-                box.innerHTML = '<div style="font-size:11px;color:#b45309;margin-bottom:8px">' +
-                    esc(data.note || data.error || '统计失败') + '</div>';
+                box.innerHTML = '<div class="v-stats"><span class="bad">' +
+                    esc(data.note || data.error || '统计失败') + '</span></div>';
                 return;
             }
-            if (data.degraded || data.partialNote) {
-                var warn = document.createElement('div');
-                warn.style.cssText = 'font-size:11px;color:#b45309;margin-bottom:8px';
-                warn.textContent = data.partialNote || data.note
-                    || '部分批次未统计完成，标「未统计」的项请重试';
-                box.appendChild(warn);
-            }
+
+            var line = (data.degraded || data.partialNote)
+                ? '<span class="warn">'
+                    + esc(data.partialNote || data.note
+                        || '部分批次未统计完成，标「未统计」的项请重试')
+                    + '</span>　'
+                : '';
+
+            box.innerHTML = '<div class="v-stats">' + line +
+                '分母：' + esc(data.baseLabel || '停留') + '共 ' +
+                '<span class="num">' + CCR.n(data.baseCount) + '</span> 个</div>';
 
             var byCode = {};
             (data.items || []).forEach(function (it) {
                 byCode[it.code] = it;
             });
 
-            // 把覆盖率写回每个变量卡片
-            document.querySelectorAll('[data-module="' + module + '"]').forEach(function (card) {
-                var code = card.getAttribute('data-code');
+            // 把覆盖率写回每个变量行
+            document.querySelectorAll('[data-module="' + module + '"]').forEach(function (row) {
+                var code = row.getAttribute('data-code');
                 var it = byCode[code];
-                var old = card.querySelector('.cov-line');
+                var old = row.querySelector('.cov-cell');
                 if (old) {
                     old.remove();
                 }
                 if (!it) {
                     return;
                 }
+
                 var rate = it.missingRate;
                 var covered = it.covered;
                 var total = data.baseCount;
+
+                // 覆盖率附着在变量名下方，不新增一列：
+                // 本例只对当前模块计算，给整张表加一列会让其余模块的列全空。
+                var nameCell = row.querySelector('td');
+                var span = document.createElement('span');
+                span.className = 'v-cov cov-cell';
 
                 // 【未统计 ≠ 0】后端在该项所在批次失败时置 notCounted=true、
                 // covered/factRows 为 null。此时渲染「未统计」，
                 // 绝不能显示「覆盖 0 / 6623，共 0 条记录」——
                 // 那会让人以为这个指标一条数据都没有，实际是统计没跑成。
                 if (it.notCounted) {
-                    var nc = document.createElement('div');
-                    nc.className = 'cov-line';
-                    nc.style.cssText = 'font-size:11px;margin-top:5px;color:#b45309';
-                    nc.textContent = '未统计（该批次查询失败或超时），'
-                        + '不代表没有数据；请点「刷新覆盖率」重试';
-                    card.appendChild(nc);
+                    span.className += ' none';
+                    span.textContent = '未统计（该批次查询失败或超时），不代表没有数据';
+                    nameCell.appendChild(span);
                     return;
                 }
 
-                var color = rate === null ? 'var(--sub-dark)'
-                    : (rate > 60 ? '#b91c1c' : (rate > 30 ? '#b45309' : '#15803d'));
-                var line = document.createElement('div');
-                line.className = 'cov-line';
-                line.style.cssText = 'font-size:11px;margin-top:5px;color:' + color;
-                line.textContent = '覆盖 ' + covered + ' / ' + total + ' '
+                if (rate !== null && rate > 60) {
+                    span.className += ' hot';
+                } else if (rate !== null && rate > 30) {
+                    span.className += ' mid';
+                }
+                span.textContent = '覆盖 ' + CCR.n(covered) + ' / ' + CCR.n(total) + ' '
                     + (data.baseLabel || '停留')
                     + (rate === null ? '' : '（缺失 ' + rate + '%）')
-                    + '，共 ' + it.factRows + ' 条记录';
-                card.appendChild(line);
+                    + '，' + CCR.n(it.factRows) + ' 条记录';
+                nameCell.appendChild(span);
             });
-
-            box.innerHTML = '<div style="font-size:11px;color:var(--sub-dark);margin-bottom:8px">' +
-                '分母：' + esc(data.baseLabel || '停留') + '共 ' + data.baseCount + ' 个</div>';
         }
 
         function bindActions() {
@@ -287,8 +421,7 @@
                 btn.textContent = '计算中…';
             }
             if (box) {
-                box.innerHTML = '<div style="font-size:11px;color:var(--sub-dark);margin-bottom:8px">' +
-                    '正在统计，事实表较大时需要几秒…</div>';
+                box.innerHTML = '<div class="v-stats">正在统计，事实表较大时需要几秒。</div>';
             }
             try {
                 var data = await CCR.api('/api/variables/' + encodeURIComponent(module) + '/stats');
@@ -298,8 +431,8 @@
                 }
             } catch (e) {
                 if (box) {
-                    box.innerHTML = '<div style="font-size:11px;color:#b91c1c;margin-bottom:8px">' +
-                        esc('统计失败：' + (e.detail || e.message)) + '</div>';
+                    box.innerHTML = '<div class="v-stats"><span class="bad">' +
+                        esc('统计失败：' + (e.detail || e.message)) + '</span></div>';
                 }
             } finally {
                 if (btn) {
@@ -337,7 +470,7 @@
             DATA.groups.forEach(function (g) {
                 var opt = document.createElement('option');
                 opt.value = g.module;
-                opt.textContent = g.name + '（' + g.count + '）';
+                opt.textContent = g.name + '（' + CCR.n(g.count) + '）';
                 sel.appendChild(opt);
             });
 
