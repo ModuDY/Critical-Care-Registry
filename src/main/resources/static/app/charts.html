@@ -40,6 +40,17 @@
             停留时长分布
             <span class="meta" id="losMeta"></span>
         </h2>
+        <!-- 导出条紧跟标题下方并右对齐，不放在图下方：图下方已被图注占满，
+             按钮挤在那里会让「图注」看起来像「按钮说明」，读者会把
+             「n = 6,623 次 ICU 停留」当成导出按钮的说明。
+             右对齐则让它退到版心边缘，读图时几乎注意不到。 -->
+        <div class="export-bar">
+            <span class="export-hint">论文导出</span>
+            <button class="btn-xs" data-export="los" data-fmt="png">PNG 300dpi</button>
+            <button class="btn-xs" data-export="los" data-fmt="svg">SVG</button>
+            <button class="btn-xs" data-export="los" data-fmt="pdf">PDF</button>
+            <button class="btn-xs" data-export="los" data-fmt="csv">绘图数据</button>
+        </div>
         <div class="figure">
             <div class="chart-wrap"><canvas id="losChart"></canvas></div>
             <div class="chart-legend">
@@ -57,6 +68,13 @@
             结局构成
             <span class="meta" id="outcomeMeta"></span>
         </h2>
+        <div class="export-bar">
+            <span class="export-hint">论文导出</span>
+            <button class="btn-xs" data-export="outcome" data-fmt="png">PNG 300dpi</button>
+            <button class="btn-xs" data-export="outcome" data-fmt="svg">SVG</button>
+            <button class="btn-xs" data-export="outcome" data-fmt="pdf">PDF</button>
+            <button class="btn-xs" data-export="outcome" data-fmt="csv">绘图数据</button>
+        </div>
         <div class="figure">
             <div class="chart-wrap outcome-wrap"><canvas id="outcomeChart"></canvas></div>
             <div class="chart-legend">
@@ -74,6 +92,13 @@
             SOFA 器官项子分
             <span class="meta" id="scoreMeta"></span>
         </h2>
+        <div class="export-bar">
+            <span class="export-hint">论文导出</span>
+            <button class="btn-xs" data-export="score" data-fmt="png">PNG 300dpi</button>
+            <button class="btn-xs" data-export="score" data-fmt="svg">SVG</button>
+            <button class="btn-xs" data-export="score" data-fmt="pdf">PDF</button>
+            <button class="btn-xs" data-export="score" data-fmt="csv">绘图数据</button>
+        </div>
         <div class="figure">
             <div class="chart-wrap"><canvas id="scoreChart"></canvas></div>
             <div class="chart-legend">
@@ -101,6 +126,28 @@
     /* 图形区：图在上、注在下，与论文版式一致。
        不加卡片阴影、不加圆角——图本身是内容，不需要再套一层容器。 */
     .figure { padding: 4px 0 0; }
+
+    /* 导出条。右对齐 + 上方负外边距：标题自身的下内边距已有 14px，
+       再叠一层 12px 会让图被推下去一整行，三张图各推一次，
+       页面纵向就多出小半屏空白。 */
+    .export-bar {
+        display: flex;
+        align-items: center;
+        justify-content: flex-end;
+        gap: 6px;
+        margin: -6px 0 10px;
+        flex-wrap: wrap;
+    }
+
+    /* 「论文导出」四字是这排按钮的定语，不是按钮。
+       用最轻的中性色、不加背景，才不会被误点。
+       右对齐时它必须排在按钮之前（视觉上在左），否则读作「导出后的落款」。 */
+    .export-hint {
+        font-size: 11px;
+        color: var(--muted);
+        margin-right: 2px;
+        letter-spacing: 0;
+    }
 
     .outcome-wrap { height: 300px; }
 
@@ -658,6 +705,292 @@
                 + '上图只能代表前者。</p>';
         }
 
+        // ------------------------------------------------------ 论文导出
+
+        /**
+         * 导出用的图名：与后端 {@code Built.title()} 逐字一致。
+         *
+         * <p>为什么不能直接复用页面上的 {@code card-title}：页面上第三张图叫
+         * 「SOFA 器官项子分」，导出文件里叫「SOFA 器官功能分项均值」——
+         * 前者是导航用的短名，后者是能单独出现在论文图注里的全名。
+         * 让用户在弹层里看到的标题，就是他打开下载文件时看到的标题，
+         * 两处不一致会让人怀疑「是不是导错了图」。
+         */
+        var EXPORT_TITLE = {
+            los: '停留时长分布',
+            outcome: '结局构成',
+            score: 'SOFA 器官功能分项均值'
+        };
+
+        /**
+         * 导出能力说明只取一次。
+         *
+         * <p>尺寸、dpi、字体策略不随图变化（三张图共用同一个画布模型），
+         * 每次点导出都请求一遍纯属多余；而它只在弹层里显示，
+         * 因此懒加载——从不导出的人一次也不必为它付代价。
+         */
+        var exportInfoCache = null;
+
+        function exportInfo() {
+            if (!exportInfoCache) {
+                exportInfoCache = CCR.api('/api/charts/export-options')
+                    .catch(function (e) {
+                        return { error: e.detail || e.message };
+                    });
+            }
+            return exportInfoCache;
+        }
+
+        /** 格式说明：把「PNG」「SVG」这种缩写展开成用户真正关心的那件事 */
+        function fmtLabel(fmt, opt) {
+            switch (fmt) {
+                case 'png':
+                    return 'PNG 位图 · ' + (opt.pngPixels || '') + ' px，'
+                        + (opt.dpi || 300) + ' dpi';
+                case 'svg':
+                    return 'SVG 矢量 · 可无损缩放';
+                case 'pdf':
+                    return 'PDF 矢量 · 投稿系统通用';
+                case 'csv':
+                    return 'CSV 绘图数据 · 含分母与排除量';
+                default:
+                    return fmt;
+            }
+        }
+
+        /**
+         * 取回文件并保存。
+         *
+         * <p><b>这里用 fetch + Blob，而数据集页用 {@code <a download>}：
+         * 差别不是风格，是文件体积。</b>导出的图是几十 KB 级
+         * （实测 png 77,196 / svg 82,998 / pdf 96,279 字节），
+         * 不存在「先整个读进内存再卡死」的风险；换来两件数据集页做不到的事：
+         * <ol>
+         *   <li>能读到响应头里的 {@code X-Export-Code}，把本次审计批次号
+         *       回显给用户。{@code <a download>} 完全不暴露响应头，
+         *       数据集页至今无法显示批次号，原因就在这里。</li>
+         *   <li>后端拒绝（400：格式不对、接收方为空、取数失败）能被解析成
+         *       中文原因。用 {@code <a download>} 时，400 会变成「下载下来一个
+         *       装着错误 JSON 的文件」，用户拿到一个打不开的附件，
+         *       而真正的原因在文件里。</li>
+         * </ol>
+         */
+        async function fetchExport(key, fmt, recipient, purpose) {
+            var url = '/api/charts/' + encodeURIComponent(key) + '/export'
+                + '?format=' + encodeURIComponent(fmt)
+                + '&recipient=' + encodeURIComponent(recipient)
+                + '&purpose=' + encodeURIComponent(purpose);
+
+            var resp = await fetch(url, { credentials: 'same-origin' });
+            if (resp.status === 401) {
+                location.href = '/login.html';
+                throw new Error('未登录');
+            }
+            if (!resp.ok) {
+                var msg = '';
+                try {
+                    var body = await resp.json();
+                    // Spring 把 ResponseStatusException 的原因放在 message 字段
+                    msg = body.message || body.error || '';
+                } catch (e) {
+                    // 响应不是 JSON（如网关返回 HTML）：只保留状态码
+                }
+                var err = new Error(msg || ('请求失败 HTTP ' + resp.status));
+                err.status = resp.status;
+                throw err;
+            }
+            return {
+                blob: await resp.blob(),
+                code: resp.headers.get('X-Export-Code') || ''
+            };
+        }
+
+        /** 触发保存。文件名与后端 Content-Disposition 里的 UTF-8 名一致 */
+        function saveBlob(blob, filename) {
+            var url = URL.createObjectURL(blob);
+            var a = document.createElement('a');
+            a.href = url;
+            a.download = filename;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            // 立刻 revoke 会让部分浏览器在写盘前丢掉这个 blob，
+            // 给一拍再释放。1s 后释放对内存毫无压力（文件只有几十 KB）
+            setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+        }
+
+        /**
+         * 导出弹层。
+         *
+         * <p><b>为什么不加「记住上次填的接收方与用途」：</b>那样第二次导出的
+         * 审计记录里会出现用户没再确认过的接收方。图表页一次典型用法是
+         * 「同一张图导四种格式」、紧接着「换一张图导四种格式」——
+         * 第二张图往往是给另一个接收方的。自动带上一次的值，会让审计表里
+         * 出现「接收方写错了但确实已记录」的条目，而审计的价值正是它记得准。
+         * 故每次都从头填，用 placeholder 给示例降低输入成本。
+         */
+        async function openExport(key, fmt) {
+            var info = await exportInfo();
+            if (info.error) {
+                document.getElementById('noticeSlot').appendChild(
+                    CCR.errorNotice('读取导出能力失败：' + info.error));
+                return;
+            }
+
+            var title = EXPORT_TITLE[key] || key;
+
+            var mask = document.createElement('div');
+            mask.className = 'modal-mask';
+            mask.innerHTML =
+                '<div class="modal" style="width:min(620px,92vw)">' +
+                '<div class="modal-head">' +
+                '<span class="t">导出 · ' + CCR.escape(title) + '</span>' +
+                '<button class="link-btn" id="cxClose" type="button">关闭</button>' +
+                '</div>' +
+                '<div style="padding:20px 24px">' +
+
+                '<p class="caption" style="margin:0 0 6px">' +
+                CCR.escape(info.note || '') + '</p>' +
+                '<p class="caption" style="margin:0 0 18px">' +
+                CCR.escape(info.font || '') +
+                '；版面 4 × 3 英寸（' + (info.pngPixels || '') + ' px）。' +
+                '</p>' +
+
+                '<div class="field">' +
+                '<label for="cxFormat">导出格式</label>' +
+                '<select id="cxFormat">' +
+                ['png', 'svg', 'pdf', 'csv'].map(function (f) {
+                    return '<option value="' + f + '"'
+                        + (f === fmt ? ' selected' : '') + '>'
+                        + CCR.escape(fmtLabel(f, info)) + '</option>';
+                }).join('') +
+                '</select></div>' +
+
+                '<div class="field">' +
+                '<label for="cxRecipient">数据接收方 <span class="req">*</span></label>' +
+                '<input id="cxRecipient" type="text" maxlength="255" ' +
+                'placeholder="如：心内科 张医生 / 某大学课题组">' +
+                '</div>' +
+
+                '<div class="field">' +
+                '<label for="cxPurpose">数据用途 <span class="req">*</span></label>' +
+                '<textarea id="cxPurpose" rows="3" placeholder="如：ARDS 俯卧位通气时长与预后分析（院内课题 CCR-2026-012）"></textarea>' +
+                '</div>' +
+
+                /* 图表看起来"只是张图、不含患者个体数据"，但柱高来自真实例数。
+                   这句话必须写在弹层里而不是藏在文档里：它解释了这个留痕
+                   为什么不是走过场。 */
+                '<div class="notice n-warn" style="margin:0 0 16px">' +
+                '<span class="k">留痕</span>' +
+                '<span class="b">图里没有姓名与住院号，但柱高就是真实病例数——'
+                + '一张 ' + CCR.escape(title) + ' 的分布图能反推科室规模与病种构成，'
+                + '仍属对外披露信息。接收方、用途、导出人、时间与 IP 会一并写入'
+                + '导出审计表，导出与图表数据各记一条。</span></div>' +
+
+                '<div id="cxError" class="filter-error" hidden></div>' +
+                '<div class="form-actions">' +
+                '<button class="btn btn-primary" id="cxGo" type="button">开始导出</button>' +
+                '<button class="btn" id="cxCancel" type="button">取 消</button>' +
+                '</div></div></div>';
+
+            document.body.appendChild(mask);
+
+            function close() {
+                if (mask.parentNode) {
+                    document.body.removeChild(mask);
+                }
+            }
+            mask.querySelector('#cxClose').addEventListener('click', close);
+            mask.querySelector('#cxCancel').addEventListener('click', close);
+
+            var errBox = mask.querySelector('#cxError');
+            function showErr(msg) {
+                errBox.hidden = !msg;
+                errBox.textContent = msg || '';
+            }
+
+            mask.querySelector('#cxGo').addEventListener('click', async function () {
+                var recipient = mask.querySelector('#cxRecipient').value.trim();
+                var purpose = mask.querySelector('#cxPurpose').value.trim();
+                var format = mask.querySelector('#cxFormat').value;
+
+                // 前端拦一次是即时反馈，后端拦是最终保证——两者都要
+                // （后端不拦的话，绕过页面直接拼 URL 就能不留痕地导出）
+                if (!recipient) {
+                    showErr('必须填写数据接收方');
+                    return;
+                }
+                if (!purpose) {
+                    showErr('必须填写数据用途');
+                    return;
+                }
+                showErr('');
+
+                var btn = mask.querySelector('#cxGo');
+                btn.disabled = true;
+                btn.textContent = '导出中…';
+
+                try {
+                    var r = await fetchExport(key, format, recipient, purpose);
+                    saveBlob(r.blob, title + '.' + format);
+                    close();
+
+                    var slot = document.getElementById('noticeSlot');
+                    slot.innerHTML = '';
+                    slot.appendChild(CCR.warnNotice(
+                        '已导出 ' + format.toUpperCase() + '（' + title + '）。'
+                        + (r.code ? '本次批次 ' + r.code + '，' : '')
+                        + '文件由浏览器下载；导出已记入审计（接收方：' + recipient + '）。'));
+                } catch (e) {
+                    btn.disabled = false;
+                    btn.textContent = '开始导出';
+                    showErr(e.status === 403
+                        ? (e.message || '当前角色不可导出')
+                        : (e.detail || e.message));
+                }
+            });
+        }
+
+        /** 给三处导出条绑定点击 */
+        function wireExport() {
+            document.querySelectorAll('.export-bar [data-export]').forEach(function (btn) {
+                btn.addEventListener('click', function () {
+                    var key = btn.getAttribute('data-export');
+                    var fmt = btn.getAttribute('data-fmt');
+                    openExport(key, fmt);
+                });
+            });
+        }
+
+        /**
+         * 只读账号不显示导出按钮。
+         *
+         * <p>后端已按角色拒绝（403），但把按钮留着、让人先填完接收方与用途
+         * 再被告知「你不能导」，等于白填一趟。后端拦是最终保证，
+         * 前端藏是即时反馈。这里不隐藏成空白，而是换成一句说明——
+         * 页面上凭空少一排按钮，会让人以为导出功能坏了。
+         */
+        function gateExportByRole(role) {
+            if (role === 'ADMIN' || role === 'RESEARCHER') return;
+            document.querySelectorAll('.export-bar').forEach(function (bar) {
+                bar.innerHTML = '<span class="export-hint">当前角色不可导出</span>';
+            });
+        }
+
+        /**
+         * 图没画出来时移除它那一排导出按钮。
+         *
+         * <p>后端取数失败会 400，所以按钮留着必然点一次错一次；
+         * 而「图是空的、旁边却有四个导出按钮」看起来像「导出坏了」，
+         * 实际是这张图本来就没数据。
+         */
+        function dropExportBar(key) {
+            var btn = document.querySelector('.export-bar [data-export="' + key + '"]');
+            if (btn && btn.parentNode && btn.parentNode.parentNode) {
+                btn.parentNode.parentNode.removeChild(btn.parentNode);
+            }
+        }
+
         // ---------------------------------------------------------- 加载
 
         async function load() {
@@ -695,6 +1028,7 @@
             if (los.error) {
                 document.getElementById('losSlots').innerHTML =
                     CCR.errorNotice('停留时长图加载失败：' + los.error).outerHTML;
+                dropExportBar('los');
             } else {
                 renderLos(los);
             }
@@ -702,6 +1036,7 @@
             if (outcome.error) {
                 document.getElementById('outcomeSlots').innerHTML =
                     CCR.errorNotice('结局构成图加载失败：' + outcome.error).outerHTML;
+                dropExportBar('outcome');
             } else {
                 renderOutcome(outcome);
             }
@@ -710,6 +1045,7 @@
                 document.getElementById('scoreSlots').innerHTML =
                     CCR.errorNotice('评分图加载失败：' + score.error).outerHTML;
                 document.getElementById('layerSlots').innerHTML = '';
+                dropExportBar('score');
             } else {
                 renderScore(score);
                 renderLayers(score);
@@ -717,7 +1053,9 @@
         }
 
         (async function () {
-            await CCR.shell('charts');
+            var session = await CCR.shell('charts');
+            gateExportByRole(session && session.role);
+            wireExport();
             await load();
         })();
     })();

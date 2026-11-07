@@ -768,6 +768,13 @@ td.num, th.num { text-align: right; }
 .btn-danger:hover { background: var(--bad-bg); border-color: #DDB5B2; color: var(--bad-text); }
 
 .btn-sm { height: 28px; padding: 0 10px; font-size: 12px; }
+
+/* 比 btn-sm 再小一档，用于「图表页的论文导出」这类次要动作。
+   字号不再往下压：11px 的中文按钮在 100% 缩放的内网机器上已经开始糊，
+   而「PDF」这种全大写拉丁串在 11px 下还会和「300dpi」挤成一团。
+   要更轻就靠留白与描边，不靠字号。 */
+.btn-xs { height: 26px; padding: 0 9px; font-size: 12px; }
+
 .btn-block { width: 100%; }
 
 /* 页头主按钮更高一档，与标题基线对齐 */
