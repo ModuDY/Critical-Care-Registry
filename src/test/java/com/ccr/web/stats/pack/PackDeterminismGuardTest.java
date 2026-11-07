@@ -1088,6 +1088,286 @@ class PackDeterminismGuardTest {
     }
 
     @Nested
+    @DisplayName("C13/C14：evidence 四字段与六项统计口径必须进 JSON")
+    class EvidenceAndStatisticsArePresent {
+
+        /**
+         * <b>C14：六个阈值必须是数字，不能是散文。</b>
+         *
+         * <p>读者写方法学时要抄的是判据。散文里读不出 0.05、读不出「n < 8 判非正态」，
+         * 于是他按通行做法（Shapiro-Wilk）判，得到的表与包里的表不是同一张——
+         * <b>而两份都能发表，只是不同</b>。这是本节最严重的失败形态：
+         * 没有任何人报错，两个结果都「看起来对」。
+         */
+        @Test
+        @DisplayName("statistics 含 alpha/min_group_n/smd_balanced 三个数值键")
+        void numericThresholdsAreNumbers() {
+            PackBuilder.Built built = build(snapshot("2026-11-07 22:00:00"),
+                    "2026-11-07 22:00:00");
+            com.fasterxml.jackson.databind.JsonNode stats = jsonOf(built).get("statistics");
+            assertNotNull(stats, "analysis-config.json 必须含 statistics 节");
+
+            // 断言「是数字」而不是「等于某个值」：值本身由常量决定，
+            // 写死数字会让守卫在阈值调整时红，而那时错的是守卫不是实现
+            assertTrue(stats.path("alpha").isNumber(),
+                    "statistics.alpha 必须是数值（PRD §3.4 要求 = 0.05），"
+                            + "实际：" + stats.path("alpha"));
+            assertEquals(com.ccr.stats.HypothesisTest.ALPHA,
+                    stats.path("alpha").asDouble(), 1e-9,
+                    "alpha 必须取自 HypothesisTest.ALPHA，不许写字面量——"
+                            + "字面量会在阈值调整时与实现分叉，而分叉的表现是"
+                            + "「读者按 0.05 判、平台按新值算」，两份都对，只是不同");
+            assertTrue(stats.path("min_group_n").isNumber(),
+                    "statistics.min_group_n 必须是数值（PRD §3.4 要求 = 10）");
+            assertEquals(com.ccr.stats.HypothesisTest.MIN_GROUP_N,
+                    stats.path("min_group_n").asInt(), "min_group_n 必须取自 HypothesisTest");
+            assertTrue(stats.path("smd_balanced").isNumber(),
+                    "statistics.smd_balanced 必须是数值（PRD §3.4 要求 = 0.1）");
+            assertEquals(com.ccr.stats.EffectSize.SMD_BALANCED,
+                    stats.path("smd_balanced").asDouble(), 1e-9,
+                    "smd_balanced 必须取自 EffectSize.SMD_BALANCED");
+        }
+
+        /**
+         * <b>{@code normality_rule} 必须显式否定 Shapiro-Wilk。</b>
+         *
+         * <p>SW 是通行做法，不说「不用 SW」时读者会默认 SW——而 SW 与本平台的
+         * 「偏度 ≤1 且峰度 ≤3、n<8 判非正态」在同样数据上会给出不同的分组，
+         * 于是 mean±SD 与 median[IQR] 选得不一样，t 与 U 选得不一样。
+         *
+         * <p>四个数字（1 / 1.5 / 3 / 8）逐个断言：少写任何一个，
+         * 读者就少一个判据，而剩下的判据组合出来的结果仍然是「合理」的。
+         */
+        @Test
+        @DisplayName("normality_rule 显式否定 Shapiro-Wilk，且四个阈值数字齐备")
+        void normalityRuleRejectsShapiroWilk() {
+            PackBuilder.Built built = build(snapshot("2026-11-07 22:00:00"),
+                    "2026-11-07 22:00:00");
+            String rule = jsonOf(built).get("statistics").path("normality_rule").asText("");
+
+            assertFalse(rule.isBlank(), "statistics.normality_rule 不得为空");
+            assertTrue(rule.contains("Shapiro-Wilk"),
+                    "必须显式写出 Shapiro-Wilk：不说「不用它」时读者会默认用它。"
+                            + "实际：" + rule);
+            assertTrue(rule.contains("不用"),
+                    "必须写「不用 Shapiro-Wilk」这个否定，只提名字而不否定"
+                            + "等于告诉读者「用 SW」。实际：" + rule);
+            for (String num : List.of("1", "1.5", "3", "8")) {
+                assertTrue(rule.contains(num),
+                        "normality_rule 必须写出阈值 " + num
+                                + "（偏度 ≤1 / 整型放宽 1.5 / 峰度 ≤3 / n<8 判非正态）。"
+                                + "少任何一个数字，读者就少一条判据。实际：" + rule);
+            }
+        }
+
+        /**
+         * <b>{@code continuous_summary} 与 {@code normality_rule} 不许合并。</b>
+         *
+         * <p>前者说「表里这个数长什么样」，后者说「凭什么判它正态」。合并成一个键时，
+         * 读者看到「正态时给 mean±SD」会以为这里也定义了正态判据——而实际没有。
+         * 这正是「你写你的、我按 SW 算」的起点。
+         */
+        @Test
+        @DisplayName("continuous_summary 与 normality_rule 是两个独立键")
+        void summaryAndRuleAreSeparate() {
+            PackBuilder.Built built = build(snapshot("2026-11-07 22:00:00"),
+                    "2026-11-07 22:00:00");
+            com.fasterxml.jackson.databind.JsonNode stats = jsonOf(built).get("statistics");
+
+            assertTrue(stats.has("continuous_summary"),
+                    "continuous_summary 必须保留——它描述「表里写什么」，"
+                            + "与「凭什么判正态」是两件事，不许合并成一个键");
+            String summary = stats.path("continuous_summary").asText("");
+            assertTrue(summary.contains("均值") && summary.contains("中位数"),
+                    "continuous_summary 必须写出正态/偏态两种形态：" + summary);
+        }
+
+        /**
+         * <b>C13：{@code evidence} 四字段齐全，且 {@code status != complete} 时
+         * {@code note} 不得为空。</b>
+         *
+         * <p>空 note 会被读成「没有缺口」，而实际是「有缺口、只是没写说明」。
+         * 这两种状态在纸质材料上后果完全不同：前者让方法学章节整段漏掉缺口声明，
+         * 而审稿人问的正是那一段。
+         */
+        @Test
+        @DisplayName("evidence 四字段齐全；status≠complete 时 note 非空且来自常量")
+        void evidenceSectionIsComplete() {
+            PackBuilder.Built built = build(snapshot("2026-11-07 22:00:00"),
+                    "2026-11-07 22:00:00");
+            com.fasterxml.jackson.databind.JsonNode ev = jsonOf(built).get("evidence");
+            assertNotNull(ev, "analysis-config.json 必须含 evidence 节（PRD §3.4.2，P0 必填）。"
+                    + "缺它时只读 JSON 写方法学的人会整段漏掉这个缺口");
+
+            for (String key : List.of("status", "missing", "note", "usable_for_publication")) {
+                assertTrue(ev.has(key), "evidence 缺字段 " + key);
+            }
+            assertTrue(ev.path("missing").isArray(),
+                    "evidence.missing 必须是数组：读者要逐项核对，"
+                            + "一个整串会让他自己 split，而 split 规则靠猜");
+            assertFalse(ev.path("status").asText("").isBlank(), "status 不得为空");
+
+            String status = ev.path("status").asText("");
+            String note = ev.path("note").asText("");
+            assertFalse(note.isBlank(),
+                    "evidence.note 不得为空。空 note 会被读成「没有缺口」，"
+                            + "而实际是「有缺口但没写说明」——方法学章节会整段漏掉声明");
+            if (!"complete".equals(status)) {
+                assertTrue(note.contains("缺口") || note.contains("不完整"),
+                        "status=" + status + " 时 note 必须点明这是缺口，"
+                                + "不许写成「暂无说明」——那句话比空更糟，"
+                                + "因为它看起来像填过了。实际：" + note);
+                // 【note 有两个合法来源：manifest 透传 / 兜底常量】
+                // PRD §3.4.2 要求「直接透传 ManifestService.load() 的 evidenceNote」，
+                // 故 manifest 有值时透传是对的；只有在 manifest 为空时才落到兜底常量。
+                // 断言「必须等于常量」会把「透传」误判成错——而透传才是 PRD 的原意。
+                String manifestNote = String.valueOf(
+                        snapshot("2026-11-07 22:00:00").manifest().get("evidenceNote"));
+                assertTrue(note.equals(PackTextWriter.EVIDENCE_NOTE_MISSING)
+                                || note.equals(manifestNote),
+                        "status≠complete 时 note 只有两个合法来源："
+                                + "manifest 的 evidenceNote（PRD 要求直接透传）"
+                                + "或兜底常量 EVIDENCE_NOTE_MISSING。"
+                                + "实际既不是透传值（" + manifestNote + "）"
+                                + "也不是常量：" + note);
+            }
+            // usable_for_publication 的判据是 status，不是「missing 为空」
+            assertEquals("complete".equals(status),
+                    ev.path("usable_for_publication").asBoolean(),
+                    "usable_for_publication 必须恰好等于 status==complete"
+                            + "（PRD 的原判据，不另算）");
+        }
+
+        /**
+         * <b>manifest 没有 {@code evidenceNote} 时必须落到兜底常量。</b>
+         *
+         * <p>上一条用例走的是「透传」分支（fixture 的 manifest 有 note）。
+         * 但真正危险的是<b>没写 note</b> 的那种数据集——那时若 JSON 里是空串，
+         * 读者会读成「没有缺口」，而实际是「有缺口、只是没人写说明」，
+         * 于是方法学章节整段漏掉声明，而审稿人问的正是那一段。
+         *
+         * <p><b>为什么这条必须存在：</b>没有它时，兜底常量虽然写在代码里，
+         * 却没有任何用例走过它——一条永远不执行的分支，等于不存在。
+         */
+        @Test
+        @DisplayName("manifest 无 evidenceNote 时，note 落到兜底常量而非空串")
+        void missingNoteFallsBackToConstant() {
+            PackBuilder.Built built = build(snapshot("2026-11-07 22:00:00"),
+                    "2026-11-07 22:00:00");
+            // 直接构造无 note 的输入：fixture 的 snapshot 里带了 note，
+            // 故必须绕过它，用 ConfigInput 的最小形态去驱动兜底分支
+            PackSnapshot s = snapshot("2026-11-07 22:00:00");
+            Map<String, Object> noNote = new LinkedHashMap<>(s.manifest());
+            noNote.remove("evidenceNote");
+
+            PackTextWriter.ConfigInput in = new PackTextWriter.ConfigInput(
+                    s.datasetCode(), s.computeFingerprint(),
+                    PackBuilder.fingerprintInputs(),
+                    null, s.whereClause(), s.params(),
+                    "deceased", noNote, Map.of(), null, null);
+
+            String json = new String(PackTextWriter.analysisConfig(in), StandardCharsets.UTF_8);
+            com.fasterxml.jackson.databind.JsonNode ev;
+            try {
+                ev = new com.fasterxml.jackson.databind.ObjectMapper()
+                        .readTree(json).get("evidence");
+            } catch (Exception e) {
+                throw new AssertionError("JSON 解析失败：" + e.getMessage(), e);
+            }
+            assertEquals(PackTextWriter.EVIDENCE_NOTE_MISSING,
+                    ev.path("note").asText(""),
+                    "manifest 未给 evidenceNote、且 status≠complete 时，"
+                            + "note 必须落到常量 EVIDENCE_NOTE_MISSING，绝不能是空串。"
+                            + "空串会被读成「没有缺口」——而实际是「有缺口但没写说明」");
+        }
+
+        /**
+         * <b>{@code git_commit} 与 {@code source_commit} 两个键必须同时在场。</b>
+         *
+         * <p>只留一个的后果不是「格式变更需要升版本」（本仓没有固化基线，我核过），
+         * 而是<b>读旧包写脚本的人会在新包上取不到键</b>，而他会以为包坏了。
+         * 两个键都写 null + 各自原因，成本是一个字符串。
+         */
+        @Test
+        @DisplayName("versions 同时含 git_commit 与 source_commit，缺失原因共用一份文案")
+        void bothCommitKeysPresent() {
+            PackBuilder.Built built = build(snapshot("2026-11-07 22:00:00"),
+                    "2026-11-07 22:00:00");
+            com.fasterxml.jackson.databind.JsonNode v = jsonOf(built).get("versions");
+
+            for (String key : List.of("git_commit", "source_commit")) {
+                assertTrue(v.has(key), "versions 必须含 " + key
+                        + "——两个都保留是为了「新旧包的读法一致」，"
+                        + "删一个会让读旧包脚本在新包上取不到键");
+            }
+            // 两份原因必须逐字相同：各写一遍时同一份 JSON 里会出现两句措辞不同的话，
+            // 读者会以为那是两个不同的缺口
+            assertEquals(PackTextWriter.GIT_COMMIT_MISSING_REASON,
+                    v.path("git_commit_missing_reason").asText(""),
+                    "git_commit_missing_reason 必须来自常量");
+            assertEquals(PackTextWriter.GIT_COMMIT_MISSING_REASON,
+                    v.path("source_commit_missing_reason").asText(""),
+                    "source_commit_missing_reason 必须与 git_commit 那一份逐字相同");
+        }
+
+        /**
+         * <b>{@code los_bucket_max_days} 与 {@code sofa_usable_missing} 缺失时
+         * 必须显式失败，不许静默降级。</b>
+         *
+         * <p><b>在包侧重写字面量 90 / 1 是被架构设计 §5.5.3 明确禁止的</b>：
+         * DDL 侧改阈值时包里仍写旧值，于是「复现者按 90 判定、平台按新值算」——
+         * 两份结果都对，只是不同，最难查。
+         *
+         * <p>故本条守的是「要么取到真常量，要么明确失败」。断言形态刻意写成
+         * <b>左侧读源码常量、右侧读包内 JSON</b>：两侧都走同一入口时（例如都走反射）
+         * 等价于 {@code assertEquals(f(x), f(x))}，改常量两边同时变，永远绿。
+         *
+         * <p>历史说明（勿据此改回去）：本用例曾红过，当时两个常量是
+         * {@code static final}（无 {@code public}），包侧只能反射取值，而反射形态
+         * 让断言失效。现已为 {@code public static final}，包侧直接引用，反射入口已删。
+         */
+        @Test
+        @DisplayName("los_bucket_max_days / sofa_usable_missing 必须进 statistics 且与源常量同值")
+        void chartThresholdsComeFromSourceConstants() {
+            PackBuilder.Built built = build(snapshot("2026-11-07 22:00:00"),
+                    "2026-11-07 22:00:00");
+            com.fasterxml.jackson.databind.JsonNode stats = jsonOf(built).get("statistics");
+
+            assertAll(
+                    () -> assertTrue(stats.has("los_bucket_max_days"),
+                            "statistics.los_bucket_max_days 必须存在（PRD §3.4 要求 = 90）。"
+                                    + "缺它时复现者不知道「>90d」这一档的边界，"
+                                    + "而他自选的边界会让 counted 与图上柱高对不上"),
+                    () -> assertTrue(stats.has("sofa_usable_missing"),
+                            "statistics.sofa_usable_missing 必须存在（PRD §3.4 要求 ≤1）。"
+                                    + "缺它时读者按「六项齐全」筛，得到的 n 与包里不同，"
+                                    + "而他会以为自己数据坏了"),
+                    // 【左侧必须读源码常量，右侧读包内 JSON】
+                    // 本处曾写成 assertEquals(PackTextWriter.chartConstant("LOS_MAX_DAYS"), ...)：
+                    // 两侧走同一个反射入口，等价于 assertEquals(f(x), f(x)) —— 把常量从
+                    // 90 改成 60，两边同时变，**永绿**。它真正要抓的缺陷是
+                    // 「包侧写死字面量 90 而源码已改成 60」，那个缺陷只有
+                    // 「一侧读源码、一侧读产物」才抓得住。
+                    // 这也是那两个常量必须 public 的真正理由：不 public 就没有这个有效形态，
+                    // 只能靠反射，而反射让这条断言失效。
+                    //
+                    // 注：不要为了「阈值调整时守卫不红」而改回反射。阈值调整时守卫红是对的——
+                    // 它会逼人确认「包里确实跟着变了」，而这件事一旦静默，
+                    // 就是本类反复在防的那种「两份都对、只是不同」。
+                    () -> assertEquals(
+                            com.ccr.web.stats.ChartService.LOS_MAX_DAYS,
+                            stats.path("los_bucket_max_days").asInt(),
+                            "los_bucket_max_days 必须取自 ChartService.LOS_MAX_DAYS，"
+                                    + "不许在包侧写 90"),
+                    () -> assertEquals(
+                            com.ccr.web.stats.ChartService.SOFA_USABLE_MISSING,
+                            stats.path("sofa_usable_missing").asInt(),
+                            "sofa_usable_missing 必须取自 ChartService.SOFA_USABLE_MISSING，"
+                                    + "不许在包侧写 1"));
+        }
+    }
+
+    @Nested
     @DisplayName("C11：包里 12 件图件必须带本包指纹")
     class FiguresCarryFingerprint {
 

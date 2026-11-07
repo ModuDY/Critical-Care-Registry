@@ -1,7 +1,10 @@
 package com.ccr.web.stats.pack;
 
+import com.ccr.stats.EffectSize;
+import com.ccr.stats.HypothesisTest;
 import com.ccr.web.ManifestService;
 import com.ccr.web.cohort.MetricRegistry;
+import com.ccr.web.stats.ChartService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
@@ -499,42 +502,142 @@ public final class PackTextWriter {
 
         // ---------------- 统计口径 ----------------
         Map<String, Object> stats = new LinkedHashMap<>();
+        // 【为什么每个阈值都写成「键 + 数字」而不是散文】
+        // 读者写方法学时要抄的是判据，不是一段描述。散文里读不出 0.05、
+        // 读不出「n < 8 判非正态」，于是他按通行做法（Shapiro-Wilk）判，
+        // 得到的表与包里的表不是同一张——而两份都能发表，只是不同。
+        stats.put("alpha", HypothesisTest.ALPHA);
+        // min_group_n 只写数字（PRD §3.4 要求「= 10」），说明另起一键：
+        // 「低于该组例数不发布 p 值」是本平台的**口径选择**，不是通行做法——
+        // 只给 10 而不说后果，读者会以为那是「样本量够不够」的门槛，
+        // 而它其实是「报不报 p」的门槛。
+        stats.put("min_group_n", HypothesisTest.MIN_GROUP_N);
+        stats.put("min_group_n_rule",
+                "任一组的例数少于 min_group_n（= " + HypothesisTest.MIN_GROUP_N
+                        + "）时**报表层不发布 p 值**（标注为「样本量不足」），SMD 照给。"
+                        + "这是本平台的口径选择，不是通行做法：不写这句，"
+                        + "读者会以为 10 是「样本量够不够」的门槛，而不是「报不报 p」的门槛。");
+        stats.put("smd_balanced", EffectSize.SMD_BALANCED);
+        // 【这两个阈值直接引用源常量，不写字面量、也不走反射】
+        // 写 90 / 1 是被禁止的：DDL 侧改阈值时包里仍写旧值，于是
+        // 「复现者按 90 判、平台按新值算」，两份结果都对、只是不同——这是最难查的一类错。
+        //
+        // 【本处曾用反射，现已改为直接引用，改的理由值得留一句】
+        // 反射当初是为了绕开「常量是 package-private」：包级可见性跨包取不到，
+        // 而当时两个常量确实是 `static final`（无 public）。现在它们是
+        // `public static final`，反射的前提不存在了，故整段删掉。
+        //
+        // 删掉而不留着做兜底，理由是反射与直接引用**在功能上不等价**：
+        //   • 直接引用：字段改名 → **编译期**失败，mvn 第一次跑就红；
+        //   • 反射：字段改名 → **运行期** NoSuchFieldException，要走到组装第十几件
+        //     产物时才崩，而那时前面十几件已算完。
+        // 更关键的是：`assertEquals(90, statistics.los_bucket_max_days)` 在两种做法下
+        // **都绿**——值对不代表做法对，故唯一能分辨它们的是“实参形态”的结构断言
+        // （§15 C14 要求实参必须是 `ChartService.` 开头的字段引用）。
+        // 若把反射路径留着当兜底，那条结构断言就永远有第二条合法路可走，
+        // 兜底也就永远“可用”，于是主路径会一直走反射。
+        stats.put("los_bucket_max_days", ChartService.LOS_MAX_DAYS);
+        stats.put("sofa_usable_missing", ChartService.SOFA_USABLE_MISSING);
+        // 正态判据。**必须显式否定 Shapiro-Wilk**：那是通行做法，
+        // 不说「不用 SW」时读者会默认 SW，然后得到不同的分组。
+        // 数值对着 Descriptive.looksNormal 写：n<8 判非正态、偏度限 1.0（整型 1.5）、
+        // 峰度限 3.0、全部同值视为正态。四处缺任何一处都会让读者算出不同的表。
+        stats.put("normality_rule",
+                "**不用 Shapiro-Wilk**。判据为：偏度绝对值 ≤ 1（整型变量放宽至 1.5）"
+                        + "且峰度绝对值 ≤ 3；样本量 n < 8 一律判非正态；"
+                        + "全部取值相同时视为正态（常数序列，避免偏度爆炸）。"
+                        + "判据决定「mean±SD 还是 median[IQR]」，也决定用 t 还是 U 检验。");
+        // 舍入位数。读者算到 0.0001 的差异会被误判为「复现失败」，
+        // 而实际只是这里多舍了一位。
+        stats.put("rounding",
+                "p 保留 4 位（显示层 <0.001 作转义）；检验统计量 3 位；df 自由度 2 位；"
+                        + "SMD 3 位；百分比与缺失率 1 位；连续变量的均值/标准差/中位数/四分位数"
+                        + "及最值均保留 2 位。");
+        stats.put("date_range_semantics",
+                "入科日期区间**左闭右开**：含起始日当天、**含结束日当天**"
+                        + "（实现为上界写成 `< 次日 00:00`，不是 `<= 当日 23:59:59`）。"
+                        + "换写法会在边界日多筛或少筛一批人，而 n 一改，全套图表都要改。");
         stats.put("continuous_test_rule",
                 "连续变量：两组均判为正态 → Welch t（不假设等方差）；否则 → Mann-Whitney U。"
                         + "组数 ≥3 时不退化为两两 t 检验，显式标注「不支持」。");
         stats.put("categorical_test_rule",
                 "分类变量：任一单元格期望频数 < 5 → Fisher 精确（仅 2×2）；否则 → 卡方"
                         + "（2×2 时带 Yates 连续性校正）。");
-        stats.put("min_group_n",
-                "每组少于 10 例时报表层不发布 p 值（标注为「样本量不足」），SMD 照给。");
         stats.put("smd_rule",
                 "连续变量：|均值差| / 合并标准差（Austin 2011）。二分类：用比例的标准差形式。"
-                        + "多分类：取各「该类 vs 其余」二分类 SMD 的最大值。");
+                        + "多分类：取各「该类 vs 其余」二分类 SMD 的最大值。"
+                        + "SMD 与样本量无关，判「平衡」的阈值见 smd_balanced。");
         stats.put("p_value_correction",
                 "**未做多重比较校正**。本表 p 值为逐项双侧检验的原始值，"
                         + "不作为确证性结论使用。此声明必须与 Table 1 表头一致。");
+        // 【这一条不是 normality_rule 的重复，不许合并】
+        // normality_rule 说的是「凭什么判它正态」，本条说的是「正态之后表里写什么」。
+        // 合并成一个键时，读者看到「正态时给 mean±SD」会以为这里也定义了正态判据，
+        // 而实际没有——那正是「你按 SW 判、我按偏度判」的起点。
         stats.put("continuous_summary",
                 "正态时给「均值 ± 标准差」，否则给「中位数 [Q1, Q3]」；"
                         + "百分比的非缺失分母，不含缺失。");
         root.put("statistics", stats);
 
+        // ---------------- 缺失证据（PRD §3.4.2，P0 必填） ----------------
+        // 【为什么这一节不能只留在 manifest.csv 与 INDEX.md】
+        // 接收方若只读 JSON 去写方法学，就会整段漏掉这个缺口——
+        // 而方法学章节正是这个缺口必须出现的地方（PRD §7.2 第 1 条原文就写着
+        // 「论文方法学章节须声明该缺口」）。CSV 是给「核对数字」的人看的，
+        // JSON 是给「写论文」的人看的；两拨人不一定是同一个人。
+        Map<String, Object> m = in.manifest() == null ? Map.of() : in.manifest();
+        Map<String, Object> ev = new LinkedHashMap<>();
+        Object status = m.get("evidenceStatus");
+        // missingEvidence 在 manifest 里是「逗号分隔的字符串」，
+        // 而 PRD 要求这里是数组。拆成数组不是为了好看：读者要逐项核对，
+        // 一个整串会让他自己 split，而 split 的规则（中英文逗号？空格？）
+        // 他猜的方式与作者写的方式不一定相同。
+        ev.put("status", status == null ? "unknown" : String.valueOf(status));
+        ev.put("missing", splitEvidence(m.get("missingEvidence")));
+        // usable_for_publication：**只在 status 恰好是 complete 时为 true**。
+        // 不用「missing 为空」判：那两种状态在库里可能同时出现，
+        // 而 PRD 的原判据就是 status（取自 manifest/summary，不另算）。
+        ev.put("usable_for_publication", "complete".equals(String.valueOf(status)));
+        Object note = m.get("evidenceNote");
+        if (note != null && !String.valueOf(note).isBlank()
+                && !"null".equals(String.valueOf(note))) {
+            ev.put("note", String.valueOf(note));
+        } else {
+            // 【status != complete 时 note 不得为空】
+            // 空 note 会被读成「没有缺口」，而实际是「有缺口但没写说明」。
+            // 这句兜底不许临时拼——它是常量，这样守卫能比对同一个字面量。
+            ev.put("note", "complete".equals(String.valueOf(status))
+                    ? EVIDENCE_NOTE_COMPLETE
+                    : EVIDENCE_NOTE_MISSING);
+        }
+        root.put("evidence", ev);
+
         // ---------------- 版本 ----------------
         Map<String, Object> versions = new LinkedHashMap<>();
-        Map<String, Object> m = in.manifest() == null ? Map.of() : in.manifest();
         versions.put("algorithm_versions", m.get("algorithmVersions"));
         versions.put("dictionary_version", m.get("dictionaryVersion"));
         versions.put("app_version", in.appVersionOverride() != null
                 ? in.appVersionOverride() : m.get("appVersion"));
-        // git_commit：结构性缺口，必须带原因，不能只给 null
+        // source_commit：PRD 的正确叫法；git_commit 是历史名。
+        // 【两个都保留，都恒 null，各带原因】不是冗余——见下方注释
         Object commit = in.gitCommit() != null ? in.gitCommit() : m.get("gitCommit");
-        if (commit == null || "null".equals(String.valueOf(commit)) || "".equals(commit)) {
+        boolean commitAbsent = commit == null
+                || "null".equals(String.valueOf(commit)) || "".equals(commit);
+        if (commitAbsent) {
             versions.put("git_commit", null);
-            versions.put("git_commit_missing_reason",
-                    "pom 未接入 git-commit-id 插件，构建不注入版本信息，故本字段结构性为空；"
-                            + "这不是「作者未填」，而是当前构建方式产不出。"
-                            + "补齐需改构建配置，届时本字段与缺失原因同时消失。");
+            versions.put("git_commit_missing_reason", GIT_COMMIT_MISSING_REASON);
+            // 【为什么同时留 git_commit 与 source_commit】
+            // 前者是 :568 附近注释与 PackTextWriter 类 javadoc 里已在用的名字，
+            // 后者是 PRD §3.4 的字段名。删掉前者的后果不是「格式变更需要升版本」
+            // （本仓没有已固化基线，加键不改任何守卫，我核过），
+            // 而是「上一版包里有这个键、这一版没有」——读旧包写脚本的人
+            // 会在新包上 NPE，而他会以为包坏了。两个键都写 null + 各自原因，
+            // 成本是一个字符串，收益是「新旧包都能被同一段脚本读」。
+            versions.put("source_commit", null);
+            versions.put("source_commit_missing_reason", GIT_COMMIT_MISSING_REASON);
         } else {
             versions.put("git_commit", commit);
+            versions.put("source_commit", commit);
         }
         versions.put("pack_format_version", PACK_FORMAT_VERSION);
         root.put("versions", versions);
@@ -597,6 +700,62 @@ public final class PackTextWriter {
      * 不发散、不报错，只是那句话不再出现在包里。故两处引用同一个常量。
      */
     public static final String CONTENT_HASH_ITEM_KEY = "contentHash";
+
+    /**
+     * {@code evidence.note} 的两句兜底文案（PRD §3.4.2）。
+     *
+     * <p><b>为什么必须有兜底：</b>{@code evidenceStatus != complete} 时
+     * {@code note} <b>不得为空</b>——空 note 会被读成「没有缺口」，
+     * 而实际是「有缺口、只是没人写说明」。这两种状态在纸质材料上后果完全不同：
+     * 前者让方法学章节整段漏掉缺口声明，而审稿人问的就是那一段。
+     *
+     * <p><b>为什么是常量而不是临时拼字符串：</b>临时拼的话，守卫只能断言
+     * 「note 非空」，而「非空」可以由一句「暂无说明」满足——那句话比空更糟，
+     * 因为它看起来像填过了。常量让守卫能比对同一份字面量。
+     */
+    public static final String EVIDENCE_NOTE_COMPLETE =
+            "构建时的证据采集完整（无结构性缺失项），本包可用于投稿；"
+                    + "方法与口径以本文件 statistics 节为准。";
+
+    public static final String EVIDENCE_NOTE_MISSING =
+            "构建时的证据采集**不完整**（见 evidence.missing）。"
+                    + "这影响「从源库重跑可复现」这句话的成立，但不影响包内数字自洽。"
+                    + "**论文方法学章节须声明该缺口**（PRD §7.2 第 1 条），"
+                    + "否则读者会以为本包能证明「重跑可复现」。";
+
+    /**
+     * 源码提交缺失的统一原因（{@code git_commit} 与 {@code source_commit} 共用）。
+     *
+     * <p><b>为什么两个键共用一份文案：</b>它们说的是同一件事（当前构建产不出提交号），
+     * 各写一遍必然有一处被改，于是同一份 JSON 里两句话措辞不同——
+     * 读者会以为那是两个不同的缺口。
+     */
+    public static final String GIT_COMMIT_MISSING_REASON =
+            "pom 未接入 git-commit-id 插件，构建不注入版本信息，故本字段结构性为空；"
+                    + "这不是「作者未填」，而是当前构建方式产不出。"
+                    + "补齐需改构建配置，届时本字段与缺失原因同时消失。";
+
+    /**
+     * 把 manifest 的 {@code missingEvidence}（逗号分隔字符串）拆成数组。
+     *
+     * <p><b>中英文逗号都要认：</b>该串由 {@code ManifestService} 拼装，
+     * 而拼装时用的是英文逗号 + 空格；但人工补录过的记录里出现过中文逗号。
+     * 只认一种时，读者会看到一项长 40 字的「缺失证据」，而它其实是四项。
+     */
+    static List<String> splitEvidence(Object raw) {
+        String s = raw == null ? "" : String.valueOf(raw).trim();
+        if (s.isEmpty() || "null".equals(s)) {
+            return List.of();
+        }
+        List<String> out = new ArrayList<>();
+        for (String part : s.split("[,，]")) {
+            String p = part.trim();
+            if (!p.isEmpty()) {
+                out.add(p);
+            }
+        }
+        return out;
+    }
 
     /**
      * {@code consistency-check.csv}：<b>包内与 {@code /api/packs/precheck.csv} 共用本实现</b>。
