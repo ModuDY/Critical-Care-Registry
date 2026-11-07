@@ -29,7 +29,7 @@ import java.util.List;
 public final class HypothesisTest {
 
     /** 期望频数阈值。低于它卡方近似失效，必须改用 Fisher */
-    static final double EXPECTED_MIN = 5.0;
+    public static final double EXPECTED_MIN = 5.0;
 
     /** p 值显著性水平（仅用于报表高亮，不参与计算） */
     public static final double ALPHA = 0.05;
