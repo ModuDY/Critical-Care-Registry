@@ -89,4 +89,16 @@ public class PageController {
     public String settings() {
         return "forward:/app/settings.html";
     }
+
+    /**
+     * 研究包：出包任务与历史包。
+     * <p>单独成页而不并入数据集页：数据集页回答「哪些宽表已就绪」，
+     * 这一页回答「哪一次外发出了什么、现在还在不在」。后者是一次外发的结果，
+     * 而数据集只是它的输入之一；两者混排会让「数据集有问题」与
+     * 「这份包已无法复现」看起来像同一类事。
+     */
+    @GetMapping("/app/pack")
+    public String pack() {
+        return "forward:/app/pack.html";
+    }
 }

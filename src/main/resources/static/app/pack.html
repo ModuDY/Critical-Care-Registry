@@ -1,0 +1,1668 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>研究包 · 重症科研数据平台</title>
+    <link rel="stylesheet" href="/css/app.css">
+</head>
+<body>
+
+<div class="shell">
+<main class="main">
+    <div class="page-head">
+        <div>
+            <div class="eyebrow">研究产出</div>
+            <h1 class="page-title">研究包</h1>
+            <p class="page-desc">
+                把一份研究数据连同它的口径、逐项校验记录与缺口声明打成一个压缩包，用于对外提供或随投稿附交。
+                出包前必须先预检：预检会重算各处分母并逐项比对，不通过就不出包——
+                一份数字之间对不上的包，比没有包更难收场。
+            </p>
+        </div>
+        <div class="page-actions">
+            <a class="btn" href="/app/datasets">看数据集</a>
+        </div>
+    </div>
+
+    <!-- 区 1：服务状态。放在最前，因为「能不能创建」由它决定，
+         用户先读表单、填完再被告知服务没起，等于白填一遍。 -->
+    <div id="serviceBar"></div>
+    <div id="noticeSlot"></div>
+
+    <!-- 区 2：出包参数 -->
+    <section class="card" id="formCard">
+        <h2 class="card-title">
+            出包参数
+            <span class="count">预检通过后才能出包</span>
+        </h2>
+
+        <form id="packForm" class="pk-grid">
+            <div class="field">
+                <label for="pkDataset">数据集编码 <span class="req">*</span></label>
+                <input id="pkDataset" type="text" list="dsOptions" maxlength="128"
+                       placeholder="如：DS-20261107-001">
+                <datalist id="dsOptions"></datalist>
+                <p class="pk-hint" id="dsHint">可从建议里选，也可直接填编码。</p>
+            </div>
+
+            <div class="field">
+                <label for="pkGroup">分组键</label>
+                <select id="pkGroup"></select>
+                <p class="pk-hint" id="groupHint">决定包内基线表按哪个变量分组。</p>
+            </div>
+
+            <div class="field">
+                <label for="pkRecipient">数据接收方 <span class="req">*</span></label>
+                <input id="pkRecipient" type="text" maxlength="255"
+                       placeholder="如：心内科 张医生 / 某大学课题组">
+            </div>
+
+            <div class="field">
+                <label for="pkPurpose">数据用途 <span class="req">*</span></label>
+                <input id="pkPurpose" type="text" maxlength="255"
+                       placeholder="如：ARDS 俯卧位通气与预后分析">
+            </div>
+
+            <div class="field pk-wide">
+                <label for="pkNote">备注</label>
+                <input id="pkNote" type="text" maxlength="2000" placeholder="可留空">
+            </div>
+
+            <div class="field pk-wide">
+                <label for="pkFilter">筛选条件（JSON）</label>
+                <textarea id="pkFilter" rows="3" spellcheck="false"
+                          placeholder='留空表示全院口径；例如 {"ageMin":18,"sofaMin":8}'></textarea>
+                <p class="pk-hint">
+                    与「队列检索」页的条件同一格式。高级用户可以直接粘贴筛选 JSON；
+                    条件原文会原样进入审计与包内回显，故粘贴时不要手工改键序。
+                </p>
+            </div>
+
+            <div class="field pk-wide pk-actions">
+                <button class="btn btn-primary" type="submit" id="precheckBtn">预 检</button>
+                <button class="btn" type="button" id="resetBtn">清 空</button>
+                <a class="link-btn" href="/app/cohort" style="margin-left:auto">去队列检索试条件</a>
+            </div>
+        </form>
+
+        <div id="formError" class="filter-error" hidden></div>
+        <div id="formNote"></div>
+    </section>
+
+    <!-- 区 3：预检结果。默认隐藏：没预检过就显示一块空表格，
+         读者会以为「预检什么都没发现」。 -->
+    <section class="card" id="precheckCard" hidden>
+        <h2 class="card-title">
+            预检结果
+            <span class="meta" id="preMeta"></span>
+        </h2>
+        <div id="precheckBody"></div>
+    </section>
+
+    <!-- 区 4：任务进度 -->
+    <section class="card" id="taskCard" hidden>
+        <h2 class="card-title">
+            任务进度
+            <span class="meta" id="taskMeta"></span>
+        </h2>
+        <div id="taskBody"></div>
+    </section>
+
+    <!-- 区 5：下载。与进度分开成区：进度回答「算完了没有」，
+         这一区回答「拿到的是哪一份」——两者失败时的处置完全不同。 -->
+    <section class="card" id="downloadCard" hidden>
+        <h2 class="card-title">
+            下载
+            <span class="meta" id="dlMeta"></span>
+        </h2>
+        <div id="downloadBody"></div>
+    </section>
+
+    <!-- 区 6：历史与审计 -->
+    <section class="card" id="historyCard">
+        <h2 class="card-title">
+            出包历史
+            <span class="count" id="auditCount"></span>
+        </h2>
+        <div id="auditSlot"></div>
+    </section>
+
+    <!-- 判定规则说明：必须「点击才加载」。它跑一次完整预检（要全量取数），
+         页面一进来就请求会让整页等好几秒，而多数人此刻并不需要看规则。 -->
+    <section class="card" id="verdictCard">
+        <h2 class="card-title">
+            判定规则说明
+            <span class="meta">每条校验拦什么、这次的值是多少</span>
+        </h2>
+        <p class="page-desc" style="margin:0 0 16px">
+            说明里的数字来自一次实时预检，故读取需要几秒。规则表不是静态模板：
+            每条都带着本次的实测值，脱离数据的模板会被读成「这些规则与我无关」。
+        </p>
+        <div class="pk-actions" style="margin-top:0">
+            <button class="btn" type="button" id="verdictBtn">读取判定说明</button>
+        </div>
+        <div id="verdictSlot"></div>
+    </section>
+
+    <!-- 区 7：本次不能证明什么
+         【为什么这里只放动态缺口、不复刻包内那五句固定声明】
+         页面上这一份是预检结果里 softGaps 的投影，不是包内文案的副本。
+         把固定五项也搬上来之后，它们就不再是投影了：两份文案会各自演化，
+         而屏幕上看到的那份没有哈希——接收方无法核对它是否与包内一致，
+         这里写错一个字也没有任何信号会指出来。故此处只给一行指路。 -->
+    <section class="card" id="limitCard">
+        <h2 class="card-title">
+            本次不能证明什么
+            <span class="meta">允许出包、但包内会标注的缺口</span>
+        </h2>
+        <div id="limitSlot"></div>
+    </section>
+</main>
+</div>
+
+<style>
+    /* 表单排布沿用数据集页的网格：字段宽度随可用空间自适应，
+       不在这一页另造一套列宽规则。 */
+    .pk-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+        gap: 16px 20px;
+        align-items: start;
+    }
+    .pk-grid .field { margin: 0; }
+    .pk-wide { grid-column: 1 / -1; }
+    .pk-actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    .pk-hint {
+        margin: 6px 0 0;
+        font-size: 11.5px;
+        line-height: 1.7;
+        color: var(--sub);
+    }
+
+    /* 条件输入是给机器读的 JSON：等宽 + 稍大行高，让它读起来像代码。
+       与数据集页的构建表单同一处理。 */
+    .pk-grid textarea {
+        width: 100%;
+        padding: 10px 11px;
+        border: 1px solid var(--line);
+        background: #FCFDFE;
+        font-family: var(--mono);
+        font-size: 12px;
+        line-height: 1.7;
+        color: var(--text-2);
+        resize: vertical;
+    }
+
+    .req { color: var(--bad-text); }
+
+    /* 顶部服务状态：一行，不占整块提示条的位置。
+       服务正常时它只是背景信息，用最轻的形态；不正常时才升级成提示条。 */
+    .pk-status {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        flex-wrap: wrap;
+        padding: 10px 14px;
+        margin-bottom: 20px;
+        font-size: 12.5px;
+        line-height: 1.7;
+        color: var(--text-2);
+        background: #F7F9FB;
+        border-left: 3px solid var(--navy-line);
+    }
+    .pk-status .d { color: var(--sub); }
+
+    /* 预检结论条：三态用同一形状，只换左侧色条与字色。
+       绿色只给「可以出包」，红色只给「有阻断」，中间态不涂色。 */
+    .pk-summary {
+        padding: 12px 14px;
+        margin-bottom: 18px;
+        font-size: 13px;
+        line-height: 1.72;
+        color: var(--text-2);
+        background: #F7F9FB;
+        border-left: 3px solid var(--navy-line);
+    }
+    .pk-summary.ok {
+        background: var(--ok-bg);
+        border-left-color: var(--ok);
+        color: var(--ok-text);
+    }
+    .pk-summary.bad {
+        background: var(--bad-bg);
+        border-left-color: var(--bad);
+        color: var(--bad-text);
+    }
+    .pk-summary .t { font-weight: 600; display: block; margin-bottom: 6px; }
+
+    /* 阻断原因逐条全量列出，不截断、不归纳成「有 3 项不通过」：
+       用户要知道每一条具体是什么，才知道去改哪里。 */
+    .pk-list {
+        margin: 4px 0 0;
+        padding-left: 20px;
+        line-height: 1.85;
+    }
+    .pk-list li { margin-bottom: 2px; word-break: break-word; }
+
+    .pk-den { margin-top: 2px; }
+    .pk-den th, .pk-den td { font-size: 13px; }
+
+    /* 进度：数字在上、条在下。条只表示比例，读数靠 done/total 两个数字。 */
+    .pk-progress { margin: 12px 0 4px; }
+    .pk-progress .n {
+        font-family: var(--mono);
+        font-variant-numeric: tabular-nums;
+        font-size: 13px;
+        color: var(--text-2);
+        margin-bottom: 6px;
+        display: block;
+    }
+
+    /* 任务字段：一列一个「名 + 值」，值用等宽，便于核对包标识与批次号 */
+    .pk-kv {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+        gap: 12px 20px;
+        margin: 14px 0 0;
+        padding-top: 14px;
+        border-top: 1px solid var(--line-2);
+    }
+    .pk-kv .k {
+        display: block;
+        font-size: 11px;
+        color: var(--sub);
+        margin-bottom: 3px;
+    }
+    .pk-kv .v {
+        font-family: var(--mono);
+        font-size: 12px;
+        color: var(--text-2);
+        word-break: break-all;
+    }
+
+    /* 失败原因原文：保留换行。后端把多行诊断写进这一列，
+       折成一整行后「差 1 例」这类关键数字会被埋在中段。 */
+    .pk-error-text {
+        white-space: pre-wrap;
+        word-break: break-word;
+        font-size: 12.5px;
+        line-height: 1.75;
+        padding: 10px 12px;
+        margin-top: 12px;
+        color: var(--bad-text);
+        background: var(--bad-bg);
+        border-left: 3px solid var(--bad);
+    }
+
+    .pk-sha {
+        font-family: var(--mono);
+        font-size: 10.5px;
+        color: var(--sub);
+        word-break: break-all;
+    }
+
+    /* 判定说明：堆叠式列表。
+       每一行是「项名 + 判定 → 两值 → 说明 → 机器码」四行，
+       把长文本与数字分开，窄屏也不会横向溢出或把词竖排。 */
+    .vk-list { margin-top: 12px; }
+    .vk-row {
+        padding: 14px 0 12px;
+        border-top: 1px solid var(--line-2);
+    }
+    .vk-row:first-child { border-top: 1px solid var(--line); }
+    .vk-head {
+        display: flex;
+        align-items: baseline;
+        gap: 10px;
+        flex-wrap: wrap;
+    }
+    .vk-name {
+        font-size: 13.5px;
+        font-weight: 500;
+        color: var(--ink-2);
+    }
+    .vk-flag {
+        font-size: 11px;
+        color: var(--sub);
+    }
+    .vk-ab {
+        margin-top: 6px;
+        font-family: var(--mono);
+        font-variant-numeric: tabular-nums;
+        font-size: 12px;
+        line-height: 1.7;
+        color: var(--text-2);
+        word-break: break-word;
+    }
+    .vk-why {
+        margin-top: 6px;
+        font-size: 12.5px;
+        line-height: 1.75;
+        color: var(--text-2);
+    }
+    .vk-key {
+        margin-top: 4px;
+        font-family: var(--mono);
+        font-size: 11px;
+        color: var(--muted);
+        word-break: break-all;
+    }
+
+    /* 缺口折叠区：与上方表注、下方按钮各留一段距离。
+       不留间距时「展开 N 条缺口」会贴在表注末句后面，
+       读起来像那句话的续行，而不是一个可以点的入口。 */
+    .pk-gap { margin: 16px 0 4px; }
+    .pk-gap .pk-list { margin-top: 8px; }
+
+    /* 预检结果区的按钮行：与上面的表注拉开，避免按钮被读成表注的一部分 */
+    #precheckBody .pk-actions { margin-top: 20px; }
+
+    .pk-cap { margin-top: 14px; }
+</style>
+
+<script src="/js/app.js"></script>
+<script>
+    (function () {
+        'use strict';
+
+        /* 状态中文名。取值来自包任务的状态机（queued/checking/building/ready/failed），
+           颜色只作辅助：语义由文字承担。 */
+        var STATUS_LABEL = {
+            queued: ['排队中', 'blue'],
+            checking: ['取数与校验中', 'blue'],
+            building: ['组装中', 'blue'],
+            ready: ['已生成', 'green'],
+            failed: ['失败', 'red']
+        };
+
+        /* 分母的中文名。键固定由接口给出，这里只做翻译，不含任何数字。
+           顺序即包内索引表的行序，读者对照时不会跳行。 */
+        var DENOM_LABEL = {
+            base: '可用停留基数',
+            cohort: '队列 n（按本次条件）',
+            table1: '基线表（Table 1）分母',
+            los: '停留时长图分母',
+            outcome: '结局构成图分母',
+            score: '评分分项图分母',
+            scoreN: '评分可判读 n',
+            dictTotal: '字典条目合计'
+        };
+
+        var DENOM_ORDER = ['base', 'cohort', 'table1', 'los', 'outcome', 'score',
+            'scoreN', 'dictTotal'];
+
+        /* 服务端已返回的两处来源取值（磁盘上的包 / 当场重算）的中文说法 */
+        var SOURCE_LABEL = {
+            disk: '磁盘上当初外发的那一份',
+            regenerated: '本次当场重算的那一份'
+        };
+
+        var POLL_MS = 2000;
+
+        /**
+         * 轮询失败的重试上限。
+         *
+         * <p>后端表未建、或服务刚重启时，任务详情会一直 5xx。无限重试的表现是
+         * 页面在后台每几秒打一次接口、永远不收敛，而用户看到的始终是同一句
+         * 「将稍后重试」——既没有进展，也没有终点。给一个上限，到点停下并让用户
+         * 自己决定是否刷新，比无声地空转诚实。
+         */
+        var POLL_MAX_FAILS = 5;
+
+        var state = {
+            workerAlive: null,
+            staleSeconds: null,
+            precheck: null,       // 最近一次预检响应
+            precheckKey: '',      // 预检时的参数快照，用于判断「参数是否已改」
+            createdBody: null,    // 创建任务时提交的参数，供失败后重新创建
+            taskId: null,
+            task: null,
+            pollTimer: null,
+            pollSeq: 0,
+            pollFails: 0,
+            writer: true
+        };
+
+        // ---------------------------------------------------------- 小工具
+
+        /**
+         * 时间格式化。
+         *
+         * <p>后端给的是带时区的 ISO 串（如 2026-11-08T06:22:31Z），
+         * 直接截前 16 个字符会得到 UTC 时间——比本地时间早 8 小时，
+         * 对「这份包什么时候发出去的」这种要写进材料的时刻，差 8 小时是错的。
+         * 故统一走 Date 解析后按本地时区拼。纯文本（无时区）走 CCR.time 兜底。
+         */
+        function fmtTime(t) {
+            if (!t) {
+                return CCR.dash;
+            }
+            var d = new Date(t);
+            if (isNaN(d.getTime())) {
+                return '<span class="num" style="font-size:12px">'
+                    + CCR.escape(CCR.time(t)) + '</span>';
+            }
+            var p = function (n) { return (n < 10 ? '0' : '') + n; };
+            return '<span class="num" style="font-size:12px">'
+                + d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate())
+                + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + '</span>';
+        }
+
+        /** 字节数：小于 1 KB 给原值，否则 MB/GB。0 是合法值（空文件），照实写。 */
+        function fmtBytes(n) {
+            if (n === null || n === undefined) {
+                return CCR.dash;
+            }
+            var v = Number(n);
+            if (!isFinite(v)) {
+                return CCR.dash;
+            }
+            if (v < 1024) {
+                return '<span class="num">' + v + '</span> B';
+            }
+            if (v < 1024 * 1024) {
+                return '<span class="num">' + (v / 1024).toFixed(1) + '</span> KB';
+            }
+            return '<span class="num">' + (v / (1024 * 1024)).toFixed(1) + '</span> MB';
+        }
+
+        function statusTag(s) {
+            var hit = STATUS_LABEL[s] || [s || '未知', 'gray'];
+            return CCR.tag(hit[0], hit[1]);
+        }
+
+        function el(id) {
+            return document.getElementById(id);
+        }
+
+        function showFormError(msg) {
+            var box = el('formError');
+            if (!msg) {
+                box.hidden = true;
+                box.textContent = '';
+                return;
+            }
+            box.hidden = false;
+            box.textContent = msg;
+        }
+
+        function showFormNote(text) {
+            var slot = el('formNote');
+            slot.innerHTML = text || '';
+        }
+
+        /** 统一错误构造：保留状态码与响应体，调用方据此分支 */
+        function mkErr(status, data) {
+            var msg = (data && (data.message || data.error)) || ('请求失败 HTTP ' + status);
+            var err = new Error(msg);
+            err.status = status;
+            err.body = data || {};
+            return err;
+        }
+
+        // ---------------------------------------------------- 区 1 服务状态
+
+        /**
+         * 服务状态条。
+         *
+         * <p><b>「服务未启动」与「任务失败」是两件不同的事，文案绝不能混：</b>
+         * 前者是这台机器上的生成线程没起来，重试多少次都不会受理，用户应该找管理员；
+         * 后者是这一次出包没成（条件太严、数据变了），用户改一改可以重来。
+         * 把两者都说成「出包失败」，用户会一直点重试而不是去找人。
+         */
+        function renderService(rows) {
+            var slot = el('serviceBar');
+            var mine = rows || [];
+            var active = null;
+            for (var i = 0; i < mine.length; i++) {
+                if (mine[i].active) {
+                    active = mine[i];
+                    break;
+                }
+            }
+
+            if (state.workerAlive === true) {
+                slot.innerHTML = '<div class="pk-status">' +
+                    CCR.tag('生成服务运行中', 'green') +
+                    '<span>出包任务在同一台机器上串行执行，先提交的先算。</span>' +
+                    '<span class="d">任务心跳超过 ' + state.staleSeconds + ' 秒未更新即视为失联。</span>' +
+                    (active
+                        ? '<span class="d">当前已有一件在生成（任务 #' + active.taskId
+                            + '），新建会被拒绝。</span>'
+                        : '') +
+                    '</div>';
+                return;
+            }
+
+            // workerAlive === false：明确「未启动」，与「任务失败」区分开（理由见该区注释）
+            slot.innerHTML = '<div class="notice n-bad">' +
+                '<span class="k">生成服务</span>' +
+                '<span class="b"><b>生成服务未启动，无法创建新任务。</b>' +
+                '这与「任务失败」不是同一件事：任务失败是这一次出包没成，改条件可重来；' +
+                '服务未启动是服务器上负责出包的线程没有运行，点多少次都不会被受理，' +
+                '需要联系管理员检查服务状态。</span></div>';
+        }
+
+        async function loadService() {
+            var slot = el('serviceBar');
+            try {
+                var d = await CCR.api('/api/packs/tasks?scope=mine');
+                state.workerAlive = d.workerAlive === true;
+                state.staleSeconds = d.staleSeconds;
+                renderService(d.tasks || []);
+                resumeTask(d.tasks || []);
+            } catch (e) {
+                state.workerAlive = null;
+                slot.innerHTML = '';
+                slot.appendChild(CCR.errorNotice(
+                    '任务状态读取失败：' + (e.detail || e.message)
+                    + '。无法确认生成服务是否在运行，故暂不能创建任务。'));
+            }
+        }
+
+        /**
+         * 刷新页面后接着看那一件。
+         *
+         * <p>创建时的提示是「请保持页面打开」，而用户一定会关掉或刷新。
+         * 不接续的话，一件正在跑的任务在界面上彻底消失，只剩「已有一件在生成」
+         * 这句拒绝——用户既看不到进度，也不知道在等什么。
+         *
+         * <p><b>已生成完的那一件也要接上：</b>刷新之后如果只有「生成中」才恢复，
+         * 刚做完的包会连同它的下载入口一起消失，用户得去历史表里找——而历史表
+         * 只给批次号，不给下载。列表按时间倒序，取第一条即可。
+         */
+        function resumeTask(rows) {
+            if (state.taskId) {
+                return;                       // 本页已在这一件上轮询，不重复接手
+            }
+            var pick = null;
+            for (var i = 0; i < rows.length; i++) {
+                if (rows[i].active) {
+                    pick = rows[i];
+                    break;
+                }
+            }
+            if (!pick && rows.length) {
+                // 没有在跑的，就接最近一件（列表倒序）。它可能是 ready，
+                // 那一件的下载入口必须还在；failed 的也接，便于看原因并重来。
+                pick = rows[0];
+            }
+            if (!pick) {
+                return;
+            }
+            enterTask(pick.taskId);
+        }
+
+        // ---------------------------------------------------- 区 2 表单
+
+        function prefillFromUrl() {
+            var qs;
+            try {
+                qs = new URLSearchParams(location.search);
+            } catch (e) {
+                return;
+            }
+            var ds = qs.get('datasetCode');
+            if (ds) {
+                el('pkDataset').value = ds;
+            }
+            var f = qs.get('filter');
+            if (f) {
+                el('pkFilter').value = f;
+            }
+        }
+
+        /** 数据集建议清单。取不到就只是没有建议，不影响手填。 */
+        async function loadDatasets() {
+            try {
+                var d = await CCR.api('/api/datasets');
+                var rows = (d.datasets && d.datasets.rows) || [];
+                var list = el('dsOptions');
+                list.innerHTML = '';
+                rows.forEach(function (r) {
+                    if (!r.datasetCode) {
+                        return;
+                    }
+                    var opt = document.createElement('option');
+                    opt.value = r.datasetCode;
+                    opt.label = (r.datasetName || '') +
+                        (r.buildStatus === 'ready' ? '' : '（' + (r.buildStatus || '未就绪') + '）');
+                    list.appendChild(opt);
+                });
+                el('dsHint').textContent = rows.length
+                    ? '可从建议里选，也可直接填编码。建议里的数据集共 ' + rows.length + ' 个。'
+                    : '当前还没有登记过数据集，可直接填编码。';
+            } catch (e) {
+                el('dsHint').textContent = '数据集清单读取失败（' + (e.detail || e.message)
+                    + '），可直接填编码。';
+            }
+        }
+
+        /**
+         * 分组键清单由后端给出，不在页面写死。
+         *
+         * <p>连续变量做分组需先离散化，后端只返回可分组的那些；
+         * 页面自己列全量的话，选到连续变量会拿到一个用户看不懂的拒绝。
+         *
+         * <p><b>选项只写变量名，不把后端的 note 拼进去：</b>那些说明是整句话
+         * （「取源系统原值（中文「男」「女」）」），拼进下拉后每一项都会被截成半句，
+         * 而截断处恰好是最关键的口径。故说明改在下方随选中项显示。
+         */
+        async function loadGroups() {
+            var sel = el('pkGroup');
+            var hint = el('groupHint');
+            var d;
+            try {
+                d = await CCR.api('/api/stats/table1/groups');
+            } catch (e) {
+                sel.innerHTML = '<option value="deceased">住院死亡</option>';
+                hint.textContent = '分组变量清单读取失败，暂只能按住院死亡分组。';
+                return;
+            }
+            var opts = d.options || [];
+            sel.innerHTML = '';
+            var hit = false;
+            opts.forEach(function (o) {
+                var opt = document.createElement('option');
+                opt.value = o.key;
+                opt.textContent = o.label;
+                opt.title = o.note || '';
+                if (o.key === 'deceased') {
+                    opt.selected = true;
+                    hit = true;
+                }
+                sel.appendChild(opt);
+            });
+            if (!hit && opts.length) {
+                sel.options[0].selected = true;
+            }
+
+            var noteOf = function (key) {
+                for (var i = 0; i < opts.length; i++) {
+                    if (opts[i].key === key) {
+                        return opts[i].note || '';
+                    }
+                }
+                return '';
+            };
+            var sync = function () {
+                var n = noteOf(sel.value);
+                hint.textContent = '决定包内基线表按哪个变量分组。' + (n ? n : '');
+            };
+            sel.addEventListener('change', sync);
+            sync();
+        }
+
+        /**
+         * 收集当前参数。
+         *
+         * <p><b>筛选条件传原文，不传解析后的对象：</b>后端会把原文写进任务行、
+         * 包内回显与指纹输入。这里若先 JSON.parse 再序列化，键序与数字写法可能变，
+         * 而这份文本正是要证明「用的是这组条件」——重新拼装的文本无法证明这一点。
+         */
+        function currentBody() {
+            return {
+                datasetCode: el('pkDataset').value.trim(),
+                filter: el('pkFilter').value.trim(),
+                groupKey: el('pkGroup').value,
+                recipient: el('pkRecipient').value.trim(),
+                purpose: el('pkPurpose').value.trim(),
+                note: el('pkNote').value.trim()
+            };
+        }
+
+        /**
+         * 条件 JSON 先在前端过一遍语法。
+         *
+         * <p>只验语法，不验语义（字段白名单、取值范围）：语义的唯一实现在后端，
+         * 前端再写一份必然与后端漂移，而漂移的表现是「页面说合法、提交却被拒」。
+         * 前端这一遍的价值只是让用户立刻看到是第几个字符错了，不必等一次往返。
+         */
+        function validateFilter(raw) {
+            if (!raw) {
+                return '';
+            }
+            var obj;
+            try {
+                obj = JSON.parse(raw);
+            } catch (e) {
+                return '筛选条件不是合法 JSON：' + e.message;
+            }
+            if (obj === null || typeof obj !== 'object' || Array.isArray(obj)) {
+                return '筛选条件必须是 JSON 对象，例如 {"ageMin":18,"sofaMin":8}';
+            }
+            return '';
+        }
+
+        /** 预检只要求数据集与条件；接收方与用途在出包时才必填 */
+        function validateCore(body) {
+            if (!body.datasetCode) {
+                return '请先填数据集编码：没有它就无从确定要出哪一份数据。';
+            }
+            return validateFilter(body.filter);
+        }
+
+        /**
+         * 预检只认这三项。
+         *
+         * <p>接收方、用途、备注不参与预检（它们只进审计与包内回显），
+         * 所以「预检后补填接收方」不该被判成「参数改了要重检」。
+         * 反过来，数据集、条件、分组键任何一项变了，预检的结论就作废：
+         * 那三个数决定取哪批人、怎么分组。
+         */
+        function precheckSignature(body) {
+            return JSON.stringify({
+                datasetCode: body.datasetCode,
+                filter: body.filter,
+                groupKey: body.groupKey || ''
+            });
+        }
+
+        function validateForCreate(body) {
+            var core = validateCore(body);
+            if (core) {
+                return core;
+            }
+            if (!body.recipient) {
+                return '必须填写数据接收方：它是外发留痕的依据，缺它则事后无法回答「这份数据给了谁」。';
+            }
+            if (!body.purpose) {
+                return '必须填写数据用途：同上，审计要能回答「用来做什么」。';
+            }
+            return '';
+        }
+
+        // ------------------------------------------------ 区 3 预检
+
+        async function runPrecheck() {
+            var body = currentBody();
+            var v = validateCore(body);
+            if (v) {
+                showFormError(v);
+                return;
+            }
+            showFormError('');
+            hideDownstream();
+
+            var btn = el('precheckBtn');
+            btn.disabled = true;
+            btn.textContent = '预检中…';
+            showFormNote('<p class="pk-hint" style="margin-top:10px">'
+                + '正在全量取数并逐项比对，可能需要几秒。</p>');
+
+            try {
+                var r = await CCR.api('/api/packs/precheck', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(body)
+                });
+                state.precheck = r;
+                state.precheckKey = precheckSignature(body);
+                renderPrecheck(r, body);
+            } catch (e) {
+                state.precheck = null;
+                state.precheckKey = '';
+                el('precheckCard').hidden = false;
+                el('preMeta').textContent = '';
+                el('precheckBody').innerHTML = '';
+                el('precheckBody').appendChild(CCR.errorNotice(
+                    '预检没有完成：' + (e.detail || e.message)
+                    + '。这不是「校验不通过」，而是这次连校验的前提都不成立（数据集不可用或条件写错）。'));
+                renderLimit(null);
+            } finally {
+                btn.disabled = false;
+                btn.textContent = '预 检';
+                showFormNote('');
+            }
+        }
+
+        function hideDownstream() {
+            el('precheckCard').hidden = true;
+            el('taskCard').hidden = true;
+            el('downloadCard').hidden = true;
+        }
+
+        function renderPrecheck(r, body) {
+            el('precheckCard').hidden = false;
+            var blocks = r.blocks || [];
+            var gaps = r.softGaps || [];
+            el('preMeta').textContent = r.ok
+                ? '全部校验通过'
+                : ('未通过 · 阻断 ' + blocks.length + ' 项');
+
+            var html = '';
+
+            if (r.ok) {
+                html += '<div class="pk-summary ok">' +
+                    '<span class="t">可以出包：本次校验没有阻断项。</span>' +
+                    '包里会带上这次的校验记录与缺口声明；若下面列了缺口，它们不阻断出包，但会被写进包内。' +
+                    '</div>';
+            } else {
+                html += '<div class="pk-summary bad">' +
+                    '<span class="t">不能出包：以下 ' + blocks.length + ' 项阻断。</span>' +
+                    '<ol class="pk-list">' +
+                    blocks.map(function (b) {
+                        return '<li>' + CCR.escape(b) + '</li>';
+                    }).join('') +
+                    '</ol>' +
+                    '</div>' +
+                    '<p class="caption">以上每一条都是完整原因，逐条列出而不做归纳：' +
+                    '只写「有 ' + blocks.length + ' 项不通过」时，用户无法知道该去改哪一处。' +
+                    '改完条件后请重新预检。</p>';
+            }
+
+            html += renderDenominators(r.denominators || {});
+            html += renderWhere(r.whereCheck);
+
+            if (gaps.length) {
+                html += '<div class="pk-gap">' +
+                    '<button class="link-btn" type="button" id="gapToggle">' +
+                    '展开 ' + gaps.length + ' 条缺口</button>' +
+                    '<div id="gapBox" hidden>' +
+                    '<ol class="pk-list">' +
+                    gaps.map(function (g) {
+                        return '<li>' + CCR.escape(g) + '</li>';
+                    }).join('') + '</ol></div></div>';
+            }
+
+            html += '<div class="pk-actions">';
+            if (r.ok) {
+                html += '<button class="btn btn-primary" type="button" id="createBtn">开始出包</button>';
+            }
+            html += '<a class="btn" id="csvBtn" href="#">下载差别表</a>';
+            html += '</div>';
+
+            el('precheckBody').innerHTML = html;
+
+            var csv = el('csvBtn');
+            csv.setAttribute('href', csvUrl(body));
+            csv.setAttribute('download', '');
+
+            if (r.ok) {
+                el('createBtn').addEventListener('click', function () {
+                    doCreate(body);
+                });
+            }
+            var toggle = el('gapToggle');
+            if (toggle) {
+                toggle.addEventListener('click', function () {
+                    var box = el('gapBox');
+                    box.hidden = !box.hidden;
+                    toggle.textContent = box.hidden
+                        ? ('展开 ' + gaps.length + ' 条缺口')
+                        : '收起缺口';
+                });
+            }
+
+            renderLimit(r);
+        }
+
+        /**
+         * 分母表。
+         *
+         * <p>不在页面上写任何具体数字：全部从响应的 denominators 取。
+         * 写死一个数，件数一改页面就说错话，而且没有人会发现。
+         */
+        function renderDenominators(dens) {
+            var keys = DENOM_ORDER.filter(function (k) {
+                return dens[k] !== null && dens[k] !== undefined;
+            });
+            if (!keys.length) {
+                return '';
+            }
+            var trs = keys.map(function (k) {
+                return '<tr><td>' + CCR.escape(DENOM_LABEL[k] || k) + '</td>' +
+                    '<td class="num">' + CCR.n(dens[k]) + '</td></tr>';
+            }).join('');
+            return '<table class="pk-den"><thead><tr>' +
+                '<th>分母</th><th class="num" style="width:140px">值</th>' +
+                '</tr></thead><tbody>' + trs + '</tbody></table>' +
+                '<p class="caption">这几个数不相同是正常的：基数与队列 n 之间差的是纳排条件；' +
+                '各图分母还会因为缺入科时间、结局未结算、评分缺项而更小。' +
+                '它们不是数据丢失，是各图的判读前提。</p>';
+        }
+
+        /** 冻结条件比对：三层降级的「只比到已存前缀」必须让用户看见，不能只报通过 */
+        function renderWhere(w) {
+            if (!w || !w.verdict) {
+                return '';
+            }
+            if (w.verdict === 'PASS') {
+                return '<p class="caption">冻结条件比对：与数据集登记时存下的条件一致（PASS）。</p>';
+            }
+            var tone = w.verdict === 'FAIL' ? 'red' : 'amber';
+            return '<p class="caption">冻结条件比对：' + CCR.tag(w.verdict, tone) +
+                ' ' + CCR.escape(w.note || '') +
+                (w.match ? '' : '（本次未能证明条件全等）') + '</p>';
+        }
+
+        /**
+         * 差别表的下载地址。
+         *
+         * <p>条件同样传原文：这份 CSV 与包内那份必须逐字同一份，
+         * 故它由后端生成，页面不拼任何一列。
+         */
+        function csvUrl(body) {
+            return '/api/packs/precheck.csv'
+                + '?datasetCode=' + encodeURIComponent(body.datasetCode)
+                + '&filter=' + encodeURIComponent(body.filter)
+                + '&groupKey=' + encodeURIComponent(body.groupKey || '');
+        }
+
+        // ------------------------------------------------ 区 7 缺口
+
+        /**
+         * 「本次不能证明什么」。
+         *
+         * <p>这里把预检返回的动态缺口再列一遍，是因为本区要能独立读完：
+         * 读者滚到这里时，上方预检结果可能已被收起或滚出视野，只给一句
+         * 「见上方的折叠区」等于让他往回找。但必须写明两句是同一批，
+         * 否则同一段文案出现两遍，读者会以为发现了两个不同的缺口。
+         *
+         * <p>固定五项声明一个字都不复制：页面上这份是接口结果的投影，不是包内文案的副本。
+         * 抄上来之后两份会各自演化，而屏幕上这份没有哈希，写错也没人发现。
+         */
+        function renderLimit(r) {
+            var slot = el('limitSlot');
+            var gaps = (r && r.softGaps) || [];
+            var html = '';
+            if (!r) {
+                html = '<p class="caption" style="margin-top:0">' +
+                    '先做一次预检。这里会列出本次允许出包、但包内必须标注的缺口。</p>';
+            } else if (!gaps.length) {
+                html = '<p class="caption" style="margin-top:0">' +
+                    '本次预检没有发现需要标注的缺口（各校验项均为 PASS）。' +
+                    '这不等于「什么都能证明」：下面那句边界说明仍然成立。</p>';
+            } else {
+                html = '<ol class="pk-list">' +
+                    gaps.map(function (g) {
+                        return '<li>' + CCR.escape(g) + '</li>';
+                    }).join('') + '</ol>' +
+                    '<p class="caption">以上与上方「预检结果」里展开的缺口是同一批，' +
+                    '不是两批。它们不阻断出包，但会被写进包内，接收方会看到。</p>';
+            }
+            html += '<p class="caption pk-cap">' +
+                '固定五项声明见包内 <b>INDEX.md</b>——那是每一份包都相同、可被整句引用的部分，' +
+                '本页不复制它，以免两处文案各自演化而屏幕上这份无从核对。' +
+                '</p>';
+            slot.innerHTML = html;
+        }
+
+        // ------------------------------------------------ 区 4 任务
+
+        async function doCreate(body) {
+            var v = validateForCreate(body);
+            if (v) {
+                showFormError(v);
+                return;
+            }
+            if (state.precheckKey !== precheckSignature(body)) {
+                showFormError('参数在预检之后被改动过。请重新预检：'
+                    + '出包用的是预检时的条件，改完不重检会让包里的数字与页面显示的不是同一批。');
+                return;
+            }
+            if (state.workerAlive === false) {
+                showFormError('生成服务未启动，任务不会被受理。请联系管理员；'
+                    + '重试多少次结果都一样。');
+                return;
+            }
+            showFormError('');
+
+            var btn = el('createBtn');
+            if (btn) {
+                btn.disabled = true;
+                btn.textContent = '提交中…';
+            }
+
+            var data = {};
+            try {
+                var resp = await fetch('/api/packs', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    credentials: 'same-origin',
+                    body: JSON.stringify(body)
+                });
+                if (resp.status === 401) {
+                    location.href = '/login.html';
+                    return;
+                }
+                try {
+                    data = await resp.json();
+                } catch (e) {
+                    data = {};
+                }
+
+                if (resp.status === 202) {
+                    state.createdBody = body;
+                    enterTask(data.taskId);
+                    showFormNote('');
+                    loadService();
+                    return;
+                }
+                if (resp.status === 409) {
+                    renderConflict(data);
+                } else if (resp.status === 400) {
+                    renderCreateRefused(data);
+                } else {
+                    throw mkErr(resp.status, data);
+                }
+            } catch (e) {
+                showFormError('出包请求失败：' + (e.detail || e.message));
+                loadService();
+            } finally {
+                if (btn) {
+                    btn.disabled = false;
+                    btn.textContent = '开始出包';
+                }
+            }
+        }
+
+        /** 409：同一账号已有活动任务。再建一份会产出两个批次，内容却相同。 */
+        function renderConflict(d) {
+            var box = el('formNote');
+            box.innerHTML = '';
+            box.appendChild(CCR.warnNotice(
+                (d.message || '该账号已有一件正在生成。')
+                + ' 已有任务 #' + d.taskId + '（状态 ' + (d.status || '未知') + '）。'));
+            var btn = document.createElement('button');
+            btn.className = 'btn btn-sm';
+            btn.type = 'button';
+            btn.textContent = '看那一件';
+            btn.style.marginBottom = '20px';
+            btn.addEventListener('click', function () {
+                enterTask(d.taskId);
+            });
+            box.appendChild(btn);
+        }
+
+        /** 400：预检未通过（或接收方/用途为空）。阻断原因逐条同样列出，不截断。 */
+        function renderCreateRefused(d) {
+            var blocks = d.blocks || [];
+            var html = '<div class="pk-summary bad">' +
+                '<span class="t">' + CCR.escape(d.message || '这次不能出包。') + '</span>' +
+                (blocks.length
+                    ? '<ol class="pk-list">' + blocks.map(function (b) {
+                        return '<li>' + CCR.escape(b) + '</li>';
+                    }).join('') + '</ol>'
+                    : '') +
+                '</div>';
+            if (d.missingFiles && d.missingFiles.length) {
+                html += '<p class="caption">缺失的包内文件：'
+                    + CCR.escape(d.missingFiles.join('；')) + '</p>';
+            }
+            showFormNote(html);
+        }
+
+        function enterTask(taskId) {
+            state.taskId = taskId;
+            el('taskCard').hidden = false;
+            el('taskBody').innerHTML = '<p class="caption" style="margin:0">正在读取任务状态…</p>';
+            el('taskMeta').textContent = '任务 #' + taskId;
+            startPoll();
+        }
+
+        /**
+         * 轮询。
+         *
+         * <p><b>用 setTimeout 串行，不用 setInterval：</b>一次查询本身要几十毫秒，
+         * 服务慢时 setInterval 会在上一次还没回来时又发一次，几个请求叠在一起，
+         * 而它们翻来覆去都在问同一个状态。串行保证任何时候最多一个在飞。
+         *
+         * <p><b>终点必须收敛：</b>ready 与 failed 是终态，到那里就停。
+         * 不停的话页面会一直每两秒打一次接口，而状态再也不会变。
+         */
+        function startPoll() {
+            stopPoll();
+            state.pollFails = 0;
+            state.pollSeq++;
+            schedule(0, state.pollSeq);
+        }
+
+        function stopPoll() {
+            if (state.pollTimer) {
+                clearTimeout(state.pollTimer);
+                state.pollTimer = null;
+            }
+            state.pollSeq++;
+        }
+
+        function schedule(delay, seq) {
+            state.pollTimer = setTimeout(function () {
+                tick(seq);
+            }, delay);
+        }
+
+        async function tick(seq) {
+            if (seq !== state.pollSeq || !state.taskId) {
+                return;
+            }
+            var id = state.taskId;
+            var d;
+            try {
+                d = await CCR.api('/api/packs/tasks/' + encodeURIComponent(id));
+            } catch (e) {
+                if (seq !== state.pollSeq) {
+                    return;
+                }
+                if (e.status === 404) {
+                    stopPoll();
+                    el('taskBody').innerHTML = '';
+                    el('taskBody').appendChild(CCR.errorNotice(
+                        '任务 #' + id + ' 查不到：它不存在，或不属于当前账号。'));
+                    return;
+                }
+                // 5xx 是查询本身没成，不是「任务状态变了」，故重试但有限度
+                state.pollFails++;
+                if (state.pollFails >= POLL_MAX_FAILS) {
+                    stopPoll();
+                    el('taskMeta').textContent = '任务 #' + id + ' · 状态读取失败';
+                    var giveUp = el('taskBody');
+                    giveUp.innerHTML = '';
+                    giveUp.appendChild(CCR.errorNotice(
+                        '任务状态连续 ' + state.pollFails + ' 次读取失败：'
+                        + (e.detail || e.message)
+                        + '。已停止自动刷新——继续重试只会重复同一个错误。'
+                        + '请稍后手动刷新页面；若一直如此，请联系管理员。'));
+                    return;
+                }
+                el('taskMeta').textContent = '任务 #' + id + ' · 状态读取失败';
+                var box = el('taskBody');
+                box.innerHTML = '';
+                box.appendChild(CCR.errorNotice(
+                    '任务状态读取失败（第 ' + state.pollFails + ' 次）：'
+                    + (e.detail || e.message) + '。将稍后重试。'));
+                schedule(5000, seq);
+                return;
+            }
+            if (seq !== state.pollSeq) {
+                return;
+            }
+
+            state.pollFails = 0;
+            state.task = d;
+            state.workerAlive = d.workerAlive === true;
+            renderTask(d);
+
+            // renderTask 在心跳失联时会主动停止轮询（pollSeq 已变）。
+            // 此处再判一次，避免又排一个必然空转的定时器。
+            if (seq !== state.pollSeq) {
+                return;
+            }
+
+            if (d.status === 'ready' || d.status === 'failed') {
+                stopPoll();
+                loadService();
+                loadAudits();
+                if (d.status === 'ready') {
+                    showDownload(d);
+                }
+                return;
+            }
+            schedule(POLL_MS, seq);
+        }
+
+        function renderTask(d) {
+            el('taskMeta').textContent = '任务 #' + d.taskId;
+            var done = d.done || 0;
+            var total = d.total || 0;
+            var pct = total ? Math.min(100, done * 100 / total) : 0;
+
+            var html = '<div class="pk-summary">' +
+                statusTag(d.status) + ' ' +
+                '<span class="muted" style="font-size:12px">' +
+                (d.active ? '生成中，进度会自动刷新，不必手动刷新页面。' : '') +
+                '</span>' +
+                '<div class="pk-progress">' +
+                '<span class="n">已生成 ' + done + ' / ' + (total || '—') + ' 件</span>' +
+                CCR.bar(pct) +
+                '</div></div>';
+
+            html += '<div class="pk-kv">' +
+                kv('数据集', CCR.escape(d.datasetCode || '')) +
+                kv('分组键', CCR.escape(d.groupKey || '')) +
+                kv('导出批次号', CCR.escape(d.exportCode || '—')) +
+                kv('包标识', CCR.escape(d.packId || '—')) +
+                kv('提交时间', fmtTime(d.createTime)) +
+                kv('最近心跳', fmtTime(d.heartbeatTime)) +
+                '</div>';
+
+            if (d.stale && d.active) {
+                html += '<div class="notice n-warn" style="margin:16px 0 0">' +
+                    '<span class="k">心跳失联</span>' +
+                    '<span class="b">这一件已超过心跳时限没有进展，执行它的线程可能已经不存在。' +
+                    '页面已停止自动刷新。请重新载入页面查看最新状态；' +
+                    '若仍停在生成中，可改条件后重新创建一件。</span></div>';
+                // 失联的活动任务不会再推进，继续轮询只是空打接口
+                stopPoll();
+            }
+
+            if (d.status === 'failed') {
+                html += '<div class="pk-error-text">' +
+                    CCR.escape(d.lastError || '任务失败，但没有留下原因文本。') + '</div>';
+                html += '<p class="caption">以上是失败原因全文。它可能是条件不满足，' +
+                    '也可能是取数或组装时的技术问题——两者的改法不同，请按原文判断。</p>';
+                html += '<div class="pk-actions">' +
+                    '<button class="btn" type="button" id="recreateBtn">按同样参数重新创建</button>' +
+                    '</div>';
+            }
+
+            el('taskBody').innerHTML = html;
+
+            var rec = el('recreateBtn');
+            if (rec) {
+                rec.addEventListener('click', function () {
+                    if (!state.createdBody) {
+                        showFormError('原始参数已不在本页（可能刷新过），请回到上方重新填写并预检。');
+                        return;
+                    }
+                    // 失败后重来是新建一件：旧行保持 failed，
+                    // 否则一个批次号会前后对应两份产物
+                    doCreate(state.createdBody);
+                });
+            }
+        }
+
+        function kv(k, vHtml) {
+            return '<div><span class="k">' + CCR.escape(k) + '</span>' +
+                '<span class="v">' + vHtml + '</span></div>';
+        }
+
+        // ------------------------------------------------ 区 5 下载
+
+        function showDownload(d) {
+            el('downloadCard').hidden = false;
+            el('dlMeta').textContent = d.packId ? ('包 ' + d.packId) : '';
+            el('downloadBody').innerHTML =
+                '<div class="pk-actions" style="margin-top:0">' +
+                '<button class="btn btn-primary" type="button" id="dlBtn">下载压缩包</button>' +
+                '<button class="btn" type="button" id="filesBtn">包内文件清单</button>' +
+                '</div>' +
+                '<p class="caption" style="margin-top:12px">' +
+                '下载的字节有两种来源：磁盘上当初外发的那一份，或因为磁盘副本被清理而当场重算的那一份。' +
+                '两者内容身份相同，但下载后请以响应里标明的来源为准。</p>' +
+                '<div id="dlNote"></div>' +
+                '<div id="filesSlot"></div>';
+
+            el('dlBtn').addEventListener('click', function () {
+                downloadPack(d.taskId, '/api/packs/tasks/' + encodeURIComponent(d.taskId) + '/download');
+            });
+            el('filesBtn').addEventListener('click', function () {
+                loadFiles(d.taskId);
+            });
+        }
+
+        /**
+         * 下载。
+         *
+         * <p><b>为什么用 fetch + Blob，而不用一个链接直接点：</b>
+         * 410（磁盘副本已清理）与 200 都是 HTTP 成功路径之外的形态，
+         * 而链接点击拿不到响应体与状态码——用户只会看到一个打不开的文件，
+         * 真正的原因（可以重新生成）就在响应体里却没人读到。
+         * 顺带还能读到响应头里的来源与批次号，回显给用户。
+         */
+        async function downloadPack(taskId, url, btnId) {
+            var btn = btnId ? el(btnId) : el('dlBtn');
+            if (btn) {
+                btn.disabled = true;
+                btn.textContent = '准备下载…';
+            }
+            try {
+                var resp = await fetch(url, { credentials: 'same-origin' });
+                if (resp.status === 401) {
+                    location.href = '/login.html';
+                    return;
+                }
+                if (resp.status === 410) {
+                    var gone = {};
+                    try {
+                        gone = await resp.json();
+                    } catch (e) {
+                        gone = {};
+                    }
+                    renderGone(gone, taskId);
+                    return;
+                }
+                if (!resp.ok) {
+                    var body = {};
+                    try {
+                        body = await resp.json();
+                    } catch (e) {
+                        body = {};
+                    }
+                    throw mkErr(resp.status, body);
+                }
+
+                var blob = await resp.blob();
+                var src = resp.headers.get('X-Pack-Source') || '';
+                var code = resp.headers.get('X-Export-Code') || '';
+                saveBlob(blob, '研究包_' + (state.task && state.task.datasetCode || taskId) + '.zip');
+                el('dlNote').innerHTML = '';
+                el('dlNote').appendChild(CCR.warnNotice(
+                    '已开始下载' + (code ? '（批次 ' + code + '）' : '') + '：'
+                    + (SOURCE_LABEL[src] || '来源未标明')
+                    + '。核对包内 sha256 清单可确认文件未被改动。'));
+            } catch (e) {
+                el('dlNote').innerHTML = '';
+                el('dlNote').appendChild(CCR.errorNotice(
+                    '下载失败：' + (e.detail || e.message)));
+            } finally {
+                if (btn) {
+                    btn.disabled = false;
+                    btn.textContent = btnId === 'regenBtn' ? '重新生成并下载' : '下载压缩包';
+                }
+            }
+        }
+
+        function saveBlob(blob, filename) {
+            var url = URL.createObjectURL(blob);
+            var a = document.createElement('a');
+            a.href = url;
+            a.download = filename;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+        }
+
+        /**
+         * 410：任务在、磁盘上的包已被清理。
+         *
+         * <p><b>这里绝不能写「文件不存在」：</b>包确实存在过——批次号、
+         * 接收方、审计记录都还在，只是磁盘上那份副本被清理了。
+         * 说成「不存在」会让用户以为历史上那次外发没有发生，
+         * 于是他会重新出一个新包，而审计里就会多出一条看起来像外发了两次的记录。
+         * 这两句话对用户的意义完全不同：一个是「可以补」，一个是「从来没发生」。
+         */
+        function renderGone(d, taskId) {
+            el('downloadCard').hidden = false;
+            el('dlNote').innerHTML =
+                '<div class="pk-summary bad">' +
+                '<span class="t">磁盘上的包已被清理，可重新生成。</span>' +
+                CCR.escape(d.message || '') +
+                '</div>' +
+                '<div class="pk-actions">' +
+                '<button class="btn btn-primary" type="button" id="regenBtn">重新生成并下载</button>' +
+                '</div>' +
+                '<p class="caption">重新生成用的是登记时的条件与同一批次号。' +
+                '若数据在出包之后被重建过，重算会被拒绝——那不是同一份包，' +
+                '系统不会把一份新算的包当作旧包交出去。</p>';
+
+            var btn = el('regenBtn');
+            btn.addEventListener('click', function () {
+                regenerate(d.regenerateUrl || ('/api/packs/tasks/' + taskId + '/regenerate'));
+            });
+        }
+
+        /**
+         * 重新生成：POST 直接返回字节。
+         *
+         * <p>409 说明数据已变、这份包无法复现。这个拒绝必须原样显示：
+         * 用户下一步是重新出一份新包（新的批次号），而不是反复重试同一个地址。
+         */
+        async function regenerate(url) {
+            await downloadPack(state.taskId, url, 'regenBtn');
+        }
+
+        /**
+         * 包内文件清单（只给元数据，不给内容）。
+         *
+         * <p>409 有两种含义：磁盘上没有文件、而重算又是另一份包（清单描述的对象
+         * 已不存在），或数据集已不可用。原样显示原因，不自己猜是哪一种。
+         */
+        async function loadFiles(taskId) {
+            var slot = el('filesSlot');
+            slot.innerHTML = '<p class="caption" style="margin-top:14px">正在读取包内清单…</p>';
+            try {
+                var d = await CCR.api('/api/packs/tasks/' + encodeURIComponent(taskId) + '/files');
+                var files = d.files || [];
+                if (!files.length) {
+                    slot.innerHTML = '<div class="empty" style="padding:24px 0 8px">' +
+                        '<div class="t">清单为空</div>' +
+                        '<div class="d">这份包的记录里没有文件行，属异常，请联系管理员。</div></div>';
+                    return;
+                }
+                var trs = files.map(function (f) {
+                    return '<tr><td><span class="mono" style="font-size:12px">'
+                        + CCR.escape(f.path) + '</span></td>' +
+                        '<td class="num">' + fmtBytes(f.bytes) + '</td>' +
+                        '<td>' + (f.verified ? CCR.tag('已校验', 'green') : CCR.tag('未校验', 'gray')) + '</td>' +
+                        '<td><span class="pk-sha">' + CCR.escape(f.sha256 || '—') + '</span></td>' +
+                        '</tr>';
+                }).join('');
+                slot.innerHTML = '<table style="margin-top:16px"><thead><tr>' +
+                    '<th>包内文件</th><th class="num" style="width:96px">大小</th>' +
+                    '<th style="width:86px">摘要</th><th style="width:38%">SHA-256</th>' +
+                    '</tr></thead><tbody>' + trs + '</tbody></table>' +
+                    '<p class="caption">共 ' + files.length + ' 件，来源：'
+                    + CCR.escape(SOURCE_LABEL[d.source] || d.source || '未标明')
+                    + '。清单只含元数据，不含文件内容；整包下载走上方按钮。</p>';
+            } catch (e) {
+                slot.innerHTML = '';
+                slot.appendChild(CCR.errorNotice(
+                    '包内清单读取失败：' + (e.detail || e.message)));
+            }
+        }
+
+        // ------------------------------------------------ 区 6 审计
+
+        async function loadAudits() {
+            var slot = el('auditSlot');
+            var d;
+            try {
+                d = await CCR.api('/api/packs/audits?scope=mine');
+            } catch (e) {
+                slot.innerHTML = '';
+                slot.appendChild(CCR.errorNotice(
+                    '出包历史读取失败：' + (e.detail || e.message)));
+                return;
+            }
+            var rows = d.rows || [];
+            el('auditCount').textContent = rows.length ? rows.length + ' 条' : '';
+
+            if (!rows.length) {
+                slot.innerHTML = '<div class="empty" style="padding:32px 0 16px">' +
+                    '<div class="t">还没有出过包</div>' +
+                    '<div class="d">出一份包之后，这次外发的批次、接收方与校验结论会记在这里。' +
+                    '记录只增不删，即使磁盘上的文件被清理也仍然在。</div></div>';
+                return;
+            }
+
+            var trs = rows.map(function (r) {
+                // fileSize 为 null 表示未回填成功，不是 0 字节：
+                // 显示「0 B」会让接收方以为拿到的是空包
+                var size = (r.fileSize === null || r.fileSize === undefined)
+                    ? '<span class="muted">未知（回填失败）</span>'
+                    : fmtBytes(r.fileSize);
+                var verdict = r.verdict === 'PASS'
+                    ? CCR.tag('校验通过', 'green')
+                    : (r.verdict === 'FAIL'
+                        ? CCR.tag('校验未通过', 'red')
+                        : CCR.tag('未预检', 'gray'));
+                return '<tr>' +
+                    '<td>' + fmtTime(r.createTime) + '</td>' +
+                    '<td><span class="mono" style="font-size:12px">'
+                        + CCR.escape(r.datasetCode || '—') + '</span></td>' +
+                    '<td><span class="mono" style="font-size:12px">'
+                        + CCR.escape(r.packId || '—') + '</span></td>' +
+                    '<td><span class="mono" style="font-size:12px">'
+                        + CCR.escape(r.exportCode || '—') + '</span></td>' +
+                    '<td class="num">' + size + '</td>' +
+                    '<td>' + verdict +
+                        (r.downloadable ? '' :
+                            '<div class="cell-sub">文件不可下载</div>') +
+                    '</td>' +
+                    '<td>' + (r.taskId
+                        // 历史行要能直接回到那一件：否则用户拿着批次号也找不到下载入口
+                        ? '<button class="link-btn" data-task="' + CCR.escape(String(r.taskId))
+                            + '">查看</button>'
+                        : '<span class="muted" style="font-size:12px">—</span>') +
+                    '</td>' +
+                    '</tr>';
+            }).join('');
+
+            slot.innerHTML = '<table><thead><tr>' +
+                '<th style="width:150px">时间</th>' +
+                '<th style="width:140px">数据集</th>' +
+                '<th style="width:168px">包标识</th>' +
+                '<th style="width:180px">导出批次号</th>' +
+                '<th class="num" style="width:130px">文件大小</th>' +
+                '<th style="width:140px">判定</th>' +
+                '<th style="width:56px">操作</th>' +
+                '</tr></thead><tbody>' + trs + '</tbody></table>' +
+                '<p class="caption">' + CCR.escape(d.fileSizeNote || '') + '</p>' +
+                '<p class="caption">「文件不可下载」只说明记录上的状态与落盘路径不齐，' +
+                '不等于文件一定不在。要看这一份到底还能不能取，点「查看」进到那一件再试下载——' +
+                '若磁盘副本已被清理，那里会说明清楚并可重新生成。</p>';
+
+            document.querySelectorAll('#auditSlot [data-task]').forEach(function (b) {
+                b.addEventListener('click', function () {
+                    enterTask(b.getAttribute('data-task'));
+                });
+            });
+        }
+
+        // -------------------------------------------- 判定规则说明
+
+        async function loadVerdicts() {
+            var body = currentBody();
+            if (!body.datasetCode) {
+                showFormError('请先填数据集编码：每条校验的说明都带着这次的实测数字，'
+                    + '没有数据集就只能给空模板，而空模板会让人以为规则与他无关。');
+                return;
+            }
+            showFormError('');
+            var btn = el('verdictBtn');
+            var slot = el('verdictSlot');
+            var startedAt = new Date();
+            btn.disabled = true;
+            btn.textContent = '读取中…';
+            slot.innerHTML = '<p class="caption" style="margin-top:14px">'
+                + '正在跑一次预检以生成说明，可能需要几秒。</p>';
+
+            try {
+                var d = await CCR.api('/api/packs/verdicts'
+                    + '?datasetCode=' + encodeURIComponent(body.datasetCode)
+                    + '&filter=' + encodeURIComponent(body.filter)
+                    + '&groupKey=' + encodeURIComponent(body.groupKey || ''));
+
+                var items = d.items || [];
+                // 不用表格：四列长文本在窄屏上会横向溢出，而「两侧的值」一列
+                // 恰恰不能截断（A=6623 vs B=3849 的差额就是用户要找的东西）。
+                // 改成堆叠式：一行结论、一行两值、一行说明。
+                var rows = items.map(function (it) {
+                    var vTag = it.verdict === 'PASS' ? CCR.tag('PASS', 'green')
+                        : (it.verdict === 'FAIL' ? CCR.tag('FAIL', 'red')
+                            : CCR.tag('判不了', 'amber'));
+                    var ab = (it.aLabel || '—') + ' = '
+                        + (it.aValue === null ? '未取到' : it.aValue)
+                        + '　／　' + (it.bLabel || '—') + ' = '
+                        + (it.bValue === null ? '未取到' : it.bValue);
+                    return '<div class="vk-row">' +
+                        '<div class="vk-head">' +
+                        '<span class="vk-name">' + CCR.escape(it.name || '') + '</span>' +
+                        vTag +
+                        (it.blocks ? '<span class="vk-flag">阻断出包</span>' : '') +
+                        (it.softGap ? '<span class="vk-flag">允许出包，需标注</span>' : '') +
+                        '</div>' +
+                        '<div class="vk-ab">' + CCR.escape(ab) + '</div>' +
+                        '<div class="vk-why">' + CCR.escape(it.explain || '') + '</div>' +
+                        '<div class="vk-key">' + CCR.escape((it.type || '')
+                            + (it.key ? ' · ' + it.key : '')) + '</div>' +
+                        '</div>';
+                }).join('');
+
+                // 【接口未返回判定时刻字段】后端响应里没有 computed_at 这个字段，
+                // 这里显示的是本页发起这次判定的时刻（本机时钟）。同步请求下它与
+                // 服务端算完的时刻只差几秒，但它不是服务端给出的时刻，故文案里
+                // 写「发起于」而不写「判定于」。而「数据可能已变」这件事必须写在页面上：
+                // 读者拿到的是某一刻的结论，库里数据可能已被重算。
+                slot.innerHTML = '<p class="caption" style="margin-top:16px">' +
+                    '本次判定发起于 ' + fmtTime(startedAt.toISOString()) +
+                    '。这是那一刻的口径；若库里数据已被重算，需重新读取。' +
+                    (d.ok ? '' : '本次有阻断项，包内不会放行。') +
+                    '</p>' +
+                    '<div class="vk-list">' + rows + '</div>' +
+                    '<p class="caption">' + CCR.escape(d.typeNote || '') + '</p>';
+            } catch (e) {
+                slot.innerHTML = '';
+                slot.appendChild(CCR.errorNotice(
+                    '判定说明读取失败：' + (e.detail || e.message)));
+            } finally {
+                btn.disabled = false;
+                btn.textContent = '读取判定说明';
+            }
+        }
+
+        // ------------------------------------------------ 角色与启动
+
+        /**
+         * 只读角色不显示表单。
+         *
+         * <p>后端已按角色拒绝（403），但把表单留着、让人填完接收方与用途
+         * 再被告知「你不能出包」，等于白填一趟。后端拦是最终保证，前端藏是即时反馈。
+         */
+        function gateByRole(role) {
+            if (role === 'ADMIN' || role === 'RESEARCHER') {
+                return true;
+            }
+            state.writer = false;
+            el('formCard').hidden = true;
+            el('historyCard').hidden = true;
+            el('verdictCard').hidden = true;
+            el('limitCard').hidden = true;
+            el('serviceBar').innerHTML = '';
+            el('serviceBar').appendChild(CCR.warnNotice(
+                '当前角色不可出包：出包会把数据带出本系统，故只对管理员与研究者开放。只读账号不能把数据带走。'));
+            return false;
+        }
+
+        (async function () {
+            var session = await CCR.shell('pack');
+            if (!gateByRole(session && session.role)) {
+                return;
+            }
+
+            prefillFromUrl();
+
+            // 三件事互不依赖，并行取；任一失败只影响它自己那一块
+            await Promise.all([loadDatasets(), loadGroups(), loadService()]);
+            await loadAudits();
+            renderLimit(null);
+
+            el('packForm').addEventListener('submit', function (e) {
+                e.preventDefault();
+                runPrecheck();
+            });
+
+            el('resetBtn').addEventListener('click', function () {
+                el('pkFilter').value = '';
+                el('pkDataset').value = '';
+                el('pkRecipient').value = '';
+                el('pkPurpose').value = '';
+                el('pkNote').value = '';
+                showFormError('');
+                showFormNote('');
+                state.precheck = null;
+                state.precheckKey = '';
+                hideDownstream();
+                renderLimit(null);
+            });
+
+            // 输入即校验 JSON 语法：让用户立刻看到第几个字符有问题，
+            // 而不是等一次往返之后才被告知条件不合法
+            el('pkFilter').addEventListener('blur', function () {
+                var msg = validateFilter(el('pkFilter').value.trim());
+                if (msg) {
+                    showFormError(msg);
+                } else if (el('formError').textContent.indexOf('筛选条件') === 0) {
+                    showFormError('');
+                }
+            });
+
+            el('verdictBtn').addEventListener('click', loadVerdicts);
+        })();
+    })();
+</script>
+</body>
+</html>

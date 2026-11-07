@@ -854,9 +854,10 @@ public class PackBuilder {
                         + "**不带** in_depart_time 条件（ChartService.scoreCompare 第 522–525 行）",
                 PackConsistencyChecker.SRC_SCORE));
         out.add(denom("score_cohort_scored", "队列内有 SOFA 评分者", m.scoreScored,
-                "cohort 中 derived_sofa 存在未删除记录者（ChartService.scoreCompare 第 532–539 行，"
-                        + "EXISTS (SELECT 1 FROM derived_sofa d WHERE d.stay_id = s.id "
-                        + "AND d.del_flag='0')）。**只判有无记录，不判分项是否为空**",
+                "cohort 中存在一条未删除的 SOFA 评分记录者"
+                        + "（EXISTS：stay_id 相等且该记录 del_flag='0'）。"
+                        + "**只判有无记录，不判分项是否为空**——有一条记录即算「有评分」，"
+                        + "哪怕六项全缺。（ChartService.scoreCompare 第 532–539 行）",
                 PackConsistencyChecker.SRC_SCORE));
         out.add(denom("score_scored_n", "其中缺项 ≤1、可判读者", d.get("scoreN"),
                 "SOFA 六项（呼吸/凝血/肝/循环/神经/肾）中缺项数 ≤ 1，"

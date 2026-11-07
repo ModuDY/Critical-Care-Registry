@@ -162,6 +162,69 @@
             return CCR.tag(hit[0], hit[1]);
         }
 
+        /**
+         * 每个数据集有没有出过包。
+         *
+         * <p><b>为什么单独取一次出包审计，而不是逐行问包状态：</b>列表按行逐个查
+         * 就是 N 次往返；而「这份数据集出过包没有」这一个问题只需一次列表查询
+         * 就能回答（审计行按数据集编码归并）。故这里取一次、在内存里归并。
+         *
+         * <p><b>【第三态「有包但磁盘已清理」刻意没做】</b>列表接口只给「记录上是否
+         * ready 且有落盘路径」，<b>不检查那个文件此刻还在不在</b>；要判它得对每一行
+         * 调 <code>/api/packs/tasks/{id}/files</code> 或 <code>/download</code> 并读 410，
+         * 而列表页为性能不逐个查。自己编一个「路径非空即磁盘存在」的判据，会把
+         * 已被清理的包标成可下载——那比不显示更坏，因为用户会照着这个标记去安排外发。
+         * 磁盘是否还在由出包页的下载动作回答（410 那里会说清「已被清理、可重新生成」）。
+         *
+         * <p><b>「无包」这一态只在「在本页可读的出包记录里没有命中」这个意义上成立。</b>
+         * 出包审计接口按时间倒序只返回最近一批，记录更多时命不中可能只是因为它排在
+         * 可见范围之外。若把这种情况也读成「从未出过包」，就是把一个「没查到」说成
+         * 「确实没有」——两者对外发的意思完全不同。故表下会补一句说明这一态的边界；
+         * 这里也不去猜那个条数上限（猜错的方向恰好是危险的一侧：把「被截断」当完整）。
+         *
+         * @return {Object|null} datasetCode → 最近一条审计行；取不到时为 null，
+         *         页面显示「未知」而不是「无包」
+         */
+        async function loadPackIndex() {
+            try {
+                var d = await CCR.api('/api/packs/audits?scope=mine');
+                var map = {};
+                (d.rows || []).forEach(function (r) {
+                    var code = r.datasetCode;
+                    if (!code) {
+                        return;
+                    }
+                    // 行按时间倒序返回，首次命中的就是最近一次
+                    if (!map[code]) {
+                        map[code] = r;
+                    }
+                });
+                return map;
+            } catch (e) {
+                return null;
+            }
+        }
+
+        /**
+         * 出包标注的单元格。
+         *
+         * <p>两态（第三态为何没做见 {@link loadPackIndex} 的注释）。
+         * 「有包」时把批次号也带上：用户下一步往往是去核对那一份，
+         * 只写「有包」他就得自己去出包历史里对着时间找。
+         */
+        function packCell(index, code) {
+            if (index === null) {
+                // 出包记录取不到，与「确实没出过包」是两回事，必须分开写
+                return '<span class="muted" style="font-size:12px">未知</span>';
+            }
+            var hit = index[code];
+            if (!hit) {
+                return CCR.tag('无包', 'gray');
+            }
+            return CCR.tag('有包', 'blue') +
+                '<div class="cell-code">' + CCR.escape(hit.exportCode || '') + '</div>';
+        }
+
         /** 加载并渲染整页。构建/删除后要重新拉取，故独立成函数而非一次性 IIFE */
         async function loadAll() {
             var slot = document.getElementById('noticeSlot');
@@ -279,6 +342,10 @@
                 return;
             }
 
+            // 出包标注需要一次额外的列表查询。放在这里、且只在这一刻取：
+            // 数据集为空时根本没有行要标注，那次请求纯属多余。
+            var packIndex = await loadPackIndex();
+
             var h2 = '<table><thead><tr>' +
                 '<th>数据集</th>' +
                 '<th style="width:104px">所属课题</th>' +
@@ -286,6 +353,9 @@
                 '<th style="width:88px" class="num">行数</th>' +
                 '<th style="width:64px" class="num">列数</th>' +
                 '<th style="width:88px">状态</th>' +
+                // 出包与「宽表可用」是两件事：宽表可用只说明这张表在，
+                // 不说明有没有对外发过、发的那一份现在还在不在
+                '<th style="width:96px">研究包</th>' +
                 '<th style="width:136px" class="num">最近构建</th>' +
                 '<th style="width:152px">操作</th>' +
                 '</tr></thead><tbody>';
@@ -312,6 +382,7 @@
                         ? '<span class="num">' + r.columnCount + '</span>'
                         : '<span class="muted">未知</span>') + '</td>' +
                     '<td>' + statusTag(r.buildStatus) + '</td>' +
+                    '<td>' + packCell(packIndex, code) + '</td>' +
                     '<td class="num">' + (r.lastBuildTime
                         ? '<span class="num" style="font-size:12px">'
                             + CCR.escape(CCR.time(r.lastBuildTime)) + '</span>'
@@ -324,6 +395,12 @@
                     '</td></tr>';
             });
             h2 += '</tbody></table>';
+            h2 += '<p class="layer-hint">「研究包」一列：<b>有包</b> 表示在本页可读的出包记录里'
+                + '出过包（附带最近一次的批次号），<b>无包</b> 表示这些记录里没有它。'
+                + '这一列不判断磁盘上的文件是否还在——要确认能否下载，请到'
+                + ' <a href="/app/pack">研究包</a> 页面对那一份包尝试下载，'
+                + '若磁盘副本已被清理，那里会明确说明并可重新生成。'
+                + '</p>';
             document.getElementById('dsSlot').innerHTML = h2;
 
             bindDatasetActions();
