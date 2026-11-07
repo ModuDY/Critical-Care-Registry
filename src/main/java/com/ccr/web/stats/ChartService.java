@@ -120,10 +120,10 @@ public class ChartService {
      * 方案 §5.5 第 6 条要求「不静默剔除异常值或缺失值」——
      * 静默剔除会让分母在图上看起来是全部，实际不是。
      */
-    static final int LOS_MAX_DAYS = 90;
+    public static final int LOS_MAX_DAYS = 90;
 
     /** SOFA 完整度阈值：与 {@code SofaScore.researchUsable()} 一致（缺项 ≤1） */
-    static final int SOFA_USABLE_MISSING = 1;
+    public static final int SOFA_USABLE_MISSING = 1;
 
     /**
      * SOFA 六项：字段名、中文名、满分。顺序与 {@code SofaScore.ITEM_NAMES} 一致。
