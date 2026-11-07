@@ -1,0 +1,815 @@
+package com.ccr.web.stats.pack;
+
+import com.ccr.config.DataSourceProperties;
+import com.ccr.db.DataSourceRegistry;
+import com.ccr.web.ManifestService;
+import com.ccr.web.QueryDialect;
+import com.ccr.web.ResearchQueryService;
+import com.ccr.web.VariableService;
+import com.ccr.web.cohort.CohortFilter;
+import com.ccr.web.cohort.CohortFilterSql;
+import com.ccr.web.stats.Table1Service;
+import com.ccr.web.stats.export.ChartExportService;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * 一致性校验器：PRD §6 的全部规则在这里落地。
+ *
+ * <p><b>为什么独立成一个类：</b>判定是 PRD 的核心，必须能<b>脱离库、渲染、
+ * 落盘、审计</b>单测——构造一个 {@link PackMeasures} 即可断言 PASS / FAIL / UNKNOWN。
+ * 塞进编排层会让测试必须凑齐四套依赖，而其中三套与判定无关；
+ * 测试难写的直接后果是只测 happy path，而本特性的价值恰在「不 happy 的那几条」。
+ * 本类只做判定，<b>不渲染、不写文件、不落审计</b>。
+ *
+ * <p><b>两条取数入口的差别：</b>
+ * <ul>
+ *   <li>{@link #precheck} —— 同步预检，用户点了按钮就在等。Table 1 的分母走
+ *       {@link Table1Service#total}（一次 {@code COUNT}，实测 68–153 ms），
+ *       不是 {@code build()}（它会把最多 5 万行读进内存算 SMD 与 p 值）。
+ *       <b>预检结果绝不复用于生成</b>：预检与生成之间隔着用户读差异表、
+ *       改分组、犹豫的几分钟，期间可能有人重建数据集或补数据。
+ *       「N 个数字算两次都对但两次不同」是本包唯一不能接受的事。</li>
+ *   <li>{@link #fetch} —— 任务内一次全量取数，产出唯一的 {@link PackSnapshot}。
+ *       后续 {@code fingerprintOf} 与 {@code check} 都只读它，<b>零额外查询</b>；
+ *       构建阶段更是编译期拿不到取数能力（{@code PackBuilder} 不注入取数服务）。</li>
+ * </ul>
+ *
+ * <p><b>{@code P-001} 是本类唯一承认的平台缺陷：</b>Table 1 与数据集宽表的取数
+ * 条件缺少「入科时间非空」，而纳排漏斗与三张图都有。当前实测四处数字恰好相等，
+ * 纯粹因为这批数据里没有缺入科时间的停留；一旦出现一条，A 组就比 B 组多 1。
+ * 本类<b>发现并拒绝</b>，不悄悄统一——悄悄统一意味着用户手里的旧稿件与新包
+ * 数字不一致，而没人知道为什么（PRD §6.1）。
+ */
+@Service
+public class PackConsistencyChecker {
+
+    private static final Logger log = LoggerFactory.getLogger(PackConsistencyChecker.class);
+
+    /** 指纹输入的字段分隔符。用 {@code \u0001}（标题开始控制字符），避免与任何列值撞 */
+    private static final String FINGERPRINT_SEP = "\u0001";
+
+    /**
+     * 取不到的值在指纹输入里的占位。
+     * <b>不能写空串</b>：空串与「真的空文本」在串接后不可区分，
+     * 而「证据缺失」与「证据是空值」是两件事（前者要判 UNKNOWN）。
+     */
+    private static final String FINGERPRINT_NULL = "\u0000MISSING";
+
+    /**
+     * 字典全量的「实测总项数」，<b>只作报告用，不作判定条件</b>。
+     *
+     * <p>PRD §6.5.1 给的实测值是 10,672（{@code drug=8745 / io=1725 /
+     * observe=175 / abs=15 / lab=12}）。若把它写成「不等于 10,672 就拒绝出包」，
+     * 字典合法更新后功能就永久焊死了——而字典的价值恰在「当时生效的那一版」
+     * （{@code dictionary_version} 正是为这件事存在的）。
+     * 故本常量只出现在报告文案与真库守卫测试里。
+     */
+    public static final long DICTIONARY_TOTAL_MEASURED = 10672L;
+
+    private final DataSourceRegistry registry;
+    private final String db;
+    private final Table1Service table1;
+    private final ChartExportService charts;
+    private final VariableService variables;
+    private final ManifestService manifests;
+    private final ResearchQueryService queries;
+
+    public PackConsistencyChecker(DataSourceRegistry registry, DataSourceProperties props,
+                                  Table1Service table1, ChartExportService charts,
+                                  VariableService variables, ManifestService manifests,
+                                  ResearchQueryService queries) {
+        this.registry = registry;
+        this.db = props.getResearch().getSchemas().getResearch();
+        this.table1 = table1;
+        this.charts = charts;
+        this.variables = variables;
+        this.manifests = manifests;
+        this.queries = queries;
+    }
+
+    // ================================================================
+    // 入口一：同步预检（≤5 s 预算）
+    // ================================================================
+
+    /**
+     * 同步预检。**独立取数，结果绝不复用于生成**。
+     *
+     * <p>数据集不存在 / 未 ready / 无 manifest 时抛 {@link PackRefused}——
+     * 那三种情形连「校验什么」都无从谈起，不该伪装成一份「校验未通过」的报告。
+     */
+    public PrecheckResult precheck(PackSpec spec) {
+        DatasetMeta meta = requireDataset(spec.datasetCode());
+        Map<String, Object> manifest = manifests.load(spec.datasetCode());
+        requireManifest(manifest);
+
+        CohortFilter filter = spec.filter();
+        CohortFilterSql.Compiled compiled = compile(filter);
+
+        long table1Total = countTable1(filter);
+        Map<String, Object> funnel = queries.funnel(filter);
+        ChartExportService.Built los = charts.build("los", filter);
+        ChartExportService.Built outcome = charts.build("outcome", filter);
+        ChartExportService.Built score = charts.build("score", filter);
+
+        List<Map<String, Object>> dictRows = variables.listRowsUncapped();
+        Map<String, Long> dictCounts = variables.moduleCountsUncapped();
+
+        PackMeasures m = PackMeasures.fromLite(meta, manifest, table1Total, funnel,
+                los, outcome, score, dictRows, dictCounts);
+        WhereCheck where = WhereCheck.compare(filter, compiled,
+                str(manifest.get("cohortWhereSql")), str(manifest.get("cohortParams")));
+
+        List<ConsistencyItem> items = evaluate(m, dictRows);
+        items.add(whereItem(where));
+        return PrecheckResult.of(items, denominators(m), dictCounts, where);
+    }
+
+    // ================================================================
+    // 入口二：任务内一次全量取数
+    // ================================================================
+
+    /**
+     * 任务内一次全量取数，产出唯一的 {@link PackSnapshot}。
+     *
+     * <p>Table 1 走 {@code build()}（它要的是真正的表体，不是分母），其余与预检同源。
+     * 字典走 {@link VariableService#listRowsUncapped()} +
+     * {@link VariableService#moduleCountsUncapped()}——<b>绝不复用
+     * {@code list()} 的 {@code items}</b>，那条路径会丢 79%（{@code drug=8745 → 1,000}，
+     * PRD §6.5.1 正在发生的缺陷）。
+     *
+     * <p>内容哈希在这里重算（预检不重算）：checking 阶段本来就要读宽表，
+     * 且此时算出的值会被 {@link #check} 用。重算的成本是「整张宽表全列一次扫描」，
+     * 实测 6,623 行可接受——比「包声称宽表未变但没人验过」便宜得多。
+     */
+    public PackSnapshot fetch(PackSpec spec) {
+        DatasetMeta meta = requireDataset(spec.datasetCode());
+        Map<String, Object> manifest = manifests.load(spec.datasetCode());
+        requireManifest(manifest);
+
+        CohortFilter filter = spec.filter();
+        CohortFilterSql.Compiled compiled = compile(filter);
+
+        Map<String, Object> t1 = table1.build(filter, spec.groupKey());
+        Map<String, Object> funnel = queries.funnel(filter);
+        ChartExportService.Built los = charts.build("los", filter);
+        ChartExportService.Built outcome = charts.build("outcome", filter);
+        ChartExportService.Built score = charts.build("score", filter);
+        List<Map<String, Object>> dictRows = variables.listRowsUncapped();
+        Map<String, Long> dictCounts = variables.moduleCountsUncapped();
+
+        return new PackSnapshot(spec.datasetCode(), meta.tableName(), manifest, filter,
+                t1, funnel, los, outcome, score, dictRows, dictCounts,
+                meta.rowCount(), meta.columnCount(),
+                compiled.whereClause(), compiled.params(),
+                null, null, null);
+    }
+
+    // ================================================================
+    // 入口三：指纹
+    // ================================================================
+
+    /**
+     * 计算指纹（{@code compute_fingerprint}）。
+     *
+     * <p><b>输入串接顺序固定，就在这里，不得在别处再造一份：</b>
+     * <pre>
+     * whereClause ␁ paramsJson ␁ algorithmVersions ␁ dictionaryVersion ␁ appVersion
+     * ␁ baseAvailable ␁ cohort ␁ t1.total ␁ t1.rows ␁ los.total ␁ los.counted
+     * ␁ outcome.total ␁ outcome.settled ␁ score.cohortTotal ␁ score.cohortScored
+     * ␁ score.n
+     * </pre>
+     *
+     * <p><b>不含 {@code git_commit}：</b>它结构性恒为 null（pom 未接入
+     * git-commit-id）。纳入一个恒空字段会让指纹看起来「覆盖了代码版本」，
+     * 而它什么都没覆盖——那比不纳入更危险，因为它制造虚假的确定性。
+     *
+     * <p><b>不含任何产物字节：</b>指纹回答「算的是不是同一件事」，
+     * 不回答「产出的字节是否相同」。后者对应「文件被改过要重发」，
+     * 前者对应「数据变了要重写论文数字」——两种问题、两种处置，
+     * 混进一个值里就再也分不开（架构判断 5）。
+     */
+    public String fingerprintOf(PackSnapshot s) {
+        // 指纹必须与 check 用同一份数字。若两次分别构造 PackMeasures，
+        // 一次读到 6,623、一次读到 6,624，「指纹对应的那批数」就无从说起。
+        // 故这里复用同一个构造入口，并把内容哈希沿用快照侧的结果
+        PackMeasures m = PackMeasures.fromSnapshot(s);
+        StringBuilder sb = new StringBuilder();
+        append(sb, s.whereClause());
+        append(sb, ManifestService.paramsJson(s.params()));
+        append(sb, str(s.manifest().get("algorithmVersions")));
+        append(sb, str(s.manifest().get("dictionaryVersion")));
+        append(sb, str(s.manifest().get("appVersion")));
+        append(sb, m.baseAvailable);
+        append(sb, m.funnelFinal);
+        append(sb, m.table1Total);
+        append(sb, table1RowCount(s));
+        append(sb, m.losTotal);
+        append(sb, m.losCounted);
+        append(sb, m.outcomeTotal);
+        append(sb, m.outcomeSettled);
+        append(sb, m.scoreCohortTotal);
+        append(sb, m.scoreScored);
+        append(sb, m.scoreN);
+        return ManifestService.sha256(sb.toString());
+    }
+
+    /**
+     * 表 1 的行数（{@code table1.rows}）。
+     *
+     * <p>与 {@code table1.total} 分开纳入指纹：{@code total} 是「这批人有多少」，
+     * {@code rows} 是「出了几行变量」。新增或删掉一个 {@code Table1Variables} 条目
+     * 会让 {@code rows} 变而 {@code total} 不变——那是「这张表的样子变了」，
+     * 两份包的数字不能混用。
+     */
+    private static long table1RowCount(PackSnapshot s) {
+        Object rows = s.table1() == null ? null : s.table1().get("rows");
+        return rows instanceof List<?> l ? l.size() : 0L;
+    }
+
+    private static void append(StringBuilder sb, Object v) {
+        sb.append(v == null ? FINGERPRINT_NULL : String.valueOf(v)).append(FINGERPRINT_SEP);
+    }
+
+    // ================================================================
+    // 入口四：判定
+    // ================================================================
+
+    /**
+     * 判定（任务内）。**零额外取数**：只读传入的快照。
+     *
+     * <p>内容哈希的重算在这里触发——它读的是<b>同一个库连接语义下的宽表</b>，
+     * 而快照里的 manifest 是构建时的记录。这两者的比对正是本项的全部内容。
+     */
+    public List<ConsistencyItem> check(PackSnapshot s) {
+        Map<String, Object> manifest = s.manifest();
+        HashResult hr = recomputeContentHash(manifest, s.tableName());
+
+        // 【哈希必须先写回快照，再判定】判定只从快照读，不自己重算——
+        // 否则「写进 consistency-check.csv 的哈希」与「判定用的哈希」会变成
+        // 两次不同查询的结果，而两次之间宽表可能刚被重写。
+        // withContentHash 只换这两个字段，其余字段引用不变（同一对象引用纪律）
+        PackSnapshot sc = s.withContentHash(hr.hash(), hr.why());
+        PackMeasures m = PackMeasures.fromSnapshot(sc);
+        List<ConsistencyItem> items = evaluate(m, sc.dictionaryRows());
+        // 【空条件判据来自快照自己的 filter】不从 manifest 的字符串反推：
+        // manifest 里「编译失败」与「真的没条件」落成同一个字面量，字符串层面不可区分
+        WhereCheck wc = WhereCheck.compare(sc.filter(),
+                new CohortFilterSql.Compiled(sc.whereClause(), sc.params()),
+                str(manifest.get("cohortWhereSql")), str(manifest.get("cohortParams")));
+        items.add(whereItem(wc));
+        return items;
+    }
+
+    /** 内容哈希重算的结果 */
+    private record HashResult(String hash, String why) {
+    }
+
+    /**
+     * 重算宽表内容哈希，<b>复用 {@code ManifestService.contentHash} 同一实现</b>
+     * （PRD §6.9 硬约束）。另写一份的失败模式不是「算错」，而是<b>两份渐渐不同</b>：
+     * 表现为每次出包都报「内容哈希不一致」，用户会以为数据被篡改。
+     *
+     * <p>取不到 {@code hashColumns} 或列名不可用时返回 {@code (null, 原因)}，
+     * 由判定记 UNKNOWN——<b>允许 UNKNOWN，不允许假 PASS</b>。
+     */
+    private HashResult recomputeContentHash(Map<String, Object> manifest, String tableName) {
+        String cols = str(manifest.get("hashColumns"));
+        if (cols == null || cols.isBlank()) {
+            return new HashResult(null, "manifest 未记录 hash_columns，无法复现构建时的列序");
+        }
+        if (tableName == null || tableName.isBlank()) {
+            return new HashResult(null, "数据集未关联物化宽表，无对象可哈希");
+        }
+        List<String> columns = new ArrayList<>();
+        for (String c : cols.split(",")) {
+            String t = c.trim();
+            if (!t.isEmpty()) {
+                columns.add(t);
+            }
+        }
+        if (columns.isEmpty()) {
+            return new HashResult(null, "hash_columns 解析后为空列表");
+        }
+        try (Connection c = registry.getResearch().getConnection()) {
+            return new HashResult(manifests.contentHash(c, tableName, columns), null);
+        } catch (SQLException e) {
+            log.warn("重算宽表 {} 内容哈希时读库失败", tableName, e);
+            return new HashResult(null, "取连接失败：" + e.getMessage());
+        }
+    }
+
+    /**
+     * 冻结条件比对（独立入口）。
+     *
+     * <p>空条件的判据必须显式来自包侧 {@code filter}：manifest 里 {@code where == null}
+     * （编译失败）与「真的没有条件」落成同一个字面量 {@code "(无附加条件)"}，
+     * <b>字符串层面不可区分</b>。故本方法强制传 {@code filter}，不让调用方省这一步。
+     */
+    public WhereCheck whereMatchesManifest(CohortFilter filter, CohortFilterSql.Compiled compiled,
+                                           Map<String, Object> manifest) {
+        return WhereCheck.compare(filter, compiled,
+                str(manifest.get("cohortWhereSql")), str(manifest.get("cohortParams")));
+    }
+
+    /**
+     * 字典全量断言：逐模块「库里条目数 == 取到的行数」。
+     *
+     * <p><b>为什么必须挂在校验阶段而不是构建末尾：</b>构建时的「成功」可能正是
+     * 静默截断后的成功——{@code list()} 返回了 Map、没抛异常、{@code groups} 非空，
+     * 一路绿灯。只有把「库里查到多少」与「拿到多少」摆在一起比，才能发现丢了一整批。
+     *
+     * <p><b>为什么两侧是两次不同的查询：</b>用同一次查询的结果自比
+     * （{@code items.size() == count}）它恒成立而毫无用处。这里 {@code rows}
+     * 来自 {@code listRowsUncapped()}（一次全量 SELECT），{@code counts} 来自
+     * {@code moduleCountsUncapped()}（一次 {@code GROUP BY}）。两条独立路径
+     * 给出同一个数，才说明「全量」成立。
+     */
+    public List<ConsistencyItem> requireDictionaryFull(List<Map<String, Object>> rows,
+                                                       Map<String, Long> counts) {
+        List<ConsistencyItem> out = new ArrayList<>();
+        Map<String, Long> actual = new LinkedHashMap<>();
+        for (Map<String, Object> r : rows) {
+            String module = str(r.get("module"));
+            actual.merge(module == null ? "?" : module, 1L, Long::sum);
+        }
+        for (Map.Entry<String, Long> e : counts.entrySet()) {
+            long expected = e.getValue() == null ? 0L : e.getValue();
+            long got = actual.getOrDefault(e.getKey(), 0L);
+            boolean ok = got == expected;
+            out.add(new ConsistencyItem(
+                    "dictionary." + e.getKey(),
+                    "变量字典模块「" + e.getKey() + "」条目数", "-",
+                    "库里条目数", expected,
+                    "SELECT COUNT(*) FROM dim_item WHERE del_flag='0' GROUP BY source_module",
+                    "取到的行数", got, "VariableService.listRowsUncapped()",
+                    ok ? ConsistencyItem.Verdict.PASS : ConsistencyItem.Verdict.FAIL,
+                    // 差额符号：正数 = 「少了多少项」。与 relation() 同向（正数 = 差额量），
+                    // 与 equal() 不同向（那里是有符号的 A−B，因为两侧地位对等）。
+                    // 截断只会少不会多，写成负数会让读者以为多出 7,745 项
+                    expected - got,
+                    ok ? "全量一致：库里 " + fmt(expected) + " 项，取到 " + fmt(got) + " 项，"
+                            + "没有一项被静默跳过。"
+                        : "字典被静默截断：模块「" + e.getKey() + "」应有 " + fmt(expected)
+                            + " 项，实际取到 " + fmt(got) + " 项。包内字典不完整，故不出包。"
+                            + "不得生成一个缺项但看起来完整的 CSV。",
+                    // 分母类：它比的是「这批数据有多少条」，
+                    // 而条目缺失无法用任何标注补救——缺的项根本不在文件里，
+                    // 接收方连「该有 8,745 项」都无从知道
+                    ConsistencyItem.ItemClass.DENOMINATOR));
+        }
+        // 反向也要查：出现库内计不到的模块，说明两条查询的 WHERE 已不同
+        for (Map.Entry<String, Long> e : actual.entrySet()) {
+            if (!counts.containsKey(e.getKey())) {
+                out.add(new ConsistencyItem(
+                        "dictionary." + e.getKey(),
+                        "变量字典模块「" + e.getKey() + "」条目数", "-",
+                        "库里条目数", 0L, "GROUP BY source_module",
+                        "取到的行数", e.getValue(), "VariableService.listRowsUncapped()",
+                        ConsistencyItem.Verdict.FAIL, e.getValue(),
+                        "模块「" + e.getKey() + "」在全量行里存在 " + fmt(e.getValue())
+                                + " 条，但逐模块计数查不到它——两条查询的 WHERE 条件已经不同。",
+                        ConsistencyItem.ItemClass.DENOMINATOR));
+            }
+        }
+        return out;
+    }
+
+    // ================================================================
+    // 判定核心
+    // ================================================================
+
+    /**
+     * 按 PRD §6.2 / §6.4 / §6.6 逐项判定。
+     *
+     * <p>顺序是设计的一部分：<b>先阻断项、后允许不同项</b>。
+     * 用户先看到「为什么不能出」，再看到「这些不等是正常的」。
+     *
+     * <p>包内可见（非 {@code private}）是为了单测直接构造 {@link PackMeasures}
+     * 驱动它——不必假造 {@code PackSnapshot} 的三个 {@code Built}。
+     */
+    List<ConsistencyItem> evaluate(PackMeasures m, List<Map<String, Object>> dictRows) {
+        List<ConsistencyItem> items = new ArrayList<>();
+
+        // ---------------- 组内 A ----------------
+        // 两者都声称「这批人有多少」，且都不含入科时间条件。
+        // 不等说明数据集不是用这份筛选条件物化的，或构建后 dim_stay 变了
+        items.add(equal("A", "table1.total", m.table1Total, "Table 1 取数行数",
+                "/api/stats/table1?filter=…（build() 的 raw.size()）",
+                "dataset.row_count", m.datasetRowCount,
+                "research_dataset.row_count（构建时写入的真实值）",
+                "组内 A：Table 1 与数据集行数",
+                "两者都声称「这批人有多少」，且都不含入科时间条件。"
+                        + "不等说明数据集不是用这份筛选条件物化的，或构建后 dim_stay 变了。"));
+
+        // ---------------- 组内 B ----------------
+        // 三张图各自独立实现取数、没有共用模板（T5.3b 实测已踩到：
+        // 两张有 scope、一张忘了）。不逐一比对，同类问题必然复发
+        items.add(equal("B", "funnel.finalCount", m.funnelFinal, "纳排漏斗最终纳入",
+                "/api/cohort/funnel?filter=…",
+                "los.cohortTotal", m.losCohortTotal,
+                "ChartService.losDistribution().cohortTotal",
+                "组内 B：漏斗与停留时长图的队列分母",
+                "两个分母都带入科时间条件。三图独立实现取数，不比对则同类问题必然复发。"));
+        items.add(equal("B", "funnel.finalCount", m.funnelFinal, "纳排漏斗最终纳入",
+                "/api/cohort/funnel?filter=…",
+                "outcome.cohortTotal", m.outcomeCohortTotal,
+                "ChartService.outcomeMix().cohortTotal",
+                "组内 B：漏斗与结局构成图的队列分母",
+                "与上一项同源。三图逐一比对，不用「一张相等就推定另两张」。"));
+        items.add(equal("B", "funnel.finalCount", m.funnelFinal, "纳排漏斗最终纳入",
+                "/api/cohort/funnel?filter=…",
+                "score.cohortTotal", m.scoreCohortTotal,
+                "ChartService.scoreCompare().cohortTotal",
+                "组内 B：漏斗与评分图的队列分母",
+                "与上两项同源。"));
+
+        // ---------------- 跨组 A 与 B ----------------
+        // PRD §6.3 唯一定了取舍的地方：拒绝出包，绝不提供「忽略并继续生成」
+        items.add(equal("AB", "table1.total", m.table1Total, "Table 1 取数行数",
+                "/api/stats/table1?filter=…",
+                "funnel.finalCount", m.funnelFinal, "纳排漏斗最终纳入",
+                "跨组分母：Table 1（不含入科时间）与漏斗（含入科时间）",
+                "单独看都对，放进同一个包里就是错的：Table 1 说「这批人有多少」，"
+                        + "图表说「有入科时间的才画得出来」。当前实测两者相等，"
+                        + "纯因此这批数据里没有缺入科时间的停留；一旦出现一条就会差 1。"
+                        + "平台已知缺陷 P-001，需由系统管理员修复口径后重试。"));
+
+        // ---------------- 基数组：实时与冻结 ----------------
+        Long manifestBase = longOf(m.manifest.get("baseRowCount"));
+        items.add(new ConsistencyItem(
+                "base.funnel.vs.manifest", "基数组：漏斗实时基数与 manifest 冻结基数", "B",
+                "funnel.baseAvailable", m.baseAvailable, "/api/cohort/funnel?filter=…",
+                "manifest.baseRowCount", manifestBase, "research_dataset_manifest.base_row_count",
+                // manifest 没记基线时判 UNKNOWN，不判 PASS：没有记录不等于一致
+                manifestBase == null ? ConsistencyItem.Verdict.UNKNOWN
+                        : (m.baseAvailable == manifestBase.longValue()
+                            ? ConsistencyItem.Verdict.PASS : ConsistencyItem.Verdict.FAIL),
+                manifestBase == null ? null : m.baseAvailable - manifestBase,
+                manifestBase == null
+                        ? "manifest 未记录 base_row_count，无法证明构建读过的库与现在读的是同一批人。"
+                        : (m.baseAvailable == manifestBase.longValue()
+                            ? "出包时算出的可用停留数与构建宽表时算出的相等（"
+                                + manifestBase + "），两者是同一批人。"
+                            : "构建读过的库与现在读的库不是同一批人：差额 "
+                                + (m.baseAvailable - manifestBase) + " 例。"),
+                ConsistencyItem.ItemClass.DENOMINATOR));
+
+        // ---------------- 漏斗自洽 ----------------
+        items.add(funnelConsistency(m));
+
+        // ---------------- 允许不同的数字（§6.4） ----------------
+        // 每一项都必须写出差额原因；「只是不报错」是不够的
+        items.add(relation("B", "los.total ≤ los.cohortTotal", "停留时长图分母 ≤ 队列分母",
+                m.losCohortTotal, m.losTotal,
+                "差额 = 缺入科时间、无法进入本图的停留数。差额 > 0 时包内图注必须写出这一层；"
+                        + "差额 = 0 时不得写——凭空暗示有一批人被排除（实测已因此修过一处）。"));
+        items.add(relation("B", "los.counted ≤ los.total", "停留时长图进图例数 ≤ 图分母",
+                m.losTotal, m.losCounted,
+                "counted = total − missing − nonPositive。实测空条件 6,623 / 6,515，"
+                        + "差额 108 = 103（los_hours 为空，已入科未出科）+ 5（时长≤0）。"
+                        + "「>90d」档（实测 118 例）是 counted 内部的一档，不是扣减项——"
+                        + "当成扣减项会让差额算不平。"));
+        items.add(relation("B", "outcome.settled ≤ outcome.total", "结局已结算例数 ≤ 图分母",
+                m.outcomeTotal, m.outcomeSettled,
+                "settled = total − unknown。unknown 单列而不并入存活或死亡——两种合并都是编造；"
+                        + "死亡率的分母用 settled，含进 total 会系统性低估死亡率。"));
+        items.add(relation("B", "score.cohortScored ≤ score.cohortTotal",
+                "队列内已有评分例数 ≤ 队列分母", m.scoreCohortTotal, m.scoreScored,
+                "差额 = 该队列内无 SOFA 评分者。"));
+        items.add(relation("B", "score.n ≤ score.cohortScored", "可判读例数 ≤ 已有评分例数",
+                m.scoreScored, m.scoreN,
+                "实测「停留≥3天」为 3,849 / 3,849 / 94。94 远小于 3,849 是正常现象"
+                        + "（七项须齐全才可判读），但必须写出来，否则读者会拿 94 当分母。"));
+        // 字典条目数与宽表列数：不等是预期的，但必须写明。
+        // A 侧值取 m.dictRowCount（= 那批行的条数），不取 dictRows.size()——
+        // 两处各算一次，某人只改一处就会出现「报告写 10,672、CSV 写 8,745」
+        items.add(new ConsistencyItem(
+                "dictionary.vs.columnCount", "变量字典条目数与宽表列数（不等属预期）", "-",
+                "字典条目数", m.dictRowCount, "VariableService.listRowsUncapped()",
+                "宽表列数", m.datasetColumnCount, "research_dataset.column_count",
+                ConsistencyItem.Verdict.PASS, null,
+                "字典是 dim_item 全量，宽表列由 MetricRegistry 派生，两者维度不同，"
+                        + "此处不等属预期——写明是为了避免接收方以为字典与表不匹配。",
+                // 证据类：比的是「维度不同」这件事，不是两个分母
+                ConsistencyItem.ItemClass.EVIDENCE));
+
+        // ---------------- 字典全量（PRD §6.5.1，硬阻断） ----------------
+        items.addAll(requireDictionaryFull(dictRows, m.dictCounts));
+
+        // ---------------- 宽表内容哈希（PRD §6.9） ----------------
+        items.add(contentHashItem(m));
+
+        return items;
+    }
+
+    /**
+     * 漏斗自洽：{@code baseAvailable − Σ(steps.excluded) == finalCount}。
+     *
+     * <p><b>不能直接读 {@code consistent} 键的形态判 FAIL：</b>
+     * {@code ResearchQueryService.funnel()} 的 catch 分支只写
+     * {@code error / steps / baseAvailable=0 / finalCount=0}，<b>不写 {@code consistent}</b>。
+     * 若这里写 {@code Boolean.TRUE.equals(map.get("consistent"))}，DB 异常时会得到
+     * {@code false} → 命中「纳排漏斗不自洽」→ 页面文案让用户去查纳排条件，
+     * 而真因是库连不上。
+     * <p>故判定顺序固定为：<b>{@code error} 非空 → UNKNOWN；{@code error} 空且
+     * {@code consistent==false} → FAIL；否则 PASS</b>。
+     */
+    private static ConsistencyItem funnelConsistency(PackMeasures m) {
+        Object err = m.funnel.get("error");
+        long sumExcluded = sumExcluded(m.funnel);
+        long derived = m.baseAvailable - sumExcluded;
+        ConsistencyItem.Verdict v;
+        String explain;
+        if (err != null && !String.valueOf(err).isBlank()) {
+            v = ConsistencyItem.Verdict.UNKNOWN;
+            // 【文案不得出现「纳排条件」四个字】它会让用户去改条件，而真因是取数异常。
+            // 故这里只说取数失败与「改条件解决不了」，把下一步动作指向重试/找管理员
+            explain = "纳排漏斗取数失败，无法判断自洽性——这是取数异常导致的，"
+                    + "改筛选条件解决不了，请稍后重试或联系管理员：" + err;
+        } else if (!Boolean.TRUE.equals(m.funnel.get("consistent"))) {
+            v = ConsistencyItem.Verdict.FAIL;
+            explain = "纳排漏斗自身不自洽（基数 − 各步排除之和不等于最终剩余），"
+                    + "包内数字无法自证，不出包。";
+        } else {
+            v = ConsistencyItem.Verdict.PASS;
+            explain = "基数 − 各步排除之和 = 最终剩余（" + m.baseAvailable + " − "
+                    + sumExcluded + " = " + m.funnelFinal + "）。这是审稿人查的第一条等式。";
+        }
+        return new ConsistencyItem(
+                "funnel.consistent", "纳排漏斗自洽性", "B",
+                "基数 − 各步排除之和", derived, "/api/cohort/funnel?filter=…（steps[].excluded 累加）",
+                "最终纳入", m.funnelFinal, "/api/cohort/funnel?filter=…（finalCount）",
+                v, derived - m.funnelFinal, explain,
+                // 分母类：比的是人数
+                ConsistencyItem.ItemClass.DENOMINATOR);
+    }
+
+    /**
+     * 宽表内容哈希重算比对。
+     *
+     * <p><b>{@code 说明} 列必须写明「本项 PASS 只证明宽表未被改过，
+     * 不证明包内图表与宽表一致」</b>：包里的图不是宽表算的，
+     * 缺这一句会让接收方做一个错误外推（PRD §6.9 末段）。
+     */
+    private static ConsistencyItem contentHashItem(PackMeasures m) {
+        String manifestHash = str(m.manifest.get("contentHash"));
+        ConsistencyItem.Verdict v;
+        String explain;
+        if (manifestHash == null || manifestHash.isBlank()) {
+            v = ConsistencyItem.Verdict.UNKNOWN;
+            explain = "manifest 未记录内容哈希，无法证明宽表未被改过；本项值取自构建时记录。";
+        } else if (m.contentHashNow == null) {
+            v = ConsistencyItem.Verdict.UNKNOWN;
+            explain = "内容哈希未在出包时重算：" + (m.contentHashWhy == null
+                    ? "出包侧无法复现构建时列序" : m.contentHashWhy)
+                    + "；本项值取自构建时记录。";
+        } else if (m.contentHashNow.equals(manifestHash)) {
+            v = ConsistencyItem.Verdict.PASS;
+            explain = "重算的宽表内容哈希与构建时记录相同。"
+                    + "本项 PASS 只证明宽表未被改过，不证明包内图表与宽表一致——"
+                    + "图表的数字来自各自取数，不是宽表算出来的。";
+        } else {
+            v = ConsistencyItem.Verdict.FAIL;
+            explain = "重算的宽表内容哈希与构建时记录不同：该数据集物化出的宽表已被改写。"
+                    + "包声称「这批数字是在 dataset_code 锚定的那一版上算出来的」，"
+                    + "而那一版已不是我拿到的这一份，故不出包。";
+        }
+        return new ConsistencyItem("contentHash", "宽表内容哈希是否仍与构建时一致", "-",
+                "重算哈希", m.contentHashNow,
+                "ManifestService.contentHash(connection, table, hashColumns)",
+                "manifest.contentHash", manifestHash,
+                "research_dataset_manifest.content_hash",
+                v, v == ConsistencyItem.Verdict.FAIL ? 1L : null, explain,
+                // 证据类：比的是宽表这一份数据的哈希，不是两个分母
+                ConsistencyItem.ItemClass.EVIDENCE);
+    }
+
+    // ---------------------------------------------------------------- 小工具
+
+    /** 必须相等的一项（分母类） */
+    private static ConsistencyItem equal(String group, String aLabel, long aValue, String aName,
+                                         String aSource, String bLabel, long bValue,
+                                         String bSource, String itemName, String whyEqualMatters) {
+        boolean ok = aValue == bValue;
+        return new ConsistencyItem(
+                group + "." + aLabel + ".vs." + bLabel, itemName, group,
+                aLabel, aValue, aSource, bLabel, bValue, bSource,
+                ok ? ConsistencyItem.Verdict.PASS : ConsistencyItem.Verdict.FAIL,
+                ok ? null : aValue - bValue,
+                ok ? "两者相等（" + fmt(aValue) + "）。" + whyEqualMatters
+                   : "两者不等：差额 " + fmt(aValue - bValue) + "。这是分母类不一致，"
+                     + "包内数字会自相矛盾，故不出包。" + whyEqualMatters,
+                ConsistencyItem.ItemClass.DENOMINATOR);
+    }
+
+    /** 允许不同的一项：{@code small ≤ big} 且差额要能解释 */
+    private static ConsistencyItem relation(String group, String key, String name,
+                                            long big, long small, String whyDiffers) {
+        boolean ok = small <= big;
+        return new ConsistencyItem(
+                "relation." + key, name, group,
+                "分母（较大侧）", big, "/api/…（分母）", "子集（较小侧）", small, "/api/…（子集）",
+                ok ? ConsistencyItem.Verdict.PASS : ConsistencyItem.Verdict.FAIL,
+                big - small,
+                ok ? "子集 " + small + " ≤ 分母 " + big + "，差额 " + (big - small) + "。"
+                        + "差额必须能在包内被解释：" + whyDiffers
+                   : "子集 " + small + " 大于分母 " + big
+                     + "：同一条件下子集不可能超过分母，说明两处取数条件已分叉。",
+                // 分母类：一旦不成立，包内比例就错了
+                ConsistencyItem.ItemClass.DENOMINATOR);
+    }
+
+    /**
+     * 数字的显示形态：千分位分隔（{@code 10672 → 10,672}）。
+     *
+     * <p><b>为什么诊断文案里要加千分位：</b>本特性所有差额都是几百到几千的量级
+     * （{@code 8745 vs 1000}、{@code 6623 vs 3849}），裸数字在页面上要数位才能读出差多少。
+     * 文案是给人看的第一手材料，而用户正是在「差多少」这个数上做判断。
+     * 统一走这一个方法，避免各处 {@code String.format} 格式不一致
+     * （{@code %,d} 在 {@link java.util.Locale} 不同地区会给出不同的分隔符）。
+     */
+    private static String fmt(long v) {
+        return java.text.NumberFormat.getIntegerInstance(java.util.Locale.CHINA).format(v);
+    }
+
+    private static long sumExcluded(Map<String, Object> funnel) {
+        long sum = 0;
+        Object steps = funnel == null ? null : funnel.get("steps");
+        if (steps instanceof List<?> list) {
+            for (Object e : list) {
+                if (e instanceof Map<?, ?> step) {
+                    Object ex = step.get("excluded");
+                    if (ex instanceof Number n) {
+                        sum += n.longValue();
+                    }
+                }
+            }
+        }
+        return sum;
+    }
+
+    /**
+     * 冻结条件那一条的 {@link ConsistencyItem} 形态（供 {@code consistency-check.csv} 一行）。
+     *
+     * <p>它同时把 {@code whereCheck} 的三层降级信息压成一句话——
+     * 完整信息仍在 {@code PrecheckResult.whereCheck()} 里，
+     * CSV 那一行只需要让接收方知道「本项可不可信」。
+     */
+    private static ConsistencyItem whereItem(WhereCheck wc) {
+        return new ConsistencyItem(
+                "where.frozen", "冻结条件：本次编译出的 WHERE 与绑定参数", "-",
+                "本次", wc.compiledWhere(), "/api/…（Compiled.whereClause）",
+                "manifest", wc.manifestWhere(), "research_dataset_manifest.cohort_where_sql",
+                wc.verdict(),
+                wc.verdict() == ConsistencyItem.Verdict.PASS ? null : 1L,
+                wc.compareNote() + (wc.differences().isEmpty()
+                        ? "" : "差异：" + String.join("；", wc.differences())),
+                // 【证据类，不是分母类】比的是条件文本，不是「这批人有多少」。
+                // 按分母类处理会让所有带长条件的数据集都出不了包，
+                // 而症状会被误读成「数据有问题」——用户去重建数据集，全都无效
+                ConsistencyItem.ItemClass.EVIDENCE);
+    }
+
+    /**
+     * 各项分母（供诊断页与 {@code consistency-check.csv} 回显）。
+     *
+     * <p>{@code dictTotal} 取 {@code m.dictCounts} 逐模块求和，不另收一个参数：
+     * 「同一个数字有两个入参」是同一种分叉源，而这里的分叉表现是
+     * 「诊断页写 10,672、CSV 写 8,745」。
+     */
+    private static Map<String, Long> denominators(PackMeasures m) {
+        Map<String, Long> d = new LinkedHashMap<>();
+        d.put("base", m.baseAvailable);
+        d.put("cohort", m.funnelFinal);
+        d.put("table1", m.table1Total);
+        d.put("los", m.losCohortTotal);
+        d.put("outcome", m.outcomeCohortTotal);
+        d.put("score", m.scoreCohortTotal);
+        d.put("scoreN", m.scoreN);
+        long total = 0;
+        for (Long v : m.dictCounts.values()) {
+            total += v == null ? 0 : v;
+        }
+        d.put("dictTotal", total);
+        return d;
+    }
+
+    // ================================================================
+    // 前置检查
+    // ================================================================
+
+    /** 数据集元信息。{@code row_count} 与 {@code build_status} 都从这里来，不另查一遍 */
+    public record DatasetMeta(String datasetCode, String tableName, String buildStatus,
+                              long rowCount, long columnCount, String cohortFilter) {
+    }
+
+    /**
+     * 数据集必须存在、未软删、且 {@code build_status='ready'}。
+     *
+     * <p>三种情形给三段不同的中文原文（PRD §7.1 第 1/2 条）：用户的下一步动作
+     * 完全不同——不存在就换一个数据集；构建中/失败就去看构建原因。
+     */
+    public DatasetMeta requireDataset(String datasetCode) {
+        String sql = "SELECT dataset_code, table_name, build_status, row_count, column_count,"
+                + " cohort_filter FROM " + db + ".research_dataset"
+                + " WHERE dataset_code = ? AND del_flag = '0'";
+        try (Connection c = registry.getResearch().getConnection();
+             PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, datasetCode);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    throw new PackRefused("该数据集不存在或已删除，无法出包。",
+                            List.of("dataset_code=" + datasetCode
+                                    + " 在 research_dataset 中不存在或已软删"));
+                }
+                String status = rs.getString("build_status");
+                String tableName = rs.getString("table_name");
+                long rowCount = rs.getLong("row_count");
+                long colCount = rs.getLong("column_count");
+                String cohortFilter = rs.getString("cohort_filter");
+                if (!"ready".equals(status)) {
+                    throw new PackRefused(
+                            "数据集状态为「" + statusLabel(status) + "」，"
+                                    + "只有构建完成的数据集才能出包。构建失败原因见数据集详情。",
+                            List.of("build_status=" + status));
+                }
+                if (tableName == null || tableName.isBlank()) {
+                    // ready 却没有物理表：构建登记了状态却没建成表。这是数据一致性问题，
+                    // 不能当成「表名为空也能出包」蒙混过去
+                    throw new PackRefused("数据集标记为构建完成，但没有关联的物化宽表。",
+                            List.of("research_dataset.table_name 为空而 build_status='ready'"));
+                }
+                return new DatasetMeta(datasetCode, tableName, status, rowCount, colCount, cohortFilter);
+            }
+        } catch (SQLException e) {
+            throw new PackBuildException("requireDataset",
+                    "读取数据集登记信息失败：" + e.getMessage(), e);
+        }
+    }
+
+    private static String statusLabel(String status) {
+        return switch (status == null ? "" : status) {
+            case "building" -> "构建中";
+            case "failed" -> "构建失败";
+            case "pending" -> "待构建";
+            default -> status == null ? "未知" : status;
+        };
+    }
+
+    /** manifest 必须可用。{@code available=false} 时按 PRD §7.1 第 3 条拒绝 */
+    public void requireManifest(Map<String, Object> manifest) {
+        if (manifest == null || !Boolean.TRUE.equals(manifest.get("available"))) {
+            Object note = manifest == null ? null : manifest.get("note");
+            throw new PackRefused(
+                    "该数据集没有快照 manifest，无法证明用的是哪批数据、哪版算法。"
+                            + "不应声称可复现，故不出包。"
+                            + "生成 manifest 请先执行 021 脚本并重建数据集。",
+                    List.of(note == null ? "manifest.available=false" : String.valueOf(note)));
+        }
+    }
+
+    /**
+     * 编译条件。
+     *
+     * <p><b>方言必须由连接元数据判定</b>（{@code DATE_ADD} vs {@code DATEADD}）。
+     * 取不到连接就无法给出正确方言；按 MySQL 猜会让 DM8 站点编译出错误的日期表达式，
+     * 而那种错误在比对阶段表现成「条件不一致」——真因是连不上库，
+     * 用户会去重建数据集。故这里抛技术异常而不是猜。
+     */
+    private CohortFilterSql.Compiled compile(CohortFilter filter) {
+        try (Connection c = registry.getResearch().getConnection()) {
+            return CohortFilterSql.compile(filter, db, QueryDialect.isMysql(c));
+        } catch (SQLException e) {
+            throw new PackBuildException("compile",
+                    "无法判定方言，条件编译失败：" + e.getMessage(), e);
+        }
+    }
+
+    private long countTable1(CohortFilter filter) {
+        try {
+            return table1.total(filter);
+        } catch (SQLException e) {
+            throw new PackBuildException("table1Total",
+                    "Table 1 分母查询失败：" + e.getMessage(), e);
+        }
+    }
+
+    private static String str(Object o) {
+        return o == null ? null : String.valueOf(o);
+    }
+
+    private static Long longOf(Object o) {
+        return o instanceof Number n ? n.longValue() : null;
+    }
+}

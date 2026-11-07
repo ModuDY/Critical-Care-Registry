@@ -89,10 +89,12 @@ public class Table1Service {
             if (raw == null) {
                 out.put("error", "取数行数超过上限 " + MAX_ROWS
                         + "，请缩小队列范围后再生成 Table 1");
+                out.put("errorCode", ERROR_MAX_ROWS);
                 return out;
             }
             if (raw.isEmpty()) {
                 out.put("error", "队列为空，无法生成 Table 1");
+                out.put("errorCode", ERROR_EMPTY_COHORT);
                 out.put("total", 0);
                 return out;
             }
@@ -133,9 +135,27 @@ public class Table1Service {
         } catch (SQLException e) {
             log.error("Table 1 取数失败", e);
             out.put("error", "数据库查询失败：" + e.getMessage());
+            out.put("errorCode", ERROR_SQL);
         }
         return out;
     }
+
+    /**
+     * 取数失败的三种原因，供出包侧判定「能不能出包」时<b>按码判、不按文案判</b>。
+     *
+     * <p><b>为什么必须加这一位：</b>{@code error} 一个键承载三种完全不同的情形
+     * （超上限 / 队列为空 / SQL 失败），而出包侧要区分它们：
+     * 「超上限」按 PRD §7.1 第 9 条拒绝（请用户缩小队列），
+     * 「队列本身为空」根本不该走到出包（数据集不会为空），
+     * 「SQL 失败」是技术问题（应当记 UNKNOWN 而不是让用户去改条件）。
+     *
+     * <p>若靠文案匹配判，文案改一个字判定就静默失效，且失效方式是
+     * 「把 0 例队列报成超上限」——用户收到「请缩小队列」，
+     * 而他本来就没有病例。文案是给人读的，判据必须另有一位。
+     */
+    public static final String ERROR_MAX_ROWS = "maxRows";
+    public static final String ERROR_EMPTY_COHORT = "emptyCohort";
+    public static final String ERROR_SQL = "sqlError";
 
     // ---------- 取数 ----------
 
@@ -187,6 +207,11 @@ public class Table1Service {
      * <p>这与 {@code DatasetBuilderService.scoreSub} 是同一形态，
      * 但刻意不复用那个私有方法：两处的失败代价不同（那里影响导出文件的列，
      * 这里影响分母），各自持有一份更容易在改动时被看见。
+     *
+     * <p><b>本方法由 {@link #cohortFromFull()} / {@link #cohortWhere} 组合而成，
+     * 不再自己拼 FROM/WHERE。</b>理由见 {@link #total}：{@code total} 要复用
+     * 同一段 WHERE，两处各拼一遍就会出现「Table 1 说 6,623、预检说 6,624」，
+     * 而两边单独看都正常。
      */
     String selectSql(boolean mysql, CohortFilterSql.Compiled where) {
         StringBuilder sb = new StringBuilder("SELECT ");
@@ -195,8 +220,39 @@ public class Table1Service {
             cols.add(v.sql() + " AS " + alias(v.key()));
         }
         sb.append(String.join(", ", cols));
-        sb.append(" FROM ").append(db).append(".dim_stay s")
-                .append(" LEFT JOIN ").append(db).append(".dim_patient p ON p.id = s.patient_id");
+        sb.append(cohortFromFull());
+        sb.append(cohortWhere(where));
+        return sb.toString();
+    }
+
+    /**
+     * 队列 FROM —— <b>精简版</b>：只 {@code dim_stay + dim_patient}。
+     *
+     * <p><b>为什么可以省掉 4 个派生 LEFT JOIN：</b>{@code CohortFilterSql.scoreSub()}
+     * （第 296–299 行）是相关子查询
+     * {@code (SELECT MAX(d.col) FROM <db>.<tbl> d WHERE d.stay_id = s.id AND d.del_flag='0')}，
+     * <b>只引用 {@code s.}，不引用任何 join 别名</b>。故计数时挂不挂那 4 个 JOIN
+     * 结果完全相同——实测（空条件 6,623 vs 6,623、{@code losDaysMin=3} 3,849 vs 3,849，
+     * 差异均为 0），而字符串必然不同。
+     *
+     * <p>这条省的是<b>时间</b>：{@code build()} 会把最多 5 万行读进内存再算
+     * SMD 与 p 值，为一个分母付整张 Table 1 的代价是预检 5 秒预算的主要来源。
+     * 计数只要的是「这批人有多少」，与派生列无关。
+     */
+    private String cohortFromLite() {
+        return " FROM " + db + ".dim_stay s"
+                + " LEFT JOIN " + db + ".dim_patient p ON p.id = s.patient_id";
+    }
+
+    /**
+     * 队列 FROM —— <b>完整版</b>：在精简版之上挂 4 个派生表。
+     *
+     * <p>派生层每张表一个子查询、按 {@code stay_id} 取 {@code MAX}：
+     * 一个停留可能有多行（不同 {@code algorithm_version} / 评分时点），
+     * 直接 JOIN 会扇出成多行，{@code n} 凭空变大且不报错。
+     */
+    private String cohortFromFull() {
+        StringBuilder sb = new StringBuilder(cohortFromLite());
         // 派生层：每张表一个子查询，取 MAX 保证一停留一行
         sb.append(" LEFT JOIN (SELECT stay_id, MAX(sofa_total) AS sofa_total,"
                 + " MAX(missing_item_count) AS missing_item_count"
@@ -211,11 +267,73 @@ public class Table1Service {
         sb.append(" LEFT JOIN (SELECT stay_id, MAX(net_72h_ml) AS net_72h_ml"
                 + " FROM ").append(db).append(".derived_fluid WHERE del_flag='0'"
                 + " GROUP BY stay_id) fluid ON fluid.stay_id = s.id");
-        sb.append(" WHERE s.del_flag = '0'");
+        return sb.toString();
+    }
+
+    /**
+     * 队列 WHERE —— <b>全类唯一允许直接拼接编译结果的地方</b>。
+     *
+     * <p>{@code build()}（经 {@link #selectSql}）与 {@link #total} 都只调它。
+     * 这不是风格问题：两处各拼一遍，就会出现「页面上的 Table 1 是 6,623 例、
+     * 预检里的分母是 6,624 例」，而两个接口单独看都正常，只能靠人工对数字才发现。
+     *
+     * <p><b>{@code whereClause()} 只含列名与 {@code ?} 占位符</b>（值全在
+     * {@code params} 里，见 {@code CohortFilterSql} 的类注释），
+     * 故这段文本可以安全地进包（{@code analysis-config.json} 会带它）。
+     */
+    private String cohortWhere(CohortFilterSql.Compiled where) {
+        StringBuilder sb = new StringBuilder(" WHERE s.del_flag = '0'");
         if (where.hasWhere()) {
             sb.append(" AND (").append(where.whereClause()).append(")");
         }
         return sb.toString();
+    }
+
+    /**
+     * 队列总人数（与 {@link #build} 的 {@code total} 严格同源）。
+     *
+     * <p><b>为什么必须有这个方法：</b>一致性校验要的是<b>一个分母</b>，
+     * 而 {@code build()} 按 {@code Table1Variables.all()} 逐列取数、
+     * {@code setMaxRows(50001)}、把最多 5 万行读进内存再算 SMD 与 p 值。
+     * 预检里为了一个分母付整张 Table 1 的代价，是 5 秒预算破的直接原因。
+     * 而这里只 {@code COUNT(*)}：实测 68–153 ms（6,623 例）。
+     *
+     * <p><b>为什么省掉 4 个派生 JOIN 是安全的：</b>见 {@link #cohortFromLite()}。
+     * 派生子查询只引用 {@code s.}，不引用任何 join 别名，故计数与
+     * {@code build()} 的 {@code raw.size()} 必然相等。
+     *
+     * <p><b>为什么它不带 {@code groupKey}：</b>{@code build()} 的
+     * {@code total} 就是 {@code raw.size()}，与怎么分组无关。
+     * 带上分组键会让「分组变量有缺失」时多出一个「（缺失）」组，
+     * 于是 total 变成一个不该存在的量。
+     *
+     * <p><b>守卫不比对字符串：</b>「{@code total} 与 {@code build} 的 FROM/WHERE
+     * 完全相同」这条断言<b>必然红</b>（FROM 本来就要一繁一简），
+     * 而红了之后工程师第一反应是去改测试——<b>测试比实现更容易被改对，
+     * 这是最坏的失败模式</b>。故守卫是两条：① 结构守卫（本类里
+     * {@code whereClause()} 的直接拼接只出现在 {@link #cohortWhere} 一处）；
+     * ② 真库等价守卫（{@code total(f) == build(f, null).get("total")}，
+     * 空条件与 {@code losDaysMin=3} 两组都测）。行为断言能抓「改了 WHERE
+     * 忘改另一处」，字符串相等恰恰抓不住「两处文本相同但语义错」。
+     *
+     * @param filter 队列筛选条件；{@code null} 视为不筛选
+     * @throws SQLException 读库失败。<b>不吞异常</b>：把失败折成 0 会让
+     *         预检得出「队列为空 → 分母 0 = 图表分母 0 → PASS」，
+     *         那是最坏的一种绿灯
+     */
+    public long total(CohortFilter filter) throws SQLException {
+        CohortFilter f = filter == null ? CohortFilter.empty() : filter;
+        try (Connection c = registry.getResearch().getConnection()) {
+            boolean mysql = QueryDialect.isMysql(c);
+            CohortFilterSql.Compiled where = CohortFilterSql.compile(f, db, mysql);
+            String sql = "SELECT COUNT(*)" + cohortFromLite() + cohortWhere(where);
+            try (PreparedStatement ps = c.prepareStatement(sql)) {
+                bindAll(ps, where.params());
+                try (ResultSet rs = ps.executeQuery()) {
+                    return rs.next() ? rs.getLong(1) : 0L;
+                }
+            }
+        }
     }
 
     /** 列别名：加前缀避免与 SQL 关键字或派生表列名冲突 */

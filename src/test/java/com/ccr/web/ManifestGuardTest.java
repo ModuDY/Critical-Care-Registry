@@ -127,7 +127,13 @@ class ManifestGuardTest {
         @DisplayName("哈希必须按行排序——不排序则同一份数据两次算出不同值")
         void hashSortsByStayId() {
             String src = source("ManifestService");
-            int start = src.indexOf("private String contentHash(");
+            // 【T7.2b：contentHash 提为 public，本处判据随之放宽到「不限可见性」】
+            // 它提级是因为研究包要复用<b>同一个实现</b>算内容哈希（PRD §6.9 硬约束）：
+            // 包侧另写一份的失败模式不是「算错」，而是两份渐渐不同，
+            // 表现为每次出包都报「内容哈希不一致」，用户会以为数据被篡改。
+            // 本条用例要守的是「哈希在 persist 之前、且按 stay_id_key 排序」——
+            // 与可见性无关，故判据不再绑定 private 这个词
+            int start = src.indexOf("String contentHash(Connection c, String tableName");
             // 边界用「下一个方法签名」而不是注释分隔线：
             // stripComments 会去掉「// ---------- 落库 ----------」这类行，
             // 用它做边界会 substring 越界

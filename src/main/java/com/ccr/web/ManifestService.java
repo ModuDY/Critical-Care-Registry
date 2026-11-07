@@ -62,8 +62,86 @@ public class ManifestService {
     private static final String FIELD_SEP = "\u001F";
     private static final String ROW_SEP = "\u001E";
 
-    /** 哈希与证据串的截断长度：DDL 上 VARCHAR(65k 折算) 足够，但日志里不宜过长 */
-    private static final int TEXT_CLIP = 900;
+    /**
+     * 队列口径三列的截断上限（{@code cohort_where_sql} / {@code cohort_params} /
+     * {@code cohort_filter}，三列在 021 里都是 {@code TEXT}）。
+     *
+     * <p><b>为什么这三列必须与其余列分开定上限：</b>它们是<b>比对依据</b>。
+     * 研究包要回答「本次出包的条件与数据集物化时的条件是不是同一条」，
+     * 比的就是这三列的文本（见 PRD §6.2.1）。原先三列与
+     * {@code hash_columns} / {@code source_watermark} / {@code load_batches} /
+     * {@code algorithm_versions} 共用同一个 {@code 900}，而 900 这个数的
+     * 原始理由写的是「日志里不宜过长」——<b>这三列根本不进日志</b>，
+     * 进的是库表与 {@code manifest.csv}。上限被误用在列上，理由却是针对日志的。
+     *
+     * <p>后果不是「少几个字」：条件一旦超过 900 字符（三个指标各填上下限就
+     * 已经 708 字符，加关键词必然超），manifest 存的是缺尾版本，
+     * 包侧拿完整版去比就永远不等——表现为「条件选多了就出不了包，选少了能出」，
+     * 而用户完全无法理解，会怀疑自己的数据（PRD §6.2.1 实测与论证）。
+     *
+     * <p>8000 的依据：实测 6 个评分条件的 WHERE 是 708 字符，
+     * 约 11 倍余量；{@code TEXT} 容量足够；三列不进日志，放大没有副作用。
+     */
+    private static final int CLIP_COHORT_TEXT = 8000;
+
+    /**
+     * 告知性证据列的截断上限（{@code hash_columns(1000)} /
+     * {@code algorithm_versions(1000)}）——900 是这两列的保守上界。
+     *
+     * <p><b>判据是「截断是否影响包内自洽」：</b>这类列是<b>告知性</b>的，
+     * 读者看到被截断的串仍能追问「还有哪些」；而 {@code cohort_*} 三列是
+     * <b>比对依据</b>，截断直接让比对失效。两类语义不同，上限不能共用。
+     *
+     * <p><b>本值必须小于 {@code hash_columns}(1000) 与
+     * {@code algorithm_versions}(1000) 的列宽，改大前先改 DDL。</b>
+     * 这条依赖关系必须写在常量旁边，而不是靠读 DDL 才发现：
+     * 将来有人调到 1200 就会在<b>某个列特别多的数据集上</b>写库失败，
+     * 而那天没人会想到是这行常量。
+     */
+    private static final int CLIP_SHORT_COL = 900;
+
+    /**
+     * 窄证据列的截断上限（{@code source_watermark(512)} / {@code load_batches(512)}）。
+     *
+     * <p><b>【为什么这一档必须单独存在，500 不是「保守一点的 900」】</b>
+     * 这两列在 021 里是 {@code VARCHAR(512)}，而先前它们与
+     * {@code hash_columns(1000)} 共用同一个 900。那意味着<b>只要水位串超过 512、
+     * 又不到 900，截断根本不会发生</b>——整行 INSERT 直接抛
+     * {@code value too long}，而 manifest 是构建的<b>最后一步</b>，
+     * 于是「宽表已经物化好、数据集却登记不上」，且报错位置在写库而非取证，
+     * 排查方向会跑到连接池与权限上去。这不是理论风险：
+     * {@code watermarks()} 每通道拼 {@code task/src/type:watermark}，
+     * 60 个通道就过 512，而通道数随接入系统增长。
+     *
+     * <p>取 500 而非常见的 512：{@code clip()} 的截断形态是
+     * {@code substring(0, max-3) + "..."}，即结果<b>恰为 max 字符</b>。
+     * 取 512 会得到与列宽等长的串，在 MySQL 的 {@code STRICT} 与
+     * 非 {@code STRICT} 模式下行为不同（后者按字节截断可能截在多字节字符中间）。
+     * 留 12 字符余量后，这行常量改不了「刚好卡住列宽」这个问题。
+     */
+    private static final int CLIP_NARROW_COL = 500;
+
+    /**
+     * 截断标注的长度预算（{@code watermarks()} 循环里判长度后要追加
+     * {@code ;…(共 N 条，已截断)}）。
+     *
+     * <p><b>为什么它必须是独立常量而不是内联的 40：</b>那句标注有二十余字符，
+     * 若判据只写 {@code sb.length() > CLIP_NARROW_COL} 就追加，
+     * <b>结果会超出列宽</b>——{@code source_watermark} 是 {@code VARCHAR(512)}，
+     * 超一个字符整行 INSERT 失败，而 manifest 是构建的最后一步。
+     * 把这个预算拿出来命名，是为了让「判长度时就要预留标注」这件事在改动时被看见。
+     */
+    private static final int TRUNCATION_NOTE_RESERVE = 40;
+
+    /**
+     * {@code evidence_note(1000)} 的上限。
+     *
+     * <p>它与 {@link #CLIP_SHORT_COL} 同值但不同列，故单列一个常量：
+     * 将来若有人要给 note 放宽，改的是这一行而不是那几个证据列，
+     * 反之亦然。两处共用一个名字会让「放宽 note」顺手放宽 {@code hash_columns}，
+     * 而后者是 VARCHAR 列，放宽即写库失败。
+     */
+    private static final int CLIP_NOTE = 900;
 
     private final DataSourceRegistry registry;
     private final DataSourceProperties props;
@@ -138,8 +216,8 @@ public class ManifestService {
                              CohortFilterSql.Compiled where, List<String> wideColumns, String buildBy) {
         List<String> missing = new ArrayList<>();
 
-        String whereSql = where == null ? null : clip(where.whereClause(), TEXT_CLIP);
-        String params = where == null ? null : clip(paramsJson(where.params()), TEXT_CLIP);
+        String whereSql = where == null ? null : clip(where.whereClause(), CLIP_COHORT_TEXT);
+        String params = where == null ? null : clip(paramsJson(where.params()), CLIP_COHORT_TEXT);
         if (whereSql == null || whereSql.isBlank()) {
             // 空条件不是「缺证据」：空 WHERE 本身就是一个确定事实，
             // 用 "(无附加条件)" 显式写出，避免与「编译失败」混淆
@@ -194,10 +272,10 @@ public class ManifestService {
         String tz = ZoneId.systemDefault().getId();
 
         return new Evidence(
-                clip(filterJson, TEXT_CLIP), whereSql, params, base,
+                clip(filterJson, CLIP_COHORT_TEXT), whereSql, params, base,
                 watermark, batches, algorithms,
                 appVersion, gitCommit, dictVersion,
-                hash, clip(String.join(",", wideColumns), TEXT_CLIP), HASH_ALGORITHM,
+                hash, clip(String.join(",", wideColumns), CLIP_SHORT_COL), HASH_ALGORITHM,
                 tz, buildBy,
                 List.copyOf(missing),
                 note(missing));
@@ -229,6 +307,14 @@ public class ManifestService {
      * （增量抽取尚未启用），此时返回 null 并申报缺失。
      * 不拿 {@code job_etl_task.end_time} 顶替——那是「任务跑完的时刻」，
      * 与「源数据被读到哪个游标位置」是两件事，顶替会让证据看起来完整而实际错。
+     *
+     * <p><b>【截断标注本身也要算进预算】</b>本方法不是「拼完再 clip」，
+     * 而是在循环里判长度后追加一句 {@code ;…(共 N 条，已截断)}。
+     * 那句标注有二十余字符，若只判 {@code sb.length() > CLIP_NARROW_COL} 就追加，
+     * <b>结果会超出上限</b>——列是 {@code VARCHAR(512)}，超一个字符整行 INSERT 失败。
+     * 故判据里要先预留标注的长度。这里用 40 字符预算：
+     * 标注最长形态是 {@code ;…(共 99999 条，已截断)}（中文按字符计，共 20 字符），
+     * 40 留一倍余量，且 500 − 40 = 460 &lt; 512 仍成立。
      */
     private String watermarks(Connection c) {
         String sql = "SELECT task_code, src_table, watermark, watermark_type"
@@ -245,7 +331,7 @@ public class ManifestService {
                 sb.append(rs.getString(1)).append('/').append(rs.getString(2))
                         .append('=').append(rs.getString(4)).append(':').append(rs.getString(3));
                 n++;
-                if (sb.length() > TEXT_CLIP) {
+                if (sb.length() > CLIP_NARROW_COL - TRUNCATION_NOTE_RESERVE) {
                     // 截断后必须显式标注：静默截断会让读者以为「只有这些通道」
                     sb.append(";…(共 ").append(n).append(" 条，已截断)");
                     break;
@@ -278,7 +364,8 @@ public class ManifestService {
                 }
                 sb.append(rs.getString(1));
             }
-            return sb.length() == 0 ? null : clip(sb.toString(), TEXT_CLIP);
+            // load_batches 落 VARCHAR(512)，必须用 500 档（见 CLIP_NARROW_COL 的说明）
+            return sb.length() == 0 ? null : clip(sb.toString(), CLIP_NARROW_COL);
         } catch (SQLException e) {
             log.warn("读取 ETL 批次集合失败，manifest 记该证据缺失", e);
             return null;
@@ -318,7 +405,8 @@ public class ManifestService {
                 return null;
             }
         }
-        return sb.length() == 0 ? null : clip(sb.toString(), TEXT_CLIP);
+        // algorithm_versions 落 VARCHAR(1000)，用 900 档（见 CLIP_SHORT_COL 的说明）
+        return sb.length() == 0 ? null : clip(sb.toString(), CLIP_SHORT_COL);
     }
 
     /**
@@ -417,8 +505,19 @@ public class ManifestService {
      * 换 {@code MD5(GROUP_CONCAT(...))} 会被 MySQL 的
      * {@code group_concat_max_len}（默认 1024 字节）静默截断，
      * 得到一个恒定但毫无意义的哈希——那比没有哈希更危险。
+     *
+     * <p><b>【public 的唯一理由：研究包侧必须复用同一实现】</b>
+     * 研究包出包时要重算宽表哈希并与本处落库的值比对（PRD §6.9 硬约束）。
+     * 另写一份的失败模式不是「算错」，而是<b>两份实现渐渐不同</b>：
+     * 表现为每次出包都报「内容哈希不一致」，用户会以为数据被篡改，
+     * 实际是哈希算法分叉。故本方法改为 {@code public}，包侧直接调用它，
+     * <b>不得另写第二份</b>（{@code PackContentHashGuardTest} 守这条）。
+     *
+     * <p>它是「连接 + 表名 + 列清单」的纯函数形态，改可见性即可复用，
+     * 无需额外保证同一列序——列序由调用方从 {@code manifest.hashColumns}
+     * 按 {@code ORDINAL_POSITION} 顺序读回后传入。
      */
-    private String contentHash(Connection c, String tableName, List<String> columns) {
+    public String contentHash(Connection c, String tableName, List<String> columns) {
         if (columns == null || columns.isEmpty()) {
             return null;
         }
@@ -495,7 +594,7 @@ public class ManifestService {
             ps.setString(18, ev.buildBy());
             ps.setString(19, ev.status());
             ps.setString(20, ev.missing().isEmpty() ? null : String.join(",", ev.missing()));
-            ps.setString(21, ev.note());
+            ps.setString(21, clip(ev.note(), CLIP_NOTE));
             ps.setString(22, ev.buildBy());
             ps.setTimestamp(23, now);
             ps.executeUpdate();
@@ -522,8 +621,24 @@ public class ManifestService {
      * <p>只按类型序列化，不引 JSON 库：这里的值集合是有限几种
      * （数值、字符串、日期），手写足以，且避免为一个 3 行方法引入依赖。
      * 字符串做最小转义（反斜杠与引号），确保回读时不会歧义。
+     *
+     * <p><b>【public 的唯一理由：研究包侧必须复用同一实现】</b>
+     * 出包时要判断「本次编译出的参数」与「manifest 里冻结的参数」是否同一组
+     * （PRD §6.2.1）。另写一份序列化器的失败模式是<b>每次出包都报「参数不一致」</b>——
+     * 用户被要求重建数据集，而条件明明一样。故提为 {@code public}，
+     * 包侧只能调它，不得自拼。
+     *
+     * <p><b>但不能把「按逗号切分」当作解析手段：</b>本方法对字符串
+     * 只转义 {@code \\} 与 {@code "}，<b>逗号不转义</b>：
+     * {@code keyword="a,b"} 序列化成 {@code "a,b"}，按 {@code ,} 切分会得到两项。
+     * 比对侧必须走 JSON 解析器（见包侧 {@code WhereCheck}）。
+     *
+     * <p><b>也不得在本方法内做数值归一（把 {@code 3.0} 输出成 {@code 3}）：</b>
+     * {@code cohort_params} 是已落库的历史值，改写入侧输出格式会让
+     * 新包侧输出 {@code 3} 而老 manifest 还是 {@code 3.0}，<b>反而制造全员不一致</b>。
+     * 归一只能发生在比对侧。
      */
-    static String paramsJson(List<Object> params) {
+    public static String paramsJson(List<Object> params) {
         if (params == null) {
             return null;
         }
@@ -586,8 +701,15 @@ public class ManifestService {
         return s.length() <= max ? s : s.substring(0, max - 3) + "...";
     }
 
-    /** SHA-256 十六进制小写。用于内容哈希与字典指纹，两处必须同一实现 */
-    static String sha256(String text) {
+    /**
+     * SHA-256 十六进制小写。用于内容哈希与字典指纹，两处必须同一实现。
+     *
+     * <p><b>【public 的唯一理由：包侧的三级指纹要复用同一实现】</b>
+     * 包里的 {@code compute_fingerprint} / {@code pack_fingerprint} 与宽表内容哈希
+     * 都要走这里。若包侧自己 {@code MessageDigest} 一遍，大小写或填充差异
+     * 会让「同一份内容算出两个指纹」——而「同名即同一快照」正是本特性的立身之本。
+     */
+    public static String sha256(String text) {
         try {
             MessageDigest md = MessageDigest.getInstance("SHA-256");
             byte[] d = md.digest(text.getBytes(StandardCharsets.UTF_8));

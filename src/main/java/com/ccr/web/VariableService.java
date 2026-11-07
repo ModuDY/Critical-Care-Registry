@@ -125,6 +125,84 @@ public class VariableService {
         return m;
     }
 
+    /**
+     * 变量字典<b>全量</b>摊平：一行一个变量，<b>不经过</b>
+     * {@link #MAX_ITEMS_PER_MODULE} 的截断分支。
+     *
+     * <p><b>为什么必须存在这个方法（这是正在发生的缺陷，不是预防）：</b>
+     * {@link #list()} 第 97 行是 {@code if (list.size() >= MAX_ITEMS_PER_MODULE) continue;}
+     * —— {@code continue} 就是悄悄跳过，不报任何错。真库实测各模块条目数
+     * {@code drug=8745 / io=1725 / observe=175 / abs=15 / lab=12} 合计 <b>10,672</b>，
+     * 而 {@code list()} 只交出 <b>2,202</b> 项，<b>丢了 79%</b>。
+     *
+     * <p>研究包要求字典全量进包（PRD §6.5），若复用 {@code list()} 的
+     * {@code items}，包里就会是一份 2,202 行的 {@code variable-dictionary.csv}：
+     * {@code SHA256SUMS.txt} 校验通过、清单也没撒谎，<b>缺的部分没有任何痕迹</b>。
+     * 更糟的是 {@code counts.merge}（第 96 行）在截断判断<b>之前</b>执行，
+     * 所以 {@code count} 仍然准确 —— {@code INDEX.md} 写「10,672 项」而
+     * 文件只有 2,202 行，<b>同一份包里两个数字自相矛盾</b>，
+     * 而这正是本包声称要消灭的东西。
+     *
+     * <p><b>为什么必须 {@code public}：</b>包服务位于 {@code com.ccr.web.stats.pack}，
+     * 与本类不同包。<b>{@code static} 不等于 {@code public}</b>，
+     * 包可见时包侧根本调不到，唯一出路就是再抄一份带截断的查询——
+     * 那等于把本项要拦的形态重新引入。
+     *
+     * <p><b>为什么不复用 {@link #list()} 的 SQL 后再补查：</b>截断发生
+     * 在内存里（{@code list} 里那个 {@code continue}），SQL 本身是全量的，
+     * 但「先截断再补」要判断「补哪些」——而截断没有留痕，事后无法知道缺了谁。
+     * 故这里是<b>独立的全量查询</b>，并把 {@code list()} 那边一行不改：
+     * 页面用 {@code list()}（它有明确的性能上限，那是对的取舍），
+     * 出包用本方法（它要的是完整性）。
+     *
+     * @return 逐行变量元数据，键与 {@link #list()} 的 {@code items} 完全一致
+     *         （{@code code / name / unit / type / referenceRange / direction / ioType}）
+     *         外加 {@code module}，因为摊平后没有外层分组可供判断模块
+     * @throws IllegalStateException 读库失败时抛出。**与 {@code list()} 不同，
+     *         这里不返回空列表**：出包侧无法用「空字典」区分「库坏了」与
+     *         「字典本来为空」，而前者若被当成后者，就会产出
+     *         「字典模块 0 项」的包并一路绿灯
+     */
+    public List<Map<String, Object>> listRowsUncapped() {
+        List<Map<String, Object>> out = new ArrayList<>();
+        String sql = "SELECT source_module, item_code, item_name, item_unit, is_number,"
+                + " val_min, val_max, risk_min, risk_max, io_type"
+                + " FROM " + db + ".dim_item WHERE del_flag = '0'"
+                + " ORDER BY source_module, item_code";
+        try (Connection c = registry.getResearch().getConnection();
+             Statement st = c.createStatement();
+             ResultSet rs = st.executeQuery(sql)) {
+            while (rs.next()) {
+                // 复用同一个 variableRow：两份行装配会让「页面显示的变量」
+                // 与「包里的变量」在单位/类型/参考区间的表现上分叉，
+                // 而那种分叉没人比对过——包的字典会被当成页面的字典
+                Map<String, Object> v = variableRow(rs);
+                v.put("module", rs.getString("source_module"));
+                out.add(v);
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("读取变量字典全量失败：" + e.getMessage(), e);
+        }
+        return out;
+    }
+
+    /** 逐模块条目数（全量口径）。供出包侧核对「库里有多少项」 */
+    public Map<String, Long> moduleCountsUncapped() {
+        Map<String, Long> m = new LinkedHashMap<>();
+        try (Connection c = registry.getResearch().getConnection();
+             Statement st = c.createStatement();
+             ResultSet rs = st.executeQuery(
+                     "SELECT source_module, COUNT(*) AS n FROM " + db + ".dim_item"
+                             + " WHERE del_flag = '0' GROUP BY source_module")) {
+            while (rs.next()) {
+                m.put(rs.getString(1), rs.getLong(2));
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("读取变量字典逐模块条目数失败：" + e.getMessage(), e);
+        }
+        return m;
+    }
+
     private Map<String, Object> variableRow(ResultSet rs) throws SQLException {
         Map<String, Object> v = new LinkedHashMap<>();
         String module = rs.getString("source_module");

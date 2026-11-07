@@ -43,9 +43,26 @@ public class ChartExportService {
         this.charts = charts;
     }
 
-    /** 一张图的构建结果：画布 + 数据表 + 文件名与标题 */
+    /**
+     * 一张图的构建结果：画布 + 数据表 + 文件名与标题 + <b>取数原文</b>。
+     *
+     * <p><b>为什么带 {@code source}（第六个字段是后加的）：</b>研究包的一致性校验
+     * 要的是聚合值（{@code cohortTotal} / {@code counted} / {@code settled} /
+     * {@code cohortScored} / {@code n}），而它们<b>只存在于取数返回的 Map 里</b>，
+     * {@code Figure} 与 {@code csv} 都只是它们的投影。若校验侧再调一次
+     * {@code ChartService} 拿这些数，就违反了「checking 与 building 共用同一
+     * 快照实例、building 零查询」（架构判断 3）——两次取数之间数据可能被重算，
+     * 于是「包里写的分母」与「校验用的分母」不是同一批人。
+     *
+     * <p>另一个选择是把三个 Map 单独存在 {@code PackSnapshot} 里，代价是
+     * 「同一批数字存两处」：一处是 {@code Built}（画图用），一处是快照字段
+     * （校验用）。两份必然在某人只改一处时分叉。故把原文挂在 {@code Built} 上，
+     * 只有一份。
+     *
+     * <p>它不参与任何字节输出，故不影响既有导出的 PNG/SVG/PDF/CSV。
+     */
     public record Built(String key, Figure figure, String title,
-                        String csvName, String csv) {
+                        String csvName, String csv, Map<String, Object> source) {
     }
 
     /** 导出被拒（取数失败或不支持的图） */
@@ -148,7 +165,7 @@ public class ChartExportService {
         csv.append("档位,区间小时数下限,区间小时数上限,例数,占分母比%\n");
         appendLosRows(csv, buckets, total);
 
-        return new Built("los", f, "停留时长分布", "los.csv", csv.toString());
+        return new Built("los", f, "停留时长分布", "los.csv", csv.toString(), r);
     }
 
     private void appendLosRows(StringBuilder csv, List<Map<String, Object>> buckets,
@@ -231,7 +248,7 @@ public class ChartExportService {
                     .append(n).append(',').append(pctVal).append('\n');
         }
 
-        return new Built("outcome", f, "结局构成", "outcome.csv", csv.toString());
+        return new Built("outcome", f, "结局构成", "outcome.csv", csv.toString(), r);
     }
 
     // ------------------------------------------------------------ SOFA 子分
@@ -321,7 +338,7 @@ public class ChartExportService {
         }
 
         return new Built("score", f, "SOFA 器官功能分项均值", "score.csv",
-                csv.toString());
+                csv.toString(), r);
     }
 
     // ------------------------------------------------------------ 辅助
