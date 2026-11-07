@@ -190,6 +190,54 @@ class SqlManifestTest {
     }
 
     @Test
+    @DisplayName("pack.js 的 expected 与 install.sh 的 SQL_FILES 必须逐项相同（双向）")
+    void packExpectedEqualsInstallSqlFiles() throws IOException {
+        // 现有的 packManifestsMatchInstallSh 只做单向检查（MUST_AUTO_RUN ⊂ 两侧）。
+        // 那检查对「加进 install.sh 但忘了加进 pack.js」不敏感 —— 而它的后果是
+        // 「install.sh 路径装出 19 张表、pack.js 的 install-all.sql 只有 18 份」：
+        // 两条部署路径装出来的库不一样，是现场最难查的一类问题（正是 019 那次）。
+        //
+        // 这里改成双向全等，并且顺手守住「份数不许写死在注释里」：
+        // tools/pack.js 的注释曾在 021/022 各加一份之后仍写着「两套方言都必须 13 份」，
+        // 因为那个数字不参与任何判定，所以从来没红过 —— 人工维护的数字必须被断言。
+        String js = Files.readString(PACK_JS, StandardCharsets.UTF_8);
+        String sh = Files.readString(INSTALL_SH, StandardCharsets.UTF_8);
+
+        Set<String> expected = jsArray(js, "expected");
+        Set<String> install = shArray(sh, "SQL_FILES");
+
+        assertTrue(expected.equals(install),
+                "两条部署路径的必装清单必须逐项相同。"
+                        + "只在 install.sh 里: " + diff(install, expected)
+                        + "；只在 pack.js 里: " + diff(expected, install));
+    }
+
+    @Test
+    @DisplayName("注释里不得再出现写死的建表脚本份数（除 install.sh 那一处被断言过的）")
+    void noStaleScriptCountInComments() throws IOException {
+        // install.sh 的「# N 份建表脚本」有 commentScriptCountMatchesArray 守着，允许存在。
+        // 其它地方（tools/pack.js 等）再写一份数字，就是第二份没人守的真相来源 ——
+        // pack.js 曾写着「两套方言都必须 13 份」，而实际早已 19 份，从未红过。
+        int stale = 0;
+        Matcher m = Pattern.compile("(?m)(\\d+)\\s*份.*(建表|SQL).*脚本|(必须|都)\\s*(\\d+)\\s*份")
+                .matcher(Files.readString(PACK_JS, StandardCharsets.UTF_8));
+        StringBuilder where = new StringBuilder();
+        while (m.find()) {
+            stale++;
+            where.append(m.group()).append(" / ");
+        }
+        assertTrue(stale == 0,
+                "tools/pack.js 里出现了写死的份数（无断言守卫，必然漂）：" + where);
+    }
+
+    /** 差集：a 有而 b 没有的项 */
+    private static String diff(Set<String> a, Set<String> b) {
+        Set<String> out = new TreeSet<>(a);
+        out.removeAll(b);
+        return out.isEmpty() ? "（无）" : out.toString();
+    }
+
+    @Test
     @DisplayName("注释里的建表脚本份数必须与 SQL_FILES 实际长度一致")
     void commentScriptCountMatchesArray() throws IOException {
         String sh = Files.readString(INSTALL_SH, StandardCharsets.UTF_8);

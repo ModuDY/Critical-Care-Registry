@@ -944,7 +944,11 @@ for (const dir of ['tools/db-init', 'tools/db-init-classes']) {
 }
 ok(`DbInit 全部 ${dbInitClasses.length} 个 class 已进包（两个查找目录均已核对）`);
 
-// SQL 清单：两套方言都必须 13 份，少一份就会静默少表
+// SQL 清单：两套方言的必装脚本都必须齐备，少一份就会静默少表。
+// 份数以 install.sh 的 SQL_FILES 为准（脚本清单真实长度）；这里不写死数字，
+// 因为写死的数字漂了没人报错——它已经在「13 份」这个旧值上漂过一次
+// （021/022 各加一份后仍写着 13，而按清单存在性判定，所以从来没红过）。
+// 份数的权威校验在 SqlManifestTest.commentScriptCountMatchesArray()。
 // ⚠️ 这份清单与 install.sh 的 SQL_FILES / KEY_TABLES 必须保持一致。
 //    三个清单各自独立硬编码是刻意的（各自服务于不同校验目的），
 //    但因此新增脚本时三处都要改，漏一处就会出现「能打包但装不全」。

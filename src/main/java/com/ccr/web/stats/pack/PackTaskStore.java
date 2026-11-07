@@ -8,6 +8,9 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 import javax.sql.DataSource;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -48,10 +51,20 @@ public class PackTaskStore {
     private static final Logger log = LoggerFactory.getLogger(PackTaskStore.class);
 
     /**
-     * {@code last_error} 列宽 2000。
+     * {@code last_error} 的**字符数**截断上限，与 MySQL 侧列宽一致（2000）。
      *
      * <p>超长会让 UPDATE 直接失败，而失败的那条恰是「为什么标 failed」——
      * 于是任务永远卡在 building，界面还显示「生成中」。
+     *
+     * <p><b>注意这个数字的量纲是「字符」，而列宽的量纲依方言而变：</b>
+     * MySQL 侧 {@code VARCHAR(2000)} 按字符计（utf8mb4 下 2000 汉字完全装得下）；
+     * DM8 侧本实例 {@code LENGTH_IN_CHAR=0}（按字节计），故 dm 版 022 的列宽
+     * 必须是 2000 × 3 = 6000（见该 DDL 的注释与 {@code docs/事实层与DQ列契约.md}）。
+     * 若两侧都写 2000，那么 {@code truncate()} 是**按字符数**截的，而库是按**字节数**
+     * 收的 —— 防护函数与被防的东西不在同一量纲，任何超过 666 汉字的失败原因
+     * 都会在 B 院让 UPDATE 抛错、任务永久卡在 building。
+     * 这条无法在本项目的假库测试里发现（它不模拟长度，见 {@code FakePackDb} 的类注释），
+     * 只能靠 {@code PackTaskStoreTest.lastErrorWidthFitsChineseText} 解析两版 DDL 去守。
      */
     static final int LAST_ERROR_MAX = 2000;
 
@@ -74,11 +87,19 @@ public class PackTaskStore {
     /**
      * 启动清理时「必死」的状态集合。
      *
-     * <p>写成常量而不是散在 SQL 里，是因为启动清理与界面「生成中」判定
-     * 必须判同一组状态（见 {@link PackStatus#active()}）。两处判据不同时，
-     * 重启后那些「界面认作生成中、清理又不认」的行会永远留在页面上。
+     * <p><b>由 {@link PackStatus#activeCodesSql()} 派生，而不是手写字符串。</b>
+     * 原先是手写的 {@code "'queued', 'checking', 'building'"}，它与
+     * {@code PackStatus.active()} 构成两个独立的真相来源。两者一旦漂移，
+     * 失效方式极隐蔽：清理按手写集合走、界面「生成中」按枚举走，
+     * 落在差集里的那个状态会被<b>两边都当成正常</b>——它永远显示「生成中」，
+     * 而线程早已随进程消失，且没有任何现场信号指向这个矛盾。
+     * 派生之后「新增活动态忘了改这里」在物理上不可能发生。
+     *
+     * <p>它同时被 {@code SQL_MARK_FAILED} / {@code SQL_ZOMBIE_IDS} /
+     * {@code SQL_KILL_ZOMBIE} 三条语句共用：SELECT 侧与 UPDATE 侧的活动态集合
+     * 由此必须同源（{@code PackTaskStoreTest} 里有逐字比对守卫）。
      */
-    static final String ACTIVE_STATUSES = "'queued', 'checking', 'building'";
+    static final String ACTIVE_STATUSES = PackStatus.activeCodesSql();
 
     private static final String SCHEMA_PLACEHOLDER = "{schema}";
 
@@ -98,13 +119,23 @@ public class PackTaskStore {
      * 若这里依赖默认值，改了构建器而忘改 DDL 会出现「进度显示 24、实际产出 22」——
      * 而两者的差值在界面上看不出来。DDL 里的 {@code DEFAULT 24} 因此只作为
      * 「有人绕过本类直接 INSERT」时的安全网，不是真相来源。
+     *
+     * <p><b>{@code heartbeat_time} 必须在 INSERT 时写入 {@code now}。</b>
+     * 不写它时该列为 NULL，而 {@link PackTaskRow#staleAt} 对 NULL 心跳返回 true
+     * （见那里「不许声称在跑」的保守判据）。两条叠起来的后果是：
+     * <b>每一个刚登记的 queued 任务，落库那一刻就已经是「已失联」</b>。
+     * 单线程池串行排队让这在两人以上同时出包时成为常态——第 2 个任务排队 40 秒，
+     * 整段心跳为 NULL，页面从一开始就显示「生成中（已失联）」并给出「重新生成」；
+     * 用户点了又生成一行、又排队，级联。
+     * 故 <b>queued 也算一次心跳</b>：在队列里等着也是活着，它与「线程死了」是两件事。
      */
     static final String SQL_CREATE =
             "INSERT INTO " + SCHEMA_PLACEHOLDER + ".research_pack_task "
                     + "(dataset_code, filter_json, group_key, export_code, recipient, purpose, "
                     + " pack_note, run_status, done_count, total_count, file_count, file_size, "
-                    + " export_by, export_ip, del_flag, create_by, create_time, update_time) "
-                    + "VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', 0, ?, 0, 0, ?, ?, '0', ?, ?, ?)";
+                    + " export_by, export_ip, del_flag, create_by, create_time, update_time, "
+                    + " heartbeat_time) "
+                    + "VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', 0, ?, 0, 0, ?, ?, '0', ?, ?, ?, ?)";
 
     /**
      * 取回刚插入行的 id。
@@ -155,6 +186,19 @@ public class PackTaskStore {
                     + "    file_count = ?, file_size = ?, done_count = total_count, "
                     + "    heartbeat_time = ?, update_time = ?, last_error = NULL "
                     + "WHERE id = ? AND run_status = 'building' AND del_flag = '0'";
+
+    /**
+     * 只刷心跳（不动进度）。
+     *
+     * <p>checking 阶段一件「文件」都不产出，故没有 {@code progress} 可调；
+     * 那一段（12 次 COUNT + 5 万行 Table 1 + 10,672 项字典）是全程最长的，
+     * 没有这条语句时它一行心跳都不写。
+     */
+    static final String SQL_HEARTBEAT =
+            "UPDATE " + SCHEMA_PLACEHOLDER + ".research_pack_task "
+                    + "SET heartbeat_time = ?, update_time = ? "
+                    + "WHERE id = ? AND run_status IN (" + ACTIVE_STATUSES + ") "
+                    + "  AND del_flag = '0'";
 
     /**
      * 任意活动态 → failed。
@@ -237,6 +281,7 @@ public class PackTaskStore {
     private final String sqlMarkBuilding;
     private final String sqlProgress;
     private final String sqlMarkReady;
+    private final String sqlHeartbeat;
     private final String sqlMarkFailed;
     private final String sqlZombieIds;
     private final String sqlKillZombie;
@@ -259,6 +304,7 @@ public class PackTaskStore {
         this.sqlMarkBuilding = bind(schema, SQL_MARK_BUILDING);
         this.sqlProgress = bind(schema, SQL_PROGRESS);
         this.sqlMarkReady = bind(schema, SQL_MARK_READY);
+        this.sqlHeartbeat = bind(schema, SQL_HEARTBEAT);
         this.sqlMarkFailed = bind(schema, SQL_MARK_FAILED);
         this.sqlZombieIds = bind(schema, SQL_ZOMBIE_IDS);
         this.sqlKillZombie = bind(schema, SQL_KILL_ZOMBIE);
@@ -325,6 +371,9 @@ public class PackTaskStore {
                 ps.setString(i++, spec.ip());
                 ps.setString(i++, spec.user());
                 ps.setTimestamp(i++, Timestamp.from(now));
+                ps.setTimestamp(i++, Timestamp.from(now));
+                // 第 14 个参数：heartbeat_time。理由见 SQL_CREATE 的注释——
+                // 不写它，这一行从落库那一刻就 stale
                 ps.setTimestamp(i, Timestamp.from(now));
                 ps.executeUpdate();
 
@@ -379,17 +428,35 @@ public class PackTaskStore {
     /**
      * {@code checking → building}，写入预期文件总数。
      *
+     * <p><b>影响 0 行时抛 {@link PackBuildException}，不再静默丢弃返回值。</b>
+     * 这里与 {@link #claim} 的语义恰好相反，必须分开看：
+     * <ul>
+     *   <li>{@code claim} 的 0 行 = 别人抢先了，我退让即可 → 良性，返回 false；</li>
+     *   <li>终态/中间态推进的 0 行 = <b>这一行已被判死</b>（被启动清理标 failed、
+     *       或被人为软删）→ 继续出包的全部动作都不再受控。</li>
+     * </ul>
+     *
+     * <p>静默的后果链（每一环都已在现场发生过一次）：行被判死 → 本方法静默 0 行
+     * → 继续构建 24 件 → ZIP 落盘 → 审计行写入 {@code research_export}
+     * （记成一次<b>真实外发</b>）→ {@code markReady} 静默 0 行 → 任务行显示
+     * {@code failed}「进程重启，任务中断」。用户看到的是「磁盘上一个包、
+     * 审计表一次外发、界面上一个失败任务」。
+     * 核心不变量是「宁可不出包，不可出残包或错包」，而这里产出的是
+     * <b>「出了包但对外宣称没出」——比残包更难处置，因为审计已经记了外发，撤不回来</b>。
+     *
      * @param total 预期文件数（24）。由调用方从构建器的常量传入，
      *              本类不复制这个数字——两处各写一份必然漂移
+     * @throws PackBuildException 该行已不在 checking（已被判死）
      */
     public void markBuilding(long taskId, int total) {
         Instant now = Instant.now();
-        update(sqlMarkBuilding, taskId, ps -> {
+        boolean ok = update(sqlMarkBuilding, taskId, ps -> {
             ps.setInt(1, total);
             ps.setTimestamp(2, Timestamp.from(now));
             ps.setTimestamp(3, Timestamp.from(now));
             ps.setLong(4, taskId);
         }, "置出包任务为 building");
+        requireAlive(taskId, ok, "置为 building");
     }
 
     /**
@@ -398,26 +465,43 @@ public class PackTaskStore {
      * <p><b>心跳与进度合在同一条 UPDATE 里：</b>分成两条会在「进度写了、心跳没写」
      * 的中断点留下「进度在动但被判失联」的矛盾状态，而这两列本就是同一件事
      * （这一件产物确实产出完了）的两个侧面。
+     *
+     * <p><b>0 行同样致命</b>（理由见 {@link #markBuilding}）：进度写不进去说明
+     * 这一行已不归本进程推进，继续产出只会得到一份不受控的包。
+     *
+     * @throws PackBuildException 该行已不在 building（已被判死）
      */
     public void progress(long taskId, int done, int total) {
         Instant now = Instant.now();
-        update(sqlProgress, taskId, ps -> {
+        boolean ok = update(sqlProgress, taskId, ps -> {
             ps.setInt(1, done);
             ps.setInt(2, total);
             ps.setTimestamp(3, Timestamp.from(now));
             ps.setTimestamp(4, Timestamp.from(now));
             ps.setLong(5, taskId);
         }, "刷新出包进度");
+        requireAlive(taskId, ok, "刷新进度 " + done + "/" + total);
     }
 
     /**
      * 落终态 ready。
+     *
+     * <p><b>0 行时必须删掉已落盘的 ZIP 并抛出，不得只留一行 warn。</b>
+     * 原实现注释写「属于安全方向」——这句话对「任务不会被误标成成功」成立，
+     * 但对「磁盘上多了一个没人认领的 ZIP」不成立：那份 ZIP 会被用户从
+     * {@code runtime/packs/} 里找到并当作正式产出用，而审计表里没有它。
+     * 故 0 行时先把 ZIP 删掉（尽力而为，删不掉也要留 error 日志），再抛出中止。
+     *
+     * <p><b>本类不写审计</b>：审计行由编排层在同一事务段内写，顺序必须是
+     * 「markReady 成功之后」；本方法抛出的异常会被 {@code PackWorker.runQuietly}
+     * 转成 {@code last_error}，从而保证「审计已记外发但界面说失败」不会发生。
      *
      * @param packId      内容身份（{@code pk}+指纹前 12 位），同一快照两次出包相同
      * @param fingerprint 计算指纹完整值，供「先比指纹再比哈希」的两步判据使用
      * @param zipPath     磁盘路径；路径失效不等于任务失效，未命中走重生成
      * @param fileCount   包内实际文件数（24）
      * @param fileSize    ZIP 字节数
+     * @throws PackBuildException 该行已不在 building（已被判死）
      */
     public void markReady(long taskId, String packId, String fingerprint, String zipPath,
                           int fileCount, long fileSize) {
@@ -433,10 +517,45 @@ public class PackTaskStore {
             ps.setLong(8, taskId);
         }, "置出包任务为 ready");
         if (!ok) {
-            // 走到这里说明状态机被打断（如已被判失败）：任务不会变成 ready，
-            // 界面也不会给下载按钮，属于安全方向。留日志是为了能追「为什么没 ready」
-            log.warn("出包任务 {} 未能置为 ready（状态已不是 building），产物不会对外提供", taskId);
+            discardZip(taskId, zipPath);
+            throw aborted(taskId, "置为 ready（任务已被判死，已删除已落盘的 ZIP）");
         }
+    }
+
+    /**
+     * 只刷心跳，不动进度。
+     *
+     * <p><b>为什么需要单独一条：</b>checking 阶段（全量取数）是全程最长的一段——
+     * 12 次 COUNT + 5 万行 Table 1 + 10,672 项字典，中间一件「文件」都没产出，
+     * 故没有 {@link #progress} 可调。若这一段没有任何心跳写入，单独超过 60 秒时
+     * <b>真正在跑的第一个任务也会被界面判成「已失联」</b>，用户点「重新生成」
+     * 就会再排一个任务，而原来那个还在跑。这正是心跳机制要防的现象。
+     *
+     * <p><b>【调用契约 —— 编排层（PackService）必须照此调用，否则本条语句等于没写】</b>
+     * <ol>
+     *   <li>{@code claim()} 之后立刻调一次；</li>
+     *   <li>全量取数（12 次 COUNT + 5 万行 Table 1 + 10,672 项字典）开始前调一次，
+     *       结束后、{@code markBuilding()} 之前再调一次；</li>
+     *   <li>取数若分成若干段（如逐图分别取），每段之间也调一次——60 秒阈值是
+     *       「一段都不能超过」的上限，而单张图的取数在慢库上就可能到十几秒。</li>
+     * </ol>
+     * 这条之所以写在这里而不是只写在任务书里：{@code heartbeat()} 是个「不被调用
+     * 也不报错」的方法，漏调的症状是「任务在正常跑却被判失联」，与「代码写错」
+     * 长得完全一样，且只在慢库/大数据集上出现。
+     *
+     * <p>守卫用 {@code IN (活动态)} 而非某单一状态：checking 阶段之前可能还没
+     * 走完 claim（queued），之后可能已进 building；三态都算活着。
+     *
+     * @throws PackBuildException 该行已不在任何活动态（已被判死）
+     */
+    public void heartbeat(long taskId) {
+        Instant now = Instant.now();
+        boolean ok = update(sqlHeartbeat, taskId, ps -> {
+            ps.setTimestamp(1, Timestamp.from(now));
+            ps.setTimestamp(2, Timestamp.from(now));
+            ps.setLong(3, taskId);
+        }, "刷新出包任务心跳");
+        requireAlive(taskId, ok, "刷新心跳");
     }
 
     /**
@@ -610,12 +729,61 @@ public class PackTaskStore {
             boolean ok = ps.executeUpdate() == 1;
             if (!ok) {
                 // 0 行不是异常：CAS 没抢到（并发/状态已前进）是正常路径。
-                // 留 debug 而不是 warn，避免高频进度更新时日志被刷满
+                // 留 debug 而不是 warn，避免高频进度更新时日志被刷满。
+                // 注意：调用方分两类——claim 把它当良性结果返回 false，
+                // 其余推进方法必须经 requireAlive() 把它升级成中止（理由见 markBuilding）
                 log.debug("{} 未影响任何行（任务 {} 状态已变或已不属于本进程）", what, taskId);
             }
             return ok;
         } catch (SQLException e) {
             throw new IllegalStateException(what + "失败: " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * 把「推进 0 行」升级成中止。
+     *
+     * <p><b>为什么必须在推进成功之后才允许继续出包：</b>0 行意味着这一行的状态
+     * 已不归本进程推进（被启动清理判死、被人为软删、或状态被外力改走）。
+     * 此时继续构建会产出「磁盘上有包、审计记了一次外发、界面显示失败」的组合，
+     * 而审计一旦写下就撤不回来——这比「不出包」严重得多。
+     */
+    private static void requireAlive(long taskId, boolean ok, String what) {
+        if (!ok) {
+            throw aborted(taskId, what);
+        }
+    }
+
+    /** 统一的「任务已被判死」异常。文案要说明「已中止」而不是「失败了」 */
+    private static PackBuildException aborted(long taskId, String what) {
+        return new PackBuildException("taskAlive",
+                "任务 " + taskId + " 已被判死（" + what + " 影响 0 行），已中止出包。"
+                        + "继续构建会产出「磁盘上有包、审计已记外发、界面显示失败」的组合，"
+                        + "而审计撤不回来。请重新生成", null);
+    }
+
+    /**
+     * 删除已落盘的 ZIP（尽力而为）。
+     *
+     * <p><b>为什么删而不仅仅是「不给下载按钮」：</b>{@code runtime/packs/} 下的
+     * 文件运维会手工清理/拷贝。一个「库里没有对应 ready 行」的 ZIP 会被当成
+     * 正式产出取走，而审计表里查不到它——这正好是「出了包但对外宣称没出」
+     * 的另一半。删不掉时留 error 日志（路径必须打出来，否则运维无从清理）。
+     */
+    private static void discardZip(long taskId, String zipPath) {
+        if (zipPath == null || zipPath.isBlank()) {
+            return;
+        }
+        try {
+            Path p = Path.of(zipPath);
+            if (Files.deleteIfExists(p)) {
+                log.warn("出包任务 {} 已被判死，已删除落盘 ZIP {}", taskId, p);
+            } else {
+                log.warn("出包任务 {} 已被判死，ZIP 本就不存在（无需删除）: {}", taskId, p);
+            }
+        } catch (IOException | RuntimeException e) {
+            log.error("出包任务 {} 已被判死，但 ZIP 删除失败，必须人工清理: {}（{}）",
+                    taskId, zipPath, e.toString());
         }
     }
 

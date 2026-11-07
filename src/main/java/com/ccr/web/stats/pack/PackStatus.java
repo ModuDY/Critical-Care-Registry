@@ -71,6 +71,32 @@ public enum PackStatus {
     }
 
     /**
+     * 活动态的 SQL 字面量集合，如 {@code 'queued', 'checking', 'building'}。
+     *
+     * <p><b>为什么由枚举生成，而不是在 {@code PackTaskStore} 里手写一份字符串：</b>
+     * 手写的那份与 {@link #active()} 是两个独立的真相来源，而它们判的必须是同一组状态。
+     * 两者一旦不一致，失效方式极隐蔽：启动清理按手写集合走，界面「生成中」按枚举走，
+     * 于是那个落在差集里的状态会被<b>两边都当成正常</b>——它永远显示「生成中」，
+     * 而对应的线程早已随进程消失。这类缺陷没有任何一个现场信号会指向它。
+     *
+     * <p>故这里做成派生值：新增活动态时只改枚举，SQL 侧自动跟上，无法漏改。
+     * 返回的顺序固定（枚举声明顺序），SW150 与日志里的 SQL 文本因此稳定可 diff。
+     */
+    public static String activeCodesSql() {
+        StringBuilder sb = new StringBuilder();
+        for (PackStatus s : values()) {
+            if (!s.active()) {
+                continue;
+            }
+            if (sb.length() > 0) {
+                sb.append(", ");
+            }
+            sb.append('\'').append(s.code).append('\'');
+        }
+        return sb.toString();
+    }
+
+    /**
      * 解析落库值。
      *
      * @throws IllegalArgumentException 遇到未知取值时明确报错。

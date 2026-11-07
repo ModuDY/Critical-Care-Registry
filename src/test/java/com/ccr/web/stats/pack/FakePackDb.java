@@ -35,9 +35,38 @@ import java.util.regex.Pattern;
  *       {@code run_status IN (...)}、{@code id = ?} …）；</li>
  *   <li>UPDATE 影响的列与谓词同样从 SQL 文本里解析。</li>
  * </ul>
- * 于是「把 {@code AND run_status IN (...)} 从清理语句里删掉」会让测试红——
- * 因为替身不会替它补上那个条件，ready 行会被一起改掉。
- * 若替身自己实现「只改活动态」，这条最该被守住的缺陷就永远测不出来。
+ * 本替身<b>不会</b>替被测代码补上任何条件，故 SQL 里少写一个谓词，
+ * 行为就会真的变（多改几行/多返回几行），断言随之失败。
+ *
+ * <p><b>【但清理路径只剩一半的行为守卫 —— 这条必须读】</b>
+ * 僵尸回收落地的形态是「{@code SQL_ZOMBIE_IDS} 选出 id + 逐主键 CAS」，
+ * 不是一条批量 {@code UPDATE ... WHERE run_status IN (...)}。因此：
+ * <ul>
+ *   <li>{@code ready} 行根本不会进入逐条 UPDATE 的循环（SELECT 侧已滤掉），</li>
+ *   <li>于是单独删掉 {@code SQL_ZOMBIE_IDS} 的 {@code run_status IN (...)}，
+ *       行为断言<b>仍可能通过</b>——多选出的 ready 行到 UPDATE 时被它自己的守卫挡住；</li>
+ *   <li>单独删掉 {@code SQL_KILL_ZOMBIE} 的守卫，也只会在「SELECT 真的选出了
+ *       非活动态行」时才被发现。</li>
+ * </ul>
+ * 结论：<b>两条语句各自的 {@code IN (...)} 必须都真的写出来，而且内容必须同源</b>；
+ * 「删一处」只能靠「两处内容逐字相同」这条断言守住（见
+ * {@code PackTaskStoreTest.zombieSelectAndUpdateShareSameStatusSet}）。
+ * 换句话说：这条路径的行为守卫是<b>两条语句的冗余</b>换来的，
+ * 单靠行为用例只能抓住「两处同时丢掉」。
+ *
+ * <p><b>【它比真库更松的地方 —— 绿的解读边界】</b>
+ * 本替身不模拟：NOT NULL 约束、VARCHAR 长度、UNIQUE 索引、字符集与排序规则、
+ * 并发与隔离级别、事务回滚。所以「全量测试通过」<b>不能推出</b>「库这一层没问题」：
+ * <ul>
+ *   <li>列宽问题<b>结构性不可见</b>——不是覆盖不足，是物理上做不到。
+ *       实例：DM8 侧 {@code last_error VARCHAR(2000)} 按字节计只装 666 汉字，
+ *       而应用侧 {@code truncate()} 按字符数截 2000，两者不同量纲。
+ *       在这套测试里写 5000 个汉字永远「成功」，在 B 院真库上则 UPDATE 失败、
+ *       任务永远卡在 building。这类缺陷只能靠解析 DDL 的宽度断言去守
+ *       （{@code PackTaskStoreTest.lastErrorWidthFitsChineseText}），或真库联调。</li>
+ *   <li>UNIQUE 缺失同理：{@code export_code} 重号在这里永远不会被拒。</li>
+ * </ul>
+ * 把这几条写在这里，是为了防止后来人把「这张表 100% 覆盖」读成「这张表没问题」。
  *
  * <p>它只解释本段实际会执行的语句子集（建行、按 id 读、按账号列表、
  * 状态推进、僵尸清理），不试图做一个通用 SQL 引擎。
@@ -88,6 +117,23 @@ final class FakePackDb {
 
     /** 造一行指定状态；返回其 id */
     long seed(String runStatus, String lastError, String exportBy) {
+        return seed(runStatus, lastError, exportBy, "0");
+    }
+
+    /**
+     * 造一行并指定 {@code del_flag}。
+     *
+     * <p><b>为什么必须能造 {@code del_flag='1'} 的行：</b>原先的 {@code seed()} 只造
+     * {@code del_flag='0'}，于是「把 {@code AND del_flag = '0'} 从任一状态转移语句
+     * 里删掉」<b>一条断言都不会红</b>——那六条 SQL 的软删守卫基本裸奔。
+     * 软删守卫失守的后果不是「多改一行」而是<b>已作废的任务被重新推进并再次外发</b>：
+     * 审计里会出现两条 export_code 不同、接收方相同的外发记录，而运维已按软删处理过。
+     */
+    long seedDead(String runStatus, String exportBy) {
+        return seed(runStatus, null, exportBy, "1");
+    }
+
+    long seed(String runStatus, String lastError, String exportBy, String delFlag) {
         Row r = new Row(seq++);
         r.f.put("dataset_code", "DS-TEST-001");
         r.f.put("export_code", "PK20261107000000000001");
@@ -100,7 +146,7 @@ final class FakePackDb {
         r.f.put("total_count", 24);
         r.f.put("file_count", 0);
         r.f.put("file_size", 0L);
-        r.f.put("del_flag", "0");
+        r.f.put("del_flag", delFlag);
         r.f.put("create_time", Timestamp.from(java.time.Instant.parse("2026-11-07T07:00:00Z")));
         rows.put(r.id, r);
         return r.id;
@@ -195,7 +241,13 @@ final class FakePackDb {
             }
             switch (name) {
                 case "executeUpdate":
-                    return applyUpdate(sql, paramArray(sql, params));
+                    // 【必须让 INSERT 也产出自增键】真库里 INSERT 走 executeUpdate，
+                    // 自增键由 getGeneratedKeys() 读出。原先替身只在 executeQuery
+                    // 分支赋值 generated[0]，于是 INSERT 从不产生 key，
+                    // PackTaskStore.create() 永远走 idByExportCode 兜底 ——
+                    // 真库上真正会走的主路径一次都没被覆盖过，
+                    // 换驱动或改 INSERT 列清单时没有任何断言会红。
+                    return applyUpdate(sql, paramArray(sql, params), generated);
                 case "executeQuery": {
                     QueryResult qr = query(sql, paramArray(sql, params));
                     if (qr.generatedId != 0) {
@@ -240,10 +292,10 @@ final class FakePackDb {
     // UPDATE / INSERT
     // ------------------------------------------------------------------
 
-    private int applyUpdate(String sql, Object[] params) {
+    private int applyUpdate(String sql, Object[] params, long[] generated) {
         String upper = sql.toUpperCase(Locale.ROOT).trim();
         if (upper.startsWith("INSERT")) {
-            return insert(sql, params);
+            return insert(sql, params, generated);
         }
         if (!upper.startsWith("UPDATE")) {
             throw new IllegalStateException("替身不认识的写语句: " + sql);
@@ -303,7 +355,7 @@ final class FakePackDb {
     private record Assign(String column, Object value, String fromColumn) {
     }
 
-    private int insert(String sql, Object[] params) {
+    private int insert(String sql, Object[] params, long[] generated) {
         int open = sql.indexOf('(');
         int close = sql.indexOf(')', open);
         List<String> cols = new ArrayList<>();
@@ -328,6 +380,8 @@ final class FakePackDb {
         }
         r.f.put("id", r.id);
         rows.put(r.id, r);
+        // 与真库一致：INSERT 之后 getGeneratedKeys() 能拿到新的自增值
+        generated[0] = r.id;
         return 1;
     }
 

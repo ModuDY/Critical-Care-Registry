@@ -32,10 +32,15 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * 分辨「这是出包在吃 CPU」还是「ETL 在吃」。既有 {@code EtlScheduler} 已用
  * {@code ccr-etl}，本包沿用同一前缀规则。
  *
- * <p><b>为什么启动时先起线程池、再调 {@code recoverZombies()}：</b>顺序反了
- * 会出现一段窗口：库里死行已清、线程池还没起来，此时用户点「生成」，
- * 任务被登记成 queued 却无人可执行——虽概率小，但它的表现形式
- * （任务永远 queued）与「线程池根本没起」完全一样，事后无从区分。
+ * <p><b>为什么启动时先起线程池、再调 {@code recoverZombies()}，并且用一门标志隔开两者：</b>
+ * 顺序反了会出现一段窗口：库里死行已清、线程池还没起来，此时用户点「生成」，
+ * 任务被登记成 queued 却无人可执行——它的表现形式（任务永远 queued）
+ * 与「线程池根本没起」完全一样，事后无从区分。
+ * 但反方向的窗口同样存在且更严重：{@code ApplicationReadyEvent} 在 Web 容器
+ * <b>已开始监听之后</b>才触发，所以清理执行期间 {@link #submit} 是可达的——
+ * 新进程自己刚受理的 queued/checking 行会被清理逐主键判死。
+ * 故两件事都要做：池先起（消掉第一段窗口），再用 {@code recovered} 门禁
+ * 挡住第二段窗口（见该字段的注释）。
  *
  * <p><b>为什么本类不直接持有 {@code PackService}：</b>{@code PackService} 属
  * T7.2d，本段（a）必须能独立编译、独立验证「线程池与僵尸清理成立」。
@@ -70,6 +75,28 @@ public class PackWorker {
 
     /** 上次 {@code recoverZombies()} 回收的条数，供健康检查与日志回看 */
     private volatile int lastRecovered;
+
+    /**
+     * 启动清理是否已成功完成 —— <b>提交侧的门禁</b>。
+     *
+     * <p><b>为什么需要这道门，而不是靠「刚启动」这个时间性质：</b>
+     * 类注释里原先写过「启动时先起线程池、再清死行」，并附了「顺序反了会出现
+     * 一段窗口：库里死行已清、线程池还没起来」的理由。但反方向的窗口同样存在，
+     * 而且更严重——{@code ApplicationReadyEvent} 是在 Web 容器<b>已经开始监听之后</b>
+     * 才触发的（Tomcat 在 refresh 阶段就启动了），所以 {@code recoverZombies()}
+     * 执行的那一刻 {@link #submit} 早已可用。
+     *
+     * <p>于是「重启后线程池必然是空的，任何活动态行都是死行」这个前提
+     * <b>在它被执行时已经不一定成立</b>：新进程自己刚受理的 queued/checking 任务
+     * 也在候选集合里（两态都在活动态内，逐主键 CAS 会命中），会被判死。
+     * 一次清理要跑「一条 SELECT + 每个 id 一次往返」，库慢时窗口到秒级。
+     *
+     * <p><b>为什么不用「按 create_time &lt; 进程启动时刻」限定范围：</b>
+     * 进程启动时刻与数据库时钟不同源，两台机器的时钟漂移会让这条判据
+     * 随机漏杀（死行留下、永远显示生成中）或误杀（本进程刚受理的任务被判死）。
+     * 门禁标志是本地状态，没有时钟参与，判据与故障形态一一对应。
+     */
+    private volatile boolean recovered;
 
     public PackWorker(PackTaskStore store, DeploymentProperties deploy) {
         this.store = store;
@@ -106,22 +133,31 @@ public class PackWorker {
             return t;
         });
 
-        // 先起池，再清死行（顺序理由见类注释）
+        // 先起池，再清死行。顺序本身保持「池先起」：清理失败时用户仍能看到
+        // 「服务已启动过」这一事实，而反过来会让"库连不上"连累启动计时。
+        // 但**提交侧的门禁与这个顺序无关**——只有在 recoverZombies() 成功返回后
+        // 才把 recovered 置 true，见 submit() 的说明。
         try {
             lastRecovered = store.recoverZombies();
+            recovered = true;
         } catch (RuntimeException e) {
             // 清理失败不阻断启动：库暂时连不上不该让整个服务起不来——
-            // 那会把「历史任务列表不好看」升级成「所有人都用不了系统」
-            log.error("出包任务僵尸清理失败（线程池仍已启动，下次启动会再试）: {}",
+            // 那会把「历史任务列表不好看」升级成「所有人都用不了系统」。
+            // 但门禁保持 false：此时普通活动态行的状态未知（它们既可能是死行，
+            // 也可能是一条正在被别的实例跑的任务），贸然受理只会产出不可控的包。
+            log.error("出包任务僵尸清理失败（线程池已启动但不受理任务，下次启动会再试）: {}",
                     e.toString(), e);
         }
 
-        log.info("出包线程已启动（线程名 {}），回收残留任务 {} 条", THREAD_NAME, lastRecovered);
+        log.info("出包线程已启动（线程名 {}，提交门禁 {}），回收残留任务 {} 条",
+                THREAD_NAME, recovered ? "已开" : "未开（清理失败）", lastRecovered);
     }
 
     @PreDestroy
     public void stop() {
         started.set(false);
+        // 门禁一并关掉：停止之后即便有人再 start()，也必须重新走一次清理才受理
+        recovered = false;
         ExecutorService ex = executor;
         if (ex != null) {
             // shutdownNow 而不是 shutdown：shutdown 会等队列里排着的任务跑完，
@@ -140,10 +176,15 @@ public class PackWorker {
      * 是本包的头号硬约束。{@code started} 只说明启动时起过，
      * 线程池还可能被别处 shutdown（运维误操作、框架重启）；
      * 因此必须同时看 {@code isShutdown()}，两者都为真才算活着。
+     *
+     * <p><b>三个条件缺一不可，第三个是 {@code recovered}：</b>启动清理失败时
+     * 线程池虽然是起的，但库里那些活动态行的状态未知（既可能是死行，也可能
+     * 属于另一个实例）。此时对外说「生成服务未启动，请联系管理员」
+     * 比说「生成中」诚实——后者会让用户对着一批永远不会被推进的任务等 40 秒。
      */
     public boolean isRunning() {
         ExecutorService ex = executor;
-        return started.get() && ex != null && !ex.isShutdown();
+        return started.get() && ex != null && !ex.isShutdown() && recovered;
     }
 
     /** 本进程启动时回收的残留任务条数（0 表示上次是干净退出） */
@@ -159,9 +200,22 @@ public class PackWorker {
      * 和一个永远 queued 的任务——而 202 的语义是「已受理」。
      * 返回 false 时调用方应把任务立即标 failed 并回 503，而不是让用户等。
      *
+     * <p><b>【门禁】{@code recovered == false} 时一律返回 false。</b>
+     * 这是 {@link #start()} 里那次启动清理的保护伞：清理执行期间
+     * {@code ApplicationReadyEvent} 已触发、Web 容器已开始监听，
+     * 若此时受理新任务，本进程自己刚受理的 queued 行会被清理逐主键判死。
+     * 判据是本地标志而不是时间比较（理由见 {@code recovered} 字段的注释）。
+     *
+     * <p>调用方拿 false 时应区分两种提示：「生成服务正在启动，请稍候」与
+     * 「服务未启动，请联系管理员」。本类的日志已按这两类分开写
+     * （见 {@link #startingUp}），但**返回值只有一个 false**：
+     * 调用方若要给用户精确文案，需另行判断线程池是否活着，
+     * 或由本类将来单列一个状态访问器 —— 而现在两类的用户下一步动作并不相同
+     * （等一会儿 vs 找人），不能合并成一句「出包功能不可用」。
+     *
      * @param taskId 已落库的任务主键
      * @param body   出包执行体，通常传入 {@code () -> packService.runTask(taskId)}
-     * @return true 已受理；false 线程池不可用
+     * @return true 已受理；false 未受理（线程池不可用，或启动清理未完成/失败）
      */
     public boolean submit(long taskId, Body body) {
         if (body == null) {
@@ -169,7 +223,17 @@ public class PackWorker {
         }
         ExecutorService ex = executor;
         if (!isRunning() || ex == null) {
-            log.warn("出包线程未运行，任务 {} 无法提交（界面应提示「生成服务未启动」）", taskId);
+            // 【只有一道门，但日志分两种】门禁条件（含 recovered）只在 isRunning() 里写一份。
+            // 若这里再写一次 `if (!recovered) return false`，两处就是同一判据的两个副本，
+            // 而测试再也没法分别证明它们——冗余的门只会掩盖「其中一处被误删」。
+            // 日志分两种是因为调用方的处置不同：正在启动 = 稍等再来，
+            // 未启动/清理失败 = 找管理员。它们对应的用户文案必须不一样。
+            if (startingUp(ex)) {
+                log.warn("启动清理尚未完成，任务 {} 暂不受理（用户应看到「生成服务正在启动，请稍候」）",
+                        taskId);
+            } else {
+                log.warn("出包线程未运行，任务 {} 无法提交（界面应提示「生成服务未启动」）", taskId);
+            }
             return false;
         }
         try {
@@ -181,6 +245,16 @@ public class PackWorker {
             log.warn("任务 {} 提交被拒绝（线程池已关闭）: {}", taskId, e.toString());
             return false;
         }
+    }
+
+    /**
+     * 线程池活着、但启动清理还没完成（或失败了）——「正在启动」而不是「未启动」。
+     *
+     * <p>只有池活着而门禁没开才叫「正在启动」；池根本没起（无库模式、已 stop、
+     * 已被外部 shutdown）都归「未启动」。这两种说法给用户的下一步动作不同。
+     */
+    private boolean startingUp(ExecutorService ex) {
+        return started.get() && ex != null && !ex.isShutdown() && !recovered;
     }
 
     /**

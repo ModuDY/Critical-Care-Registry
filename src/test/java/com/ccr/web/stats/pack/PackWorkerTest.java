@@ -235,6 +235,88 @@ class PackWorkerTest {
     }
 
     // ------------------------------------------------------------------
+    // 启动门禁：清理窗口内不受理提交
+    // ------------------------------------------------------------------
+
+    @Test
+    @DisplayName("启动清理未完成时 submit 必须返回 false——否则本进程刚受理的任务会被自己清掉")
+    void submitIsRefusedUntilRecovered() {
+        // 【这条守的是一段窗口，不是一个时刻】
+        // ApplicationReadyEvent 在 Web 容器**已开始监听之后**才触发（Tomcat 在
+        // refresh 阶段启动），所以 recoverZombies() 执行期间 submit() 已经可达。
+        // 而 recoverZombies 要跑「一条 SELECT + 每个 id 一次往返」，库慢时窗口到秒级；
+        // 在此期间被受理的任务（queued/checking 都在活动态内）会被逐主键 CAS 判死。
+        // 判据必须是本地标志，不能是「按 create_time < 进程启动时刻」——
+        // 进程启动时刻与数据库时钟不同源，时钟漂移会随机漏杀或误杀。
+        //
+        // 构造方式：让清理失败（连库抛错），从而 recovered 停在 false。
+        // 「清理成功但还没置 true」那一瞬无法在单线程用例里稳定复现，
+        // 故这里用「清理失败 → 门禁永远不开」这个确定可复现的形态验证同一判据。
+        FakePackDb db = new FakePackDb();
+        db.forbidConnections = true;
+        PackWorker worker = new PackWorker(new PackTaskStore(db.registry(), props()),
+                new DeploymentProperties());
+
+        worker.start();
+
+        assertAll(
+                () -> assertFalse(worker.submit(1L, id -> { }),
+                        "清理未完成时必须拒绝提交：返回 false 让调用方提示「正在启动，请稍候」"),
+                () -> assertFalse(worker.isRunning(),
+                        "清理失败时 isRunning 必须为 false：说「生成服务未启动」比说「生成中」诚实"),
+                () -> assertEquals(0, worker.lastRecovered()));
+        worker.stop();
+    }
+
+    @Test
+    @DisplayName("清理成功之后 submit 才放行，且 isRunning 同时为 true")
+    void submitIsAllowedAfterRecovered() throws Exception {
+        FakePackDb db = new FakePackDb();
+        PackWorker worker = new PackWorker(new PackTaskStore(db.registry(), props()),
+                new DeploymentProperties());
+        worker.start();
+
+        CountDownLatch done = new CountDownLatch(1);
+        assertTrue(worker.isRunning(), "清理成功后必须声称在跑，否则整个功能不可用");
+        assertTrue(worker.submit(1L, id -> done.countDown()), "清理完成后必须放行");
+        assertTrue(done.await(5, TimeUnit.SECONDS), "放行之后执行体必须真的跑到");
+        worker.stop();
+    }
+
+    @Test
+    @DisplayName("stop 之后门禁一并关闭：再 start 若清理失败，不得沿用上一轮的门禁")
+    void stopReclosesGate() {
+        // 【这条用例守的是 stop() 里那行 `recovered = false`，而它不能靠「stop 后
+        // 立刻 submit」来守】那种写法下 started=false 与 isShutdown=true 已经挡住了，
+        // 门禁清不清都一样 —— 断言会通过，但通过的原因是别的东西。
+        //
+        // 真正能区分的形态是「stop 之后重新 start，而这一次清理失败了」：
+        //   若 stop 不清门禁 → recovered 沿上一轮的 true → 新池 + 旧门禁
+        //   → isRunning() 为 true → 清理由失败却被放行提交。
+        // 而「清理失败却放行」正是这道门要消灭的那件事：库里那批活动态行的状态未知。
+        FakePackDb db = new FakePackDb();
+        PackWorker worker = new PackWorker(new PackTaskStore(db.registry(), props()),
+                new DeploymentProperties());
+
+        worker.start();
+        assertTrue(worker.isRunning(), "第一次启动应成功");
+        worker.stop();
+
+        assertFalse(worker.submit(1L, id -> { }), "停止之后不得受理");
+
+        // 再 start：这次让所有连库抛错（清理必然失败）
+        db.forbidConnections = true;
+        worker.start();
+
+        assertAll(
+                () -> assertFalse(worker.isRunning(),
+                        "这一轮清理失败，不得沿用上一轮的门禁：说「未启动」比说「生成中」诚实"),
+                () -> assertFalse(worker.submit(1L, id -> { }),
+                        "清理失败时若放行，被受理的任务会被下一轮清理判死（或与另一实例争同一行）"));
+        worker.stop();
+    }
+
+    // ------------------------------------------------------------------
     // 辅助
     // ------------------------------------------------------------------
 

@@ -141,6 +141,188 @@ class PackTaskStoreTest {
                         "清理判据不得看心跳：重启后心跳新旧与「线程还在不在」无关"));
     }
 
+    @Test
+    @DisplayName("SELECT 与 UPDATE 的活动态集合必须逐字同源——单独删任一处行为断言抓不住")
+    void zombieSelectAndUpdateShareSameStatusSet() {
+        // 【为什么需要这条「逐字相同」的断言，而不是两条 contains】
+        // 落地形态是「SELECT 出 id + 逐主键 CAS」，不是批量 UPDATE。于是：
+        //   删 SQL_KILL_ZOMBIE 的 IN(...) → 行为仍绿（SELECT 已滤掉 ready 行，
+        //                                   只有活动态行进循环，守卫有没有都不影响结果）
+        //   删 SQL_ZOMBIE_IDS 的 IN(...)  → 行为仍绿（多选出的 ready/failed 行
+        //                                   到 UPDATE 时被它自己的守卫挡住，0 行）
+        // 也就是说两条清理行为用例只能抓住「两处同时丢掉」。
+        // 这条断言换成守真正的不变量：**SELECT 侧与 UPDATE 侧的活动态集合必须同源**。
+        // 同源失守的后果是「选出改不动的行」（日志里报「回收 N 条」而实际只改了 M 条），
+        // 或「该判死的没被选中」（那一行永远显示「生成中」）。
+        String fromSelect = inClauseOf(PackTaskStore.SQL_ZOMBIE_IDS);
+        String fromUpdate = inClauseOf(PackTaskStore.SQL_KILL_ZOMBIE);
+
+        assertAll(
+                () -> assertFalse(fromSelect.isEmpty(), "SQL_ZOMBIE_IDS 里找不到 IN (...) 内容"),
+                () -> assertFalse(fromUpdate.isEmpty(), "SQL_KILL_ZOMBIE 里找不到 IN (...) 内容"),
+                () -> assertEquals(fromSelect, fromUpdate,
+                        "两条语句的活动态集合必须逐字相同：不同源会让「选出改不动的行」或"
+                                + "「该判死的没被选中」，而这两种失效都不产生报错"),
+                // 顺带钉住它与枚举同源（ACTIVE_STATUSES 由 PackStatus.activeCodesSql() 派生）
+                () -> assertEquals(PackStatus.activeCodesSql(), fromSelect,
+                        "清理用的活动态集合必须由枚举派生，不能在 SQL 里手写一份"));
+    }
+
+    @Test
+    @DisplayName("markBuilding 只允许从 checking 前进——queued → building 跳步必须是红的")
+    void markBuildingRequiresChecking() {
+        // 现无任何断言守这条：把 `run_status = 'checking'` 改成 `IN (活动态)` 后，
+        // 一个从未 claim 过的 queued 行会被直接推进到 building，
+        // 于是「取数校验」整段被跳过而界面显示「正在生成 24 件」——
+        // 用户永远拿不到一致性校验的结论，而包照出。
+        FakePackDb db = new FakePackDb();
+        long queued = db.seed("queued", null, "alice");
+        long building = db.seed("building", null, "bob");
+        PackTaskStore store = new PackTaskStore(db.registry(), props());
+
+        assertAll(
+                () -> assertTrue(PackTaskStore.SQL_MARK_BUILDING.contains("run_status = 'checking'"),
+                        "必须限定前置状态为 checking，否则 queued 行会跳过整段取数校验"),
+                () -> assertTrue(PackTaskStore.SQL_MARK_BUILDING.contains("del_flag = '0'"),
+                        "不得推进已软删的任务"),
+                // 行为侧：两种不该被推进的行都必须中止
+                () -> assertThrows(PackBuildException.class, () -> store.markBuilding(queued, 24),
+                        "queued 行不得直接进 building：那等于跳过一致性校验"),
+                () -> assertThrows(PackBuildException.class, () -> store.markBuilding(building, 24),
+                        "已处于 building 的行再推进一次说明状态机被打断，必须中止"),
+                () -> assertEquals("queued", db.row(queued).str("run_status")),
+                () -> assertEquals("building", db.row(building).str("run_status")));
+    }
+
+    // ------------------------------------------------------------------
+    // 软删（del_flag = '0'）
+    // ------------------------------------------------------------------
+
+    @Test
+    @DisplayName("已软删的行不参与任何状态转移与列表——六条语句各自的守卫都要真的写出来")
+    void softDeletedRowsAreInert() {
+        // 【原先这条路径零覆盖】seed() 只造 del_flag='0' 的行，全套用例没有一行
+        // del_flag='1'，于是从 MARK_BUILDING / PROGRESS / MARK_READY / MARK_FAILED /
+        // CHANGE / FIND / LIST_* 任一条删掉 `AND del_flag = '0'` → 一条断言都不红。
+        // 软删守卫失守的后果不是「多改一行」，而是**已作废的任务被重新推进并再次外发**：
+        // 审计里出现两条 export_code 不同、接收方相同的外发记录，而运维已按软删处理过。
+        FakePackDb db = new FakePackDb();
+        long dead = db.seedDead("checking", "alice");
+        long deadBuilding = db.seedDead("building", "alice");
+        long deadQueued = db.seedDead("queued", "alice");
+        long deadReady = db.seedDead("ready", "alice");
+        // 软删的**活动态**行也要有：markFailed 只在活动态上写，用 ready 行测不出它的软删守卫
+        long deadChecking = db.seedDead("checking", "bob");
+        db.row(deadReady).f.put("zip_path", "runtime/packs/dead.zip");
+        PackTaskStore store = new PackTaskStore(db.registry(), props());
+
+        assertAll(
+                // 读：find 与两个列表都不得看到软删行
+                () -> assertTrue(store.find(dead).isEmpty(), "按 id 读不得返回已软删的行"),
+                () -> assertTrue(store.list("mine", "alice", false).isEmpty(),
+                        "列表不得含已软删的行（含接收方与用途）"),
+                () -> assertTrue(store.list("all", "alice", true).isEmpty(),
+                        "管理员列表同样不得含软删行"),
+                // claim：软删的 queued 行不得被领取
+                () -> assertFalse(store.claim(deadQueued), "已软删的 queued 行不得被领取"),
+                () -> assertEquals(0, store.recoverZombies(),
+                        "清理只选 del_flag='0' 的活动态行，软删行不该进候选集"),
+                () -> assertEquals("queued", db.row(deadQueued).str("run_status"),
+                        "已软删的 queued 行不得被清理改动（它本就不该出现在任何集合里）"),
+                // 推进：全部必须中止，且不得写库
+                () -> assertThrows(PackBuildException.class, () -> store.markBuilding(dead, 24)),
+                () -> assertThrows(PackBuildException.class, () -> store.progress(deadBuilding, 5, 24)),
+                () -> assertThrows(PackBuildException.class, () -> store.heartbeat(deadBuilding)),
+                () -> assertThrows(PackBuildException.class, () -> store.markReady(
+                        deadBuilding, "pkX", "f".repeat(64), "runtime/packs/deadbuilding.zip", 24, 1L),
+                        "已软删的 building 行不得被置 ready —— 那等于让作废的一行重新对外提供下载"),
+                // markFailed 是唯一「0 行可接受」的终态写法（它只在活动态上写，
+                // 0 行意味着已终态/已软删 —— 此时写原因反而是错的方向），
+                // 但软删行确实不得被它改到：作废的任务不该被一条迟到的错误改写原因，
+                // 那会让运维以为这条已作废的记录还在被推进
+                () -> {
+                    store.markFailed(deadChecking, "迟到的 IO 异常");
+                    assertEquals("checking", db.row(deadChecking).str("run_status"),
+                            "已软删的活动态行不得被 markFailed 改写");
+                    assertNull(db.row(deadChecking).str("last_error"));
+                },
+                () -> {
+                    store.markFailed(deadReady, "迟到的异常");
+                    assertEquals("ready", db.row(deadReady).str("run_status"));
+                    assertNull(db.row(deadReady).str("last_error"));
+                },
+                () -> assertEquals("checking", db.row(dead).str("run_status")),
+                () -> assertEquals("building", db.row(deadBuilding).str("run_status")),
+                () -> assertEquals(0, db.row(deadBuilding).i("done_count")),
+                () -> assertEquals(0, db.row(deadBuilding).i("file_count")));
+    }
+
+    // ------------------------------------------------------------------
+    // 主键回填的主路径
+    // ------------------------------------------------------------------
+
+    @Test
+    @DisplayName("create() 走 getGeneratedKeys 主路径——不靠 export_code 反查兜底")
+    void createUsesGeneratedKeys() {
+        // 【原先这条主路径零覆盖】假库只在 executeQuery 分支赋值 generated[0]，
+        // 而 INSERT 走 executeUpdate → 从不产生 key → generatedKey() 恒 null
+        // → 每条用例都在走 idByExportCode 兜底。
+        // 真库上真正会走的主路径一次都没被执行过：改 INSERT 列清单、换驱动、
+        // 或某些连接参数下 getGeneratedKeys 行为变化，都不会有任何断言提醒。
+        // 本用例的判据是「没有执行过反查语句」，而不是「id 有值」——
+        // 后者在兜底路径下同样成立，于是它抓不住主路径坏掉。
+        FakePackDb db = new FakePackDb();
+        PackTaskStore store = new PackTaskStore(db.registry(), props());
+
+        long id = store.create(spec("合作单位", "论文附材料"), "PK20261107080000000001", 24);
+
+        assertAll(
+                () -> assertTrue(id > 0, "必须拿到主键，否则任务无法被 submit"),
+                () -> assertEquals(1, db.rows.size(), "应只登记一行"),
+                () -> assertFalse(db.executed.stream().anyMatch(s -> s.contains("MAX(id)")),
+                        "走了 export_code 反查兜底：说明 getGeneratedKeys 没拿到键，"
+                                + "而真库主路径（自增键直接回填）因此从未被验证"),
+                () -> assertEquals("PK20261107080000000001", db.row(id).str("export_code")));
+    }
+
+    // ------------------------------------------------------------------
+    // 列宽（假库结构性看不见的那类缺陷）
+    // ------------------------------------------------------------------
+
+    @Test
+    @DisplayName("last_error 的截断量纲必须与 DDL 列宽的字节口径对齐——DM 侧只装 666 汉字")
+    void lastErrorWidthFitsChineseText() throws Exception {
+        // 【假库在物理上不可能发现这条】它不模拟 VARCHAR 长度：写 5000 汉字永远「成功」。
+        // 而 B 院 DM8 实例 LENGTH_IN_CHAR=0（按字节计），last_error VARCHAR(2000)
+        // 只装 666 汉字；应用侧 truncate() 按**字符数**截 2000 —— 防护函数与被防的
+        // 东西不在同一量纲。真实后果：markFailed 的 UPDATE 抛 SQLException，
+        // 那一行永远卡在 building，界面「已生成 18 / 24」而实际什么都没在跑，
+        // 且只在 B 院、只在该原因超 666 汉字时出现。
+        // 故这里只能靠解析 DDL 去守，并在两版之间做一致性比对。
+        String mysql = readSql("mysql");
+        String dm = readSql("dm");
+
+        int mysqlWidth = columnWidth(mysql, "last_error");
+        int dmWidth = columnWidth(dm, "last_error");
+
+        assertAll(
+                () -> assertTrue(mysqlWidth > 0 && dmWidth > 0,
+                        "两版 022 都必须有 last_error 列（mysql=" + mysqlWidth + ", dm=" + dmWidth + "）"),
+                () -> assertTrue(mysqlWidth >= PackTaskStore.LAST_ERROR_MAX,
+                        "MySQL 侧按字符计，列宽必须 ≥ 截断上限 " + PackTaskStore.LAST_ERROR_MAX
+                                + "，否则截断后的值仍然超宽（mysql=" + mysqlWidth + "）"),
+                // 一汉字 3 字节：DM 列宽必须能装下「按字符数截到上限」的最坏情况（全中文）
+                () -> assertTrue(dmWidth >= PackTaskStore.LAST_ERROR_MAX * 3,
+                        "DM 侧按字节计，必须容得下 " + PackTaskStore.LAST_ERROR_MAX
+                                + " 个汉字（= " + (PackTaskStore.LAST_ERROR_MAX * 3)
+                                + " 字节），否则全中文的失败原因会让 markFailed 的 UPDATE 抛错、"
+                                + "任务永远卡在 building（dm=" + dmWidth + "）"),
+                // 022 的中文列共四个，逐列验（任何一列退回等值都会让 B 院装不下）
+                () -> assertTrue(columnWidth(dm, "recipient") >= columnWidth(mysql, "recipient") * 3),
+                () -> assertTrue(columnWidth(dm, "purpose") >= columnWidth(mysql, "purpose") * 3),
+                () -> assertTrue(columnWidth(dm, "pack_note") >= columnWidth(mysql, "pack_note") * 3));
+    }
+
     // ------------------------------------------------------------------
     // 状态机
     // ------------------------------------------------------------------
@@ -208,12 +390,109 @@ class PackTaskStoreTest {
         long failed = db.seed("failed", "渲染失败", "alice");
         PackTaskStore store = new PackTaskStore(db.registry(), props());
 
-        store.markReady(failed, "pkX", "f".repeat(64), "runtime/packs/x.zip", 24, 100L);
+        // 0 行不再是「安全方向」的一行 warn：它必须中止并说明原因。
+        // 原实现只 log.warn，索性留下了一行注释「属于安全方向」——这句话对
+        // 「任务不会被误标成成功」成立，对「磁盘上多了一个没人认领的 ZIP」不成立
+        PackBuildException e = assertThrows(PackBuildException.class,
+                () -> store.markReady(failed, "pkX", "f".repeat(64), "runtime/packs/x.zip", 24, 100L));
 
         assertAll(
                 () -> assertEquals("failed", db.row(failed).str("run_status"),
                         "已失败的任务不得被后续写回改成 ready：它的 ZIP 未必存在，用户下载会拿到 410"),
-                () -> assertEquals("渲染失败", db.row(failed).str("last_error")));
+                () -> assertEquals("渲染失败", db.row(failed).str("last_error")),
+                () -> assertTrue(e.getMessage().contains("被判死"),
+                        "原因要指出「任务已不归本进程推进」而不是笼统的「更新失败」：" + e.getMessage()));
+    }
+
+    @Test
+    @DisplayName("markBuilding 影响 0 行必须中止——否则会产出「出了包但对外宣称没出」")
+    void markBuildingZeroRowsAborts() {
+        // 【这条守的是本表最贵的一次事故形态】
+        // 行被判死（启动清理标 failed）→ markBuilding 静默 0 行 → 继续构建 24 件
+        // → ZIP 落盘 → 审计行写进 research_export（记成一次真实外发）
+        // → markReady 静默 0 行 → 任务行显示 failed「进程重启，任务中断」。
+        // 结果是「磁盘上一个包、审计表一次外发、界面上一个失败任务」，
+        // 而审计一旦写下撤不回来 —— 比残包更难处置。
+        FakePackDb db = new FakePackDb();
+        long dead = db.seed("failed", "进程重启，任务中断", "alice");
+        PackTaskStore store = new PackTaskStore(db.registry(), props());
+
+        PackBuildException e = assertThrows(PackBuildException.class,
+                () -> store.markBuilding(dead, 24));
+
+        assertAll(
+                () -> assertEquals("failed", db.row(dead).str("run_status"), "不得被改成 building"),
+                () -> assertEquals(0, db.row(dead).i("done_count")),
+                () -> assertTrue(e.getMessage().contains("任务 " + dead) && e.getMessage().contains("中止"),
+                        "异常文案要能定位到具体任务并说明已中止：" + e.getMessage()));
+    }
+
+    @Test
+    @DisplayName("progress 影响 0 行必须中止——进度写不进去说明这一行已不归本进程推进")
+    void progressZeroRowsAborts() {
+        FakePackDb db = new FakePackDb();
+        long dead = db.seed("failed", "已被清理", "alice");
+        PackTaskStore store = new PackTaskStore(db.registry(), props());
+
+        assertAll(
+                () -> assertThrows(PackBuildException.class, () -> store.progress(dead, 18, 24)),
+                () -> assertEquals(0, db.row(dead).i("done_count"), "失败的推进不得写入任何进度"));
+    }
+
+    @Test
+    @DisplayName("markReady 影响 0 行必须删掉已落盘的 ZIP——否则磁盘上留一个没人认领的包")
+    void markReadyZeroRowsDeletesZip() throws Exception {
+        // 「不给下载按钮」只解决了界面，没解决磁盘：runtime/packs/ 下的文件
+        // 会被运维手工清理/拷贝，一个库里没有对应 ready 行的 ZIP
+        // 会被当作正式产出取走，而审计表里查不到它。
+        FakePackDb db = new FakePackDb();
+        long dead = db.seed("failed", "已被清理", "alice");
+        PackTaskStore store = new PackTaskStore(db.registry(), props());
+
+        java.nio.file.Path zip = java.nio.file.Files.createTempFile("pack-test-", ".zip");
+        java.nio.file.Files.writeString(zip, "PK\u0003\u0004 假的 ZIP 字节");
+        assertTrue(java.nio.file.Files.exists(zip), "构造失败：ZIP 必须真的存在，否则这条用例测的是空");
+
+        assertThrows(PackBuildException.class, () -> store.markReady(
+                dead, "pkX", "f".repeat(64), zip.toString(), 24, 100L));
+
+        assertAll(
+                () -> assertFalse(java.nio.file.Files.exists(zip),
+                        "被判死的任务留下的 ZIP 必须删掉：它会被当成正式产出取走，而审计里没有它"),
+                () -> assertEquals("failed", db.row(dead).str("run_status")));
+    }
+
+    @Test
+    @DisplayName("心跳刷新：checking 阶段也要能写心跳——那一段一件文件都不产出")
+    void heartbeatWorksInChecking() {
+        FakePackDb db = new FakePackDb();
+        long id = db.seed("checking", null, "alice");
+        db.row(id).f.put("heartbeat_time", null);
+        PackTaskStore store = new PackTaskStore(db.registry(), props());
+
+        Instant before = Instant.now().minusSeconds(5);
+        store.heartbeat(id);
+
+        java.sql.Timestamp hb = db.row(id).ts("heartbeat_time");
+        assertAll(
+                () -> assertNotNull(hb, "checking 阶段必须能刷新心跳：否则全量取数超 60 秒就会被误判失联"),
+                () -> assertTrue(hb.toInstant().isAfter(before), "心跳必须是当前时刻附近"),
+                () -> assertEquals("checking", db.row(id).str("run_status"), "刷心跳不得改状态"),
+                // 守卫必须是 IN(活动态) 而不是某一态：checking 之前可能还没走完 claim
+                // （queued），之后可能已进 building。限死单一状态会让另两段心跳更新变成
+                // 0 行 —— 而 0 行现在会中止出包，症状是「任务在正常跑却被自己中止」
+                () -> assertTrue(PackTaskStore.SQL_HEARTBEAT.contains("run_status IN (" + PackStatus.activeCodesSql() + ")"),
+                        "心跳守卫必须是完整活动态，不能限死单一状态：" + PackTaskStore.SQL_HEARTBEAT));
+    }
+
+    @Test
+    @DisplayName("心跳在终态上影响 0 行即中止——已交付的包不该被任何活动态写入碰到")
+    void heartbeatOnTerminalAborts() {
+        FakePackDb db = new FakePackDb();
+        long ready = db.seed("ready", null, "alice");
+        PackTaskStore store = new PackTaskStore(db.registry(), props());
+
+        assertThrows(PackBuildException.class, () -> store.heartbeat(ready));
     }
 
     @Test
@@ -238,6 +517,27 @@ class PackTaskStoreTest {
                 () -> assertEquals("failed", db.row(c).str("run_status")),
                 () -> assertTrue(db.row(b).str("last_error").contains("分母"),
                         "原因要保留业务语义，页面直接显示这一句"));
+    }
+
+    @Test
+    @DisplayName("markFailed 绝不能把已交付的 ready 包标成失败——那是「撤回交付」")
+    void markFailedNeverTouchesReady() {
+        // 形态：一个迟到的异常（拿到旧 taskId 的重试路径、超时后的兜底 catch）
+        // 落在一条已 ready 的行上。若 ACTIVE_STATUSES 放宽到含 ready，
+        // 用户手里的包会被标成 failed，而 ZIP 还在、审计也在 ——
+        // 界面说「失败」，文件却是好的，事后没人能判断该信哪边。
+        // 这与「0 行被静默吞掉」是对偶：那边是「救不活」，这边是「不该死的死了」。
+        FakePackDb db = new FakePackDb();
+        long ready = db.seed("ready", null, "alice");
+        PackTaskStore store = new PackTaskStore(db.registry(), props());
+
+        store.markFailed(ready, "迟到的 IO 异常");
+
+        assertAll(
+                () -> assertEquals("ready", db.row(ready).str("run_status"),
+                        "已交付的包不得被一次迟到的错误标成失败"),
+                () -> assertNull(db.row(ready).str("last_error"),
+                        "失败原因也不得写进去：页面会显示「已交付」却带着一条失败原因"));
     }
 
     @Test
@@ -280,11 +580,41 @@ class PackTaskStoreTest {
     }
 
     @Test
-    @DisplayName("活动态但心跳为 NULL 判 stale——保守方向，不许声称在跑")
+    @DisplayName("活动态但心跳为 NULL 判 stale——这是对库里残留 legacy 行的兜底")
     void nullHeartbeatIsStale() {
+        // 【这条断言在这个方向上仍然成立，但它的角色变了】
+        // 原先它被当成主路径的预期：create() 不写心跳，于是「每个新任务天生 stale」，
+        // 而这条用例把这个错误固化成了正确行为。现在正常写入路径一定会写心跳
+        // （见 createWritesHeartbeat），这条只剩「库里存在 legacy 行」的兜底意义：
+        // 那些行确实该被判失联，因为没有任何线程会去补它们的心跳。
         PackTaskStore.PackTaskRow never = row(PackStatus.CHECKING, null);
         assertTrue(never.staleAt(Instant.now(), 60),
                 "从未写过心跳的活动态行说明它没被真正推进过，按「不在跑」处理");
+    }
+
+    @Test
+    @DisplayName("create() 之后立刻读回，heartbeat_time 必须非 null——主路径不许产出 stale 行")
+    void createWritesHeartbeat() {
+        // 【这条守的是「每个新任务落库即已失联」】
+        // 不写心跳时该列为 NULL，而 NULL 心跳被判 stale（保守判据，方向本身是对的）。
+        // 两条叠起来：单线程池串行排队下第 2 个任务排队 40 秒，整段 heartbeat=NULL，
+        // 页面从一开始就显示「生成中（已失联）」+[重新生成]；用户点了又生成一行、
+        // 又排队，级联。文档自己写过「大量假的『已失联』会让用户不再相信这个标记」——
+        // 那样写恰好造出了它要防的现象，只是成因不是阈值而是初值为空。
+        FakePackDb db = new FakePackDb();
+        PackTaskStore store = new PackTaskStore(db.registry(), props());
+
+        Instant before = Instant.now().minusSeconds(1);
+        long id = store.create(spec("合作单位", "论文附材料"), "PK20261107080000000001", 24);
+
+        PackTaskStore.PackTaskRow row = store.find(id).orElseThrow();
+        assertAll(
+                () -> assertNotNull(row.heartbeatTime(),
+                        "队列里等着也是活着：queued 必须写一次心跳，否则新任务从落库那刻就 stale"),
+                () -> assertTrue(row.heartbeatTime().isAfter(before),
+                        "心跳必须是登记时刻，不能是构造时的旧值"),
+                () -> assertFalse(row.staleAt(Instant.now(), 60),
+                        "刚登记的任务必须不是 stale —— 这是本条用例的唯一目的"));
     }
 
     @Test
@@ -450,9 +780,64 @@ class PackTaskStoreTest {
                 "60 秒：正常出包 40 秒，单件最长约 1 秒，取 60 秒不会因某件慢一点就误报");
     }
 
+    @Test
+    @DisplayName("活动态 SQL 集合由枚举派生：新增活动态时 SQL 侧不可能漏改")
+    void activeCodesSqlIsDerivedFromEnum() {
+        // 手写一份 "'queued', 'checking', 'building'" 与本枚举是两个独立的真相来源。
+        // 漂移的失效方式极隐蔽：清理按手写集合走、界面「生成中」按枚举走，
+        // 落在差集里的状态会被两边都当成正常——它永远显示「生成中」而线程早已消失。
+        // 故这里同时钉住三件事：取值、数量、以及「不含终态」。
+        assertAll(
+                () -> assertEquals("'queued', 'checking', 'building'", PackStatus.activeCodesSql(),
+                        "取值与顺序都必须稳定：它会被拼进 SQL 文本，顺序变了日志/断言的 diff 就无意义"),
+                () -> assertEquals(3, PackStatus.activeCodesSql().split(",").length,
+                        "活动态恰好三个：queued / checking / building"),
+                () -> assertFalse(PackStatus.activeCodesSql().contains("ready"),
+                        "ready 是终态，不得进活动态集合：否则已交付的包会被清理/心跳改到"),
+                () -> assertFalse(PackStatus.activeCodesSql().contains("failed"),
+                        "failed 是终态，不得进活动态集合：否则失败行会被反复改写原因"),
+                // 派生关系本身的证据：枚举里每个 active()==true 的取值都必须出现在串里
+                () -> {
+                    for (PackStatus s : PackStatus.values()) {
+                        String quoted = "'" + s.code() + "'";
+                        assertEquals(s.active(), PackStatus.activeCodesSql().contains(quoted),
+                                "活动态集合与 active() 必须严格同源，不一致的取值是 " + s);
+                    }
+                });
+    }
+
     // ------------------------------------------------------------------
     // 辅助
     // ------------------------------------------------------------------
+
+    /** 取出 SQL 里 {@code IN (...)} 括号内的原文（含引号），用于逐字比对两侧同源 */
+    private static String inClauseOf(String sql) {
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("(?i)run_status\\s+IN\\s*\\(([^)]*)\\)").matcher(sql);
+        return m.find() ? m.group(1).trim() : "";
+    }
+
+    /** 读 022 的某一方言版本（相对仓库根，与既有 SqlManifestTest 同一读法） */
+    private static String readSql(String dialect) throws java.io.IOException {
+        return java.nio.file.Files.readString(
+                java.nio.file.Path.of("deploy/sql", dialect, "022_research_pack_task.sql"),
+                java.nio.charset.StandardCharsets.UTF_8);
+    }
+
+    /**
+     * 取某列声明里的宽度数字。
+     *
+     * <p>只认「列名 + 空白 + 类型(VARCHAR/BIGINT/...)」的行首形态，避免把注释里
+     * 「last_error VARCHAR(2000) 只装 666 汉字」这句解释文字当成列定义——
+     * 那种误匹配会让断言在**列真的改窄了**之后依然通过。
+     */
+    private static int columnWidth(String ddl, String column) {
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("(?m)^\\s*" + java.util.regex.Pattern.quote(column)
+                        + "\\s+[A-Za-z]+\\s*\\((\\d+)\\)")
+                .matcher(ddl);
+        return m.find() ? Integer.parseInt(m.group(1)) : -1;
+    }
 
     /** 只填 schema，不填 url：本组用例全程不建池（替身覆盖 getResearch） */
     private static com.ccr.config.DataSourceProperties props() {
