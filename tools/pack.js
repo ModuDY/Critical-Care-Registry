@@ -947,7 +947,8 @@ ok(`DbInit 全部 ${dbInitClasses.length} 个 class 已进包（两个查找目�
 // SQL 清单：两套方言的必装脚本都必须齐备，少一份就会静默少表。
 // 份数以 install.sh 的 SQL_FILES 为准（脚本清单真实长度）；这里不写死数字，
 // 因为写死的数字漂了没人报错——它已经在「13 份」这个旧值上漂过一次
-// （021/022 各加一份后仍写着 13，而按清单存在性判定，所以从来没红过）。
+// （历史事实，不是当前值：021/022 各加一份后仍写着 13，而按清单存在性判定，
+//  所以从来没红过。当前份数以 install.sh 的 SQL_FILES 数组长度为准）。
 // 份数的权威校验在 SqlManifestTest.commentScriptCountMatchesArray()。
 // ⚠️ 这份清单与 install.sh 的 SQL_FILES / KEY_TABLES 必须保持一致。
 //    三个清单各自独立硬编码是刻意的（各自服务于不同校验目的），

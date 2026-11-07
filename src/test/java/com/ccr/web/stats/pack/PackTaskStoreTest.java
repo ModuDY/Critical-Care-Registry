@@ -181,8 +181,15 @@ class PackTaskStoreTest {
         PackTaskStore store = new PackTaskStore(db.registry(), props());
 
         assertAll(
-                () -> assertTrue(PackTaskStore.SQL_MARK_BUILDING.contains("run_status = 'checking'"),
-                        "必须限定前置状态为 checking，否则 queued 行会跳过整段取数校验"),
+                // 【判据是「取出来的值恰为 checking」，不是「含 checking 字样」】
+                // 前者能抓住把它改成 IN (活动态) 的改动（那时正则根本取不到 `= 'x'`），
+                // 也能抓住改成 `= 'queued'` 或 `= 'building'` 的改动；
+                // 后者（contains）对这三种改动全绿 —— 因为 `IN ('queued', 'checking', ...)`
+                // 里同样含 "checking" 字样。
+                () -> assertEquals("checking", statusGuardOf(PackTaskStore.SQL_MARK_BUILDING),
+                        "前置状态守卫必须恰为 checking：写成 IN (活动态) 会让 queued → building"
+                                + " 跳步，而跳步的症状是「claim 的 CAS 白写了」——"
+                                + "claim 明明拦住了重复领取，building 却能绕过它"),
                 () -> assertTrue(PackTaskStore.SQL_MARK_BUILDING.contains("del_flag = '0'"),
                         "不得推进已软删的任务"),
                 // 行为侧：两种不该被推进的行都必须中止
@@ -231,7 +238,7 @@ class PackTaskStoreTest {
                         "已软删的 queued 行不得被清理改动（它本就不该出现在任何集合里）"),
                 // 推进：全部必须中止，且不得写库
                 () -> assertThrows(PackBuildException.class, () -> store.markBuilding(dead, 24)),
-                () -> assertThrows(PackBuildException.class, () -> store.progress(deadBuilding, 5, 24)),
+                () -> assertThrows(PackBuildException.class, () -> store.progress(deadBuilding, 5)),
                 () -> assertThrows(PackBuildException.class, () -> store.heartbeat(deadBuilding)),
                 () -> assertThrows(PackBuildException.class, () -> store.markReady(
                         deadBuilding, "pkX", "f".repeat(64), "runtime/packs/deadbuilding.zip", 24, 1L),
@@ -362,11 +369,17 @@ class PackTaskStoreTest {
 
         store.claim(id);
         store.markBuilding(id, 24);
-        store.progress(id, 18, 24);
+        // progress 只写「已产出多少」：预期总数由 markBuilding 定一次、之后不变
+        // （SQL_PROGRESS 里刻意不写 total_count，见该常量的注释）
+        store.progress(id, 18);
 
         // 走一半时的可观测状态：界面要能显示「已生成 18 / 24」
         assertEquals(18, db.row(id).i("done_count"), "进度必须落库，界面据此显示 18/24");
-        assertEquals(24, db.row(id).i("total_count"), "预期总数由调用方传入，不在本类复制");
+        // 24 是 markBuilding 写进去的那一次，progress 没有把它改小/改大
+        assertEquals(24, db.row(id).i("total_count"),
+                "预期总数只有一个写入点（markBuilding）；progress 若也写它，"
+                        + "一个传 22 的调用方就能把它静默改小，而 markReady 的"
+                        + " done_count = total_count 会跟着一起变小");
 
         store.markReady(id, "pk0123456789ab", "f".repeat(64),
                 "runtime/packs/pk0123456789ab_1.zip", 24, 1234567L);
@@ -381,6 +394,48 @@ class PackTaskStoreTest {
                 () -> assertEquals("pk0123456789ab", row.packId()),
                 () -> assertNull(row.lastError(), "成功任务不得残留旧的失败原因"),
                 () -> assertFalse(row.staleAt(Instant.now(), 60), "终态没有失联概念"));
+    }
+
+    @Test
+    @DisplayName("total_count 只能有一个写入点：全套 SQL 里只有 markBuilding 写它")
+    void totalCountHasSingleWritePoint() {
+        // 【这条守的是 B-2】
+        // 让 progress 也写 total_count 会带来第二个写入点，而两个写入点的失效方式不同：
+        //   markBuilding 漏传 → 界面 0/0（一眼可见）
+        //   progress 漏传/传错 → 界面 18/0，而 18 看起来是正常的
+        // 更糟的是它掩盖漂移：常量从 24 改成 22，而 progress 的调用方还传 24，
+        // 本条就会把 24 一直刷回去 —— markReady 的 done_count = total_count 用的是
+        // 被刷过的 24 ⇒ 校验按 22 数缺件、界面按 24 显示，两边都对不上却都不报错。
+        //
+        // 判据是「写 total_count 的 SQL 恰好一条」，而不是「progress 不含 total_count」：
+        // 后者对「把写入塞进另一条新语句」不敏感，而那种改动同样会造出第二个写入点。
+        String[] writeStatements = {
+                PackTaskStore.SQL_CREATE, PackTaskStore.SQL_CLAIM,
+                PackTaskStore.SQL_MARK_BUILDING, PackTaskStore.SQL_PROGRESS,
+                PackTaskStore.SQL_MARK_READY, PackTaskStore.SQL_HEARTBEAT,
+                PackTaskStore.SQL_MARK_FAILED, PackTaskStore.SQL_KILL_ZOMBIE,
+        };
+        int writers = 0;
+        for (String sql : writeStatements) {
+            if (sql.contains("total_count = ?")) {
+                writers++;
+            }
+        }
+        // lambda 捕获要求 effectively final：赋值一次给 final 局部量，
+        // 否则整条 assertAll 编译不过（而这个错误会让人以为是断言写错了）
+        final int writerCount = writers;
+
+        assertAll(
+                () -> assertEquals(1, writerCount,
+                        "写 total_count 的语句必须恰好一条（markBuilding）。实际 " + writerCount + " 条"),
+                () -> assertTrue(PackTaskStore.SQL_MARK_BUILDING.contains("total_count = ?"),
+                        "markBuilding 必须写 total_count：它是这个数字唯一的权威写入点"),
+                () -> assertFalse(PackTaskStore.SQL_PROGRESS.contains("total_count"),
+                        "progress 不得写 total_count（连读都不要）：它没有理由碰这个列"),
+                // SQL_MARK_READY 的 `done_count = total_count` 是「读 total_count 赋值给
+                // done_count」，不是写 total_count —— 它必须保留，否则 ready 时进度补不满
+                () -> assertTrue(PackTaskStore.SQL_MARK_READY.contains("done_count = total_count"),
+                        "markReady 必须把 done_count 补满到 total_count，否则界面显示 18/24 却可下载"));
     }
 
     @Test
@@ -435,7 +490,7 @@ class PackTaskStoreTest {
         PackTaskStore store = new PackTaskStore(db.registry(), props());
 
         assertAll(
-                () -> assertThrows(PackBuildException.class, () -> store.progress(dead, 18, 24)),
+                () -> assertThrows(PackBuildException.class, () -> store.progress(dead, 18)),
                 () -> assertEquals(0, db.row(dead).i("done_count"), "失败的推进不得写入任何进度"));
     }
 
@@ -599,8 +654,9 @@ class PackTaskStoreTest {
         // 不写心跳时该列为 NULL，而 NULL 心跳被判 stale（保守判据，方向本身是对的）。
         // 两条叠起来：单线程池串行排队下第 2 个任务排队 40 秒，整段 heartbeat=NULL，
         // 页面从一开始就显示「生成中（已失联）」+[重新生成]；用户点了又生成一行、
-        // 又排队，级联。文档自己写过「大量假的『已失联』会让用户不再相信这个标记」——
-        // 那样写恰好造出了它要防的现象，只是成因不是阈值而是初值为空。
+        // 又排队，级联。架构设计 §1 第 12 行给出了这个判据作为 60 s 阈值的依据
+        // （「阈值贴太近会出现大量假的『已失联』，用户就不再相信这个标记」）——
+        // 而这条缺陷恰恰造出了它要防的现象，成因不是阈值而是初值为空。
         FakePackDb db = new FakePackDb();
         PackTaskStore store = new PackTaskStore(db.registry(), props());
 
@@ -810,11 +866,48 @@ class PackTaskStoreTest {
     // 辅助
     // ------------------------------------------------------------------
 
-    /** 取出 SQL 里 {@code IN (...)} 括号内的原文（含引号），用于逐字比对两侧同源 */
+    /**
+     * 截出 SQL 里第一处 {@code IN (...)} 括号内的原文（含引号）。
+     *
+     * <p><b>为什么不写成「断言都含活动态」：</b>语义断言在三条语句里都写得「对」
+     * 时也能通过，而逐字比对能抓住「一处加了 {@code 'queued'} 另一处没加」这种
+     * 半截改动 —— 那正是这条路径真实的失效形态（SELECT 侧多选出一个状态、
+     * UPDATE 侧不需要它，于是日志报「回收 N 条」而实际只改了 M 条）。
+     */
     private static String inClauseOf(String sql) {
         java.util.regex.Matcher m = java.util.regex.Pattern
-                .compile("(?i)run_status\\s+IN\\s*\\(([^)]*)\\)").matcher(sql);
+                .compile("(?i)\\bIN\\s*\\(([^)]*)\\)").matcher(sql);
         return m.find() ? m.group(1).trim() : "";
+    }
+
+    /**
+     * 取出 {@code run_status = 'x'} 里的 {@code x}；没有这种形态时返回 {@code "<none>"}。
+     *
+     * <p><b>为什么要「取值」而不是「含字样」：</b>{@code contains("'checking'")}
+     * 对三种错误改动全绿 —— 改成 {@code IN ('queued','checking','building')}、
+     * 改成 {@code = 'queued'} 之后的拼接串里都可能含 checking 字样（前者），
+     * 而后者虽然不含，但 {@code contains("checking")}（不带引号）仍会命中列注释。
+     * 取值断言对这几种改动一个都不放过，且失败信息里能直接看到实际值。
+     *
+     * <p>返回 {@code "<none>"} 而不是 null/空串：让 {@code IN (...)} 形态的改动
+     * 在失败信息里读成「实际是 <none>」，一眼看出「守卫根本不是等值形态」。
+     */
+    private static String statusGuardOf(String sql) {
+        // 【只能查 WHERE 之后的部分，这是本方法唯一的难点】
+        // UPDATE 语句里 `run_status = '...'` 会出现两次：一次在 SET（写目标状态），
+        // 一次在 WHERE（写前置状态守卫）。若对整条 SQL 找第一个匹配，
+        // 取到的必然是 SET 里的目标状态——于是这条断言变成了
+        // 「目标状态是 building」，而它想守的是「前置状态恰为 checking」。
+        // 更糟的是这种失败看着像实现写错（expected checking / was building），
+        // 工程师第一反应是去改 SQL 而非改测试。
+        String where = sql == null ? "" : sql;
+        int at = where.toUpperCase(java.util.Locale.ROOT).indexOf("WHERE");
+        if (at >= 0) {
+            where = where.substring(at);
+        }
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("(?i)run_status\\s*=\\s*'(\\w+)'").matcher(where);
+        return m.find() ? m.group(1) : "<none>";
     }
 
     /** 读 022 的某一方言版本（相对仓库根，与既有 SqlManifestTest 同一读法） */

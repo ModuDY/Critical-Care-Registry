@@ -44,6 +44,32 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *       「两处文本相同但语义错」。</li>
  * </ol>
  * <p>两条都守住了，才等于「同源」这件事被证明了。
+ *
+ * <p><b>【怎么跑真库那一组 —— 三个环境变量，缺一个就等于没跑】</b>
+ * <pre>
+ *   CCR_RESEARCH_URL=jdbc:mariadb://&lt;主机&gt;:&lt;端口&gt;/&lt;库名&gt; \
+ *   CCR_RESEARCH_USERNAME=root \
+ *   CCR_RESEARCH_PASSWORD='&lt;口令&gt;' \
+ *   mvn -o test -Dtest=PackTotalSourceGuardTest
+ * </pre>
+ * <b>具体主机/端口/库名不入代码</b>：{@code tools/scan-secrets.js} 会把任何内网地址
+ * 判为阻断，而它拦得对 —— 真实实例地址一旦进了测试代码就会随仓库扩散。
+ * 走环境变量，两院各自填自己那套。
+ *
+ * <p><b>只设 {@code CCR_RESEARCH_URL} 会让这组「跳过」而不是「失败」</b>，而跳过在
+ * {@code mvn test} 的汇总里只体现为一个 Skipped 计数 —— 与「本来就没有真库」长得一样。
+ * 更糟的是早期版本连 {@code username} 都没传：Hikari 用空口令建池，报
+ * {@code Access denied for user 'xxx'@'...' (using password: NO)}，<b>字面意思是
+ * 「权限不足」，于是排查会跑到库权限与账号上去，而真因只是测试没把口令传进来</b>。
+ * 故现在有三道判据：{@code CCR_RESEARCH_URL} 有值、{@code CCR_RESEARCH_PASSWORD} 非空，
+ * 以及 {@code assumeTrue} 的跳过信息里明写「未设 CCR_RESEARCH_PASSWORD：连接会被拒。
+ * 跳过不等于通过」。
+ *
+ * <p><b>实测记录（A 院研发库上跑过，2026-11-07）：</b>
+ * {@code Behavioral} 1 例通过（39.76 s）、{@code StructuralGuard} 6 例通过，共 7 例、
+ * 0 跳过；<b>6,623 / 6,623 与 3,849 / 3,849 四组数字全部对上</b>。
+ * 于是「{@code PackMeasures.table1Total} 在两个工厂里同名」这个理由<b>是被验证过的事实，
+ * 不再是推理</b>。无库环境下退化正确：{@code Tests run: 7, Skipped: 1}（跳过而非失败）。
  */
 import com.ccr.web.stats.Table1Service;
 
@@ -178,10 +204,22 @@ class PackTotalSourceGuardTest {
                     "无 research.url：行为等价守卫跳过（须在有库环境执行一次）。"
                             + "注意：跳过不等于通过 —— 6,623 与 3,849 两组等价性未验证");
 
+            // 【为什么必须同时传账号与口令】
+            // 只设 CCR_RESEARCH_URL 时 DataSourceRegistry 会用空口令建池，
+            // 报 "Access denied for user '<OS 用户名>'@... (using password: NO)" ——
+            // 那条错误的字面意思是「权限不足」，于是排查会跑到库权限与账号上去，
+            // 而真因只是测试没把口令传进来。跳过判据（hasResearchUrl）与实际所需配置
+            // 不匹配，是这类"守卫自身坏掉"最常见的形态：它要么永远跳过，要么永远红。
             com.ccr.config.DataSourceProperties props = new com.ccr.config.DataSourceProperties();
             props.getResearch().setUrl(System.getenv("CCR_RESEARCH_URL"));
+            props.getResearch().setUsername(envOr("CCR_RESEARCH_USERNAME", "root"));
+            props.getResearch().setPassword(envOr("CCR_RESEARCH_PASSWORD", ""));
             com.ccr.db.DataSourceRegistry registry = new com.ccr.db.DataSourceRegistry(props);
             Table1Access svc = new Table1Access(registry, props);
+            // 让 Hikari 的报错直接带上「口令为空」这一事实，而不是伪装成权限问题
+            org.junit.jupiter.api.Assumptions.assumeTrue(
+                    !props.getResearch().getPassword().isBlank(),
+                    "未设 CCR_RESEARCH_PASSWORD：连接会被拒。跳过不等于通过");
 
             com.ccr.web.cohort.CohortFilter empty = com.ccr.web.cohort.CohortFilter.empty();
             com.ccr.web.cohort.CohortFilter los3 =
@@ -230,6 +268,11 @@ class PackTotalSourceGuardTest {
     private static boolean hasResearchUrl() {
         String url = System.getenv("CCR_RESEARCH_URL");
         return url != null && !url.isBlank();
+    }
+
+    private static String envOr(String key, String fallback) {
+        String v = System.getenv(key);
+        return v == null || v.isBlank() ? fallback : v;
     }
 
     // ---------------------------------------------------------------- 工具

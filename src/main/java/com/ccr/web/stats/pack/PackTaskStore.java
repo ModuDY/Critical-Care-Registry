@@ -143,8 +143,17 @@ public class PackTaskStore {
      * <p><b>为什么需要这条兜底：</b>MySQL/MariaDB 与 DM8 都能返回自增键，但
      * 两家的驱动在「批量/多值 INSERT」与某些连接参数下会给出空结果集。
      * 拿不到 id 时任务就无法被 submit，用户会看到一个永远 queued 的任务。
-     * 故失败时按 {@code export_code} 反查——它是「一次外发」的唯一标识，
-     * 由编码器保证同毫秒内不重复，故取 {@code MAX(id)} 不会串到别的任务。
+     * 故失败时按 {@code export_code} 反查。
+     *
+     * <p><b>【{@code MAX(id)} 不串行的唯一性来源是 DDL 约束，不是编码器不碰撞】</b>
+     * 唯一性来自 022 表上的 {@code uq_research_pack_task_export} 唯一约束 ——
+     * <b>不是</b>「编码器保证同毫秒内不重复」。编码器（{@code yyyyMMddHHmmssSSS}
+     * + 3 位序号）只是<b>尽力而为</b>：并发一高，同毫秒内的序号可能用尽或重入，
+     * 碰撞是概率问题而不是「不会发生」。
+     * 编码器负责把碰撞概率压到接近 0，约束负责把「接近」变成「不可能」——
+     * <b>两者缺一，{@code MAX(id)} 就会串到同 {@code export_code} 的另一行</b>：
+     * 没有约束时重号会静默写进两行，而本方法读到较大的那个 id，
+     * 于是两个任务行共享一个 export_code，审计 join 出重复记录才暴露。
      */
     static final String SQL_ID_BY_EXPORT_CODE =
             "SELECT MAX(id) FROM " + SCHEMA_PLACEHOLDER + ".research_pack_task "
@@ -168,10 +177,24 @@ public class PackTaskStore {
      *
      * <p>只允许从 building 更新：checking 阶段确件数没有意义，
      * 若允许它写入，界面会出现「校验还没完但已经 6/24」。
+     *
+     * <p><b>【这里刻意不写 {@code total_count}】</b>{@code total_count} 的权威值只在
+     * {@link #SQL_MARK_BUILDING} 写一次，之后不变。本条语句若也写它，同一个「24」
+     * 就有了第二个写入点，而两个写入点的失效方式不同：
+     * <ul>
+     *   <li>{@code markBuilding} 漏传 → 界面显示 {@code 0/0}（一眼可见）；</li>
+     *   <li>{@code progress} 漏传/传错 → 界面显示 {@code 18/0}，而 {@code done_count}
+     *       看起来是正常的，这个 0 会被读成「还没开始算总数」。</li>
+     * </ul>
+     * <b>更糟的是它会把 {@code total_count} 的漂移掩盖掉：</b>若构建器常量从 24 改成 22，
+     * 而 {@code progress} 的调用方还传着 24，本条语句就会把 24 一直刷回去；
+     * 而 {@code SQL_MARK_READY} 的 {@code done_count = total_count} 用的是被刷过的 24
+     * ⇒ 校验按 22 数缺件、界面按 24 显示进度，两边都对不上却都不报错。
+     * 故本语句只写「已产出多少」（{@code done_count}），不写「应该产出多少」。
      */
     static final String SQL_PROGRESS =
             "UPDATE " + SCHEMA_PLACEHOLDER + ".research_pack_task "
-                    + "SET done_count = ?, total_count = ?, heartbeat_time = ?, update_time = ? "
+                    + "SET done_count = ?, heartbeat_time = ?, update_time = ? "
                     + "WHERE id = ? AND run_status = 'building' AND del_flag = '0'";
 
     /**
@@ -466,21 +489,27 @@ public class PackTaskStore {
      * 的中断点留下「进度在动但被判失联」的矛盾状态，而这两列本就是同一件事
      * （这一件产物确实产出完了）的两个侧面。
      *
-     * <p><b>0 行同样致命</b>（理由见 {@link #markBuilding}）：进度写不进去说明
+     * <p><b>签名只有 {@code done}，没有 {@code total}：</b>预期总数由
+     * {@link #markBuilding} 定一次、之后不变（理由见 {@link #SQL_PROGRESS}）。
+     * 保留一个 {@code total} 参数等于给调用方一个「顺手把总数也写一下」的机会，
+     * 而那个机会一旦被用上，{@code total_count} 就有了第二个写入点。
+     * 接口上不存在的参数，比注释里「请不要传错」更难违反。
+     *
+     * <p><b>0 行致命</b>（理由见 {@link #markBuilding}）：进度写不进去说明
      * 这一行已不归本进程推进，继续产出只会得到一份不受控的包。
      *
+     * @param done 已产出文件数
      * @throws PackBuildException 该行已不在 building（已被判死）
      */
-    public void progress(long taskId, int done, int total) {
+    public void progress(long taskId, int done) {
         Instant now = Instant.now();
         boolean ok = update(sqlProgress, taskId, ps -> {
             ps.setInt(1, done);
-            ps.setInt(2, total);
+            ps.setTimestamp(2, Timestamp.from(now));
             ps.setTimestamp(3, Timestamp.from(now));
-            ps.setTimestamp(4, Timestamp.from(now));
-            ps.setLong(5, taskId);
+            ps.setLong(4, taskId);
         }, "刷新出包进度");
-        requireAlive(taskId, ok, "刷新进度 " + done + "/" + total);
+        requireAlive(taskId, ok, "刷新进度 " + done);
     }
 
     /**

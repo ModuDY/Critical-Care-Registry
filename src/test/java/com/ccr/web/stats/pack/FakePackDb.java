@@ -64,7 +64,20 @@ import java.util.regex.Pattern;
  *       在这套测试里写 5000 个汉字永远「成功」，在 B 院真库上则 UPDATE 失败、
  *       任务永远卡在 building。这类缺陷只能靠解析 DDL 的宽度断言去守
  *       （{@code PackTaskStoreTest.lastErrorWidthFitsChineseText}），或真库联调。</li>
- *   <li>UNIQUE 缺失同理：{@code export_code} 重号在这里永远不会被拒。</li>
+ *   <li>UNIQUE 缺失同理：{@code export_code} 重号在这里永远不会被拒。
+ *       而 {@code SQL_ID_BY_EXPORT_CODE} 的 {@code MAX(id)} 不串行<b>正是靠</b>
+ *       022 表上那条 {@code uq_research_pack_task_export} 约束（不是编码器不碰撞）。</li>
+ *   <li><b>{@code create()} 的 {@code RETURN_GENERATED_KEYS} 主路径「零覆盖」——必须知道这一条。</b>
+ *       {@code insert()} 现在会回填 {@code generated[0]}，{@code createUsesGeneratedKeys}
+ *       也断言了「没有执行 MAX(id) 反查」，但<b>这只是让替身行为与真库一致</b>，
+ *       并不等于验过真驱动：本替身不实现 {@code Statement.RETURN_GENERATED_KEYS} 的
+ *       语义协商（真库上该标志是否被接受、返回的 ResultSet 列名与类型、
+ *       批量/多值 INSERT 下是否为空，全都由驱动决定）。
+ *       换句话说：<b>「{@code getGeneratedKeys()} 拿到键」这件事在真库上从未被这份
+ *       测试验证过</b>，只验证了「{@code PackTaskStore} 在拿到键时会用、拿不到时兜底」。
+ *       换驱动、改 INSERT 列清单、或某些连接参数下行为变化，都可能让主路径悄悄
+ *       退化成兜底，而这在假库上永远是绿的。真库验一次的命令见
+ *       {@code PackTotalSourceGuardTest} 的类注释（同一套环境变量）。</li>
  * </ul>
  * 把这几条写在这里，是为了防止后来人把「这张表 100% 覆盖」读成「这张表没问题」。
  *
