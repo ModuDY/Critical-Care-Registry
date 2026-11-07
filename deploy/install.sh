@@ -438,11 +438,27 @@ for _c in "$ROOT/app/app.jar" "$ROOT/target/app.jar"; do
   if [ -f "$_c" ]; then JAR="$_c"; break; fi
 done
 if [ -z "$JAR" ] && [ -d "$ROOT/app" ]; then
-  # 按固定优先级取第一个 .jar，避免通配结果随文件名变化（排序不稳定）
+  # 按版本号降序取最新，而非字典序第一个——v1.2.0 字典序排在 v1.0.1 后面，
+  # 取第一个会导致升级后仍启动旧版本（2026-11-07 部署事故）。
+  # 先按「v<主>.<次>.<补丁>」三段数字排序，再回退到文件名兜底。
+  _latest=""
+  _latest_ver=""
   for _c in "$ROOT/app/zing-ccr-platform-"*.jar "$ROOT/app/"*.jar; do
     [ -f "$_c" ] || continue
-    JAR="$_c"; break
+    # 提取版本号：zing-ccr-platform-v1.2.0.jar → 1.2.0
+    _v="$(basename "$_c" | sed -n 's/.*v\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p')"
+    if [ -n "$_v" ]; then
+      # 版本号比较：主.次.补丁 逐段比，返回最大者
+      if [ -z "$_latest_ver" ] || [ "$(printf '%s\n%s\n' "$_latest_ver" "$_v" | sort -t. -k1,1n -k2,2n -k3,3n | tail -1)" = "$_v" ]; then
+        _latest_ver="$_v"
+        _latest="$_c"
+      fi
+    elif [ -z "$_latest" ]; then
+      # 无版本号的 jar 只在没有任何带版本号 jar 时兜底
+      _latest="$_c"
+    fi
   done
+  [ -n "$_latest" ] && JAR="$_latest"
 fi
 [ -n "$JAR" ] || JAR="$ROOT/app/app.jar"   # 都没有时保留交付包路径用于报错提示
 # 建表后复核用的关键表清单：每份脚本各取一张有代表性的表，
