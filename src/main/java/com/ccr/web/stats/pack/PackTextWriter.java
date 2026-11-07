@@ -362,7 +362,28 @@ public final class PackTextWriter {
                               String filterJson, String whereClause, List<Object> params,
                               String groupKey, Map<String, Object> manifest,
                               Map<String, String> chartScopes,
-                              String appVersionOverride, String gitCommit) {
+                              String appVersionOverride, String gitCommit,
+                              List<Map<String, Object>> denominatorLedger,
+                              List<Map<String, Object>> denominatorRelations) {
+
+        /**
+         * 兼容旧调用点：无分母账本时两个列表为空。
+         *
+         * <p><b>留这个构造器不是为了向后兼容代码，是为了让「没有账本」这件事
+         * 在调用处可读：</b>分母账本是 P0 必填（PRD §3.4.1），空列表进包
+         * 意味着那一节整段缺失，而读者会以为「这个包没有分母」。
+         * 故 {@code PackBuilder} 走的是 13 参那个；此处仅供只读 JSON 结构的测试。
+         */
+        public ConfigInput(String datasetCode, String computeFingerprint,
+                           List<String> fingerprintInputs,
+                           String filterJson, String whereClause, List<Object> params,
+                           String groupKey, Map<String, Object> manifest,
+                           Map<String, String> chartScopes,
+                           String appVersionOverride, String gitCommit) {
+            this(datasetCode, computeFingerprint, fingerprintInputs, filterJson,
+                    whereClause, params, groupKey, manifest, chartScopes,
+                    appVersionOverride, gitCommit, List.of(), List.of());
+        }
     }
 
     /**
@@ -399,7 +420,16 @@ public final class PackTextWriter {
         schema.put("schema_version", PACK_RULE_VERSION);
         schema.put("note",
                 "包内字段规则版本（整数，随包格式变更递增）。两年后包格式可能已变；"
-                        + "没有版本号，读 JSON 的人无法判断「缺某个字段」是格式旧还是包坏了。");
+                        + "没有版本号，读 JSON 的人无法判断「缺某个字段」是格式旧还是包坏了。"
+                        // 【行号的免责声明：不加这句，接收方会把行号当成契约去核对】
+                        // denominators[] 的 definition 里挂着形如「第 424–426 行」的代码位置，
+                        // 那是出包时刻的凭证（证明这条定义是对着代码核过的，不是从文档抄的），
+                        // 但行号必然随代码改动失效，而失效时没有任何测试会红。
+                        // 写着不说明，接收方会去核、核不到就怀疑「这份包坏了」——
+                        // 而他其实该核的是同一条定义里的 SQL 片段（那个才是可独立验证的）。
+                        + "分母定义中括号内的代码行号（如「第 424–426 行」）指向出包时刻的"
+                        + "代码位置，供维护者追溯，**不构成对外契约**；复现时应以同条定义里的"
+                        + "判定条件与 SQL 片段为准，而不是行号。");
         root.put("schema", schema);
 
         // ---------------- binding ----------------
@@ -449,6 +479,23 @@ public final class PackTextWriter {
             }
         }
         root.put("charts", charts);
+
+        // ---------------- 分母账本（PRD §3.4.1） ----------------
+        // 这是本 JSON 最容易被漏掉、而漏掉后最不可挽回的一节：
+        // 「6,623」在包里的不同位置指三件不同的事——可用停留基数、按条件纳排后的队列、
+        // 某张图能画出来的分母。若只有一个 dataset_code + filter，两年后的人
+        // 复现出 6,623 或 5,000 都无法判断对不对，因为没有一个可对照的账本。
+        if (in.denominatorLedger() != null && !in.denominatorLedger().isEmpty()) {
+            root.put("denominators", in.denominatorLedger());
+        }
+        // relations[] 与那句固定一句必须一起进，理由见 PRD §3.4.1：
+        // consistency-check.csv 是判定材料（读者读它是为核对系统有没有算错），
+        // 本 JSON 是分析配置（读者读它是为写方法学）。两年前的人若只能从审计 CSV 里
+        // 找到 6,623，他会把它当成一个校验中间值，而不是研究人群数——
+        // 而写进论文的必须是后者
+        if (in.denominatorRelations() != null && !in.denominatorRelations().isEmpty()) {
+            root.put("denominator_relations", in.denominatorRelations());
+        }
 
         // ---------------- 统计口径 ----------------
         Map<String, Object> stats = new LinkedHashMap<>();

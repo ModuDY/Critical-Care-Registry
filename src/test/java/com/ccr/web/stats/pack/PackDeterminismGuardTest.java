@@ -25,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 /**
  * 构建器的确定性守卫（T7.2c）。
@@ -824,6 +825,269 @@ class PackDeterminismGuardTest {
     }
 
     @Nested
+    @DisplayName("C12：analysis-config.json 的分母账本必须 13 项逐项齐全")
+    class DenominatorLedgerIsComplete {
+
+        /**
+         * <b>PRD §3.4.1 原表的 13 个 id，逐字。</b>
+         *
+         * <p>PRD 那张表是 10 行，但其中两行各挤着三个 id。按「十项」实现会漏掉
+         * 每行第二、三个 id——而它们看起来像同一件事的三个侧面，实际是三个独立分母
+         * （架构设计 §5.5.1 先纠正过这个数）。
+         */
+        private static final List<String> PRD_IDS = List.of(
+                "base", "cohort", "table1_total", "dataset_row_count",
+                "los_total", "los_counted",
+                "outcome_total", "outcome_settled", "outcome_unknown",
+                "score_cohort_total", "score_cohort_scored", "score_scored_n",
+                "dictionary_total");
+
+        /**
+         * 每一项必须有五个键，<b>一个都不能少</b>。
+         *
+         * <p>缺 {@code definition} 时这一行退化成「一个数字 + 一个 id」——读者知道
+         * 6,623 叫什么，但不知道该按什么条件重算；缺 {@code source_api} 时他连去哪
+         * 调都不知道。两种缺失都不会报错，只会让那一节变得不可用。
+         */
+        @Test
+        @DisplayName("denominators 恰好 13 项，id 与 PRD 原表逐字一致，每项五键齐全")
+        void ledgerHasThirteenItemsWithFiveKeys() {
+            PackBuilder.Built built = build(snapshot("2026-11-07 22:00:00"),
+                    "2026-11-07 22:00:00");
+            com.fasterxml.jackson.databind.JsonNode root = jsonOf(built);
+            com.fasterxml.jackson.databind.JsonNode dens = root.get("denominators");
+
+            assertNotNull(dens, "analysis-config.json 必须含 denominators 节（PRD §3.4.1）。"
+                    + "缺它时 6,623 在包里的三个含义无人能分清，"
+                    + "两年后的人复现出 6,623 或 5,000 都无法判断对不对");
+            assertTrue(dens.isArray(), "denominators 必须是数组（PRD 原文 relations[] 并列）");
+            assertEquals(PRD_IDS.size(), dens.size(),
+                    "分母必须是 13 项（PRD §3.4.1 表 10 行，其中两行各含三个 id）。"
+                            + "实际 " + dens.size() + " 项");
+
+            List<String> ids = new ArrayList<>();
+            for (com.fasterxml.jackson.databind.JsonNode n : dens) {
+                String id = n.path("id").asText(null);
+                assertNotNull(id, "每项必须有 id");
+                ids.add(id);
+
+                for (String key : List.of("id", "label", "value", "definition", "source_api")) {
+                    assertTrue(n.has(key),
+                            "分母项「" + id + "」缺字段 " + key
+                                    + "。缺 definition 时读者知道这个数叫什么、"
+                                    + "但不知道该按什么条件重算；缺 source_api 时连去哪调都不知道");
+                }
+                assertFalse(n.path("label").asText("").isBlank(), "分母项「" + id + "」的 label 不得为空");
+                assertFalse(n.path("definition").asText("").isBlank(),
+                        "分母项「" + id + "」的 definition 不得为空。"
+                                + "**找不到出处的定义宁可不写这一项**，不许编一句看似合理的");
+                // 【包内不许出现内部文档名】
+                // 「七项 vs 六项」「los_hours vs in_depart_time」这类与 PRD 的差异，
+                // 该写在源码 javadoc 里给维护者看，不该写进 definition 给接收方看。
+                // 接收方不知道 PRD 是什么：他读到「PRD 说七项但代码是六项」时，
+                // 唯一能做的判断是「这份包自己都没定下来」，而他会去数那六项、
+                // 数出六个、然后怀疑是自己的问题。
+                // 这句的代价是一行断言，收益是挡住「把开发期争论当成结论外发」。
+                assertFalse(n.path("definition").asText("").contains("PRD"),
+                        "分母项「" + id + "」的 definition 不得出现「PRD」。"
+                                + "包内只写代码事实；内部文档名与「PRD 说 X、代码是 Y」"
+                                + "这类差异说明留在 javadoc 里，不给接收方看");
+                // source_api 只写相对路径，不带 host（PRD §3.4「不写项」表）
+                String api = n.path("source_api").asText("");
+                assertTrue(api.startsWith("/api/"),
+                        "分母项「" + id + "」的 source_api 必须以 /api/ 开头（只写相对路径）：" + api);
+                assertFalse(api.contains("://"),
+                        "source_api 不得带 host —— 部署拓扑是外发材料里最不该出现的一类信息");
+            }
+            assertEquals(PRD_IDS, ids,
+                    "id 顺序与名字必须逐字照 PRD §3.4.1 的表序。"
+                            + "顺序即行序：读者逐行对照时不该跳行");
+        }
+
+        /**
+         * <b>账本里的 value 必须与 denominators map 同源。</b>
+         *
+         * <p>这两处若各算一遍，分叉的失败形态是「INDEX.md 说 6,623、JSON 说 6,624」——
+         * 两份文件各自都通顺，而没有任何测试会红。这正是本包里反复出现的同一类缺陷。
+         *
+         * <p>只比对两者共有的 4 个键（{@code base/cohort/table1_total/dictionary_total}）：
+         * 其余 9 项是从 {@code PackMeasures} 的字段直取，map 里本来就没有对应键
+         * （{@code denominators} 是「页面上要显示的 n」，账本是「复现时要算的 n」）。
+         */
+        @Test
+        @DisplayName("账本的 base/cohort/table1_total/dictionary_total 与 denominators map 同值")
+        void ledgerValuesAgreeWithDenominatorMap() {
+            PackSnapshot s = snapshot("2026-11-07 22:00:00");
+            PackBuilder.Built built = build(s, "2026-11-07 22:00:00");
+            com.fasterxml.jackson.databind.JsonNode dens = jsonOf(built).get("denominators");
+            assertNotNull(dens);
+
+            Map<String, Long> map = PackConsistencyChecker.denominators(
+                    PackMeasures.fromSnapshot(s));
+            Map<String, String> mapKeyOfId = Map.of(
+                    "base", "base",
+                    "cohort", "cohort",
+                    "table1_total", "table1",
+                    "dictionary_total", "dictTotal");
+
+            for (Map.Entry<String, String> e : mapKeyOfId.entrySet()) {
+                com.fasterxml.jackson.databind.JsonNode item = null;
+                for (com.fasterxml.jackson.databind.JsonNode n : dens) {
+                    if (e.getKey().equals(n.path("id").asText())) {
+                        item = n;
+                    }
+                }
+                assertNotNull(item, "账本缺 " + e.getKey());
+                assertEquals(map.get(e.getValue()).longValue(), item.path("value").asLong(),
+                        "账本里 " + e.getKey() + " 的值必须等于 denominators map 的 "
+                                + e.getValue() + "。两处各算一遍时，分叉的表现是"
+                                + "「INDEX.md 写一个数、JSON 写另一个数」，而两份都通顺");
+            }
+        }
+
+        /**
+         * <b>{@code relations[]} 必须同时出现两种 kind。</b>
+         *
+         * <p>只写「必须相等」时，读者看到 {@code los_total 6,515 < cohort 6,623} 会
+         * 当成数据缺失去查；只写「允许不等」时，他会以为任何不等都正常、
+         * 连「table1 与漏斗本该相等」这条也不查了。**PRD C12 原文把「只写前者」
+         * 直接判为不合格。**
+         */
+        @Test
+        @DisplayName("relations 同时含 must_equal 与 may_differ，且覆盖 PRD 点名的六条不等")
+        void relationsCarryBothKinds() {
+            PackBuilder.Built built = build(snapshot("2026-11-07 22:00:00"),
+                    "2026-11-07 22:00:00");
+            com.fasterxml.jackson.databind.JsonNode rel = jsonOf(built).get("denominator_relations");
+            assertNotNull(rel, "analysis-config.json 必须含 denominator_relations 节（PRD §3.4.1）");
+            assertTrue(rel.isArray());
+
+            int mustEqual = 0;
+            int mayDiffer = 0;
+            for (com.fasterxml.jackson.databind.JsonNode n : rel) {
+                String kind = n.path("kind").asText("");
+                assertFalse(n.path("rule").asText("").isBlank(), "每条关系必须有 rule");
+                assertFalse(n.path("explain").asText("").isBlank(),
+                        "每条关系必须有 explain —— 「只是不报错」是不够的，差额原因必须写出来");
+                if ("must_equal".equals(kind)) {
+                    mustEqual++;
+                } else if ("may_differ".equals(kind)) {
+                    mayDiffer++;
+                } else {
+                    fail("relations 的 kind 只允许 must_equal / may_differ，实际：" + kind);
+                }
+            }
+            assertEquals(3, mustEqual,
+                    "必须相等组要有三条：cohort=table1_total、cohort=dataset_row_count、"
+                            + "cohort=三图 cohortTotal。实际 " + mustEqual);
+            assertTrue(mayDiffer >= 6,
+                    "允许不等组至少六条（los_total≤cohort、los_counted≤los_total、"
+                            + "outcome_settled≤outcome_total、score_cohort_scored≤score_cohort_total、"
+                            + "score_scored_n≤score_cohort_scored、dictionary_total≠dataset_column_count）。"
+                            + "实际 " + mayDiffer + " 条");
+        }
+
+        /**
+         * <b>那句「三者不相等不是数据错误，是三种统计单元」必须逐字进 JSON。</b>
+         *
+         * <p>它要能被整句摘抄进论文方法学章节，故比对的是常量本身，不是
+         * {@code contains("三种统计单元")} 这种弱判据——弱判据在被改成
+         * 「三者不等是正常的」之后照样绿。
+         *
+         * <p>同时断言它<b>不在</b> {@code consistency-check.csv} 里作为替代品出现：
+         * CSV 是判定材料、读它是为了核对系统算没算错；JSON 是分析配置、
+         * 读它是为了写方法学。两年前的人若只能从审计 CSV 里找到 6,623，
+         * 他会把它当成校验中间值，而不是研究人群数。
+         */
+        @Test
+        @DisplayName("「三种统计单元」那句逐字进 JSON，且 JSON 里带反引号的原文一字不改")
+        void verbatimDenominatorNoteLandsInJson() {
+            PackBuilder.Built built = build(snapshot("2026-11-07 22:00:00"),
+                    "2026-11-07 22:00:00");
+            String json = text(built.file(PackBuilder.P_CONFIG));
+
+            // JSON 序列化会把 " 转义、把 ` 原样保留，故这里只需按 JSON 的形态比对整段
+            String note = PackBuilder.DENOMINATOR_RELATION_NOTE
+                    .replace("\\", "\\\\").replace("\"", "\\\"");
+            assertTrue(json.contains(note),
+                    "analysis-config.json 必须逐字含那句固定一句（PRD §3.4.1 原文，"
+                            + "含反引号与粗体标记）：\n" + PackBuilder.DENOMINATOR_RELATION_NOTE
+                            + "\n它要能被整句摘抄进方法学章节。改写成「三者不等是正常的」"
+                            + "就丢了「是三种统计单元」这个解释");
+            assertTrue(PackBuilder.DENOMINATOR_RELATION_NOTE.contains("三种统计单元"),
+                    "常量本身必须保留「三种统计单元」四字");
+            assertTrue(PackBuilder.DENOMINATOR_RELATION_NOTE.contains("不是数据错误"),
+                    "常量本身必须保留「不是数据错误」——这是读者去查数据之前唯一的一道拦阻");
+        }
+
+        /**
+         * <b>{@code source_api} 的参数名必须与控制器逐字一致。</b>
+         *
+         * <p>最容易写错的是 {@code groupBy}——写 {@code groupKey} 时接口调不通，
+         * 而接收方会以为「系统坏了」，不会想到是包里写错了参数名。
+         *
+         * <p>断言在常量上做（而不是在产物文本上）：这样改错常量时失败信息直接指向
+         * 那一行常量，不必先解压包、再 grep 产物。
+         */
+        @Test
+        @DisplayName("SRC_TABLE1 用 groupBy 而非 groupKey，且全部来源串都是相对路径")
+        void sourceApiParamNamesMatchControllers() {
+            assertTrue(PackConsistencyChecker.SRC_TABLE1.contains("groupBy="),
+                    "SRC_TABLE1 必须用 groupBy（控制器的参数名），实际："
+                            + PackConsistencyChecker.SRC_TABLE1);
+            assertFalse(PackConsistencyChecker.SRC_TABLE1.contains("groupKey"),
+                    "SRC_TABLE1 不得用 groupKey —— 那是响应里的字段名，不是请求参数名。"
+                            + "写错时接收方按它调不通，而他会以为「系统坏了」");
+            for (String api : List.of(PackConsistencyChecker.SRC_TABLE1,
+                    PackConsistencyChecker.SRC_FUNNEL,
+                    PackConsistencyChecker.SRC_LOS,
+                    PackConsistencyChecker.SRC_OUTCOME,
+                    PackConsistencyChecker.SRC_SCORE,
+                    PackConsistencyChecker.SRC_MANIFEST,
+                    PackConsistencyChecker.SRC_VARIABLES)) {
+                assertTrue(api.startsWith("/api/"), "来源串必须以 /api/ 开头：" + api);
+                assertFalse(api.contains("://"), "来源串不得带 host：" + api);
+            }
+        }
+
+        /**
+         * <b>行号免责声明必须在 {@code schema.note} 里。</b>
+         *
+         * <p>分母账本的 {@code definition} 里挂着形如「第 424–426 行」的代码位置。
+         * 那是「对着代码核过这段」的凭证，但行号<b>必然随代码改动失效，而失效时
+         * 没有任何测试会红</b>（它只是散文）。
+         *
+         * <p>不说明的后果是具体的：接收方两年后打开包，去核那个行号、核不到，
+         * 于是判断「这份包坏了」——而他其实该核的是同一条定义里的 SQL 片段。
+         * 一句免责声明把「凭证」与「契约」分开，代价是一行文案。
+         *
+         * <p><b>为什么断言在产物上而不是常量上：</b>这句话的价值完全在于
+         * <b>它出现在包里</b>。写成常量但忘了 {@code root.put} 时，读者一个字都看不到。
+         */
+        @Test
+        @DisplayName("schema.note 必须声明「定义里的代码行号不构成对外契约」")
+        void schemaNoteDisclaimsLineNumbers() {
+            PackBuilder.Built built = build(snapshot("2026-11-07 22:00:00"),
+                    "2026-11-07 22:00:00");
+            com.fasterxml.jackson.databind.JsonNode schema =
+                    jsonOf(built).get("schema");
+            assertNotNull(schema, "analysis-config.json 必须含 schema 节");
+
+            String note = schema.path("note").asText("");
+            assertTrue(note.contains("不构成对外契约"),
+                    "schema.note 必须声明定义里的代码行号「不构成对外契约」。"
+                            + "行号会随代码改动失效且没有测试会红，不声明时接收方"
+                            + "核不到行号就会以为包坏了。实际 note：" + note);
+            assertTrue(note.contains("行号"),
+                    "schema.note 必须点明「行号」二字，否则读者不知道那句免责声明"
+                            + "在说什么。实际 note：" + note);
+            assertTrue(note.contains("SQL"),
+                    "schema.note 必须指出复现时以 SQL 片段为准——只说不构成契约"
+                            + "而不给出替代做法，读者会不知道该看什么。实际 note：" + note);
+        }
+    }
+
+    @Nested
     @DisplayName("C11：包里 12 件图件必须带本包指纹")
     class FiguresCarryFingerprint {
 
@@ -1346,6 +1610,27 @@ class PackDeterminismGuardTest {
     private static String text(PackFile f) {
         assertNotNull(f, "文件不存在");
         return new String(f.bytes(), StandardCharsets.UTF_8);
+    }
+
+    /**
+     * 把 {@code analysis-config.json} 解析成树。
+     *
+     * <p><b>为什么不直接 grep 文本：</b>分母账本是嵌套数组，文本断言只能判
+     * 「出现过某个 id」，判不出「这一项的 definition 非空」或「项数恰好 13」——
+     * 而漏项正是这条守卫要抓的东西。
+     *
+     * <p>解析失败时抛 {@link AssertionError} 而不是 IOException：文件内容不合法
+     * 是本守卫要报的缺陷，不是测试环境问题。
+     */
+    private static com.fasterxml.jackson.databind.JsonNode jsonOf(PackBuilder.Built built) {
+        PackFile f = built.file(PackBuilder.P_CONFIG);
+        assertNotNull(f, "analysis-config.json 不存在");
+        try {
+            return new com.fasterxml.jackson.databind.ObjectMapper()
+                    .readTree(new String(f.bytes(), StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            throw new AssertionError("analysis-config.json 不是合法 JSON：" + e.getMessage(), e);
+        }
     }
 
     private static boolean hasBom(byte[] b) {

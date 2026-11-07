@@ -217,6 +217,42 @@ class PackConsistencyGuardTest {
                     () -> assertTrue(item.explain().contains("扣减项"),
                             "必须写明 overMax 不是扣减项: " + item.explain()));
         }
+
+        /**
+         * <b>说明列不得写「SOFA 七项」。</b>
+         *
+         * <p>`SofaScore.ITEM_NAMES` 是<b>六项</b>（{@code resp/coag/liver/cardio/cns/renal}），
+         * {@code ChartService.SOFA_ITEMS} 也是六项，{@code ChartService:129} 的注释
+         * 明写「SOFA 六项」。PRD 那 4 处「七项」是错的（已派 PM 订正）。
+         *
+         * <p><b>为什么这条必须在 {@code evaluate()} 的真实输出上断言，而不是在 builder 的
+         * 产物上：</b>测试 fixture 传给 {@code build()} 的是<b>自己造的</b>
+         * {@code PrecheckResult.items()}，故那里根本走不到本类的文案——在产物上断言
+         * 「不得含七项」会永远绿，等于什么都没测（我试过，反证时它没红）。
+         * 真正会进包的那句话由 {@code evaluate()} 生成，只能在这里查。
+         *
+         * <p><b>为什么这条比「必须含六项」更重要：</b>写「七项」不是文案瑕疵，是
+         * 一条会把人带进死胡同的指令——接收方按「七项齐全」去筛，永远筛不出任何病例，
+         * 而他会以为自己手里的数据坏了，不会想到是包里数错了项数。
+         */
+        @Test
+        @DisplayName("判定说明列不得写「SOFA 七项」——代码是六项，七项会让人永远筛不出病例")
+        void explainNeverSaysSevenItems() {
+            List<ConsistencyItem> items = evaluate(healthy().build());
+
+            for (ConsistencyItem it : items) {
+                assertFalse(it.explain().contains("七项"),
+                        "校验项「" + it.key() + "」的说明里出现了「七项」。"
+                                + "SOFA 是六项（resp/coag/liver/cardio/cns/renal），"
+                                + "接收方按「七项齐全」筛永远筛不出病例，"
+                                + "而他会以为自己数据坏了。实际说明：" + it.explain());
+            }
+            // 正例：可判读那条必须讲清「六项中缺项 ≤1」，否则读者不知道口径
+            ConsistencyItem readable = item(items, "relation.score.n ≤ score.cohortScored");
+            assertTrue(readable.explain().contains("六项"),
+                    "可判读项的说明必须写出「六项」这个口径，否则读者不知道"
+                            + "94 是怎么来的: " + readable.explain());
+        }
     }
 
     // ================================================================

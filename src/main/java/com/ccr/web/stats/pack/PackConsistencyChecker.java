@@ -490,7 +490,8 @@ public class PackConsistencyChecker {
         items.add(relation("B", "score.n ≤ score.cohortScored", "可判读例数 ≤ 已有评分例数",
                 m.scoreScored, m.scoreN,
                 "实测「停留≥3天」为 3,849 / 3,849 / 94。94 远小于 3,849 是正常现象"
-                        + "（七项须齐全才可判读），但必须写出来，否则读者会拿 94 当分母。"));
+                        + "（SOFA 六项中缺项 ≤1 才可判读，齐全要求缺项 =0），"
+                        + "但必须写出来，否则读者会拿 94 当分母。"));
         // 字典条目数与宽表列数：不等是预期的，但必须写明。
         // A 侧值取 m.dictRowCount（= 那批行的条数），不取 dictRows.size()——
         // 两处各算一次，某人只改一处就会出现「报告写 10,672、CSV 写 8,745」
@@ -683,13 +684,23 @@ public class PackConsistencyChecker {
     }
 
     /**
-     * 各项分母（供诊断页与 {@code consistency-check.csv} 回显）。
+     * 各项分母（供诊断页、{@code consistency-check.csv} 与 {@code INDEX.md} 的分母表回显）。
      *
      * <p>{@code dictTotal} 取 {@code m.dictCounts} 逐模块求和，不另收一个参数：
      * 「同一个数字有两个入参」是同一种分叉源，而这里的分叉表现是
      * 「诊断页写 10,672、CSV 写 8,745」。
+     *
+     * <p><b>为什么是 {@code static}（去掉了原来的 {@code private}）：</b>
+     * 出包侧的 {@code PackBuilder} 也要这张表（{@code INDEX.md} 的四分母表与
+     * {@code consistency-check.csv} 的字典合计），而它在另一个类里。
+     * 原来 {@code private} 时 builder 只能<b>另拼一份等价副本</b>——
+     * 两份分叉的失败形态是：{@code consistency-check.csv} 的分母按本类这份算、
+     * {@code INDEX.md} 的分母表按副本算，<b>两份文件各自都通顺</b>，
+     * 而没有任何测试会红。这与你之前遇到的「schema 说第 2 版、PACK-LOG 说 1.0」
+     * 是同一类缺陷：重复本身不可怕，<b>重复而没有守卫</b>才可怕。
+     * 放开可见性比加一条「两处必须相同」的断言更稳——断言可以被绕过，单一来源不能。
      */
-    private static Map<String, Long> denominators(PackMeasures m) {
+    static Map<String, Long> denominators(PackMeasures m) {
         Map<String, Long> d = new LinkedHashMap<>();
         d.put("base", m.baseAvailable);
         d.put("cohort", m.funnelFinal);
@@ -705,6 +716,42 @@ public class PackConsistencyChecker {
         d.put("dictTotal", total);
         return d;
     }
+
+    // ================================================================
+    // 分母的取数入口（PRD §3.4.1 的 source_api 列）
+    // ================================================================
+
+    /**
+     * 各分母的取数入口路径。**只写相对路径，不带 host**（PRD §3.4「不写项」表）。
+     *
+     * <p><b>为什么提成常量、由本类与 {@code PackBuilder} 共用：</b>
+     * 同一串来源文本此前在本类的每个 {@code ConsistencyItem} 里各写一遍，
+     * 而 {@code analysis-config.json} 的
+     * {@code denominators[].source_api}（PRD §3.4.1）也要给出同一批路径。
+     * 若 builder 另拼一份，两份会在某人只改一处时分叉——那时接收方按
+     * {@code analysis-config.json} 里那条调不通，而他会以为「系统坏了」，
+     * 不会想到是包里两处写了不同的路径。
+     *
+     * <p>{@code SRC_LOS / SRC_OUTCOME / SRC_SCORE} 指的是图接口的「取数入口」，
+     * 但包内图件的实际来源是 {@code ChartService} 的同名方法（页面走
+     * {@code /api/charts/{key}}）。写路径而不写方法名，是因为接收方拿到的
+     * 是一份包、不是一个工程——他能调的是接口。
+     */
+    static final String SRC_TABLE1 = "/api/stats/table1?q=&filter=…&groupBy=…";
+
+    static final String SRC_FUNNEL = "/api/cohort/funnel?q=&filter=…";
+
+    static final String SRC_LOS = "/api/charts/los?filter=…";
+
+    static final String SRC_OUTCOME = "/api/charts/outcome?filter=…";
+
+    static final String SRC_SCORE = "/api/charts/score?filter=…";
+
+    /** 数据集快照证据的入口 */
+    static final String SRC_MANIFEST = "/api/datasets/{code}/manifest";
+
+    /** 变量字典的入口（全量摊平在包内，页面侧走分模块接口） */
+    static final String SRC_VARIABLES = "/api/variables";
 
     // ================================================================
     // 前置检查

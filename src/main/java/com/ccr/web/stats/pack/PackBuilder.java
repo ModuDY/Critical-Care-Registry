@@ -310,9 +310,11 @@ public class PackBuilder {
      *                   读的都是同一个 {@code snapshot}，故「校验说 6,623、图里也是 6,623」
      *                   是结构性的，不是运气
      * @param measures   从同一快照派生的标量组（{@code PackMeasures.fromSnapshot(s)}）。
-     *                   用它的字段而不是 {@code checker.denominators(m)}：后者是
-     *                   {@code private static}，调不到；而<b>在 builder 里另拼一套分母</b>
-     *                   会与 {@code pack_fingerprint} 的输入清单分叉——那是同一类失败
+     *                   用它派生的分母表（{@code PackConsistencyChecker.denominators(m)}，
+     *                   已提成 {@code static}）。<b>不许在 builder 里另拼一套分母</b>：
+     *                   等价副本的一致性没有守卫，两份分叉时
+     *                   {@code consistency-check.csv} 与 {@code INDEX.md} 各自都通顺，
+     *                   而没有测试会红
      * @param figures    三张图的取数结果，按 {@link ChartFigures} 三件传入。
      *                   <b>必须是 {@code restamp} 后的版本</b>：否则这 12 件不含
      *                   {@code compute_fingerprint} 前 16 位，PRD C11 在它们身上不成立
@@ -403,11 +405,11 @@ public class PackBuilder {
 
         // 2) analysis-config.json
         files.add(generated(P_CONFIG, PackTextWriter.analysisConfig(
-                configInput(snapshot, spec, computeFp))));
+                configInput(snapshot, spec, computeFp, measures))));
 
         // 3) consistency-check.csv（与 /api/packs/precheck.csv 同一实现）
         files.add(generated(P_CONSISTENCY, PackTextWriter.consistencyCsv(
-                items, denominatorsOf(measures), snapshot.dictionaryCounts(),
+                items, PackConsistencyChecker.denominators(measures), snapshot.dictionaryCounts(),
                 datasetCode, stampFp, snapshot.filter().describe().isEmpty()
                         ? "(无附加条件)" : String.join("；", filterEcho))));
 
@@ -449,7 +451,7 @@ public class PackBuilder {
                 new PackTextWriter.IndexInput(
                         datasetCode, snapshot.tableName(), computeFp,
                         snapshot.filter().describe().isEmpty() ? "" : String.join("；", filterEcho),
-                        filterEcho, denominatorsOf(measures), String.valueOf(
+                        filterEcho, PackConsistencyChecker.denominators(measures), String.valueOf(
                                 PackTextWriter.num(snapshot.funnel() == null
                                         ? null : snapshot.funnel().get("finalCount"))),
                         softGapsOf(items), snapshot.manifest(), rows)));
@@ -746,18 +748,238 @@ public class PackBuilder {
      * 而那份文本的全部价值就在于它是原文。
      */
     private static PackTextWriter.ConfigInput configInput(PackSnapshot snapshot,
-                                                          PackSpec spec, String computeFp) {
+                                                          PackSpec spec, String computeFp,
+                                                          PackMeasures measures) {
         Map<String, String> scopes = new LinkedHashMap<>();
         scopes.put("los", scopeOf(snapshot.los()));
         scopes.put("outcome", scopeOf(snapshot.outcome()));
         scopes.put("score", scopeOf(snapshot.score()));
+
+        Map<String, Long> dens = PackConsistencyChecker.denominators(measures);
 
         return new PackTextWriter.ConfigInput(
                 snapshot.datasetCode(), computeFp,
                 fingerprintInputs(),
                 spec == null ? null : spec.filterJson(),
                 snapshot.whereClause(), snapshot.params(),
-                groupKeyOf(snapshot), snapshot.manifest(), scopes, null, null);
+                groupKeyOf(snapshot), snapshot.manifest(), scopes, null, null,
+                denominatorLedger(dens, measures),
+                denominatorRelations(dens, measures));
+    }
+
+    /**
+     * 分母账本（PRD §3.4.1 的 {@code denominators[]}）。
+     *
+     * <p><b>逐项 13 个 id，不是十个、也不是 8 个键。</b>PRD §3.4.1 那张表是 10 行，
+     * 但其中三行各挤着多个 id（{@code outcome_total / outcome_settled / outcome_unknown}、
+     * {@code score_cohort_total / score_cohort_scored / score_scored_n}），
+     * 合计 13 个。按「十项」实现会漏掉每行里第二、三个 id——而它们看起来像同一件事
+     * 的三个侧面，实际是三个独立分母（架构设计 §5.5.1）。
+     *
+     * <p><b>每一项都必须是 {@code {id, label, value, definition, source_api}}，
+     * 且 {@code definition} 必须能在代码里找到出处。</b>出处逐条标注在每个
+     * {@code definition} 里，并写明方法名与行号：{@code base} 起自
+     * {@code ResearchQueryService.funnel} 的 {@code from}（第 424–426 行），
+     * {@code los_total} / {@code los_counted} 起自 {@code ChartService.losDistribution}
+     * 的 {@code figBase}（第 201–204 行）与 {@code total/missing/nonPositive}（第 249–253 行），
+     * {@code score_cohort_scored} 起自 {@code scoreCompare} 的 {@code EXISTS} 子查询
+     * （第 532–539 行）。**找不到出处的那条不写**（宁可缺一项，不可编一句看似合理的定义）
+     * ——它是写给「两年后复现的人」的，编出来的定义会让他按错误的 SQL 复现，
+     * 然后得出「我复现不出来」的结论。
+     *
+     * <p><b>三处与 PRD 原表不同、以代码为准（已回报 team-lead）：</b>
+     * ① PRD 写 {@code los_total} =「{@code cohort} + {@code los_hours IS NOT NULL}」，
+     * 而代码的图前提是 {@code in_depart_time IS NOT NULL}（{@code los_hours} 为空的
+     * 计入 {@code total} 但被 {@code missing} 扣掉），故本账本按代码写；
+     * ② PRD 把 SOFA 写作「七项」，而 {@code SofaScore.ITEM_NAMES} 是六项
+     * （呼吸/凝血/肝/循环/神经/肾），故写「六项」；
+     * ③ PRD 的 {@code outcome_unknown} 说「从 {@code outcomeMix().get("unknown")} 取」，
+     * 但该键不存在（{@code outcomeMix} 只 {@code put} 了 {@code settled}），
+     * 故只能按 {@code settled = total − unknown} 移项派生，并把这个出处写进 {@code definition}。
+     *
+     * <p><b>{@code source_api} 只写相对路径</b>（PRD §3.4「不写项」表：不写接口 URL
+     * 的完整 host）。取值直接沿用 {@code PackConsistencyChecker} 里那几处来源串的
+     * 同一形态，不另拼一份——两份来源列分叉时，接收方按其中一个调不通，
+     * 而他会以为「系统坏了」。
+     */
+    static List<Map<String, Object>> denominatorLedger(Map<String, Long> d, PackMeasures m) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        // 顺序即 PRD §3.4.1 表的行序：读者逐行对照时不会跳行
+        out.add(denom("base", "可用停留基数", d.get("base"),
+                "del_flag='0' AND in_depart_time IS NOT NULL，未加任何纳排条件"
+                        + "（ResearchQueryService.funnel 第 424–426 行）",
+                PackConsistencyChecker.SRC_FUNNEL));
+        out.add(denom("cohort", "队列停留数", d.get("cohort"),
+                "上述 + 全部纳排条件；= 漏斗末步剩余 = 三图 cohortTotal"
+                        + "（ResearchQueryService.funnel 第 443–456 行）",
+                PackConsistencyChecker.SRC_FUNNEL));
+        out.add(denom("table1_total", "Table 1 总体 n", d.get("table1"),
+                "与 cohort 同条件但**不含** in_depart_time IS NOT NULL（分组 A）；"
+                        + "= Table1Service.cohortWhere 的 WHERE（第 284–289 行），"
+                        + "即 del_flag='0' + 筛选条件",
+                PackConsistencyChecker.SRC_TABLE1));
+        out.add(denom("dataset_row_count", "数据集宽表行数", m.datasetRowCount,
+                "research_dataset.row_count，构建时物化（分组 A）"
+                        + "（DatasetBuilderService 第 326 行 SET row_count = ?）",
+                PackConsistencyChecker.SRC_MANIFEST));
+        out.add(denom("los_total", "停留时长分布图分母", m.losTotal,
+                "cohort + in_depart_time IS NOT NULL（图自身前提，不是筛选项）"
+                        + "（ChartService.losDistribution 第 201–204 行的 figBase）",
+                PackConsistencyChecker.SRC_LOS));
+        out.add(denom("los_counted", "该图可判读者", m.losCounted,
+                "los_total − missing − nonPositive（missing = los_hours IS NULL，"
+                        + "nonPositive = los_hours <= 0；ChartService 第 249–253 行）。"
+                        + ">90d 是 counted 内部一档、不是扣减项",
+                PackConsistencyChecker.SRC_LOS));
+        out.add(denom("outcome_total", "结局构成图分母", m.outcomeTotal,
+                "cohort + in_depart_time IS NOT NULL；unknown 计入本项、不计入 settled"
+                        + "（ChartService.outcomeMix 第 310–317 行的 figBase）",
+                PackConsistencyChecker.SRC_OUTCOME));
+        out.add(denom("outcome_settled", "结局构成分母（死亡率用这一项）", m.outcomeSettled,
+                "settled = total − unknown；**死亡率分母用 settled，不用 total**"
+                        + "（outcome='unknown' 未结算，并入存活会让死亡率偏低）"
+                        + "（ChartService.outcomeMix 第 347–348 行）",
+                PackConsistencyChecker.SRC_OUTCOME));
+        out.add(denom("outcome_unknown", "结局未结算例数", m.outcomeTotal - m.outcomeSettled,
+                "unknown = total − settled（上一条 settled = total − unknown 的移项）。"
+                        + "**两种合并都是编造**：并入存活会让死亡率偏低、并入死亡会让偏高"
+                        + "（ChartService 第 288–290 行注释即为此）",
+                PackConsistencyChecker.SRC_OUTCOME));
+        out.add(denom("score_cohort_total", "评分图队列分母", m.scoreCohortTotal,
+                "与 los / outcome 同一口径：del_flag='0' + 全部纳排条件，"
+                        + "**不带** in_depart_time 条件（ChartService.scoreCompare 第 522–525 行）",
+                PackConsistencyChecker.SRC_SCORE));
+        out.add(denom("score_cohort_scored", "队列内有 SOFA 评分者", m.scoreScored,
+                "cohort 中 derived_sofa 存在未删除记录者（ChartService.scoreCompare 第 532–539 行，"
+                        + "EXISTS (SELECT 1 FROM derived_sofa d WHERE d.stay_id = s.id "
+                        + "AND d.del_flag='0')）。**只判有无记录，不判分项是否为空**",
+                PackConsistencyChecker.SRC_SCORE));
+        out.add(denom("score_scored_n", "其中缺项 ≤1、可判读者", d.get("scoreN"),
+                "SOFA 六项（呼吸/凝血/肝/循环/神经/肾）中缺项数 ≤ 1，"
+                        + "即 SofaScore.researchUsable() 的 missingItemCount() <= 1"
+                        + "（SofaScore.java 第 107–109 行；ChartService.SOFA_USABLE_MISSING = 1，"
+                        + "第 454 行据此过滤）。**不是「六项齐全」**——齐全要求缺项 = 0，"
+                        + "实测全库仅 41 例",
+                PackConsistencyChecker.SRC_SCORE));
+        out.add(denom("dictionary_total", "字典条目总数", d.get("dictTotal"),
+                "dim_item 全量（del_flag='0'），不经过页面 MAX_ITEMS_PER_MODULE 截断",
+                PackConsistencyChecker.SRC_VARIABLES));
+        return out;
+    }
+
+    /**
+     * PRD §3.4.1 那段固定一句，<b>逐字</b>（含反引号）。
+     *
+     * <p><b>为什么提成常量：</b>这句话要能被整句摘抄进论文方法学章节，故它同时是
+     * 本包对外的口径声明与守卫的比对基准。内联在 {@link #denominatorRelations} 里
+     * 意味着守卫只能靠 {@code contains("三种统计单元")} 这种弱判据——而弱判据
+     * 在被改成「三者不等是正常的」之后照样绿。提成常量后守卫比对的是同一份字面量，
+     * 改一个字就必须改常量（会触发这段注释被读一遍）。
+     */
+    public static final String DENOMINATOR_RELATION_NOTE =
+            "本包的分母不止一个，且有意不相等：`base`（可用停留基数，未加任何纳排条件）> "
+                    + "`cohort`（按当前条件纳排后）≥ 该图分母（该图可计算者）≥ 该图可判读者。"
+                    + "**三者不相等不是数据错误，是三种统计单元。**";
+
+    /**
+     * 分母关系（PRD §3.4.1 的 {@code relations[]}）。
+     *
+     * <p><b>必须同时写「必须相等」与「允许不等」两组。</b>只写前者，读者看到
+     * 两个不等就会当成缺陷去查数据；只写后者，读者会以为任何不等都正常。
+     *
+     * <p><b>逐条覆盖架构设计 §5.5.1 点名的全部关系</b>：必须相等三条
+     * （{@code cohort = table1_total}、{@code cohort = dataset_row_count}、
+     * {@code cohort = 三图 cohortTotal}），允许不等六条（{@code los_total ≤ cohort}、
+     * {@code los_counted ≤ los_total}、{@code outcome_settled ≤ outcome_total}、
+     * {@code score_cohort_scored ≤ score_cohort_total}、
+     * {@code score_scored_n ≤ score_cohort_scored}、
+     * {@code dictionary_total ≠ dataset_column_count}）。漏一条的后果不是报错，
+     * 而是读者按缺的那条去「修数据」。
+     */
+    static List<Map<String, Object>> denominatorRelations(Map<String, Long> d, PackMeasures m) {
+        List<Map<String, Object>> out = new ArrayList<>();
+
+        // ---------------- 必须相等 ----------------
+        out.add(relation("must_equal", "cohort = table1_total",
+                "两者口径差一条 in_depart_time IS NOT NULL（分组 A / 分组 B，§6.1），"
+                        + "本平台把它定为必须相等：当前实测相等（纯因此这批数据里没有"
+                        + "缺入科时间的停留），一旦出现一条就会差 1。"
+                        + "**不等的处置是拒绝出包**，平台已知缺陷 P-001，"
+                        + "需由系统管理员修复口径后重试。",
+                List.of("cohort", "table1_total")));
+        out.add(relation("must_equal", "cohort = dataset_row_count",
+                "宽表按同一筛选条件物化，故行数必须等于出包时的队列 n。"
+                        + "不等说明数据集不是用这份条件建的，或构建后 dim_stay 变了。",
+                List.of("cohort", "dataset_row_count")));
+        out.add(relation("must_equal", "cohort = 三图 cohortTotal",
+                "三张图各自独立实现取数、没有共用模板。不逐一比对，"
+                        + "同类问题必然复发（T5.3b 实测已踩到：两张有 scope、一张忘了）。",
+                List.of("cohort", "los_total", "outcome_total", "score_cohort_total")));
+
+        // ---------------- 允许不等（每条都必须给出原因） ----------------
+        out.add(relation("may_differ", "los_total ≤ cohort",
+                "差额 = 缺入科时间、无法进入本图的停留数。差额 > 0 时包内图注必须"
+                        + "写出这一层；差额 = 0 时不得写——凭空暗示有一批人被排除"
+                        + "（实测已因此修过一处）。",
+                List.of("los_total", "cohort")));
+        out.add(relation("may_differ", "los_counted ≤ los_total",
+                "counted = total − missing − nonPositive。实测空条件 6,623 / 6,515，"
+                        + "差额 108 = 103（los_hours 为空，已入科未出科）+ 5（时长≤0）。"
+                        + "「>90d」档（实测 118 例）是 counted 内部的一档，不是扣减项。",
+                List.of("los_counted", "los_total")));
+        out.add(relation("may_differ", "outcome_settled ≤ outcome_total",
+                "settled = total − unknown。unknown 单列而不并入存活或死亡——"
+                        + "两种合并都是编造；死亡率的分母用 settled，含进 total 会"
+                        + "系统性低估死亡率。",
+                List.of("outcome_settled", "outcome_total")));
+        out.add(relation("may_differ", "score_cohort_scored ≤ score_cohort_total",
+                "差额 = 该队列内无 SOFA 评分者。",
+                List.of("score_cohort_scored", "score_cohort_total")));
+        out.add(relation("may_differ", "score_scored_n ≤ score_cohort_scored",
+                "实测「停留≥3天」为 3,849 / 3,849 / 94。94 远小于 3,849 是正常现象"
+                        + "（六项中缺项 ≤1 才可判读，齐全要求缺项 = 0），"
+                        + "但必须写出来，否则读者会拿 94 当分母。",
+                List.of("score_scored_n", "score_cohort_scored")));
+        out.add(relation("may_differ", "dictionary_total ≠ dataset_column_count",
+                "字典为 dim_item 全量条目数（一个变量一行，摊平后 " + fmtNum(d.get("dictTotal"))
+                        + " 项），宽表为派生列（" + m.datasetColumnCount + " 列），"
+                        + "两者维度不同，**这条每次都不等**，不是数据缺失。",
+                List.of("dictionary_total")));
+
+        // ---------------- 那句固定一句 ----------------
+        // 归到 may_differ 组内：它与上面六条讲的是同一件事（为什么不等是设计），
+        // 单独成条会让 kind 出现第三种值，而读者按 kind 分派时只期望两种
+        out.add(relation("may_differ", "三种统计单元（总纲）", DENOMINATOR_RELATION_NOTE,
+                List.of("base", "cohort", "los_total", "los_counted",
+                        "outcome_settled", "score_cohort_scored", "score_scored_n")));
+        return out;
+    }
+
+    /** 千分位，只用于分母文案。null 写「(未取到)」而不是 0 */
+    private static String fmtNum(Long v) {
+        return v == null ? "(未取到)" : String.format(java.util.Locale.ROOT, "%,d", v);
+    }
+
+    private static Map<String, Object> denom(String id, String label, Long value,
+                                             String definition, String sourceApi) {
+        Map<String, Object> r = new LinkedHashMap<>();
+        r.put("id", id);
+        r.put("label", label);
+        // 值为 null 时写 null：与「0」是两件事，而读者会去算
+        r.put("value", value);
+        r.put("definition", definition);
+        r.put("source_api", sourceApi);
+        return r;
+    }
+
+    private static Map<String, Object> relation(String kind, String rule,
+                                                String explain, List<String> ids) {
+        Map<String, Object> r = new LinkedHashMap<>();
+        r.put("kind", kind);
+        r.put("rule", rule);
+        r.put("explain", explain);
+        r.put("applies_to", ids);
+        return r;
     }
 
     /** 取数原文里的 scope 回显。缺失写「(未取到)」，不猜 */
@@ -798,38 +1020,8 @@ public class PackBuilder {
     }
 
     // ================================================================
-    // 从 PackMeasures / items 派生的两个映射
+    // 从 items 派生的一个映射
     // ================================================================
-
-    /**
-     * 分母账本（写进 {@code INDEX.md} 的分母表）。
-     *
-     * <p><b>为什么读 {@link PackMeasures} 的字段，而不是在这里重算：</b>
-     * {@code PackConsistencyChecker.denominators(m)} 是 {@code private static}，调不到；
-     * 而「在 builder 里另拼一套」会与判定侧的口径分叉——分叉的表现是
-     * 「INDEX 说队列 3,849、校验记录说 3,849、指纹输入用的又是另一个数」，
-     * 三处都自称权威，接收方无法判断该信哪一个。
-     *
-     * <p>键名与 {@code PackConsistencyChecker.denominators} 逐字一致，且**只列它列过的**：
-     * 多一个键会让 {@code INDEX.md} 的分母表多出一行，而接收方会去核对那一行，
-     * 却发现它在 {@code consistency-check.csv} 里没有对应项。
-     */
-    static Map<String, Long> denominatorsOf(PackMeasures m) {
-        Map<String, Long> d = new LinkedHashMap<>();
-        d.put("base", m.baseAvailable);
-        d.put("cohort", m.funnelFinal);
-        d.put("table1", m.table1Total);
-        d.put("los", m.losCohortTotal);
-        d.put("outcome", m.outcomeCohortTotal);
-        d.put("score", m.scoreCohortTotal);
-        d.put("scoreN", m.scoreN);
-        long total = 0;
-        for (Long v : m.dictCounts.values()) {
-            total += v == null ? 0 : v;
-        }
-        d.put("dictTotal", total);
-        return d;
-    }
 
     /**
      * 允许出包但必须标注的缺口（{@code INDEX.md} 的缺口声明区）。
