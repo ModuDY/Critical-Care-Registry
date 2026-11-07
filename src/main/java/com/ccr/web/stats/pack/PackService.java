@@ -17,6 +17,7 @@ import java.nio.file.StandardCopyOption;
 import java.sql.SQLException;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Consumer;
 
 /**
  * 出包的编排核心：<b>一个任务从「排到队」走到「磁盘上有包」的唯一路径</b>。
@@ -32,7 +33,7 @@ import java.util.Optional;
  * 「这张图的分母是 6,623、那份报告说是 6,624」。故顺序写在代码里：
  * <pre>
  * claim → 心跳 → 全量取数（唯一一次）→ 心跳 → checking → 判定（零额外取数）
- *       → 分母 → 计算指纹 → 写回快照 → building(24) → 组装 24 件 → 进度
+ *       → 分母 → 计算指纹 → 写回快照 → building(24) → 组装 24 件（每件一次进度+心跳）
  *       → 打包字节 → 落盘 → ready → 写审计
  * </pre>
  *
@@ -62,7 +63,10 @@ import java.util.Optional;
  *   <li>{@code claim} 之后立刻一次——刚领到任务就写，避免「已开始跑但心跳还是旧的」；</li>
  *   <li>取数开始前一次、结束后一次——这一段是全程最长的静默期（一件产物都没产出，
  *       连进度都刷不了）；</li>
- *   <li>进入组装前一次（{@code markBuilding} 顺带写心跳）、组装完一次（{@code progress}）。</li>
+ *   <li>进入组装前一次（{@code markBuilding} 顺带写心跳）；</li>
+ *   <li><b>组装期间每产出一件一次</b>——跟着 {@code PackBuilder} 的进度回调走。
+ *       这一段是 24 件组装 + 十几秒排版，只靠「前后各一次」不够：
+ *       前后两次之间的间隔本身就会超过 60 秒（慢库上实测）。</li>
  * </ul>
  * 漏掉任何一次的症状都不是「报错」，而是「任务在正常跑却被界面判成已失联」，
  * 用户点了「重新生成」于是又排一个任务，原来那个还在跑——这类缺陷只在慢库上出现，
@@ -130,15 +134,36 @@ public class PackService {
         String fingerprintOf(PackSnapshot s);
 
         /**
-         * 组装 24 件。**不得取数**，只用传入的快照。
+         * 组装 24 件，<b>每产出一件回调一次</b>。**不得取数**，只用传入的快照。
          *
-         * <p><b>为什么不收 {@code ChartFigures} 参数：</b>三张图的取数结果就在快照上
-         * （{@code s.los() / s.outcome() / s.score()}）。让调用方另传一份，等于允许
-         * 「包里的图来自另一批数」——那正是本特性要排除的形态，而它在包里看不出来。
-         * 由实现自己从快照取，这件事就不可违反。
+         * <p><b>为什么进度回调要穿过这一层，而不是让构建器直接写库：</b>
+         * 构建器不知道 {@code taskId}，也不该知道——它是「24 件产物」的纯函数，
+         * 一旦它能写库，两次同快照构建就不再逐字节相同（中途会改任务行）。
+         * 回调把「哪件好了」交回编排层，再由编排层决定写不写库。
+         *
+         * <p><b>为什么是一个件一件地回调，而不是「全部做完再报一次」：</b>
+         * {@code markBuilding} 到 {@code markReady} 之间是 24 件组装 + ZIP 压缩，
+         * 十几到二十几秒的静默期。只报一次的话，界面上的 {@code done_count}
+         * 只有 0 与 24 两个值，「已生成 18/24」从来不被真实数据驱动——
+         * 那是一个二值动画，而它恰好落在 60 秒心跳阈值的邻居。
          */
         PackBuilder.Built build(PackSnapshot s, List<ConsistencyItem> items, PackMeasures measures,
-                               PackSpec spec, String exportCode, String computedAt);
+                               PackSpec spec, String exportCode, String computedAt,
+                               Consumer<PackFile> onFile);
+
+        /**
+         * 不要进度的组装。
+         *
+         * <p>默认实现委托给带回调那个（传空实现），而不是反过来：
+         * 反过来会让「真实装配忘了转发回调」变成一个不报错、不红测试的漏项，
+         * 症状只是界面进度停在 {@code 0/24} 直到 {@code ready}。
+         * 这条默认方法是给「下载时重建」用的——那条路径没有任务行可更新。
+         */
+        default PackBuilder.Built build(PackSnapshot s, List<ConsistencyItem> items,
+                                       PackMeasures measures, PackSpec spec,
+                                       String exportCode, String computedAt) {
+            return build(s, items, measures, spec, exportCode, computedAt, f -> { });
+        }
 
         /** 打包为 ZIP 字节 */
         byte[] zip(List<PackFile> files);
@@ -206,11 +231,12 @@ public class PackService {
             @Override
             public PackBuilder.Built build(PackSnapshot s, List<ConsistencyItem> items,
                                            PackMeasures measures, PackSpec spec,
-                                           String exportCode, String computedAt) {
+                                           String exportCode, String computedAt,
+                                           Consumer<PackFile> onFile) {
                 // 三张图只从快照取一次：builder 会对其做零取数重排版（打指纹）
                 return builder.build(s, items, measures,
                         new PackBuilder.ChartFigures(s.los(), s.outcome(), s.score()),
-                        spec, exportCode, computedAt);
+                        spec, exportCode, computedAt, onFile);
             }
 
             @Override
@@ -297,9 +323,35 @@ public class PackService {
         store.heartbeat(taskId);
         store.markBuilding(taskId, PackBuilder.TOTAL_FILES);
 
-        PackBuilder.Built built = engine.build(s, items, measures, spec, exportCode, computedAt);
+        // 【进度：每件产物产出后立刻写 done_count，并顺带写一次心跳】
+        // 原先这里只在组装完写一次 store.progress(taskId, built.fileCount())，
+        // 于是 done_count 只有 0 与 24 两个取值——「已生成 18/24」这个显示
+        // 从来没被真实数据驱动过，而那段静默正好落在 60 秒心跳阈值的邻居。
+        //
+        // 两个动作都在回调里做，且**顺序固定**（先进度、后心跳）：
+        //  progress 的 WHERE 已含 heartbeat_time 的更新，故严格说心跳是冗余的；
+        //  但冗余方向是安全的——真正危险的是反过来（只刷心跳、进度不动），
+        //  那会得到「界面说 18/24 但心跳比 18 更晚」这种两列互相矛盾的记录。
+        //
+        // 计数用回调实参自己累加，**不读 built.files().size()**：
+        //  读最终列表等于「组装完才知道进度」，回到只报一次的老问题。
+        int[] done = {0};
+        PackBuilder.Built built = engine.build(s, items, measures, spec, exportCode, computedAt,
+                file -> {
+                    done[0]++;
+                    store.progress(taskId, done[0]);
+                    store.heartbeat(taskId);
+                });
 
-        store.progress(taskId, built.fileCount());
+        // 走到这里必须已经恰好推进过 TOTAL_FILES 次：少于它说明某个 appendXxx
+        // 漏了走回调，而症状只是界面进度停在 23/24——不报错、不红测试。
+        // 多于此则说明同一件被追加了两次（那份包会件数不符，但先在这里说清原因）
+        if (done[0] != built.fileCount()) {
+            throw new PackBuildException("assemble",
+                    "进度回调被触发 " + done[0] + " 次，而实际产出 " + built.fileCount()
+                            + " 件。两者必须相等：少于它意味着某段 appendXxx 没有走回调，"
+                            + "症状只是界面进度停在 23/24；多于它意味着同一件产物被追加两次。", null);
+        }
 
         byte[] zip = engine.zip(built.files());
         Path zipPath = writeZip(taskId, built.packId(), zip);

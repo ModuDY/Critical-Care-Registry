@@ -46,6 +46,12 @@ import java.util.Map;
  * @param contentHashNow     出包时重算的宽表内容哈希；{@code null} = 未重算
  * @param contentHashWhy     未重算的原因（写进 {@code consistency-check.csv} 说明列）
  * @param computeFingerprint 计算指纹；{@code null} = 尚未计算
+ * @param dbEngine           科研库的族与大版本（{@code compiled.db_engine} 的来源）。
+ *                           <b>必须在这里而不是在构建器里读：</b>构建器的构造参数里
+ *                           没有任何取数能力，「不得中途取数」是编译期保证；
+ *                           给它一个 {@code DataSource}（哪怕只读元数据）
+ *                           就把那条保证降级成注释约定，随后在那里补第一条
+ *                           {@code SELECT} 不会有任何东西拦住
  */
 public record PackSnapshot(String datasetCode, String tableName,
                            Map<String, Object> manifest,
@@ -61,7 +67,8 @@ public record PackSnapshot(String datasetCode, String tableName,
                            long datasetColumnCount,
                            String whereClause, List<Object> params,
                            String contentHashNow, String contentHashWhy,
-                           String computeFingerprint) {
+                           String computeFingerprint,
+                           DbEngine dbEngine) {
 
     /** 表 1 行数上限（与 {@code Table1Service.MAX_ROWS} 同源，供诊断文案与校验使用） */
     public static final int TABLE1_MAX_ROWS = 50000;
@@ -72,6 +79,9 @@ public record PackSnapshot(String datasetCode, String tableName,
         dictionaryCounts = dictionaryCounts == null ? Map.of() : Map.copyOf(dictionaryCounts);
         params = params == null ? List.of() : List.copyOf(params);
         whereClause = whereClause == null ? "" : whereClause;
+        // dbEngine **不在这里兜默认值**：写一个 null 或「未知」会让包声称
+        // 「本案与方言无关」，而复现者会把两族库上的数字差异当成数据问题。
+        // 缺它时应在构建阶段抛（PackTextWriter.engineJson），不在这里静默放行
     }
 
     /** 只替换计算指纹，其余字段引用保持不变。这是「同一对象引用」纪律的唯一合法复制点 */
@@ -79,7 +89,7 @@ public record PackSnapshot(String datasetCode, String tableName,
         return new PackSnapshot(datasetCode, tableName, manifest, filter, table1, funnel,
                 los, outcome, score, dictionaryRows, dictionaryCounts,
                 datasetRowCount, datasetColumnCount, whereClause, params,
-                contentHashNow, contentHashWhy, fp);
+                contentHashNow, contentHashWhy, fp, dbEngine);
     }
 
     /** 只替换内容哈希（在 checking 阶段重算之后写入），其余字段引用保持不变 */
@@ -87,7 +97,7 @@ public record PackSnapshot(String datasetCode, String tableName,
         return new PackSnapshot(datasetCode, tableName, manifest, filter, table1, funnel,
                 los, outcome, score, dictionaryRows, dictionaryCounts,
                 datasetRowCount, datasetColumnCount, whereClause, params,
-                hash, why, computeFingerprint);
+                hash, why, computeFingerprint, dbEngine);
     }
 
     /** 是否为空条件（不筛选）。**包侧唯一的空条件判据** */

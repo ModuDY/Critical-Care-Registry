@@ -9,6 +9,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Matcher;
@@ -16,6 +17,7 @@ import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -68,11 +70,44 @@ class PackServiceGuardTest {
         @Test
         @DisplayName("改坏动作：把 PackBuilder.build 里的 snapshot.requireClean(); 删掉 → 本用例红")
         void builderStillChecksClean() throws IOException {
-            String body = methodBody(BUILDER_SRC, "build");
-            assertTrue(body.contains("requireClean()"),
-                    "PackBuilder.build 体内必须查 requireClean()：它是「取数是否干净」这条规则"
-                            + "的唯一落点。删掉之后，Table 1 超上限会产出一份 0 行且合法的 CSV，"
-                            + "看起来像「这批人没有任何变量」——比报错危险得多。");
+            // build 现在有两个重载（6 参、8 参）。**不能只截第一个方法体**：
+            // 6 参那个是纯委托（`return build(..., f -> {})`），它本来就没有
+            // requireClean —— 截它会得到一句恒真也恒假都不对的断言。
+            //
+            // 正确的判据是「这条规则在主路径上恰好一份」：
+            //   · 有且只有一个 build 重载体内出现 requireClean()（防「两处各查一次」）；
+            //   · 其余重载必须是纯委托（体内出现 `return build(`）。
+            // 后者比「也存在方法体」更严：若某个重载自己拼产物，它就不委托了，
+            // 而那正是「新增第三条出包路径」的形态。
+            List<String> bodies = methodBodies(BUILDER_SRC, "build");
+            assertTrue(bodies.size() >= 2,
+                    "build 必须保留 6 参与 8 参两个重载（前者给不关心进度的调用点），"
+                            + "实际找到 " + bodies.size() + " 个");
+            int withClean = 0;
+            for (String body : bodies) {
+                if (body.contains("requireClean()")) {
+                    withClean++;
+                }
+            }
+            assertEquals(1, withClean,
+                    "在 " + bodies.size() + " 个 build 重载里，requireClean() 必须**恰好**出现一次。"
+                            + "它是「取数是否干净」这条规则的唯一落点：删掉之后，"
+                            + "Table 1 超上限会产出一份 0 行且合法的 CSV，"
+                            + "看起来像「这批人没有任何变量」——比报错危险得多；"
+                            + "而出现两次时，删掉其中一处测试仍会绿，"
+                            + "而删掉的可能正是主路径那一处。实际 " + withClean + " 处");
+
+            // 委托的那个重载必须真的委托：若它自己拼产物，新增路径就绕过了
+            // requireClean / 指纹 stamping / 24 件齐备校验
+            for (String body : bodies) {
+                if (!body.contains("requireClean()")) {
+                    assertTrue(body.contains("return build("),
+                            "不含 requireClean 的 build 重载必须是纯委托（体内含 `return build(`）。"
+                                    + "它若自己组装，就是第三条出包路径——而新路径不经过"
+                                    + "requireClean、不经过指纹 stamping、也不经过 24 件齐备校验，"
+                                    + "产出的包在形式上仍然合格。实际方法体：" + body);
+                }
+            }
         }
 
         @Test
@@ -267,12 +302,22 @@ class PackServiceGuardTest {
      * 「一调就抛」只能证明「某条路径没被走到」，一旦它被走到，测试红的原因是
      * 一个异常而不是一句说得清的话。记账之后断言可以点名<b>是哪一步被碰了</b>，
      * 而这正是这条守卫要守的东西（取数 / 打包是否在放弃路径上发生）。
+     *
+     * <p><b>{@code paths} 与 {@code callBackPerFile} 是给进度守卫用的：</b>
+     * 前者决定这件包「有几件」，后者决定「回调有没有真的每件都调」。
+     * 两者分开是因为反证需要的正是「件数正确而回调没调」这一组合——
+     * 若只用一个开关，反证会变成「件数也不对」，那时红的原因指向件数而不是回调。
      */
     static final class EngineSpy implements PackService.Engine {
 
         boolean touched;
         boolean zipCalled;
         String packId = "pkSAME000000";
+
+        /** 组装产出的件数（按 {@link PackBuilder#TOTAL_FILES} 造，避免写死 24） */
+        List<String> paths = PackBuilder.allPaths();
+        /** {@code false} = 模拟「回调写了但只有最后一次生效」那种坏接线 */
+        boolean callBackPerFile = true;
 
         @Override
         public PackSnapshot fetch(PackSpec spec) {
@@ -295,9 +340,23 @@ class PackServiceGuardTest {
         @Override
         public PackBuilder.Built build(PackSnapshot s, List<ConsistencyItem> items,
                                        PackMeasures measures, PackSpec spec,
-                                       String exportCode, String computedAt) {
+                                       String exportCode, String computedAt,
+                                       java.util.function.Consumer<PackFile> onFile) {
             touched = true;
-            return new PackBuilder.Built(List.of(), "packfp", packId, "fpfpfpfp", 0, 0);
+            // 造真实的 PackFile：回调的入参必须是真的产物，否则
+            // 「回调被调了但拿到的是 null」这种错在替身里看不出来
+            List<PackFile> files = new ArrayList<>();
+            for (String p : paths) {
+                PackFile f = new PackFile(p, PackFile.Kind.GENERATED, true,
+                        new byte[] {(byte) p.length()});
+                files.add(f);
+                if (callBackPerFile) {
+                    // **在追加之后立刻调**，与本类文档里那句「append 之后立刻」同形
+                    onFile.accept(f);
+                }
+            }
+            return new PackBuilder.Built(files, "packfp", packId, "fpfpfpfp",
+                    files.size(), files.size());
         }
 
         @Override
@@ -310,9 +369,208 @@ class PackServiceGuardTest {
         private static PackSnapshot snapshot() {
             return new PackSnapshot("DS-TEST-001", "t", Map.of("available", true),
                     CohortFilter.empty(), Map.of(), Map.of(), null, null, null,
-                    List.of(), Map.of(), 0L, 0L, "", List.of(), null, null, null);
+                    List.of(), Map.of(), 0L, 0L, "", List.of(), null, null, null,
+                    PackSnapshotGuardTest.MARIADB);
         }
     }
+
+    // ================================================================
+    // 守卫四：进度必须被真实数据驱动，而不是只有 0 与 24
+    // ================================================================
+
+    /**
+     * <b>组装期间每产出一件就写一次 {@code done_count} 与心跳。</b>
+     *
+     * <p><b>这条守卫防的是什么：</b>原先 {@code runTask} 只在组装完写一次
+     * {@code store.progress(taskId, built.fileCount())}，于是界面上的
+     * {@code done_count} 只有 0 与 24 两个取值——「已生成 18/24」
+     * <b>从来没被真实数据驱动过</b>，它是一个二值动画。而 {@code markBuilding}
+     * 到 {@code markReady} 之间是 24 件组装 + ZIP 压缩，十几到二十几秒的静默期，
+     * 恰好落在 60 秒心跳阈值的邻居：「任务在正常跑却被判成已失联」这类缺陷
+     * 只在慢库上出现，而代码看起来完全正确。
+     *
+     * <p><b>为什么断言的是「序列」而不是「最终值」：</b>最终值 24 在两种接线
+     * （每件都调 / 只在最后调一次）下<b>都成立</b>。只有序列能分辨它们。
+     * 这就是「值对不代表做法对」在本条上的落点。
+     */
+    @Nested
+    @DisplayName("守卫四：进度按件推进（不是只有 0 与 24）")
+    class ProgressIsPerFile {
+
+        /**
+         * <b>正例：{@code progress} 的实参序列必须是 1..24 的递增</b>（末尾再加 {@code markReady} 带出的 24）。
+         *
+         * <p><b>反证方式（已实测）：</b>把 {@code PackService.runTask} 里的回调改成
+         * 空实现 {@code f -> { }}、并在组装后补一次
+         * {@code store.progress(taskId, built.fileCount())}，本用例立刻红在
+         * 「序列退化」那句上——实测 {@code was: [0, 24]}。
+         * <b>没有这条反证，「回调写了」与「回调写了但只有最后一次生效」无法区分。</b>
+         */
+        @Test
+        @DisplayName("改坏动作：把 runTask 的回调改成 f -> {} 并在组装后补一次 progress → 本用例红（实测 was: [0, 24]）")
+        void progressAdvancesPerFile() {
+            ProgressProbe probe = runAndProbe(true, new EngineSpy());
+
+            assertEquals(expectedRamp(), probe.doneWrites,
+                    "progress(taskId, done) 的实参序列必须是 1.." + PackBuilder.TOTAL_FILES
+                            + " 的逐个递增（markReady 之后还有一次重复的末值，属正常："
+                            + "SQL_MARK_READY 自己也写 done_count = total_count）。"
+                            + "实际序列：" + probe.doneWrites + "。"
+                            + "若它是 [0, 24]，说明回调没有被真实接上——"
+                            + "而那种包完全合格（24 件齐备、校验全过），"
+                            + "只是界面上的进度条永远只有两头。");
+        }
+
+        /**
+         * <b>反证：回调一次都不被调时，{@code progress} 必须被调 <em>0</em> 次——而不是 1 次 {@code 24}。</b>
+         *
+         * <p><b>这条断言的对象是「次数」，不是「最终值」。</b>{@code 24} 这个最终值在两种
+         * 实现下都成立（每件都调 / 只在最后调一次），故断言最终值测不出区别。
+         * 而「{@code progress} 是否被调到」只有一种实现下为假：
+         * <b>计数只能来自回调</b>。若实现里还留着「循环结束后补一次 {@code fileCount()}」
+         * 的兜底，回调没接上时就会漏出那一次——<b>那一次的存在本身就是「回调没接上」的证据。</b>
+         *
+         * <p><b>另一个被这条一起守住的东西：{@code done != fileCount} 时中止。</b>
+         * 本组用例喂的是「替身声明产出 24 件、但一次回调都不发」，
+         * 这正是「某段 {@code appendXxx} 漏了走回调」的真实形态。此时若继续出包，
+         * 得到的包完全合格（24 件齐备、校验全过），只是界面上的进度停在 23/24——
+         * 不报错、不红任何断言。故必须抛。
+         *
+         * <p><b>实测：</b>本用例当前红过一条（原断言写成 {@code [0, 24]}），
+         * 而实现抛的是
+         * {@code [assemble] 进度回调被触发 0 次，而实际产出 24 件}。
+         * 那条红说明的是<b>实现比断言更严</b>，故这里改成断言那个更严的形态。
+         */
+        @Test
+        @DisplayName("改坏动作：回调一次都不调 → progress 调用次数必须为 0（不是 1 次 24），且出包中止")
+        void withoutPerFileCallBackProgressNeverFires() {
+            ProgressProbe probe = runAndProbe(false, new EngineSpy());
+
+            assertEquals(0, probe.doneWrites.size(),
+                    "{@code progress} 必须被调 0 次。实际 " + probe.doneWrites.size()
+                            + " 次，序列 " + probe.doneWrites + "。"
+                            + "非 0 说明计数没有跟着回调走——它很可能是从 "
+                            + "built.fileCount() 读来的，即「循环结束后补一次」那种兜底。"
+                            + "而那次补写的存在，恰恰证明回调没接上");
+
+            assertEquals(PackBuilder.TOTAL_FILES, probe.declaredFileCount,
+                    "本反证的前提是「替身声明产出 24 件、却一次回调都不发」——"
+                            + "两个数不等时本用例测的就不是「回调没接上」，而是「件数也不对」，"
+                            + "红的原因会指向件数");
+
+            assertNotNull(probe.abortedWith,
+                    "回调次数（0）与实际产出（24）不等时必须中止出包。"
+                            + "中止的证据是抛出的报文：" + probe.abortedWith);
+            assertTrue(probe.abortedWith.contains("进度回调"),
+                    "中止原因必须点名「进度回调」，而不是笼统的组装失败——"
+                            + "页面只显示这一列原因，写「出包失败」等于让用户在没有信息时重试。实际："
+                            + probe.abortedWith);
+        }
+
+        /**
+         * <b>心跳也必须跟着每件走，不能只靠 {@code progress}。</b>
+         *
+         * <p>本项目的 {@code SQL_PROGRESS} 确实同时写了 {@code heartbeat_time}，
+         * 故严格说回调里的 {@code store.heartbeat()} 是冗余的。但方向是刻意选的：
+         * 危险的是反过来（只刷心跳、进度不动）——那会得到「界面说 18/24
+         * 但心跳比 18 更晚」这种两列互相矛盾的记录。
+         *
+         * <p>断言用「心跳次数 ≥ 件数」而不是「恰好等于」：将来有人在相邻步骤
+         * 补一次心跳（合理）不该让这条红。**这是一条刻意留了余量的断言**，
+         * 理由写在消息里，避免后来人把它「收紧」成等号后又被下一次合理改动打红。
+         */
+        @Test
+        @DisplayName("组装期间心跳次数 ≥ 件数（只刷进度不刷心跳会被这条抓住）")
+        void heartbeatFollowsEachFile() {
+            ProgressProbe probe = runAndProbe(true, new EngineSpy());
+            assertTrue(probe.heartbeatWrites >= PackBuilder.TOTAL_FILES,
+                    "组装期间 heartbeat(taskId) 至少要被写 " + PackBuilder.TOTAL_FILES
+                            + " 次（每件一次）。实际 " + probe.heartbeatWrites + " 次。"
+                            + "心跳不足的症状不是报错，而是「任务在正常跑却被界面判成已失联」——"
+                            + "用户点「重新生成」于是又排一个任务，原来那个还在跑。");
+        }
+    }
+
+    /** 一次 {@code runTask} 里记下的两类写入，外加「出包被中止」的证据 */
+    private static final class ProgressProbe {
+        final List<Integer> doneWrites = new ArrayList<>();
+        int heartbeatWrites;
+        /** 替身声明的件数（用来证明「次数 0」不是「件数也不对」） */
+        int declaredFileCount;
+        /** 中止原因；{@code null} 表示 runTask 正常返回 */
+        String abortedWith;
+    }
+
+    /** 期望的 done 序列：1..N 递增，末尾 {@code markReady} 再写一次 N */
+    private static List<Integer> expectedRamp() {
+        List<Integer> out = new ArrayList<>();
+        for (int i = 1; i <= PackBuilder.TOTAL_FILES; i++) {
+            out.add(i);
+        }
+        // markReady 的 SQL 里 `done_count = total_count`，FakePackDb 会按 SQL 文本
+        // 解析 SET 片段并按 total_count 的当前值落库，故这里不需要额外补一项
+        return out;
+    }
+
+    /**
+     * 跑一次 {@code runTask}，从假库的行里读回 {@code done_count} 的写入序列。
+     *
+     * <p><b>为什么从行里读、而不是给 store 换一个记账替身：</b>
+     * 换替身只能证明「调用了某个方法」，而真正要证明的是
+     * 「<b>库里的 done_count 真的经过了每个中间值</b>」——
+     * 一个写错的 SQL（比如 {@code SET done_count = total_count}）在替身层面
+     * 完全看不出问题，而在真库上界面永远显示 24。
+     *
+     * <p>故本探针在假库的 {@code applyUpdate} 之后读回该列的实际值。
+     * 它比断言「调用了几次」更严：调用次数对、SQL 写错时，这里会红。
+     */
+    private static ProgressProbe runAndProbe(boolean perFile, EngineSpy engine) {
+        engine.callBackPerFile = perFile;
+        FakePackDb db = new FakePackDb();
+        long taskId = db.seed(PackStatus.QUEUED.code(), null, "alice");
+        ProgressProbe p = new ProgressProbe();
+        probe.set(p);
+
+        PackTaskStore store = new PackTaskStore(db.registry(), props()) {
+            // 记录两类写入。**覆盖父类方法而不是包一层**：包一层会在
+            // 「父类某处调自己的方法」时漏记，而漏记的表现是绿。
+            @Override
+            public void progress(long id, int done) {
+                super.progress(id, done);
+                ProgressProbe cur = probe.get();
+                if (cur != null) {
+                    cur.doneWrites.add(done);
+                }
+            }
+
+            @Override
+            public void heartbeat(long id) {
+                super.heartbeat(id);
+                ProgressProbe cur = probe.get();
+                if (cur != null) {
+                    cur.heartbeatWrites++;
+                }
+            }
+        };
+
+        PackAuditWriter audit = new PackAuditWriter(db.registry(), props());
+        PackService service = new PackService(store, null, engine, audit,
+                Path.of("runtime/packs-test-progress"));
+        p.declaredFileCount = engine.paths.size();
+        try {
+            service.runTask(taskId);
+        } catch (PackBuildException e) {
+            // 中止是**预期**的一种结局（回调次数 != 件数时必须中止）。
+            // 记下报文供断言点名原因，而不是让异常逃出去变成本组的意外失败
+            p.abortedWith = e.getMessage();
+        } finally {
+            probe.remove();
+        }
+        return p;
+    }
+
+    /** 探针的中转（匿名子类读它，故不能用局部变量） */
+    private static final ThreadLocal<ProgressProbe> probe = new ThreadLocal<>();
 
     private static com.ccr.config.DataSourceProperties props() {
         com.ccr.config.DataSourceProperties p = new com.ccr.config.DataSourceProperties();
@@ -333,32 +591,59 @@ class PackServiceGuardTest {
      * 静默失效。
      */
     private static String methodBody(Path file, String name) throws IOException {
+        List<String> all = methodBodies(file, name);
+        if (all.isEmpty()) {
+            throw new AssertionError("在 " + file.getFileName() + " 里找不到方法 " + name
+                    + "：本守卫依赖方法名作为定位锚点，改名必须同步改守卫。");
+        }
+        return all.get(0);
+    }
+
+    /**
+     * 截出<b>同名方法的所有重载</b>的方法体，按出现顺序返回。
+     *
+     * <p><b>为什么需要「所有重载」这个形态：</b>只取第一个会在「新增了重载」时
+     * 静默地守着一个方法——而真正走的那条路径是另一个。这个错的表现是
+     * 「守卫全绿而主路径无人看守」，与「守卫写错了」不同，它不报错。
+     */
+    private static List<String> methodBodies(Path file, String name) throws IOException {
         String src = stripComments(file);
         Pattern p = Pattern.compile(
                 "(?m)^    (?:public |private |static |final |protected )*[\\w\\.<>,\\[\\]\\s]+\\b"
                         + Pattern.quote(name) + "\\s*\\(");
         Matcher m = p.matcher(src);
-        if (!m.find()) {
-            throw new AssertionError("在 " + file.getFileName() + " 里找不到方法 " + name
-                    + "：本守卫依赖方法名作为定位锚点，改名必须同步改守卫。");
-        }
-        int open = src.indexOf('{', m.end());
-        if (open < 0) {
-            throw new AssertionError(name + " 的方法签名后没有方法体");
-        }
-        int depth = 0;
-        for (int i = open; i < src.length(); i++) {
-            char c = src.charAt(i);
-            if (c == '{') {
-                depth++;
-            } else if (c == '}') {
-                depth--;
-                if (depth == 0) {
-                    return src.substring(open, i + 1);
+        List<String> out = new ArrayList<>();
+        while (m.find()) {
+            // 【必须排掉调用点】正则的 `[\w\.<>,\[\]\s]+` 会把 `            return ` 也吃进来，
+            // 于是 `return build(...)` 被当成一个「方法声明」，随后 indexOf('{')
+            // 找到了 lambda 的 `{ }` —— 得到一个空方法体，断言莫名其妙地红。
+            // 这条坑的形态值得记：**同一条正则同时匹配「声明」与「调用」时，
+            // 报错会指向一个语义完全无关的位置。**
+            // 判据用「以 return 开头 / 含 =」而不是「含 .」：后者会误杀掉
+            // `private static PackTextWriter.ConfigInput xxx(` 这类限定类型名的声明。
+            String head = src.substring(m.start(), m.end()).trim();
+            if (head.startsWith("return") || head.contains("=")) {
+                continue;
+            }
+            int open = src.indexOf('{', m.end());
+            if (open < 0) {
+                throw new AssertionError(name + " 的方法签名后没有方法体");
+            }
+            int depth = 0;
+            for (int i = open; i < src.length(); i++) {
+                char c = src.charAt(i);
+                if (c == '{') {
+                    depth++;
+                } else if (c == '}') {
+                    depth--;
+                    if (depth == 0) {
+                        out.add(src.substring(open, i + 1));
+                        break;
+                    }
                 }
             }
         }
-        throw new AssertionError(name + " 的方法体没有配对的右花括号");
+        return out;
     }
 
     /**

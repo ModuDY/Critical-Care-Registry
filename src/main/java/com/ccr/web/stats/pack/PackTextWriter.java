@@ -307,6 +307,78 @@ public final class PackTextWriter {
     /** 科研库的称呼。**包内一律用这个词，不出现任何 schema 名** */
     static final String DB_ALIAS = "科研库";
 
+    /**
+     * {@code compiled.db_engine} 的 JSON 形态：{@code {family, major}}。
+     *
+     * <p><b>只两键，且不许再多。</b>加 {@code host} / {@code port} / {@code user} /
+     * {@code schema} 任一个，包就直接指认了部署拓扑，而包是发给外部机构的。
+     * 这里用白名单式装配（只 put 这两个），而不是「从 {@code DbEngine} 反射出去」——
+     * 后者在 {@code DbEngine} 加了字段时会自动泄漏出去，无人在那一刻会想到「包里多了一个字段」。
+     *
+     * @param engine {@code null} 直接抛：缺它时包读起来像「本包不需要声明方言」，
+     *               而复现者会把自己在两族库上算出的差异当成数据问题
+     */
+    static Map<String, Object> engineJson(DbEngine engine) {
+        if (engine == null) {
+            throw new IllegalArgumentException(
+                    "db_engine 为空，无法写 compiled 节：没有它，复现者无法解释"
+                            + "「条件相同而数字略差」——losDaysExpr 与 nextDay 在两族库上"
+                            + "编译出的 SQL 不同。应让取数阶段失败，而不是写 null 进包。");
+        }
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("family", engine.family());
+        m.put("major", engine.major());
+        return m;
+    }
+
+    /**
+     * {@code filter.is_empty} 的判据：<b>两个条件同时成立</b>。
+     *
+     * <p>① {@code described} 为空 —— 系统没有回显任何条件；
+     * ② {@code where_sql} 是恒真式（空，或 {@code 1=1} / {@code 1 = 1} 这类）。
+     *
+     * <p><b>为什么必须两个条件都看：</b>
+     * <ul>
+     *   <li><b>只看 ①</b> 会在「有人手写了 {@code WHERE 1=1}」时判反——
+     *       那时 {@code described} 是空的，但过滤条件在语义上确实是「无条件」，
+     *       <b>必须判 {@code is_empty=true}</b>；</li>
+     *   <li><b>只看 ②</b> 会在「描述写了但 where 为空」时判成 {@code true}，
+     *       而那种情况实际该报错——它是「筛选非空却编译不出条件」的情形，
+     *       {@code WhereCheck} 有专门的 fail 路径，<b>而包里拿不到这个信号
+     *       正是因为缺 {@code is_empty}</b>。</li>
+     * </ul>
+     * 两个条件缺一都会在一种真实可达的状态上判反。这正是「一个布尔字段承载了两个
+     * 独立的判断」时的典型形态：不是字段写错了，是判据少了一半。
+     *
+     * @param described {@code CohortFilter.describe()} 的结果
+     * @param whereSql  编译后的 WHERE（只含 {@code ?}）
+     */
+    public static boolean isEmptyFilter(List<String> described, String whereSql) {
+        boolean noDescribe = described == null || described.isEmpty();
+        return noDescribe && isTautology(whereSql);
+    }
+
+    /**
+     * 判断一段 WHERE 是否恒真式。
+     *
+     * <p>只认三种形态：<b>空串</b>（最常见）、{@code 1=1}、{@code 1 = 1}。
+     * 不做更聪明的解析（比如识别 {@code a=a} 或括号套括号）——<b>认不出来的就返回
+     * {@code false}</b>，让 {@code is_empty} 保守地为假。方向是刻意的：
+     * 把一个真实的筛选判成「无条件」，会让读者以为这批人没筛过（而后面的分母
+     * 全都对不上）；把「无条件」判成「有筛选」只会让读者多查一次。
+     */
+    static boolean isTautology(String whereSql) {
+        if (whereSql == null) {
+            return true;
+        }
+        String s = whereSql.trim();
+        if (s.isEmpty()) {
+            return true;
+        }
+        // 去空格后比较，避免 " 1 = 1 " / "1=1" 两种写法漏掉一种
+        return s.replace(" ", "").equals("1=1");
+    }
+
     private PackTextWriter() {
     }
 
@@ -536,33 +608,51 @@ public final class PackTextWriter {
      * 且 {@code whereClause} 必须是<b>只含 {@code ?} 占位符</b>的编译结果
      * （已核实 {@code CohortFilterSql.Compiled} 如此）。实际值全走 {@code params} 数组。
      * 不给它字段，就不用靠「记得别写」——这是本类唯一能真正挡住部署拓扑泄露的做法。
+     *
+     * <p><b>字段按「两节」分组，分组本身就是层级契约：</b>
+     * <ul>
+     *   <li>{@code filterJson} / {@code filterDescribed} / {@code filterIsEmpty} ——
+     *       <b>用户提交了什么</b>，进 {@code filter} 节；</li>
+     *   <li>{@code whereClause} / {@code params} / {@code groupKey} /
+     *       {@code groupLabel} / {@code missingGroupLabel} / {@code dbEngine} ——
+     *       <b>编译出什么</b>，进 {@code compiled} 节。</li>
+     * </ul>
+     * 两节必须分开：{@code filter.raw} 含<b>实际取值</b>，{@code compiled.where_sql} 只含
+     * {@code ?}。混在一节里时，读者无法判断某个 {@code where} 是原文还是编译结果——
+     * 而这两者恰好<b>必须不同</b>，混起来后「把原文当编译结果抄进方法学」与
+     * 「把 {@code ?} 版当条件原文去复现」都会发生。
+     *
+     * @param filterDescribed {@code CohortFilter.describe()} 的逐条中文回显。
+     *                        <b>方法学段落唯一能整句抄的中文</b>：让读者从
+     *                        {@code {"losDaysMin":3}} 反推「≥3 天且不含入科当天」是做不到的
+     * @param filterIsEmpty   是否空条件。<b>判据必须是「两个条件同时成立」</b>
+     *                        （见 {@link #isEmptyFilter}）：只看
+     *                        {@code described} 会在「有人手写了 {@code WHERE 1=1}」时判错，
+     *                        只看 {@code where_sql} 会在「描述写了但 where 为空」时判错，
+     *                        而后者正是「筛选非空却编译不出条件」这个矛盾的唯一可判据
+     * @param dbEngine        数据库族与大版本。<b>不许写死字符串</b>：本项目双方言，
+     *                        写死会让另一族的包指认错方言，而它读起来完全正常
      */
     public record ConfigInput(String datasetCode, String computeFingerprint,
                               List<String> fingerprintInputs,
-                              String filterJson, String whereClause, List<Object> params,
-                              String groupKey, Map<String, Object> manifest,
+                              // ---- filter 节：用户提交了什么 ----
+                              String filterJson, List<String> filterDescribed,
+                              boolean filterIsEmpty,
+                              // ---- compiled 节：编译出什么 ----
+                              String whereClause, List<Object> params,
+                              String groupKey, String groupLabel, String missingGroupLabel,
+                              DbEngine dbEngine,
+                              // ---- 其余各节 ----
+                              Map<String, Object> manifest,
                               Map<String, String> chartScopes,
                               String appVersionOverride, String gitCommit,
                               List<Map<String, Object>> denominatorLedger,
                               List<Map<String, Object>> denominatorRelations) {
 
-        /**
-         * 兼容旧调用点：无分母账本时两个列表为空。
-         *
-         * <p><b>留这个构造器不是为了向后兼容代码，是为了让「没有账本」这件事
-         * 在调用处可读：</b>分母账本是 P0 必填（PRD §3.4.1），空列表进包
-         * 意味着那一节整段缺失，而读者会以为「这个包没有分母」。
-         * 故 {@code PackBuilder} 走的是 13 参那个；此处仅供只读 JSON 结构的测试。
-         */
-        public ConfigInput(String datasetCode, String computeFingerprint,
-                           List<String> fingerprintInputs,
-                           String filterJson, String whereClause, List<Object> params,
-                           String groupKey, Map<String, Object> manifest,
-                           Map<String, String> chartScopes,
-                           String appVersionOverride, String gitCommit) {
-            this(datasetCode, computeFingerprint, fingerprintInputs, filterJson,
-                    whereClause, params, groupKey, manifest, chartScopes,
-                    appVersionOverride, gitCommit, List.of(), List.of());
+        public ConfigInput {
+            filterDescribed = filterDescribed == null ? List.of() : List.copyOf(filterDescribed);
+            params = params == null ? List.of() : List.copyOf(params);
+            whereClause = whereClause == null ? "" : whereClause;
         }
     }
 
@@ -633,20 +723,50 @@ public final class PackTextWriter {
         binding.put("recipient_note", RECIPIENT_NOTE);
         root.put("binding", binding);
 
-        // ---------------- filter ----------------
+        // ---------------- filter：用户提交了什么 ----------------
+        // 【两节的边界：filter 是输入、compiled 是输出】
+        // 混在一节时读者无法判断某个 where 是原文还是编译结果，而这两者**必须不同**
+        // （原文含实际取值、编译结果只含 ?）。混起来后两种误读都会发生：
+        // 把原文当编译结果抄进方法学（把病历号写进论文），
+        // 或把 ? 版当条件原文去复现（复现不出来）。
         Map<String, Object> filter = new LinkedHashMap<>();
         // 原文原样存字符串，不解析再序列化：解析一次就会改变键序与数字格式
         filter.put("raw", in.filterJson() == null ? "" : in.filterJson());
-        filter.put("compiled_where", in.whereClause() == null ? "" : in.whereClause());
-        filter.put("params", in.params() == null ? List.of() : in.params());
-        filter.put("params_note",
-                "compiled_where 只含 ? 占位符，实际值在本数组，按出现顺序一一对应。"
-                        + "故本文件的 where 文本可安全外发——它不含任何具体取值。");
-        filter.put("database_alias", DB_ALIAS);
+        // 人读回显。**这是方法学段落唯一能整句抄的中文**：
+        // 让读者从 {"losDaysMin":3} 反推「≥3 天且不含入科当天」是做不到的，
+        // 而「含不含入科当天」会改变 n，n 改了所有图表都要改
+        filter.put("described", in.filterDescribed());
+        // 是否空条件。判据见 isEmptyFilter()：**两个条件同时成立**，
+        // 只看一个都会在一种真实可达的状态上判反
+        filter.put("is_empty", in.filterIsEmpty());
+        // 【database_alias 不在这里】它既不是「用户提交了什么」，也不是「编译出什么」，
+        // 而是**构建环境**，故只在 environment 节写一次（PRD §3.4 的 environment 行）。
+        // 曾同时在 filter 与 environment 各写一份：两处同值，改一处后包里就有两个
+        // 「库叫什么」的答案，而两份都读得通、都不报错
         root.put("filter", filter);
 
-        // ---------------- 分组 ----------------
-        root.put("group_key", in.groupKey());
+        // ---------------- compiled：编译出什么 ----------------
+        Map<String, Object> compiled = new LinkedHashMap<>();
+        compiled.put("where_sql", in.whereClause());
+        // 数组形态而非字符串：天然规避 [3.0] vs [3] 的序列化陷阱，
+        // 读者也不必自己解析 JSON 字符串
+        compiled.put("params", in.params());
+        compiled.put("params_note",
+                "where_sql 只含 ? 占位符，实际值在本数组，按出现顺序一一对应。"
+                        + "故本文件的 where_sql 可安全外发——它不含任何具体取值。");
+        // 【db_engine 必须在本节，不许放 filter 下】
+        // 现实现的 compiled_where / params 都曾在 filter 下，故「顺手跟过去」
+        // 是最自然的写法——而这正是 C14′②b 那两条反向断言要拦的
+        compiled.put("db_engine", engineJson(in.dbEngine()));
+        // group_* 三键也在本节的理由：它们描述「这段 SQL 按什么分组」，
+        // 与 where_sql 是同一件事的两面。放顶层时读者按 compiled 找、找不到，
+        // 会得出「这个包没声明分组」的结论——那是关于**内容**的错结论
+        compiled.put("group_key", in.groupKey());
+        compiled.put("group_label", in.groupLabel());
+        // 缺失组单列不丢弃（§6.4），读者必须知道那一列是什么：
+        // 「（缺失）」这一列会被当成一个真实的取值得出临床结论
+        compiled.put("missing_group_label", in.missingGroupLabel());
+        root.put("compiled", compiled);
 
         // ---------------- 图表回显 ----------------
         Map<String, Object> charts = new LinkedHashMap<>();

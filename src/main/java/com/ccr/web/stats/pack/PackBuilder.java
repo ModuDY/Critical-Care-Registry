@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 
 /**
  * 24 件产物的组装（T7.2c）。
@@ -333,6 +334,51 @@ public class PackBuilder {
     public Built build(PackSnapshot snapshot, List<ConsistencyItem> items,
                        PackMeasures measures, ChartFigures figures,
                        PackSpec spec, String exportCode, String computedAt) {
+        // 既有 6 参调用点全部走这条：不传回调等于「不需要进度」
+        return build(snapshot, items, measures, figures, spec, exportCode, computedAt,
+                f -> { });
+    }
+
+    /**
+     * 组装 24 件，<b>每产出一件就回调一次</b>。
+     *
+     * <p><b>为什么回调必须是「每件立刻调」而不是「循环结束后补一轮」：</b>
+     * 后者在功能上等价于「不回调」——那时 {@code done_count} 仍只有 0 与 24 两个取值，
+     * 而 24 件组装 + ZIP 压缩的十几到二十几秒静默全部落在 60 s 心跳阈值这一层。
+     * 「已生成 18/24」这类显示此前从来没被真实数据驱动过，它是一个只有两个取值的动画。
+     *
+     * <p>故本方法的落地形态是：<b>每个 {@code files.add} 都被替换成
+     * {@link Emitter#add}</b>，包括 {@code appendStrobe} / {@code appendTable1} /
+     * {@code appendOneChart} 里面那些。这份纪律有一个可执行判据：
+     * 把回调换成空实现后，{@code progress} 序列必须退化成 {@code [0, 24]}；
+     * 而这只有在「回调真的每件都调」时才成立。
+     *
+     * <p><b>为什么回调参数是 {@link PackFile} 而不是「第几件」：</b>件序号与路径的对应
+     * 关系在 {@link #VERIFIED_PATHS} 里已经声明过一次；再传一个序号等于把同一件事
+     * 表达两遍，而两处对不上时（清单顺序改了、组装顺序没改）没有任何断言能发现。
+     * 传文件对象，调用方数个数即可，也可以按路径做别的判断。
+     *
+     * <p><b>回调里不得取数</b>：它的职责是「记一笔」，不是推进业务。往回调里塞一次查库，
+     * 就等于给「构建器不取数」这条编译期保证开了一个后门。回调里抛异常会中止组装并
+     * 原样上抛——这是刻意的：写库失败时继续算完剩下 20 件，只会让一批没人能取的产物
+     * 白算一遍。
+     *
+     * @param onFile 每件产物<b>加入列表之后立刻</b>调用。不得为 {@code null}
+     *               （6 参重载已给出空实现，调用方不必判断）
+     */
+    public Built build(PackSnapshot snapshot, List<ConsistencyItem> items,
+                       PackMeasures measures, ChartFigures figures,
+                       PackSpec spec, String exportCode, String computedAt,
+                       Consumer<PackFile> onFile) {
+        // 【null 必须在这里拦，不能靠每个 emit 处判断】
+        // 允许 null 就得在每次回调处判一次，而漏判的那一处会在真库上抛 NPE——
+        // 失败点（第十几件产物）离原因（调用方漏传）很远。
+        // 抛 IllegalArgumentException 而不是 PackBuildException：这是**程序写错**，
+        // 不是「这批数据出不了包」，两者的处置不同（改代码 vs 改条件）。
+        if (onFile == null) {
+            throw new IllegalArgumentException(
+                    "进度回调不能为 null：不需要进度请用 6 参重载，它内部传的是空实现。");
+        }
         // ---------------- 前置校验 ----------------
         if (snapshot == null) {
             throw new PackBuildException("precheck", "取数快照为空，无法出包。", null);
@@ -395,35 +441,37 @@ public class PackBuilder {
 
         // ---------------- ① 21 件内容文件 ----------------
         List<PackFile> files = new ArrayList<>(TOTAL_FILES);
+        // 【发布器】每个追加都必须走它（不是直接 files.add），见 Emitter 的注释
+        Emitter out = new Emitter(files, onFile);
 
         // 1) manifest.csv
         // manifestRows 只允许调一次：同一 datasetCode 调两次等于允许两次读库之间表变了，
         // 而两次之间变了的表现是「同一个 CSV 里两段证据来自不同时刻」——无人能发现
         List<String[]> manifest = manifestRows.rows(datasetCode);
-        files.add(generated(P_MANIFEST, PackTextWriter.manifestCsv(
+        out.add(generated(P_MANIFEST, PackTextWriter.manifestCsv(
                 manifest, datasetCode, stampFp)));
 
         // 2) analysis-config.json
-        files.add(generated(P_CONFIG, PackTextWriter.analysisConfig(
+        out.add(generated(P_CONFIG, PackTextWriter.analysisConfig(
                 configInput(snapshot, spec, computeFp, measures))));
 
         // 3) consistency-check.csv（与 /api/packs/precheck.csv 同一实现）
-        files.add(generated(P_CONSISTENCY, PackTextWriter.consistencyCsv(
+        out.add(generated(P_CONSISTENCY, PackTextWriter.consistencyCsv(
                 items, PackConsistencyChecker.denominators(measures), snapshot.dictionaryCounts(),
                 datasetCode, stampFp, snapshot.filter().describe().isEmpty()
                         ? "(无附加条件)" : String.join("；", filterEcho))));
 
         // 4–6) strobe 三件：同一 funnel，一张 Figure 出两种字节 + 一张 CSV
-        appendStrobe(files, snapshot, stamp);
+        appendStrobe(out, snapshot, stamp);
 
         // 7–8) table1 两件：同一 build() Map 两次序列化。BOM 只加在 .csv 上
-        appendTable1(files, snapshot, stampFp);
+        appendTable1(out, snapshot, stampFp);
 
         // 9–20) 三张图 × 四格式
-        appendFigures(files, figures, datasetCode, stampFp);
+        appendFigures(out, figures, datasetCode, stampFp);
 
         // 21) 变量字典
-        files.add(generated(P_DICT, PackTextWriter.dictionaryCsv(
+        out.add(generated(P_DICT, PackTextWriter.dictionaryCsv(
                 snapshot.dictionaryRows(), snapshot.dictionaryCounts(),
                 datasetCode, stampFp,
                 snapshot.manifest() == null ? null : snapshot.manifest().get("dictionaryVersion"))));
@@ -459,7 +507,7 @@ public class PackBuilder {
                         // 走 test.computed，**不读 CSV**——三条「更简单」的数法都错，见方法注释
                         PackTextWriter.computedTestCount(snapshot.table1()),
                         PackTextWriter.gap5bReason(snapshot.table1()))));
-        files.add(indexFile);
+        out.add(indexFile);
 
         // 【自我校验】对照表列出的路径集合必须 == 其余 21 个被校验文件
         // 漏列一件时不报错，接收方会以为拿到了完整的包——比报错危险得多
@@ -476,7 +524,7 @@ public class PackBuilder {
         assertNoPackIdentityIn(files, P_INDEX, packFp);
 
         // ---------------- ③ SHA256SUMS.txt（第 23 件） ----------------
-        files.add(new PackFile(P_SUMS, PackFile.Kind.CHECKSUM, false,
+        out.add(new PackFile(P_SUMS, PackFile.Kind.CHECKSUM, false,
                 PackTextWriter.sha256Sums(files, packFp, FINGERPRINT_COVERED)));
         int sumsLines = countSumLines(files);
         if (sumsLines != VERIFIED_FILES) {
@@ -491,7 +539,7 @@ public class PackBuilder {
         // 它是本次构建里最后一个依赖 pack_fingerprint 的产物
         String packId = PACK_ID_PREFIX + packFp.substring(0,
                 Math.min(PACK_ID_CHARS, packFp.length()));
-        files.add(new PackFile(P_LOG, PackFile.Kind.LOG, false,
+        out.add(new PackFile(P_LOG, PackFile.Kind.LOG, false,
                 PackTextWriter.packLog(packId, computedAt, spec, exportCode, datasetCode,
                         computeFp, TOTAL_FILES, VERIFIED_FILES)));
 
@@ -522,6 +570,43 @@ public class PackBuilder {
     // ================================================================
 
     /**
+     * 只做一件事的发布器：<b>把一件产物加进列表，然后立刻通知调用方</b>。
+     *
+     * <p><b>为什么要把 {@code files.add} 收成一个对象，而不是每处写
+     * {@code files.add(x); onFile.accept(x);} 两行：</b>
+     * 两行写法下，「漏掉第二行」是一个不会报错、也不会被任何断言发现的错误——
+     * 症状只是「某一件产物的进度没刷」，而那件恰好是最后一个时，
+     * 界面显示 23/24 直到 ready。<b>收成一个方法后，漏掉第二行这件事在结构上写不出来。</b>
+     *
+     * <p>这条纪律有一份可执行判据（{@code PackDeterminismGuardTest}）：
+     * 把回调换成空实现，{@code progress} 序列必须退化成 {@code [0, 24]}；
+     * 而序列正常时它必须是 24 个递增值、路径集合恰等于
+     * {@link #VERIFIED_PATHS} ∪ {@link #UNVERIFIED_PATHS} 且无重复。
+     *
+     * <p><b>为什么不直接在 {@code files} 外面包一个 {@code List} 实现：</b>
+     * 那样「追加」与「通知」的耦合藏在一个接口实现里，
+     * 而 {@code files} 还会被 {@code indexHashes} / {@code packFingerprint} /
+     * {@code selfCheckIndex} 读——那些读操作不该经过一个带副作用的包装。
+     * 副作用只在「写入那一刻」发生，这是本类唯一需要的确定性。
+     */
+    private static final class Emitter {
+
+        private final List<PackFile> files;
+        private final Consumer<PackFile> onFile;
+
+        Emitter(List<PackFile> files, Consumer<PackFile> onFile) {
+            this.files = files;
+            this.onFile = onFile;
+        }
+
+        /** 追加一件并<b>立即</b>回调。回调顺序 == 追加顺序 == 组装顺序 */
+        void add(PackFile file) {
+            files.add(file);
+            onFile.accept(file);
+        }
+    }
+
+    /**
      * strobe 三件：一张 {@link Figure} 出 SVG 与 PNG，另有一张 CSV。
      *
      * <p><b>为什么 CSV 与图必须来自同一份 funnel：</b>图中的「本步排除 214」与
@@ -532,7 +617,7 @@ public class PackBuilder {
      * 图内 label 有宽度上限会被 {@code fitLabel} 截断，若两处都截，
      * 被截掉的那半句就彻底丢了。
      */
-    private void appendStrobe(List<PackFile> files, PackSnapshot snapshot, Stamp stamp) {
+    private void appendStrobe(Emitter out, PackSnapshot snapshot, Stamp stamp) {
         Map<String, Object> funnel = snapshot.funnel();
         long base = PackTextWriter.num(funnel.get("baseAvailable"));
         long finalCount = PackTextWriter.num(funnel.get("finalCount"));
@@ -565,12 +650,12 @@ public class PackBuilder {
         // 这样「清单顺序即组装顺序」这句话才成立；否则读清单去对代码的人会
         // 以为漏了 CSV。顺序不影响任何哈希：pack_fingerprint 与 SHA256SUMS
         // 都按 path 字典序重排
-        files.add(generated(P_STROBE_CSV, PackTextWriter.strobeCsv(
+        out.add(generated(P_STROBE_CSV, PackTextWriter.strobeCsv(
                 funnel, snapshot.datasetCode(),
                 stamp.fingerprint16(), snapshot.filter().describe())));
-        files.add(new PackFile(P_STROBE_SVG, PackFile.Kind.GENERATED, true,
+        out.add(new PackFile(P_STROBE_SVG, PackFile.Kind.GENERATED, true,
                 holder.svg()));
-        files.add(new PackFile(P_STROBE_PNG, PackFile.Kind.GENERATED, true,
+        out.add(new PackFile(P_STROBE_PNG, PackFile.Kind.GENERATED, true,
                 holder.png()));
     }
 
@@ -612,15 +697,15 @@ public class PackBuilder {
      * <p><b>BOM 只在 {@code .csv} 上。</b>{@code .md} 带 BOM 会让部分 Markdown
      * 解析器把 BOM 当正文首字符，首行标题渲染成乱码方块。两处都加是常见错法。
      */
-    private void appendTable1(List<PackFile> files, PackSnapshot snapshot, String stampFp) {
+    private void appendTable1(Emitter out, PackSnapshot snapshot, String stampFp) {
         Map<String, Object> table1 = snapshot.table1();
         String filterText = snapshot.filter().describe().isEmpty()
                 ? "未加任何筛选条件（全院口径）"
                 : String.join("；", snapshot.filter().describe());
 
-        files.add(generated(P_TABLE1_CSV, PackTextWriter.table1Csv(
+        out.add(generated(P_TABLE1_CSV, PackTextWriter.table1Csv(
                 table1, snapshot.datasetCode(), stampFp, groupKeyOf(snapshot), filterText)));
-        files.add(generated(P_TABLE1_MD, PackTextWriter.table1Md(
+        out.add(generated(P_TABLE1_MD, PackTextWriter.table1Md(
                 table1, snapshot.datasetCode(), stampFp, groupKeyOf(snapshot), filterText)));
     }
 
@@ -648,12 +733,12 @@ public class PackBuilder {
      * 而 {@code los.png} 会被贴进 PPT、{@code los-data.csv} 会被贴进 R——
      * 脱离之后两份同编码不同时刻的图在邮箱里无法分辨。
      */
-    private void appendFigures(List<PackFile> files, ChartFigures figures,
+    private void appendFigures(Emitter out, ChartFigures figures,
                                String datasetCode, String stampFp) {
         Stamp stamp = new Stamp(datasetCode, stampFp);
-        appendOneChart(files, "los", restampOf(figures.los(), stamp), stampFp);
-        appendOneChart(files, "outcome", restampOf(figures.outcome(), stamp), stampFp);
-        appendOneChart(files, "score", restampOf(figures.score(), stamp), stampFp);
+        appendOneChart(out, "los", restampOf(figures.los(), stamp), stampFp);
+        appendOneChart(out, "outcome", restampOf(figures.outcome(), stamp), stampFp);
+        appendOneChart(out, "score", restampOf(figures.score(), stamp), stampFp);
     }
 
     /**
@@ -690,7 +775,7 @@ public class PackBuilder {
         }
     }
 
-    private void appendOneChart(List<PackFile> files, String key,
+    private void appendOneChart(Emitter out, String key,
                                 ChartExportService.Built built, String stampFp) {
         if (built == null) {
             throw new PackBuildException("render:" + key,
@@ -701,16 +786,16 @@ public class PackBuilder {
         String base = "figures/" + key;
 
         // PNG 300dpi：期刊投稿的位图下限
-        files.add(new PackFile(base + ".png", PackFile.Kind.REUSED, true,
+        out.add(new PackFile(base + ".png", PackFile.Kind.REUSED, true,
                 renderPng(built, key)));
         // SVG 文本可编辑
-        files.add(new PackFile(base + ".svg", PackFile.Kind.REUSED, true,
+        out.add(new PackFile(base + ".svg", PackFile.Kind.REUSED, true,
                 renderSvg(built, key)));
         // PDF 矢量印刷版（文字已转路径、不嵌字体）
-        files.add(new PackFile(base + ".pdf", PackFile.Kind.REUSED, true,
+        out.add(new PackFile(base + ".pdf", PackFile.Kind.REUSED, true,
                 renderPdf(built, key)));
         // 绘图数据：与图上柱高逐格一致
-        files.add(new PackFile(base + "-data.csv", PackFile.Kind.REUSED, true,
+        out.add(new PackFile(base + "-data.csv", PackFile.Kind.REUSED, true,
                 PackTextWriter.utf8(built.csv())));
     }
 
@@ -761,14 +846,53 @@ public class PackBuilder {
 
         Map<String, Long> dens = PackConsistencyChecker.denominators(measures);
 
+        // describe() 只取一次：它要进 filter.described（人读回显），
+        // 而 is_empty 的判据之一也是它。调用两次等于允许两次之间条件对象变了
+        List<String> described = snapshot.filter().describe();
+
         return new PackTextWriter.ConfigInput(
                 snapshot.datasetCode(), computeFp,
                 fingerprintInputs(),
+                // ---- filter 节：用户提交了什么 ----
                 spec == null ? null : spec.filterJson(),
+                described,
+                // 判据是「两个条件同时成立」，见 PackTextWriter.isEmptyFilter
+                PackTextWriter.isEmptyFilter(described, snapshot.whereClause()),
+                // ---- compiled 节：编译出什么 ----
                 snapshot.whereClause(), snapshot.params(),
-                groupKeyOf(snapshot), snapshot.manifest(), scopes, null, null,
+                groupKeyOf(snapshot), groupLabelOf(snapshot), missingGroupLabelOf(snapshot),
+                // db_engine 随快照走（取数阶段读一次连接元数据）。
+                // **不在本类里读**：给本类一个 DataSource 就等于给「不取数」这条
+                // 编译期保证开了后门，而下一个人在那里补的第一条 SELECT 没有任何东西拦住
+                snapshot.dbEngine(),
+                // ---- 其余各节 ----
+                snapshot.manifest(), scopes, null, null,
                 denominatorLedger(dens, measures),
                 denominatorRelations(dens, measures));
+    }
+
+    /**
+     * 分组变量的中文名。与 {@link #groupKeyOf} 同源（都取 {@code table1} 的回显），
+     * <b>不读 {@code spec}</b>：用户提交的分组键与实际生效的分组可能不同
+     * （未知变量会让 Table 1 报 {@code error}，而那时 {@code groupKey} 回显为空）。
+     * 包里要写的是<b>实际生效</b>的那一个。
+     */
+    private static String groupLabelOf(PackSnapshot snapshot) {
+        Object g = snapshot.table1() == null ? null : snapshot.table1().get("groupLabel");
+        return g == null ? null : String.valueOf(g);
+    }
+
+    /**
+     * 缺失组的字面量。
+     *
+     * <p><b>取自 {@code Table1Service.MISSING_GROUP}，不写字符串。</b>
+     * 它是 Table 1 里那一列的实际标题；两处各写一份时，改一处后包里写的是
+     * 「（缺失）」而表头是别的字——读者会把那一列当成一个真实取值得出临床结论。
+     */
+    private static String missingGroupLabelOf(PackSnapshot snapshot) {
+        boolean grouped = snapshot.table1() != null
+                && snapshot.table1().get("groupKey") != null;
+        return grouped ? com.ccr.web.stats.Table1Service.MISSING_GROUP : null;
     }
 
     /**

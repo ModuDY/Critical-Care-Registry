@@ -172,7 +172,11 @@ public class PackConsistencyChecker {
                 t1, funnel, los, outcome, score, dictRows, dictCounts,
                 meta.rowCount(), meta.columnCount(),
                 compiled.whereClause(), compiled.params(),
-                null, null, null);
+                null, null, null,
+                // 【db_engine 只在这里读一次】
+                // 本类是唯一允许碰库的层；构建器拿到的是已取好的值。
+                // 若改到构建器里读，就把「不得中途取数」从编译期保证降级成注释约定
+                DbEngine.read(registry.getResearch()));
     }
 
     // ================================================================

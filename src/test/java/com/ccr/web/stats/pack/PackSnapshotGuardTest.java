@@ -102,8 +102,12 @@ class PackSnapshotGuardTest {
             // 下游 requireClean / evaluate 会直接解引用，留 null 会让一处
             // 缺省变成 NPE —— 而 NPE 的报错指向判定代码，不指向「谁没给这个字段」
             PackSnapshot s = new PackSnapshot("DS-1", "t", Map.of("available", true),
+                    // dbEngine 故意传 null：本用例验的是「其余字段折成安全默认值」，
+                    // 而 dbEngine **不**折默认值——缺它必须让出包失败（见 engineJson），
+                    // 写一个「未知」会让包声称「本案与方言无关」，而复现者会把两族库上的
+                    // 数字差异当成数据问题
                     null, null, null, null, null, null, null, null,
-                    0L, 0L, null, null, null, null, null);
+                    0L, 0L, null, null, null, null, null, null);
             assertAll(
                     () -> assertEquals(CohortFilter.empty(), s.filter()),
                     () -> assertTrue(s.dictionaryRows().isEmpty()),
@@ -235,7 +239,7 @@ class PackSnapshotGuardTest {
                     table1(3849, 12), funnel(6623, 3849, true),
                     cleanChart("los"), cleanChart("outcome"), cleanChart("score"),
                     List.of(dictRow("drug")), Map.of("drug", 1L), 3849, 24,
-                    "", List.of(), null, null, null);
+                    "", List.of(), null, null, null, MARIADB);
             PackRefused e = assertThrows(PackRefused.class, s::requireClean);
             assertTrue(e.getMessage().contains("manifest"), e.getMessage());
             assertTrue(!e.diagnosis().isEmpty() || !e.missingFiles().isEmpty(),
@@ -277,6 +281,15 @@ class PackSnapshotGuardTest {
         return r;
     }
 
+    /**
+     * 本测试的默认方言：<b>与 {@code FakePackDb.metaData()} 一致</b>。
+     *
+     * <p>替身对 {@code getDatabaseProductName()} 只实现 MariaDB 一侧，
+     * 故这里的 fixture 也必须是 MariaDB——两边不同值时，会出现
+     * 「包里写 dm、替身按 mysql 拼 SQL」这种只对着源码读才发现的错位。
+     */
+    static final DbEngine MARIADB = new DbEngine(DbEngine.FAMILY_MARIADB, 10);
+
     static com.ccr.web.stats.export.ChartExportService.Built cleanChart(String key) {
         return new com.ccr.web.stats.export.ChartExportService.Built(key, null, key + " 标题",
                 key + ".csv", "a,b\n1,2\n", Map.of("cohortTotal", 3849L, "total", 3849L,
@@ -289,7 +302,7 @@ class PackSnapshotGuardTest {
                 CohortFilter.empty(), table1(3849, 12), funnel(6623, 3849, true),
                 chart, cleanChart("outcome"), cleanChart("score"),
                 List.of(dictRow("drug")), Map.of("drug", 1L), 3849, 24,
-                "", List.of(), null, null, null);
+                "", List.of(), null, null, null, MARIADB);
     }
 
     static PackSnapshot snapshot(Map<String, Object> table1, Map<String, Object> funnel,
@@ -303,7 +316,7 @@ class PackSnapshotGuardTest {
         return new PackSnapshot("DS-1", "t", manifest, CohortFilter.empty(),
                 table1, funnel, cleanChart("los"), cleanChart("outcome"), cleanChart("score"),
                 dictRows, Map.of("drug", (long) dictRows.size()), 3849, 24,
-                "", List.of(), null, null, null);
+                "", List.of(), null, null, null, MARIADB);
     }
 
     private static String refusedMessage(Map<String, Object> table1) {

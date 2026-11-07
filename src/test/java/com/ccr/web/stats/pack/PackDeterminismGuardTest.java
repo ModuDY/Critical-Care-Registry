@@ -641,15 +641,29 @@ class PackDeterminismGuardTest {
             PackBuilder.Built built = build(s, "2026-11-07 22:00:00");
             String json = text(built.file(PackBuilder.P_CONFIG));
 
-            // 编译后 WHERE 里不得出现具体取值。本用例用「≥3 天」这个条件，
-            // 若 WHERE 里出现 3，说明值被拼进了 SQL 文本
-            assertTrue(json.contains("compiled_where"), "必须写 compiled_where");
-            String where = s.whereClause();
-            if (!where.isEmpty()) {
-                assertTrue(where.contains("?"),
-                        "compiled_where 必须含 ? 占位符: " + where);
+            // 编译结果在 `compiled` 节下，**不在 `filter` 下**（§15 C14′②a）。
+            // filter 是「用户提交了什么」（原文含实际取值），compiled 是「编译出什么」
+            // （只含 ?）。两节混在一处时，读者无法判断某个 where 是原文还是编译结果，
+            // 而这两者恰好**必须不同** —— 于是「把原文抄进方法学」与
+            // 「把 ? 版当条件原文去复现」两种误读都会发生
+            assertTrue(json.contains("\"compiled\""), "必须写 compiled 节");
+            assertFalse(json.contains("compiled_where"),
+                    "filter 下不得再有旧键 compiled_where：搬完必须当场删旧键。"
+                            + "两个位置都写时「包里有 where」这条断言照样绿，"
+                            + "而读者会从 filter 里读到一份不含取值的 where——"
+                            + "把它当条件原文复现的人复现不出来");
+
+            // 用 JSON 树取，不用字符串搜：字符串搜会被 filter.raw 里存的原文骗过
+            // （原文本身就可能含 "where" 字样），而那正是本用例要区分的两件事
+            com.fasterxml.jackson.databind.JsonNode where =
+                    jsonOf(built).path("compiled").path("where_sql");
+            assertEquals(s.whereClause(), where.asText(""),
+                    "compiled.where_sql 必须逐字等于快照的编译结果");
+            if (!where.asText("").isEmpty()) {
+                assertTrue(where.asText("").contains("?"),
+                        "compiled.where_sql 必须含 ? 占位符: " + where.asText(""));
                 int paramsCount = s.params().size();
-                int qCount = where.length() - where.replace("?", "").length();
+                int qCount = where.asText("").length() - where.asText("").replace("?", "").length();
                 assertEquals(qCount, paramsCount,
                         "? 的个数必须与 params 数组长度一致——"
                                 + "不一致时包里写的是「有 3 个条件但只给了 2 个值」");
@@ -1519,8 +1533,16 @@ class PackDeterminismGuardTest {
             PackTextWriter.ConfigInput in = new PackTextWriter.ConfigInput(
                     s.datasetCode(), s.computeFingerprint(),
                     PackBuilder.fingerprintInputs(),
-                    null, s.whereClause(), s.params(),
-                    "deceased", noNote, Map.of(), null, null);
+                    // filter 节：本用例不关心原文，只驱动 evidence 的兜底分支
+                    null, s.filter().describe(),
+                    PackTextWriter.isEmptyFilter(s.filter().describe(), s.whereClause()),
+                    // compiled 节
+                    s.whereClause(), s.params(),
+                    "deceased", "住院死亡", com.ccr.web.stats.Table1Service.MISSING_GROUP,
+                    s.dbEngine(),
+                    noNote, Map.of(), null, null,
+                    // 本用例不验分母账本，故两个列表都空（与 PackBuilder 的 18 参调用不同）
+                    List.of(), List.of());
 
             String json = new String(PackTextWriter.analysisConfig(in), StandardCharsets.UTF_8);
             com.fasterxml.jackson.databind.JsonNode ev;
@@ -1781,7 +1803,11 @@ class PackDeterminismGuardTest {
                 null, "预检阶段不重算内容哈希",
                 // 计算指纹：本测试用一个固定值模拟 checking 阶段算出的结果。
                 // **不是在本测试里算的**：PackBuilder 不算指纹（三个身份分离）
-                "f0e1d2c3b4a5968778695a4b3c2d1e0ff0e1d2c3b4a5968778695a4b3c2d1e0f");
+                "f0e1d2c3b4a5968778695a4b3c2d1e0ff0e1d2c3b4a5968778695a4b3c2d1e0f",
+                // 方言：与 FakePackDb.metaData() 一致（替身只实现 MariaDB 一侧）。
+                // 两边不同值时会出现「包里写 dm、替身按 mysql 拼 SQL」这种
+                // 只对着源码读才发现的错位
+                PackSnapshotGuardTest.MARIADB);
     }
 
     /** 与 snapshot 里 funnel/table1 的 WHERE 一致的条件对象 */
@@ -2144,8 +2170,52 @@ class PackDeterminismGuardTest {
                 spec(), "PK20261107220000001", computedAt);
     }
 
+    /**
+     * <b>真构建器必须对每一件产物调用一次回调</b>，且顺序与 {@code allPaths} 的声明顺序一致。
+     *
+     * <p><b>为什么这条必须打在真构建器上、而不是编排层的替身上：</b>替身 {@code Engine}
+     * 的回调是测试自己发的，它只证明「编排层会把回调接上」，<b>完全证明不了构建器
+     * 会每件都调</b>。我做过一次反证：把 {@code Emitter.add} 里的
+     * {@code onFile.accept(file)} 删掉（只 {@code files.add}、不回调），
+     * {@code PackServiceGuardTest} 9 例与 {@code PackDeterminismGuardTest} 45 例
+     * <b>全绿</b>——因为没有任何断言在看真构建器。那条反证把本用例的必要性直接量出来了。
+     *
+     * <p><b>为什么不断言「与 INDEX.md 清单顺序一致」：</b>那不可能成立。
+     * {@code INDEX.md} 的对照表按 {@code path} 排序（为了与 {@code SHA256SUMS.txt}
+     * 两处对读），而组装顺序是 {@code VERIFIED_PATHS} 的声明顺序；两者首个位置就不同
+     * （组装第 1 项是 {@code manifest.csv}，INDEX 第 1 项是 {@code INDEX.md} 自己）。
+     * 而且回调发生时 {@code INDEX.md}（第 22 件）与 {@code PACK-LOG}（第 24 件）
+     * 多数还不存在，按 INDEX 顺序比在物理上无解。故锚定 {@code allPaths}。
+     */
+    @Test
+    @DisplayName("改坏动作：把 Emitter.add 里的 onFile.accept(file) 删掉 → 本用例红（实测：删掉后 54 例全绿）")
+    void builderCallsBackOncePerFileInDeclarationOrder() {
+        List<String> accepted = new ArrayList<>();
+        PackSnapshot s = snapshot("2026-11-07 22:00:00");
+        PackBuilder.Built built = builder().build(s, precheck().items(),
+                PackMeasures.fromSnapshot(s),
+                new PackBuilder.ChartFigures(s.los(), s.outcome(), s.score()),
+                spec(), "PK20261107220000001", "2026-11-07 22:00:00",
+                f -> accepted.add(f.path()));
+
+        assertEquals(PackBuilder.allPaths(), accepted,
+                "回调收到的路径序列必须逐项等于 PackBuilder.allPaths()。"
+                        + "期望 " + PackBuilder.allPaths().size() + " 项，实际 " + accepted.size()
+                        + " 项：" + accepted + "。"
+                        + "少了说明某段 appendXxx 没有走 Emitter（界面进度会停在 23/24，不报错）；"
+                        + "多了说明同一件被追加两次；顺序不同说明有人在组装中途插入了一件。"
+                        + "**注意：不要改成与 INDEX.md 比对**——INDEX 按 path 排序且含"
+                        + "本文件自身与后两件，回调时它们还不存在");
+
+        // 件数交叉核：回调次数必须等于包里实际件数，否则「进度到 100%」与实际件数无关
+        assertEquals(built.files().size(), accepted.size(),
+                "回调次数必须等于实际产出件数。两者不等时，界面上的「24/24」"
+                        + "与手里那份包的件数是两件事——而界面是用户唯一的判断依据");
+    }
+
     /** 带真实 restamper 的构建器。restamper 用 {@code ChartExportService} 的实现，不 mock 字节 */
     private static PackBuilder builder() {
+
         return new PackBuilder(code -> fixedManifestRows(),
                 // 传 null 的 ChartService 是刻意的：restamp 按契约<b>不得取数</b>，
                 // 若它偷偷调 charts 的任一方法就会 NPE，于是这条用例当场红。
