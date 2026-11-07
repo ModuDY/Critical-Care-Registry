@@ -44,6 +44,19 @@ public class PageController {
         return "forward:/app/projects.html";
     }
 
+    /**
+     * 基线表 Table 1。
+     * <p>单独成页而不塞进队列页：队列页回答「哪些人进了队列」，
+     * 这张表回答「这批人是什么样的」。同一份 filter 下会反复切换分组变量
+     * （按结局、按性别、按病区），挤在队列页会让筛选表单与统计表互相挤压。
+     * <p>接口在 {@code /api/stats} 下而非 {@code /api/cohort}，
+     * 路径与页面归属保持一致。
+     */
+    @GetMapping("/app/baseline")
+    public String baseline() {
+        return "forward:/app/baseline.html";
+    }
+
     @GetMapping("/app/quality")
     public String quality() {
         return "forward:/app/quality.html";

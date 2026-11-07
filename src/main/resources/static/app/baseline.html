@@ -1,0 +1,521 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>基线表 Table 1 · 重症科研数据平台</title>
+    <link rel="stylesheet" href="/css/app.css">
+</head>
+<body>
+
+<div class="shell">
+<main class="main">
+    <div class="page-head">
+        <div>
+            <div class="eyebrow">群体统计</div>
+            <h1 class="page-title">基线表 Table 1</h1>
+            <p class="page-desc">按分组描述队列的基线特征。每个数字标注本行的分母与缺失率，可直接用于论文表 1。</p>
+        </div>
+        <div class="page-actions">
+            <a class="btn" href="/app/cohort">调整队列</a>
+        </div>
+    </div>
+
+    <div id="noticeSlot"></div>
+
+    <!-- 条件区：本页的输入只有一个 filter_json + 一个分组变量。
+         不复刻队列页那 11 个筛选字段——研究者通常在队列页调好条件，
+         到这里只换分组变量看不同切法。 -->
+    <section class="card">
+        <h2 class="card-title">
+            统计条件
+            <span class="meta" id="scopeMeta"></span>
+        </h2>
+
+        <form id="statForm" class="stat-form">
+            <div class="field">
+                <label for="groupBy">分组变量</label>
+                <select id="groupBy">
+                    <option value="">不分组（仅整体列）</option>
+                </select>
+            </div>
+
+            <div class="field">
+                <label for="keyword">关键词</label>
+                <input id="keyword" type="text" placeholder="患者号 / 住院次（留空则不限）">
+            </div>
+
+            <div class="field actions">
+                <button class="btn btn-primary" type="submit">生成 Table 1</button>
+                <button class="btn" type="button" id="reloadBtn">刷新</button>
+            </div>
+        </form>
+
+        <div id="filterEcho" class="filter-echo"></div>
+        <div id="statError" class="filter-error" hidden></div>
+    </section>
+
+    <section class="card">
+        <h2 class="card-title">
+            基线特征
+            <span class="meta" id="tableMeta"></span>
+        </h2>
+        <div id="tableNote"></div>
+        <div id="tableSlot"></div>
+    </section>
+</main>
+</div>
+
+<style>
+    /* 条件区三列即可，窄屏落成单列 */
+    .stat-form {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+        gap: 16px 20px;
+        align-items: end;
+        padding: 0 0 4px;
+    }
+    .stat-form .field { margin: 0; }
+    .stat-form .actions { display: flex; gap: 10px; }
+
+    /* ---------- Table 1 表格 ----------
+       这张表与其它页面的表格不同：它天然是「变量名 | 整体 | 组1 | 组2 | 检验」的
+       多列结构，且每组列内还要分两行（数值 + 分母）。
+       故不用通用 table 的宽松行高，改为紧凑模式，让一屏能看更多变量。 */
+    .t1-table { font-size: 13px; }
+
+    .t1-table thead th {
+        padding: 0 14px 9px 0;
+        font-size: 11.5px;
+        vertical-align: bottom;
+    }
+
+    /* 分组列标题带样本量：标题本身要能回答「这一列有多少人」，
+       否则读者必须回头去表注里找分母。 */
+    .t1-table thead th .hn {
+        display: block;
+        margin-top: 2px;
+        font-family: var(--mono);
+        font-variant-numeric: tabular-nums;
+        font-size: 11px;
+        font-weight: 400;
+        color: var(--muted);
+    }
+
+    .t1-table tbody td {
+        padding: 9px 14px 9px 0;
+        line-height: 1.55;
+    }
+
+    /* 分组小标题行：变量按临床维度分组，一组一行，
+       行内不加底色——用一条上边框与上一组分开就够了。 */
+    .t1-group td {
+        padding-top: 18px;
+        padding-bottom: 6px;
+        font-family: var(--serif);
+        font-size: 12px;
+        font-weight: 600;
+        letter-spacing: .4px;
+        color: var(--navy);
+        border-bottom: 1px solid var(--line);
+    }
+    .t1-table tbody tr.t1-group:hover { background: transparent; }
+
+    /* 变量名列：主名 + 单位 + 口径备注 */
+    .t1-var .nm { color: var(--ink); }
+    .t1-var .un {
+        margin-left: 5px;
+        font-size: 11px;
+        color: var(--muted);
+    }
+    .t1-var .nt {
+        display: block;
+        margin-top: 2px;
+        font-size: 11px;
+        line-height: 1.5;
+        color: var(--sub);
+    }
+
+    /* 数值格：第一行是描述统计，第二行小字是分母。
+       分母必须与数值同格出现——它决定了这个数字能不能被引用。 */
+    .t1-cell .v {
+        font-family: var(--mono);
+        font-variant-numeric: tabular-nums;
+        color: var(--text-2);
+    }
+    .t1-cell .d {
+        display: block;
+        margin-top: 1px;
+        font-size: 10.5px;
+        color: var(--muted);
+    }
+
+    /* 分类变量的各类别明细：缩进 + 小字，与连续变量的单行数值区分开 */
+    .t1-cat { margin-top: 5px; }
+    .t1-cat .row {
+        display: flex;
+        justify-content: space-between;
+        gap: 12px;
+        font-size: 12px;
+        line-height: 1.7;
+        color: var(--text-2);
+    }
+    .t1-cat .row .lb { color: var(--sub); }
+    .t1-cat .row .vv {
+        font-family: var(--mono);
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+    }
+
+    /* 检验列：p 值与 SMD 上下排。p 不显著时不着色，
+       显著也不染红——"显著"不是一个需要警报的事件。 */
+    .t1-test .p {
+        font-family: var(--mono);
+        font-variant-numeric: tabular-nums;
+        font-size: 12.5px;
+        color: var(--text-2);
+    }
+    .t1-test .m {
+        display: block;
+        font-size: 10.5px;
+        color: var(--muted);
+    }
+    .t1-test .smd {
+        display: block;
+        margin-top: 3px;
+        font-size: 11px;
+        color: var(--sub);
+    }
+
+    /* 拒算的检验：用文字说明而不是留空。
+       空白会被读成"漏了"，而实际是"刻意不做"。 */
+    .t1-test .na {
+        font-size: 11.5px;
+        line-height: 1.5;
+        color: var(--warn-text);
+    }
+
+    /* 窄屏：横向滚动而不是挤压列宽 */
+    .t1-scroll { overflow-x: auto; }
+
+    @media (max-width: 900px) {
+        .stat-form { grid-template-columns: 1fr; }
+    }
+</style>
+
+<script src="/js/app.js"></script>
+<script>
+    (function () {
+        // 当前生效的筛选条件。本页不自己拼条件，而是从 URL 的 filter 参数读取
+        // （队列页「保存为数据集」的形式一致），这样两页对同一份 filter_json 的理解不会分叉。
+        var currentFilter = '';
+        var currentKeyword = '';
+        var groupsLoaded = false;
+
+        function readFilterFromUrl() {
+            try {
+                var sp = new URLSearchParams(location.search);
+                return sp.get('filter') || '';
+            } catch (e) {
+                return '';
+            }
+        }
+
+        function showError(msg) {
+            var box = document.getElementById('statError');
+            if (!msg) {
+                box.hidden = true;
+                box.textContent = '';
+                return;
+            }
+            box.hidden = false;
+            box.textContent = msg;
+        }
+
+        /**
+         * 分组变量下拉。
+         *
+         * 由后端给出可选项，而不是前端写死：连续变量分组需先离散化，
+         * 本版未实现。若前端自己列出全部变量，选到连续变量会得到 400，
+         * 而用户不知道为什么。
+         */
+        async function loadGroups() {
+            if (groupsLoaded) return;
+            try {
+                var d = await CCR.api('/api/stats/table1/groups');
+                var sel = document.getElementById('groupBy');
+                (d.options || []).forEach(function (o) {
+                    var opt = document.createElement('option');
+                    opt.value = o.key;
+                    opt.textContent = o.label + (o.note ? '（' + o.note + '）' : '');
+                    sel.appendChild(opt);
+                });
+                groupsLoaded = true;
+            } catch (e) {
+                showError('分组变量清单加载失败：' + (e.detail || e.message));
+            }
+        }
+
+        /** 条件回显：让读者知道这一版基线表对应哪批人 */
+        function renderEcho(list, isEmpty) {
+            var slot = document.getElementById('filterEcho');
+            if (!list || !list.length) {
+                slot.innerHTML = isEmpty
+                    ? '<span class="lead-label">当前队列</span><span>全部停留记录</span>'
+                    : '';
+                return;
+            }
+            slot.innerHTML = '<span class="lead-label">当前队列</span>' +
+                list.map(function (s) {
+                    return '<span class="chip">' + CCR.escape(s) + '</span>';
+                }).join('');
+        }
+
+        /**
+         * 连续变量的描述统计格。
+         *
+         * 显示什么由后端决定（display 字段已按正态性选择 mean±sd 或 median[IQR]），
+         * 前端不再自己判断正态性——那会让两处口径分叉。
+         * 但分母必须始终显示：n 与缺失率决定这个数字的可引用性。
+         */
+        function continuousCell(c) {
+            if (!c) return CCR.dash;
+            var den = 'n=' + CCR.n(c.n);
+            if (c.missing > 0 && c.missingRate !== null) {
+                den += ' · 缺' + c.missingRate + '%';
+            }
+            return '<span class="v">' + CCR.escape(c.display) + '</span>' +
+                '<span class="d">' + den + '</span>';
+        }
+
+        /**
+         * 分类变量的描述格。
+         *
+         * 各类别逐行列出「标签 n(%)」。不折叠成"只看最大类"——
+         * 分类变量的完整分布就是它的信息本身。
+         */
+        function categoricalCell(c) {
+            if (!c) return CCR.dash;
+            var cats = (c.categories || []).map(function (cat) {
+                return '<div class="row">' +
+                    '<span class="lb">' + CCR.escape(cat.label) + '</span>' +
+                    '<span class="vv">' + CCR.escape(cat.display) + '</span>' +
+                    '</div>';
+            }).join('');
+            var den = 'n=' + CCR.n(c.total);
+            if (c.missing > 0 && c.missingRate !== null) {
+                den += ' · 缺' + c.missingRate + '%';
+            }
+            return '<div class="t1-cat">' + cats + '</div>' +
+                '<span class="d">' + den + '</span>';
+        }
+
+        /**
+         * 检验列。
+         *
+         * p 与 SMD 并列给出的理由：p 随样本量变小，
+         * 6,000 例时年龄差 0.5 岁也可能 p<0.05；SMD 与样本量无关。
+         * 拒算时给出后端的原因文本，而不是留空或显示「—」——
+         * 后者会被读成「这项漏算了」。
+         */
+        function testCell(row) {
+            var t = row.test;
+            var s = row.smd;
+            var out = '';
+
+            if (t && t.computed) {
+                out += '<span class="p">' + CCR.escape(t.pDisplay || '—') + '</span>';
+                out += '<span class="m">' + CCR.escape(t.method || '') + '</span>';
+            } else {
+                var why = (t && t.note) ? t.note : '未做组间检验';
+                out += '<span class="na">' + CCR.escape(why) + '</span>';
+            }
+
+            if (s) {
+                if (s.computed) {
+                    out += '<span class="smd">SMD ' + CCR.escape(s.display || s.value) + '</span>';
+                } else if (s.note) {
+                    out += '<span class="smd">SMD —（' + CCR.escape(s.note) + '）</span>';
+                }
+            }
+            return out;
+        }
+
+        /** 变量名格：主名 + 单位 + 口径备注 */
+        function variableCell(row) {
+            var html = '<span class="nm">' + CCR.escape(row.label) + '</span>';
+            if (row.unit) {
+                html += '<span class="un">' + CCR.escape(row.unit) + '</span>';
+            }
+            if (row.note) {
+                html += '<span class="nt">' + CCR.escape(row.note) + '</span>';
+            }
+            return html;
+        }
+
+        /**
+         * 渲染 Table 1。
+         *
+         * 列结构随 groupBy 变化：
+         * - 不分组：变量名 | 整体 | 检验（无检验，因为一组无组间比较）
+         * - 两组：  变量名 | 整体 | 组1 | 组2 | 检验
+         * - 多组：  变量名 | 整体 | 组1..组n | 检验（只给 SMD，p 拒算）
+         *
+         * 分组顺序由后端 groupValues 给定，前端不排序——
+         * 后端按值域顺序给出（如 0=存活/1=死亡），前端重排会让标题与数据错位。
+         */
+        function renderTable(d) {
+            var slot = document.getElementById('tableSlot');
+            var meta = document.getElementById('tableMeta');
+            var noteSlot = document.getElementById('tableNote');
+
+            if (d.error) {
+                meta.textContent = '';
+                slot.innerHTML = '';
+                noteSlot.innerHTML = '';
+                slot.appendChild(CCR.errorNotice(d.error));
+                return;
+            }
+
+            var rows = d.rows || [];
+            var groupLabels = d.groupValues || [];
+            var groupSizes = d.groupSizes || {};
+
+            meta.textContent = CCR.n(d.total) + ' 例';
+
+            if (!rows.length) {
+                slot.innerHTML =
+                    '<div class="empty">' +
+                    '<div class="t">队列为空，无法生成基线表</div>' +
+                    '<div class="d">放宽筛选条件后重试；若队列本身为空，' +
+                    '可能是事实层尚未装载数据。</div></div>';
+                return;
+            }
+
+            // ---- 表头 ----
+            var head = '<tr><th>变量</th>';
+            head += '<th class="num">整体<span class="hn">n=' + CCR.n(d.total) + '</span></th>';
+            groupLabels.forEach(function (lb) {
+                var sz = groupSizes[lb];
+                head += '<th class="num">' + CCR.escape(lb) +
+                    '<span class="hn">n=' + CCR.n(sz === undefined ? '—' : sz) + '</span></th>';
+            });
+            if (groupLabels.length > 0) {
+                head += '<th>检验</th>';
+            }
+            head += '</tr>';
+
+            // ---- 表体 ----
+            var body = '';
+            var lastGroup = null;
+
+            rows.forEach(function (r) {
+                // 变量分组小标题：只在组名变化时插入一行，
+                // 且不放进 rows 的序号——它属于版面结构，不属于数据
+                if (r.group && r.group !== lastGroup) {
+                    body += '<tr class="t1-group"><td colspan="' +
+                        (2 + groupLabels.length + (groupLabels.length ? 1 : 0)) +
+                        '">' + CCR.escape(r.group) + '</td></tr>';
+                    lastGroup = r.group;
+                }
+
+                body += '<tr>';
+                body += '<td class="t1-var">' + variableCell(r) + '</td>';
+
+                var cellFn = r.kind === 'continuous' ? continuousCell : categoricalCell;
+
+                body += '<td class="num t1-cell">' + cellFn(r.overall) + '</td>';
+
+                groupLabels.forEach(function (lb) {
+                    var byG = (r.byGroup || {})[lb];
+                    body += '<td class="num t1-cell">' + cellFn(byG) + '</td>';
+                });
+
+                if (groupLabels.length > 0) {
+                    body += '<td class="t1-test">' + testCell(r) + '</td>';
+                }
+                body += '</tr>';
+            });
+
+            slot.innerHTML = '<div class="t1-scroll"><table class="t1-table">' +
+                '<thead>' + head + '</thead><tbody>' + body + '</tbody></table></div>';
+
+            // 表注：口径必须写在数字之后。读者要先看到数字，
+            // "分母是什么"才有对象。
+            noteSlot.innerHTML = d.note ? CCR.caption(CCR.escape(d.note)) : '';
+
+            // 自洽性：整体 n 必须等于各组 n 之和。
+            // 后端已在一次查询内分组保证这一点，前端再核一次是因为
+            // 一旦序列化环节出错，表看起来仍然"正常"，n 却对不上。
+            if (groupLabels.length > 0) {
+                var sum = 0;
+                groupLabels.forEach(function (lb) {
+                    sum += Number(groupSizes[lb] || 0);
+                });
+                if (sum !== Number(d.total || 0)) {
+                    noteSlot.innerHTML += CCR.notice('bad', '分母不自洽',
+                        '整体 n=' + CCR.n(d.total) + '，各组之和 ' + CCR.n(sum) +
+                        '，两者不等。此表不可直接引用。').outerHTML;
+                }
+            }
+        }
+
+        var seq = 0;
+        async function load() {
+            var mySeq = ++seq;
+            var kw = document.getElementById('keyword').value.trim();
+            var gb = document.getElementById('groupBy').value;
+
+            var qs = [];
+            if (currentFilter) qs.push('filter=' + encodeURIComponent(currentFilter));
+            if (kw) qs.push('q=' + encodeURIComponent(kw));
+            if (gb) qs.push('groupBy=' + encodeURIComponent(gb));
+            var url = '/api/stats/table1' + (qs.length ? '?' + qs.join('&') : '');
+
+            document.getElementById('tableSlot').innerHTML =
+                '<div class="empty"><div class="t">正在统计…</div>' +
+                '<div class="d">事实表较大时需要几秒。</div></div>';
+
+            try {
+                var d = await CCR.api(url);
+                // 请求序号丢弃过期响应：连续切换分组变量时，
+                // 先发的慢请求后返回会让表头显示旧分组而数据已是新分组。
+                if (mySeq !== seq) return;
+                showError('');
+                renderEcho(d.filter, d.filterEmpty);
+                renderTable(d);
+            } catch (e) {
+                if (mySeq !== seq) return;
+                document.getElementById('tableSlot').innerHTML = '';
+                document.getElementById('tableMeta').textContent = '';
+                showError(e.detail || e.message);
+            }
+        }
+
+        (async function () {
+            await CCR.shell('baseline');
+
+            currentFilter = readFilterFromUrl();
+
+            await loadGroups();
+
+            // 条件回显需要 filter 的 describe 文本，来自首次 table1 响应。
+            // 若 URL 带了 filter 就立刻统计，否则也统计一次「全部队列」——
+            // 空白页面比"整体列"更没用。
+            await load();
+
+            document.getElementById('statForm')
+                .addEventListener('submit', async function (e) {
+                    e.preventDefault();
+                    await load();
+                });
+
+            document.getElementById('reloadBtn')
+                .addEventListener('click', async function () {
+                    await load();
+                });
+        })();
+    })();
+</script>
+</body>
+</html>

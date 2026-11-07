@@ -1,0 +1,188 @@
+package com.ccr.web;
+
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * 导航项 · 页面路由 · 页面文件三者的完整性守卫。
+ *
+ * <p><b>为什么需要这条测试：</b>一处入口要成立需要三样东西同时存在——
+ * 侧栏导航里的一项（{@code js/app.js} 的 {@code CCR.NAV}）、
+ * 一个转发路由（{@code PageController}）、一个页面文件（{@code static/app/*.html}）。
+ * 三者缺任何一个，症状都<b>不一样</b>，而且都不报错：
+ * <ul>
+ *   <li>有导航无路由 —— 点进去 404，看起来像服务没部署好</li>
+ *   <li>有路由无文件 —— {@code forward} 到不存在的资源，返回 404 但日志里只有一行</li>
+ *   <li>有文件无导航 —— 这个入口在界面上根本不存在，等于白做</li>
+ * </ul>
+ * 三者都是「改一处忘改另一处」的典型形态，且单测、编译、门禁<b>全部照绿</b>。
+ *
+ * <p>本条测试就是用来自动发现这类断链的，而不是靠人记住「加页面要改三处」。
+ *
+ * <p><b>为什么不写在 check-all.js：</b>那里是命名/注释/敏感信息门禁，
+ * 面向仓库产物；而这条是 Web 层的内部一致性，与 {@link PageController}
+ * 的改动同源，放在同一个测试包里，改路由时能第一时间看到。
+ */
+class PageRouteConsistencyTest {
+
+    private static final Path APP_DIR = Path.of("src/main/resources/static/app");
+    private static final Path APP_JS = Path.of("src/main/resources/static/js/app.js");
+    private static final Path PAGE_CONTROLLER =
+            Path.of("src/main/java/com/ccr/web/PageController.java");
+
+    /** 导航项形如 {@code ['dashboard', '数据概览', '...']} */
+    private static final Pattern NAV_ITEM =
+            Pattern.compile("\\['([a-z0-9-]+)'\\s*,\\s*'");
+
+    /** 路由形如 {@code @GetMapping("/app/dashboard")} */
+    private static final Pattern ROUTE =
+            Pattern.compile("@GetMapping\\(\"/app/([a-z0-9-]+)\"\\)");
+
+    /** 转发目标形如 {@code forward:/app/dashboard.html} */
+    private static final Pattern FORWARD =
+            Pattern.compile("forward:/app/([a-z0-9-]+)\\.html");
+
+    private static Set<String> navKeys() throws IOException {
+        String js = Files.readString(APP_JS, StandardCharsets.UTF_8);
+        Set<String> out = new LinkedHashSet<>();
+        // 只在 CCR.NAV 数组区间内匹配：文件其他位置也有 ['x', 'y'] 形态的字面量，
+        // 全文件扫描会把它们当成导航项。
+        int start = js.indexOf("CCR.NAV = [");
+        assertTrue(start >= 0, "app.js 里找不到 CCR.NAV 定义，结构已变，本测试需要同步更新");
+        int end = js.indexOf("\n    ];", start);
+        assertTrue(end > start, "CCR.NAV 数组未正常闭合");
+        Matcher m = NAV_ITEM.matcher(js.substring(start, end));
+        while (m.find()) {
+            out.add(m.group(1));
+        }
+        return out;
+    }
+
+    private static Set<String> routePaths() throws IOException {
+        String src = Files.readString(PAGE_CONTROLLER, StandardCharsets.UTF_8);
+        Set<String> out = new LinkedHashSet<>();
+        Matcher m = ROUTE.matcher(src);
+        while (m.find()) {
+            out.add(m.group(1));
+        }
+        return out;
+    }
+
+    private static Set<String> forwardTargets() throws IOException {
+        String src = Files.readString(PAGE_CONTROLLER, StandardCharsets.UTF_8);
+        Set<String> out = new LinkedHashSet<>();
+        Matcher m = FORWARD.matcher(src);
+        while (m.find()) {
+            out.add(m.group(1));
+        }
+        return out;
+    }
+
+    private static Set<String> pageFiles() throws IOException {
+        Set<String> out = new LinkedHashSet<>();
+        try (var files = Files.list(APP_DIR)) {
+            files.filter(f -> f.toString().endsWith(".html"))
+                    .forEach(f -> out.add(
+                            f.getFileName().toString().replaceAll("\\.html$", "")));
+        }
+        return out;
+    }
+
+    @Test
+    @DisplayName("每个导航项都必须有路由和页面文件——否则点进去是 404")
+    void everyNavItemHasRouteAndPage() throws IOException {
+        Set<String> nav = navKeys();
+        Set<String> routes = routePaths();
+        Set<String> pages = pageFiles();
+
+        assertFalse(nav.isEmpty(), "导航项解析为空，解析逻辑已失效");
+
+        List<String> problems = new ArrayList<>();
+        for (String k : nav) {
+            if (!routes.contains(k)) {
+                problems.add("导航项 '" + k + "' 没有对应的 PageController 路由");
+            }
+            if (!pages.contains(k)) {
+                problems.add("导航项 '" + k + "' 没有对应的 static/app/" + k + ".html");
+            }
+        }
+        assertTrue(problems.isEmpty(),
+                "导航存在断链（用户在侧栏能看到入口，点进去却打不开）：\n"
+                        + String.join("\n", problems));
+    }
+
+    @Test
+    @DisplayName("每个页面文件都必须能从导航到达——否则做了等于没做")
+    void everyPageFileIsReachable() throws IOException {
+        Set<String> nav = navKeys();
+        Set<String> pages = pageFiles();
+
+        List<String> problems = new ArrayList<>();
+        for (String p : pages) {
+            if (!nav.contains(p)) {
+                problems.add("页面文件 " + p + ".html 不在导航里，用户无法到达");
+            }
+        }
+        assertTrue(problems.isEmpty(),
+                "存在无入口的页面（文件在库里，但界面上根本看不到）：\n"
+                        + String.join("\n", problems));
+    }
+
+    @Test
+    @DisplayName("每个路由的 forward 目标都真实存在")
+    void everyForwardTargetExists() throws IOException {
+        Set<String> forwards = forwardTargets();
+        Set<String> pages = pageFiles();
+
+        assertFalse(forwards.isEmpty(), "路由解析为空，解析逻辑已失效");
+
+        List<String> problems = new ArrayList<>();
+        for (String f : forwards) {
+            if (!pages.contains(f)) {
+                problems.add("forward:/app/" + f + ".html 指向的文件不存在");
+            }
+        }
+        assertTrue(problems.isEmpty(),
+                "路由转发了不存在的页面（请求会得到 404，但日志里只有一行）：\n"
+                        + String.join("\n", problems));
+    }
+
+    @Test
+    @DisplayName("路由数量与页面前缀一一对应，不多不少")
+    void routesMatchPagesExactly() throws IOException {
+        Set<String> routes = routePaths();
+        Set<String> forwards = forwardTargets();
+        Set<String> pages = pageFiles();
+
+        // 路由与 forward 必须成对：只写路由不写 forward（或反之）都不会走通
+        List<String> problems = new ArrayList<>();
+        for (String r : routes) {
+            if (!forwards.contains(r)) {
+                problems.add("路由 /app/" + r + " 缺少 forward 语句");
+            }
+        }
+        for (String f : forwards) {
+            if (!routes.contains(f)) {
+                problems.add("forward:" + f + ".html 没有对应的 /app/" + f + " 路由");
+            }
+            if (!pages.contains(f)) {
+                problems.add("forward 目标 " + f + ".html 不存在");
+            }
+        }
+        assertTrue(problems.isEmpty(),
+                "路由与转发不成对：\n" + String.join("\n", problems));
+    }
+}
