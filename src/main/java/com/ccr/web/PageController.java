@@ -57,6 +57,18 @@ public class PageController {
         return "forward:/app/baseline.html";
     }
 
+    /**
+     * 科研图表。
+     * <p>单独成页而不挂在基线表下：Table 1 是「这批人各变量的组间比较」，
+     * 图表是「整体构成是什么样的」。前者按变量逐行读，后者按图形整体读，
+     * 两种阅读方式放在一页会让读者不知道该看哪。
+     * <p>接口在 {@code /api/charts} 下，不接受队列筛选——本版三张图是全院口径。
+     */
+    @GetMapping("/app/charts")
+    public String charts() {
+        return "forward:/app/charts.html";
+    }
+
     @GetMapping("/app/quality")
     public String quality() {
         return "forward:/app/quality.html";

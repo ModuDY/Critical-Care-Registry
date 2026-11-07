@@ -1,0 +1,726 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>科研图表 · 重症科研数据平台</title>
+    <link rel="stylesheet" href="/css/app.css">
+</head>
+<body>
+
+<div class="shell">
+<main class="main">
+    <div class="page-head">
+        <div>
+            <div class="eyebrow">群体构成</div>
+            <h1 class="page-title">科研图表</h1>
+            <p class="page-desc">
+                停留时长、结局构成与评分分项的分布。
+                每张图下方注明分母、缺失与被排除的条数——数字能被引用，是因为它旁边写了它是怎么算出来的。
+            </p>
+        </div>
+        <div class="page-actions">
+            <a class="btn" href="/app/baseline">看基线表</a>
+        </div>
+    </div>
+
+    <div id="noticeSlot"></div>
+
+    <!-- 图目录：先把"哪些图画了、哪些图没画、为什么没画"摆在最前。
+         不画图不是遗漏，是当前数据不足以支撑可辩护的图。
+         把这句话放在页首，比放在页尾更有效——读者通常在页首就决定要不要往下读。 -->
+    <section class="card">
+        <h2 class="card-title">图目录<span class="meta" id="catalogMeta"></span></h2>
+        <div id="catalogSlot"></div>
+    </section>
+
+    <!-- 图 1：停留时长分布 -->
+    <section class="card" style="margin-top:40px">
+        <h2 class="card-title">
+            停留时长分布
+            <span class="meta" id="losMeta"></span>
+        </h2>
+        <div class="figure">
+            <div class="chart-wrap"><canvas id="losChart"></canvas></div>
+            <div class="chart-legend">
+                <span><i></i>停留例数</span>
+                <span style="margin-left:auto">纵轴为「例数」，横轴为分档区间</span>
+            </div>
+        </div>
+        <div id="losSlots"></div>
+        <p class="caption" id="losCaption"></p>
+    </section>
+
+    <!-- 图 2：结局构成 -->
+    <section class="card" style="margin-top:40px">
+        <h2 class="card-title">
+            结局构成
+            <span class="meta" id="outcomeMeta"></span>
+        </h2>
+        <div class="figure">
+            <div class="chart-wrap outcome-wrap"><canvas id="outcomeChart"></canvas></div>
+            <div class="chart-legend">
+                <span><i></i>例数</span>
+                <span style="margin-left:auto" id="mortalityNote"></span>
+            </div>
+        </div>
+        <div id="outcomeSlots"></div>
+        <p class="caption" id="outcomeCaption"></p>
+    </section>
+
+    <!-- 图 3：SOFA 子项对比 -->
+    <section class="card" style="margin-top:40px">
+        <h2 class="card-title">
+            SOFA 器官项子分
+            <span class="meta" id="scoreMeta"></span>
+        </h2>
+        <div class="figure">
+            <div class="chart-wrap"><canvas id="scoreChart"></canvas></div>
+            <div class="chart-legend">
+                <span><i></i>子分均值</span>
+                <span><i class="ref"></i>该项满分（4 分）</span>
+            </div>
+        </div>
+        <div id="scoreSlots"></div>
+        <p class="caption" id="scoreCaption"></p>
+    </section>
+
+    <!-- 完整度分层：这张表不是"补充材料"，它是解释图 3 的前提。
+         不把它放在图 3 旁边，读者会把「缺项 ≤1 的 145 例」当成「测得最全的 145 例」。 -->
+    <section class="card" style="margin-top:40px">
+        <h2 class="card-title">
+            评分完整度分层
+            <span class="meta">决定上面那张图能代表谁</span>
+        </h2>
+        <div id="layerSlots"></div>
+    </section>
+</main>
+</div>
+
+<style>
+    /* 图形区：图在上、注在下，与论文版式一致。
+       不加卡片阴影、不加圆角——图本身是内容，不需要再套一层容器。 */
+    .figure { padding: 4px 0 0; }
+
+    .outcome-wrap { height: 300px; }
+
+    /* 参考线图例：与数据系列用不同形态（虚线 vs 实线），
+       不靠颜色区分——内网打印机常是黑白的。 */
+    .chart-legend i.ref {
+        width: 12px;
+        height: 0;
+        border-top: 1px dashed var(--sub);
+        background: transparent;
+    }
+
+    /* 分档表：与图并列，给"多少钱"这类必须精确的数字留位置。
+       图看得出形状，表看得出数字，两者不能互相替代。 */
+    .bucket-table { font-size: 13px; margin-top: 18px; }
+    .bucket-table th {
+        padding: 0 14px 8px 0;
+        font-size: 11.5px;
+        color: var(--sub);
+        text-align: left;
+        font-weight: 500;
+    }
+    .bucket-table th.num, .bucket-table td.num { text-align: right; }
+    .bucket-table td {
+        padding: 8px 14px 8px 0;
+        border-top: 1px solid var(--line-2);
+        color: var(--text-2);
+    }
+    .bucket-table td.num {
+        font-family: var(--mono);
+        font-variant-numeric: tabular-nums;
+    }
+    .bucket-table td.pct { color: var(--muted); font-size: 12px; }
+
+    /* 排除项：不进图的那些条数必须单独成块，不能塞在图注最后一句里 */
+    .excluded {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+        gap: 0;
+        margin-top: 20px;
+        border-top: 1px solid var(--line);
+    }
+    .excluded .x {
+        padding: 12px 18px 12px 0;
+        border-right: 1px solid var(--line-2);
+    }
+    .excluded .x:last-child { border-right: none; }
+    .excluded .x .k {
+        display: block;
+        font-size: 11px;
+        color: var(--sub);
+        margin-bottom: 3px;
+    }
+    .excluded .x .v {
+        font-family: var(--mono);
+        font-variant-numeric: tabular-nums;
+        font-size: 16px;
+        font-weight: 600;
+        color: var(--ink);
+    }
+    .excluded .x .v.zero { color: var(--muted); font-weight: 400; }
+    .excluded .x .d {
+        display: block;
+        margin-top: 2px;
+        font-size: 10.5px;
+        color: var(--muted);
+    }
+
+    /* 完整度分层表：可用层用一条左侧标记，不可用层不加任何装饰。
+       不用红绿——"不可用"不是错误，是这一层数据本来就不够。 */
+    .layer-table { font-size: 13px; }
+    .layer-table th {
+        padding: 0 14px 9px 0;
+        font-size: 11.5px;
+        color: var(--sub);
+        text-align: left;
+        font-weight: 500;
+    }
+    .layer-table th.num, .layer-table td.num { text-align: right; }
+    .layer-table td {
+        padding: 9px 14px 9px 0;
+        border-top: 1px solid var(--line-2);
+        color: var(--text-2);
+    }
+    .layer-table td.num {
+        font-family: var(--mono);
+        font-variant-numeric: tabular-nums;
+    }
+    .layer-table tr.usable td:first-child {
+        border-left: 2px solid var(--navy);
+        padding-left: 10px;
+    }
+    .layer-table td.why { font-size: 12px; color: var(--muted); }
+
+    @media (max-width: 900px) {
+        .excluded .x { border-right: none; border-bottom: 1px solid var(--line-2); }
+    }
+</style>
+
+<script src="/js/vendor/chart.umd.js"></script>
+<script src="/js/app.js"></script>
+<script>
+    (function () {
+        'use strict';
+
+        /* 配色取自令牌：一个数据系列只用一种主色。
+           图里出现四种以上颜色，读者就分不清哪个是重点。 */
+        var C = {
+            bar: '#1B3A5C',
+            barSoft: 'rgba(27, 58, 92, .18)',
+            ref: '#8A97A5',
+            grid: '#EDF0F3',
+            axis: '#D8DFE6',
+            tick: '#59697B'
+        };
+
+        var charts = {};
+
+        function fmtNum(n) {
+            return Number(n).toLocaleString('zh-CN');
+        }
+
+        /**
+         * 统一图表基础配置。
+         *
+         * 动画关闭：院内机器配置低，且这些图是"读结论"不是"看特效"。
+         * 响应式 + maintainAspectRatio:false：高度由 CSS 决定，
+         * 让三张图在页面上高度一致，视觉上才像同一族图。
+         */
+        function baseOptions(yTitle) {
+            return {
+                responsive: true,
+                maintainAspectRatio: false,
+                animation: { duration: 0 },
+                interaction: { mode: 'index', intersect: false },
+                // 左右留白由 Chart.js 按刻度文字宽度自算；
+                // 但纵轴标题与最大刻度值在窄屏下会互相挤压，故显式给左侧余量
+                layout: { padding: { top: 8, right: 6, left: 2, bottom: 4 } },
+                plugins: {
+                    legend: { display: false },
+                    tooltip: {
+                        padding: 10,
+                        displayColors: false,
+                        backgroundColor: '#16222E',
+                        titleFont: { size: 11, weight: '400' },
+                        bodyFont: { size: 12 }
+                    }
+                },
+                scales: {
+                    x: {
+                        grid: { display: false },
+                        border: { color: C.axis },
+                        /* 左右各留一格：类目标签以柱中心对齐，
+                           首尾两格的标签会向画布外伸出半个字宽。
+                           Chart.js 不会为此自动收缩绘图区，必须显式给 offset。 */
+                        offset: true,
+                        ticks: {
+                            color: C.tick,
+                            font: { size: 11 },
+                            /* 不旋转也不裁切：中文两字标签在 1080px 宽的画布上
+                               每个只需约 44px，6 个类目绰绰有余。 */
+                            maxRotation: 0,
+                            autoSkip: false,
+                            padding: 6
+                        }
+                    },
+                    y: {
+                        /* 从 0 起：这里是计数（例数），
+                           截断基线会让"3 例"看起来和"300 例"差不多高。
+                           与趋势图刻意不从 0 起不同——那张图画的是"月度波动"，
+                           关心的是变化幅度；这张画的是"占比结构"，关心的是绝对量。 */
+                        beginAtZero: true,
+                        grace: '8%',
+                        grid: { color: C.grid, drawTicks: false },
+                        border: { display: false },
+                        /* 纵轴标题由页面标题旁的 meta 与图注承担，不重复画在轴旁边：
+                           「分」这个单字竖排在轴左侧会被裁成半个字，
+                           且与刻度数字挤在一起。 */
+                        title: undefined,
+                        ticks: {
+                            color: C.tick,
+                            font: { size: 11 },
+                            padding: 8,
+                            maxTicksLimit: 6,
+                            callback: function (v) { return fmtNum(v); }
+                        }
+                    }
+                }
+            };
+        }
+
+        /** 销毁旧图再建新图：同一 canvas 上换数据时复用实例，
+         *  但换图型（如分布→构成）必须销毁，否则配置会互相残留。 */
+        function draw(key, canvasId, config) {
+            var ctx = document.getElementById(canvasId);
+            if (!ctx) return;
+            if (charts[key]) {
+                charts[key].destroy();
+            }
+            charts[key] = new Chart(ctx.getContext('2d'), config);
+        }
+
+        /**
+         * 图注。每张图必须有一句"这个数字怎么来的"。
+         * 用 caption 而不是 tooltip：tooltip 要悬停才看得见，
+         * 而口径是"读之前"就该知道的事，不能要求读者先发现它。
+         */
+        function caption(elId, text) {
+            var el = document.getElementById(elId);
+            if (el) el.textContent = text || '';
+        }
+
+        /** 排除项区块：把不进图的条数单独摆出来 */
+        function excludedBlock(items) {
+            var cells = items.map(function (it) {
+                var zero = Number(it.value) === 0;
+                return '<div class="x">' +
+                    '<span class="k">' + CCR.escape(it.label) + '</span>' +
+                    '<span class="v' + (zero ? ' zero' : '') + '">' + fmtNum(it.value) + '</span>' +
+                    (it.note ? '<span class="d">' + CCR.escape(it.note) + '</span>' : '') +
+                    '</div>';
+            }).join('');
+            return '<div class="excluded">' + cells + '</div>';
+        }
+
+        // ---------------------------------------------------------- 图目录
+
+        /**
+         * 图目录。
+         *
+         * 把"没画的图"与"画了的图"一起列出，是这一页最重要的一处设计：
+         * 只列能画的，读者会以为平台只想到三张图；
+         * 列了不能画的并写明原因，读者才知道平台已经核实过那些图不成立。
+         */
+        function renderCatalog(d) {
+            document.getElementById('catalogMeta').textContent = d.note || '';
+            var rows = (d.items || []).map(function (it) {
+                var mark = it.available
+                    ? '<span class="tag">可出图</span>'
+                    : '<span class="tag dim">暂不可用</span>';
+                return '<div class="cat-row">' +
+                    '<div class="cat-main">' +
+                    '<span class="cat-label">' + CCR.escape(it.label) + '</span>' + mark +
+                    '<div class="cat-note">' + CCR.escape(it.note) + '</div>' +
+                    '</div></div>';
+            }).join('');
+            document.getElementById('catalogSlot').innerHTML = rows;
+        }
+
+        // ---------------------------------------------------------- 图 1
+
+        /**
+         * 停留时长分布。
+         *
+         * <b>为什么用柱状而不是直方图/箱线：</b>横轴是分档而非连续时间。
+         * 实测最长 641 天，按时长展开会把 99.6% 压成一条细柱。
+         * 分档让"多数人在 1–3 天"一眼可读。
+         */
+        function renderLos(d) {
+            var buckets = d.buckets || [];
+            document.getElementById('losMeta').textContent =
+                fmtNum(d.counted) + ' 例进图 / 分母 ' + fmtNum(d.total);
+
+            if (!buckets.length) {
+                document.getElementById('losSlots').innerHTML =
+                    '<div class="empty"><div class="t">没有可用的停留时长</div>' +
+                    '<div class="d">dim_stay 里的入科时间或时长缺失。</div></div>';
+                return;
+            }
+
+            var labels = buckets.map(function (b) { return b.label; });
+            var values = buckets.map(function (b) { return b.n; });
+
+            draw('los', 'losChart', {
+                type: 'bar',
+                data: {
+                    labels: labels,
+                    datasets: [{
+                        label: '停留例数',
+                        data: values,
+                        backgroundColor: C.bar,
+                        borderWidth: 0,
+                        barPercentage: 0.62,
+                        categoryPercentage: 0.82
+                    }]
+                },
+                options: (function () {
+                    var o = baseOptions('例数');
+                    o.plugins.tooltip.callbacks = {
+                        label: function (c) {
+                            var pct = d.counted ? (c.parsed.y * 100 / d.counted) : 0;
+                            return fmtNum(c.parsed.y) + ' 例 · 占进图 '
+                                + pct.toFixed(1) + '%';
+                        }
+                    };
+                    return o;
+                })()
+            });
+
+            // 分档表：图的形状之外还要有准确数字
+            var rows = buckets.map(function (b) {
+                var pct = d.counted ? (b.n * 100 / d.counted) : 0;
+                return '<tr>' +
+                    '<td>' + CCR.escape(b.label) + '</td>' +
+                    '<td class="num">' + fmtNum(b.n) + '</td>' +
+                    '<td class="num pct">' + pct.toFixed(1) + '%</td>' +
+                    '</tr>';
+            }).join('');
+
+            document.getElementById('losSlots').innerHTML =
+                '<table class="bucket-table">' +
+                '<thead><tr><th>时长区间</th><th class="num">例数</th>' +
+                '<th class="num">占进图</th></tr></thead>' +
+                '<tbody>' + rows + '</tbody></table>' +
+                excludedBlock([
+                    { label: '总分母', value: d.total, note: 'del_flag=0 且有入科时间' },
+                    { label: '时长缺失', value: d.missing, note: '未进任一分档' },
+                    { label: '时长 ≤0', value: d.nonPositive, note: '出科早于入科或零时长' },
+                    { label: '超 ' + d.maxDays + ' 天', value: d.overMax, note: '并入末档，不展开' }
+                ]);
+
+            caption('losCaption', d.note);
+        }
+
+        // ---------------------------------------------------------- 图 2
+
+        function renderOutcome(d) {
+            var rows = d.rows || [];
+            document.getElementById('outcomeMeta').textContent =
+                fmtNum(d.total) + ' 例';
+
+            if (!rows.length) {
+                document.getElementById('outcomeSlots').innerHTML =
+                    '<div class="empty"><div class="t">没有结局数据</div></div>';
+                return;
+            }
+
+            document.getElementById('mortalityNote').textContent =
+                d.mortality === null ? '死亡率不可算（无已结算例）'
+                    : '死亡率 ' + d.mortality + '%（死亡 ' + fmtNum(d.death)
+                      + ' / 已结算 ' + fmtNum(d.settled) + '）';
+
+            draw('outcome', 'outcomeChart', {
+                type: 'bar',
+                data: {
+                    labels: rows.map(function (r) { return r.label; }),
+                    datasets: [{
+                        label: '例数',
+                        data: rows.map(function (r) { return r.n; }),
+                        /* 死亡用墨蓝实色、其余用浅色：一场里只允许一个强调色，
+                           强调的必须是"死亡"这一个，因为它是所有结论的分母。 */
+                        backgroundColor: rows.map(function (r) {
+                            return r.key === 'death' ? C.bar : C.barSoft;
+                        }),
+                        borderWidth: 0,
+                        barPercentage: 0.58,
+                        categoryPercentage: 0.8
+                    }]
+                },
+                options: (function () {
+                    var o = baseOptions('例数');
+                    o.plugins.tooltip.callbacks = {
+                        label: function (c) {
+                            var r = rows[c.dataIndex];
+                            return fmtNum(r.n) + ' 例 · 占 ' + (r.pct === null ? '—' : r.pct + '%');
+                        }
+                    };
+                    return o;
+                })()
+            });
+
+            var trs = rows.map(function (r) {
+                return '<tr>' +
+                    '<td>' + CCR.escape(r.label) + '</td>' +
+                    '<td class="num">' + fmtNum(r.n) + '</td>' +
+                    '<td class="num pct">' + (r.pct === null ? '—' : r.pct + '%') + '</td>' +
+                    '</tr>';
+            }).join('');
+
+            document.getElementById('outcomeSlots').innerHTML =
+                '<table class="bucket-table">' +
+                '<thead><tr><th>结局</th><th class="num">例数</th>' +
+                '<th class="num">占全部分母</th></tr></thead>' +
+                '<tbody>' + trs + '</tbody></table>' +
+                excludedBlock([
+                    { label: '总分母', value: d.total, note: 'del_flag=0 且有入科时间' },
+                    { label: '已结算', value: d.settled, note: '死亡率的分母' },
+                    { label: '死亡', value: d.death, note: '结局为 death' }
+                ]);
+
+            caption('outcomeCaption', d.note);
+        }
+
+        // ---------------------------------------------------------- 图 3
+
+        /**
+         * SOFA 子项对比。
+         *
+         * 用条形而非箱线：每项满分 4 分、实测多数落在 0–2，
+         * 整数刻度上箱线会退化成 Q1=Q3 的细线，读不出分布。
+         * 均值 + 满分参照线在这个取值域上信息更清晰。
+         *
+         * 取不到均值的项画成 0 长条并在 tooltip 里说明「无值」，
+         * 而不是画成长度 0 的条却不解释——后者会被读成「该项全为 0 分」。
+         */
+        function renderScore(d) {
+            var items = d.items || [];
+            document.getElementById('scoreMeta').textContent =
+                fmtNum(d.n) + ' 例 · 缺项 ≤' + d.threshold;
+
+            if (!items.length) {
+                document.getElementById('scoreSlots').innerHTML =
+                    '<div class="empty"><div class="t">没有可用评分</div></div>';
+                return;
+            }
+
+            draw('score', 'scoreChart', {
+                type: 'bar',
+                data: {
+                    labels: items.map(function (i) { return i.label; }),
+                    datasets: [{
+                        label: '子分均值',
+                        data: items.map(function (i) { return i.value; }),
+                        backgroundColor: items.map(function (i) {
+                            return i.value === null ? C.barSoft : C.bar;
+                        }),
+                        borderWidth: 0,
+                        barPercentage: 0.55,
+                        categoryPercentage: 0.8
+                    }]
+                },
+                options: (function () {
+                    var o = baseOptions();
+                    o.scales.y.max = 4;
+                    o.scales.y.ticks.stepSize = 1;
+                    o.plugins.tooltip.callbacks = {
+                        label: function (c) {
+                            var it = items[c.dataIndex];
+                            if (it.value === null) {
+                                return '无任何值（该项在本子集内全部缺失）';
+                            }
+                            return '均值 ' + it.value + ' / 满分 ' + it.max
+                                + ' · n=' + fmtNum(it.n);
+                        }
+                    };
+                    return o;
+                })(),
+                /* 满分参考线：图例里写了「该项满分（4 分）」，就真的要在图上画出来。
+                   只写图例不画线，读者会去找一条不存在的线。
+                   用虚线而非颜色区分，保证黑白打印时仍可辨认。 */
+                plugins: [{
+                    id: 'fullMarkLine',
+                    afterDatasetsDraw: function (chart) {
+                        var y = chart.scales.y.getPixelForValue(4);
+                        var area = chart.chartArea;
+                        var g = chart.ctx;
+                        g.save();
+                        g.beginPath();
+                        g.setLineDash([5, 4]);
+                        g.lineWidth = 1;
+                        g.strokeStyle = C.ref;
+                        g.moveTo(area.left, y);
+                        g.lineTo(area.right, y);
+                        g.stroke();
+                        g.restore();
+                    }
+                }]
+            });
+
+            var trs = items.map(function (i) {
+                var v = i.value === null
+                    ? '<span class="dash">—</span>'
+                    : i.value;
+                return '<tr>' +
+                    '<td>' + CCR.escape(i.label) + '</td>' +
+                    '<td class="num">' + v + '</td>' +
+                    '<td class="num">' + i.max + '</td>' +
+                    '<td class="num pct">' + fmtNum(i.n) + '</td>' +
+                    '</tr>';
+            }).join('');
+
+            document.getElementById('scoreSlots').innerHTML =
+                '<table class="bucket-table">' +
+                '<thead><tr><th>器官项</th><th class="num">均值</th>' +
+                '<th class="num">满分</th><th class="num">有值例数</th></tr></thead>' +
+                '<tbody>' + trs + '</tbody></table>' +
+                excludedBlock([
+                    { label: '纳入例数', value: d.n, note: '缺项 ≤' + d.threshold },
+                    { label: '六项齐全', value: countComplete(d), note: '缺 0 项' },
+                    { label: '凝血项有值', value: coagCount(d), note: '本子集内' }
+                ]);
+
+            caption('scoreCaption', d.note);
+        }
+
+        function countComplete(d) {
+            var layers = d.layers || [];
+            for (var i = 0; i < layers.length; i++) {
+                if (layers[i].missing === 0) return layers[i].n;
+            }
+            return 0;
+        }
+
+        function coagCount(d) {
+            var items = d.items || [];
+            for (var i = 0; i < items.length; i++) {
+                if (items[i].key === 'coag') return items[i].n;
+            }
+            return 0;
+        }
+
+        // ---------------------------------------------------- 完整度分层
+
+        /**
+         * 完整度分层表。
+         *
+         * 这张表解释图 3 能代表谁。实测各层的缺项组合里都含凝血，
+         * 说明凝血是系统性缺失（全库仅 25.9% 有值），
+         * 因此「缺项 ≤1」筛出的不是「测得最全」，而是「除凝血外都测了」。
+         * 把这一层显式列出，读者才不会把 145 例当成完整样本。
+         */
+        function renderLayers(d) {
+            var layers = d.layers || [];
+            if (!layers.length) {
+                document.getElementById('layerSlots').innerHTML =
+                    '<div class="empty"><div class="t">没有完整度数据</div></div>';
+                return;
+            }
+
+            var total = layers.reduce(function (a, l) { return a + l.n; }, 0);
+
+            var trs = layers.map(function (l) {
+                var usable = l.missing <= d.threshold;
+                var pct = total ? (l.n * 100 / total) : 0;
+                var why = usable
+                    ? '纳入上图'
+                    : '不进上图（缺 ' + l.missing + ' 项，阈值 ≤' + d.threshold + '）';
+                return '<tr' + (usable ? ' class="usable"' : '') + '>' +
+                    '<td>' + CCR.escape(l.label) + '</td>' +
+                    '<td class="num">' + fmtNum(l.n) + '</td>' +
+                    '<td class="num pct">' + pct.toFixed(1) + '%</td>' +
+                    '<td class="why">' + why + '</td>' +
+                    '</tr>';
+            }).join('');
+
+            document.getElementById('layerSlots').innerHTML =
+                '<table class="layer-table">' +
+                '<thead><tr><th>完整度</th><th class="num">例数</th>' +
+                '<th class="num">占比</th><th>是否进图</th></tr></thead>' +
+                '<tbody>' + trs + '</tbody></table>' +
+                '<p class="caption">各层的缺项组合都含「凝血」——'
+                + '凝血项在全库 6,623 例中仅 1,714 例有值（25.9%），'
+                + '属系统性缺失。因此「缺项 ≤' + d.threshold + '」筛出的是'
+                + '「除凝血外都测了」的病人，<b>不是</b>「六项都测了」的病人。'
+                + '上图只能代表前者。</p>';
+        }
+
+        // ---------------------------------------------------------- 加载
+
+        async function load() {
+            var slot = document.getElementById('noticeSlot');
+
+            var catalog = await CCR.api('/api/charts/catalog').catch(function (e) {
+                return { error: e.detail || e.message };
+            });
+
+            if (catalog.error) {
+                slot.appendChild(CCR.errorNotice('图目录加载失败：' + catalog.error));
+            } else {
+                renderCatalog(catalog);
+            }
+
+            // 三张图并行取数：串行会让页面依次等三次。
+            // 任一张失败只影响它自己那一块，不连坐整页——
+            // 一张图的 SQL 出问题不该让另外两张也看不见。
+            var results = await Promise.all([
+                CCR.api('/api/charts/los').catch(function (e) {
+                    return { error: e.detail || e.message };
+                }),
+                CCR.api('/api/charts/outcome').catch(function (e) {
+                    return { error: e.detail || e.message };
+                }),
+                CCR.api('/api/charts/score').catch(function (e) {
+                    return { error: e.detail || e.message };
+                })
+            ]);
+
+            var los = results[0];
+            var outcome = results[1];
+            var score = results[2];
+
+            if (los.error) {
+                document.getElementById('losSlots').innerHTML =
+                    CCR.errorNotice('停留时长图加载失败：' + los.error).outerHTML;
+            } else {
+                renderLos(los);
+            }
+
+            if (outcome.error) {
+                document.getElementById('outcomeSlots').innerHTML =
+                    CCR.errorNotice('结局构成图加载失败：' + outcome.error).outerHTML;
+            } else {
+                renderOutcome(outcome);
+            }
+
+            if (score.error) {
+                document.getElementById('scoreSlots').innerHTML =
+                    CCR.errorNotice('评分图加载失败：' + score.error).outerHTML;
+                document.getElementById('layerSlots').innerHTML = '';
+            } else {
+                renderScore(score);
+                renderLayers(score);
+            }
+        }
+
+        (async function () {
+            await CCR.shell('charts');
+            await load();
+        })();
+    })();
+</script>
+</body>
+</html>
