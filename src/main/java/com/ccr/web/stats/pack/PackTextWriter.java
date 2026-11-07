@@ -144,6 +144,146 @@ public final class PackTextWriter {
                     + "变化不足以证明代码变了，也不足以证明代码没变。";
 
     /**
+     * {@code statistics.p_correction} 的取值：<b>字面量三字符 {@code "none"}</b>。
+     *
+     * <p><b>为什么必须是字面量、且必须与 {@link #P_CORRECTION_NOTE} 分成两个键：</b>
+     * 把「值」与「整段中文声明」塞进同一个字符串时，任何想断言「本包未校正」的检查
+     * 都只能做<b>子串匹配</b>，而子串匹配在一句话被改成「未校正（除亚组分析外）」后
+     * 照样绿——那正是本类反复在防的弱判据形态。拆开后这里可以
+     * {@code assertEquals("none", ...)} 级别地判等：值变了就红，措辞怎么改都不影响。
+     *
+     * <p><b>为什么不是布尔 {@code false}：</b>将来若做了校正（{@code "holm"} /
+     * {@code "bh"}），一个字符串能直接说「用哪种」，布尔只能再开一个键——
+     * 而「再开一个键」正是本 PRD 一直在避免的「同一口径两份」。
+     */
+    public static final String P_CORRECTION_NONE = "none";
+
+    /**
+     * {@code statistics.p_correction_note}：那句完整中文声明。
+     *
+     * <p><b>措辞为什么不能随实现漂移：</b>它是本包<b>唯一一句接收方会直接抄进论文
+     * Limitations 的话</b>。两次投稿之间措辞一变，同一课题的两篇论文就会对同一件事
+     * 有两种说法。故它是常量，且有守卫按常量判等（不是「意思相近」）。
+     *
+     * <p><b>为什么不必与 {@code INDEX.md} 缺口声明第 5 句逐字相同：</b>两者受众不同——
+     * 本条是「这份分析配置的口径」（写给读 JSON 的人），第 5 句是「本表的统计局限」
+     * （写给抄 Limitations 的人），后者还要带 {@code N}。**两者不得互相矛盾**，
+     * 但也不许合并成一句：合并后 JSON 侧就得带一个与它无关的 N。
+     */
+    public static final String P_CORRECTION_NOTE =
+            "**未做多重比较校正**。本表 p 值为逐项双侧检验的原始值，"
+                    + "不作为确证性结论使用。此声明必须与 Table 1 表头一致。";
+
+    /**
+     * {@code statistics.continuous_summary}：正态/偏态各报什么统计量。
+     *
+     * <p><b>它与 {@code normality_rule} 不是重复，不许合并：</b>
+     * 前者说「表里这个数长什么样」，后者说「凭什么判它正态」。合并成一个键时，
+     * 读者看到「正态时给 mean±SD」会以为这里也定义了正态判据——而实际没有，
+     * 那正是「你按 SW 判、我按偏度判」的起点。
+     *
+     * <p><b>提成常量的理由：</b>{@code statistics.continuous} 的后半句与本节说的是
+     * 同一件事。两处各写一遍时，某人改一处而漏另一处，包里就是
+     * 「continuous 说 mean±SD、continuous_summary 说 median[IQR]」——
+     * 两份都在、都读得通、互相矛盾。用同一个常量取，改一处必然改两处。
+     */
+    public static final String CONTINUOUS_SUMMARY =
+            "正态时给「均值 ± 标准差」，否则给「中位数 [Q1, Q3]」；"
+                    + "百分比的非缺失分母，不含缺失。";
+
+    // ================================================================
+    // 缺口声明的固定文案（PRD §4.2.1）
+    // ================================================================
+    //
+    // 【为什么这五句必须是常量，而不是在 indexMd 里拼】
+    // 动态拼出来的中文会随实现改动而漂移，而漂移在这类文本上没有任何症状——
+    // 它不报错，只让一年后的两份包对同一件事有两种说法。而第 5 句是
+    // **接收方唯一会直接抄进论文 Limitations 的那一句**：它一旦漂移，
+    // 同一课题两次投稿的 Limitations 就不一致。
+    // 常量让守卫能按「包含该常量原文」断言（不是「意思相近」）。
+    //
+    // 【计数口径：五句叫法保留，实现里是 6 个常量、任一份包恰好出现 5 个】
+    // 第 5 与 5b 互斥：`N > 0 ? GAP_5(N) : GAP_5B(原因)`。
+    // 不写成「一句带条件的文案」：压成一句时唯一可行的写法是让 N 处留空或写「若干」，
+    // 而那样它就失去了「带上 N 才有量」的全部价值。
+
+    /** 第 1 句：包的**能力边界**。缺了它，「包内自洽」会被读成「结果可复现」。 */
+    public static final String GAP_1 =
+            "本包不能证明「从源库重跑可复现」。源抽取水位与源码提交当前缺失，"
+                    + "故本包只证明「这批数字是用这一版代码/算法/字典/条件算出来的，且包内数字自洽」。";
+
+    /** 第 2 句：自我否证式的坦白。**后半句「也不足以证明代码没变」一个字都不能删**—— */
+    /** 只留前半句会读成「指纹可能变，但代码没变」，正好读反。 */
+    public static final String GAP_2 =
+            "代码版本由应用版本号承担；应用版本号在「代码改动但未升版本号」时不会变。"
+                    + "故 compute_fingerprint 变化不足以证明代码变了，也不足以证明代码没变。";
+
+    /**
+     * 第 3 句：字典与宽表的维度差（模板，两个 {@code %d}）。
+     *
+     * <p><b>为什么这条必须每份包都写：</b>它<b>每次都不等，且看起来像 bug</b>。
+     * 不写，读者第一反应是「字典和表对不上，这份材料不可信」。
+     */
+    public static final String GAP_3_TEMPLATE =
+            "本包的字典为 dim_item 全量（%d 条），宽表为派生列（%d 列），"
+                    + "两者维度不同，此处数量不等属预期，不是数据缺失。";
+
+    /** 第 4 句：唯一一条「不写就会被投诉、而投诉修不了」的声明（离线构建不引 PDF 库）。 */
+    public static final String GAP_4 =
+            "PDF 图件的文字已转为路径、未嵌入字体，故 PDF 内文字不可检索、不可复制；"
+                    + "需要可编辑文字请用 SVG 或对应 -data.csv。";
+
+    /**
+     * 第 5 句：`N > 0` 时使用。**这是接收方会直接抄进论文 Limitations 的那一句。**
+     *
+     * <p>{@code N} 是占位符，取 {@code test.computed == true} 的行数（PRD §3.4.3）。
+     * <b>不许从 CSV 数 p 列</b>：{@code formatP()} 在 {@code pValue == null} 时返回
+     * {@code "—"}，数非空会恒等于总行数；数可 parse 的会漏掉 {@code p<0.001} 的转义文本。
+     */
+    public static final String GAP_5_TEMPLATE =
+            "Table 1 各变量 p 值均为未校正的原始 p 值；同一批病例上共进行 %d 次组间比较，"
+                    + "未做多重比较校正。按 0.05 水平逐项解读时假阳性风险高于名义水平；"
+                    + "SMD 与样本量无关，建议与 p 值并列解读。";
+
+    /**
+     * 第 5b 句：`N = 0` 时**替代**第 5 句。{@code %s} 是原因。
+     *
+     * <p><b>为什么必须有替代句：</b>{@code N = 0} 是可达状态。此时照发第 5 句，
+     * 包里会写「共进行 0 次组间比较，未做多重比较校正」——一句自相矛盾的声明，
+     * 而它正是接收方会抄进论文的那一句。
+     */
+    public static final String GAP_5B_TEMPLATE =
+            "本表未进行组间假设检验（N = 0）：%s。"
+                    + "本表 p 列各格为「—」或空，属预期，不是计算失败。";
+
+    /**
+     * 5b 原因之一：多组比较未实现（{@code %d} 是组数）。
+     *
+     * <p>PRD §4.2.1 只列了两种，「措辞固定为两种」。实测可达的拒算路径有七条，
+     * 因此本类给出<b>三个</b>原因常量（见 {@link #GAP_5B_REASON_OTHER} 的注释）。
+     */
+    public static final String GAP_5B_REASON_MULTI =
+            "按该分组变量共 %d 组，多组比较需方差分析或 Kruskal-Wallis，本版未实现";
+
+    /** 5b 原因之二：每组例数不足阈值（{@code %d} 是 `MIN_GROUP_N`）。 */
+    public static final String GAP_5B_REASON_SMALL =
+            "各组例数不足 %d，p 值不稳定故不计算";
+
+    /**
+     * 5b 原因之三：**这条 PRD 没写，但不可省**（已回报 team-lead，待裁）。
+     *
+     * <p><b>为什么必须加：</b>措辞固定为两种时会出现「假 5b」——
+     * {@code Table1Service} 在 {@code descriptiveOnly} 行（{@code sofaMissing} /
+     * {@code outcome}）与「分组只有一个取值」时不计算检验，此时 {@code N = 0}
+     * 但<b>既非多组、也非小样本</b>。照发「各组例数不足 10」会把一句
+     * <b>与事实不符的原因</b>写进包里——而那正是会被抄进论文 Limitations 的一行。
+     * 故宁可多一个常量，也不能让包里的原因说假话。
+     */
+    public static final String GAP_5B_REASON_OTHER =
+            "本表各行均为描述性指标（数据质量指标或与分组变量同义），"
+                    + "或本次分组不足以构成两组，故不做组间检验";
+
+    /**
      * 包生成规则版本。改任一件产物的格式都必须改这个值。
      *
      * <p><b>为什么它必须存在：</b>接收方拿到两个包、指纹不同时，除了「数据变了」
@@ -199,7 +339,9 @@ public final class PackTextWriter {
                              String includeN,
                              List<String> softGaps,
                              Map<String, Object> manifest,
-                             List<IndexRow> listed) {
+                             List<IndexRow> listed,
+                             int testComputedCount,
+                             String gap5bReason) {
     }
 
     /**
@@ -283,7 +425,42 @@ public final class PackTextWriter {
                 .append('\n').append(NL);
 
         // ---------------- 缺口声明 ----------------
+        // 分区原则（PRD §4.2.1）：固定文案是「本产品的结构事实」（每份包都一样、可被引用），
+        // 动态条目是「本次出包的执行状态」（每份包不同）。两者不能混排，且固定在前——
+        // 读者从上往下读，最先要看到的是「这份材料能证明什么、不能证明什么」。
         sb.append("## 缺口声明").append('\n').append(NL);
+        sb.append("以下五句是**本产品的结构性质**，每份包都一样，可整句摘抄进方法学章节。")
+                .append('\n').append(NL);
+        sb.append("1. ").append(GAP_1).append('\n').append(NL);
+        sb.append("2. ").append(GAP_2).append('\n').append(NL);
+        // 第 3 句的两个数字都从实际产物取，不写字面量：
+        // 写死会让「字典加了一个模块」时包里仍写旧条数，而那句话正是用来
+        // 解释「为什么两处数量不等」的——数字错了，解释就无效
+        sb.append("3. ").append(String.format(Locale.ROOT, GAP_3_TEMPLATE,
+                        num(in.denominators() == null ? null : in.denominators().get("dictTotal")),
+                        MetricRegistry.all().size()))
+                .append('\n').append(NL);
+        sb.append("4. ").append(GAP_4).append('\n').append(NL);
+        // 第 5 / 5b 互斥：`N > 0 ? 第5句 : 第5b句`，恰好一个出现。
+        // **不许两个都写**：读者会看到两段互相否定的声明，并被告知都成立。
+        if (in.testComputedCount() > 0) {
+            sb.append("5. ").append(String.format(Locale.ROOT, GAP_5_TEMPLATE,
+                    in.testComputedCount())).append('\n').append(NL);
+        } else {
+            // 原因不给时退回「描述性指标」那句：宁可写一句保守的真话，
+            // 也不许因为缺参数就写一句与事实不符的「各组例数不足 10」
+            String reason = in.gap5bReason() == null || in.gap5bReason().isBlank()
+                    ? GAP_5B_REASON_OTHER : in.gap5bReason();
+            sb.append("5b. ").append(String.format(Locale.ROOT, GAP_5B_TEMPLATE, reason))
+                    .append('\n').append(NL);
+        }
+
+        // ---------------- 本次出包的缺口项（动态，固定五句之后） ----------------
+        // 单独一节、独立标题，不合并进上面那段。理由：固定五句要能被整句摘抄，
+        // 动态条目含本次特有的数字与原因，摘进去没有意义；混排时作者要么连带动到
+        // 动态条目，要么干脆不摘。且混排会让「断言包含某常量原文」这条守卫失去着力点
+        // （动态条目只能用「非空」断言）。
+        sb.append("## 本次出包的缺口项").append('\n').append(NL);
         List<String> gaps = in.softGaps() == null ? List.of() : in.softGaps();
         if (gaps.isEmpty()) {
             sb.append("本次预检未发现需要标注的缺口（全部校验项均为 PASS）。").append('\n').append(NL);
@@ -553,30 +730,53 @@ public final class PackTextWriter {
                 "p 保留 4 位（显示层 <0.001 作转义）；检验统计量 3 位；df 自由度 2 位；"
                         + "SMD 3 位；百分比与缺失率 1 位；连续变量的均值/标准差/中位数/四分位数"
                         + "及最值均保留 2 位。");
-        stats.put("date_range_semantics",
-                "入科日期区间**左闭右开**：含起始日当天、**含结束日当天**"
-                        + "（实现为上界写成 `< 次日 00:00`，不是 `<= 当日 23:59:59`）。"
-                        + "换写法会在边界日多筛或少筛一批人，而 n 一改，全套图表都要改。");
-        stats.put("continuous_test_rule",
-                "连续变量：两组均判为正态 → Welch t（不假设等方差）；否则 → Mann-Whitney U。"
-                        + "组数 ≥3 时不退化为两两 t 检验，显式标注「不支持」。");
-        stats.put("categorical_test_rule",
-                "分类变量：任一单元格期望频数 < 5 → Fisher 精确（仅 2×2）；否则 → 卡方"
+        // `date_range_semantics` **不在这里**，在 `environment` 节（PRD §3.4 末段与 C14′①）。
+        // 理由：它与 `build_timezone` 是同一件事的两面——时区决定边界落在哪、
+        // 语义决定边界开闭，改一边就得改另一边。拆到两节会让读者只改一处。
+        // 而「按 environment 找它」的读者在 statistics 下找不到它，只在 environment 下找；
+        // 两处都写更糟：两条断言全绿，而读者只会看到自己那一节的那一份。
+        // `continuous` 是「两键并一键」，不是「删掉一半以符合键数」（PRD §3.4）。
+        // 旧实现拆成 `continuous_test_rule`（用哪个检验）与 `continuous_summary`
+        // （报什么统计量）两个键，而**两个半句缺任何一个都会让复现者算出别的表**：
+        // 只留检验选择，读者不知表里写 mean±SD 还是 median[IQR]；
+        // 只留统计量形态，读者不知用 t 还是 U。故并进同一个键，两半都写全。
+        // 判据「两半都在」由 C14 断言（只查「键都在」时，缺一半的 `continuous` 照样绿）。
+        stats.put("continuous",
+                "**检验选择**：两组均判为正态 → Welch t（不假设等方差）；"
+                        + "任一组判为非正态 → Mann-Whitney U。"
+                        + "组数 ≥3 时不退化为两两 t 检验，显式标注「不支持」"
+                        + "（多组比较需方差分析或 Kruskal-Wallis，本版未实现）。 "
+                        + "**统计量形态**：正态时给「均值 ± 标准差」，否则给「中位数 [Q1, Q3]」。");
+        // 分类变量的期望频数阈值**从常量插值，不写死 5**（§15 C14‴ 结构断言）。
+        // 写死 5 的后果：某人把 EXPECTED_MIN 调成 10（部分期刊要求）后，
+        // 包里方法学仍声明「< 5 用 Fisher」，而实际判据已是 10——
+        // 两份都对、只是不同，且没有任何症状。
+        // 故这里直接引用 `HypothesisTest.EXPECTED_MIN`（而非「在别处拼好后传进来」）：
+        // 结构断言扫的是本方法的源码文本，间接引用会被判不合格。
+        stats.put("categorical",
+                "分类变量：`n (%)`。任一单元格期望频数 < "
+                        + trimNumber(HypothesisTest.EXPECTED_MIN)
+                        + " → Fisher 精确检验（仅 2×2）；否则 → 卡方"
                         + "（2×2 时带 Yates 连续性校正）。");
-        stats.put("smd_rule",
-                "连续变量：|均值差| / 合并标准差（Austin 2011）。二分类：用比例的标准差形式。"
+        stats.put("smd",
+                "连续变量：|均值差| / **合并**标准差（Austin 2011）；"
+                        + "二分类：用比例的标准差形式；"
                         + "多分类：取各「该类 vs 其余」二分类 SMD 的最大值。"
-                        + "SMD 与样本量无关，判「平衡」的阈值见 smd_balanced。");
-        stats.put("p_value_correction",
-                "**未做多重比较校正**。本表 p 值为逐项双侧检验的原始值，"
-                        + "不作为确证性结论使用。此声明必须与 Table 1 表头一致。");
+                        + "**SMD 与样本量无关**，判「平衡」的阈值见 smd_balanced。");
+        // 【p_correction 与 p_correction_note 是两个键，不许合成一个】（PRD §3.4）
+        // 合成一个（把整段中文塞进 p_correction）时，任何想断言「本包未校正」的检查
+        // 都只能做**子串匹配**，而子串匹配在一句话被改成「未校正（除亚组分析外）」后
+        // 照样绿——那正是本类反复在防的弱判据形态。拆开后 p_correction 是
+        // 三字符字面量，可以 `assertEquals` 级别地判等。
+        stats.put("p_correction", P_CORRECTION_NONE);
+        stats.put("p_correction_note", P_CORRECTION_NOTE);
         // 【这一条不是 normality_rule 的重复，不许合并】
         // normality_rule 说的是「凭什么判它正态」，本条说的是「正态之后表里写什么」。
         // 合并成一个键时，读者看到「正态时给 mean±SD」会以为这里也定义了正态判据，
         // 而实际没有——那正是「你按 SW 判、我按偏度判」的起点。
-        stats.put("continuous_summary",
-                "正态时给「均值 ± 标准差」，否则给「中位数 [Q1, Q3]」；"
-                        + "百分比的非缺失分母，不含缺失。");
+        // PRD §3.4 明示 `continuous_summary` 是**合法补充键**（不在删除清单内），
+        // 但它与 `continuous` 的后半句**不得互相矛盾**——故两处从同一个常量取。
+        stats.put("continuous_summary", CONTINUOUS_SUMMARY);
         root.put("statistics", stats);
 
         // ---------------- 缺失证据（PRD §3.4.2，P0 必填） ----------------
@@ -618,26 +818,28 @@ public final class PackTextWriter {
         versions.put("dictionary_version", m.get("dictionaryVersion"));
         versions.put("app_version", in.appVersionOverride() != null
                 ? in.appVersionOverride() : m.get("appVersion"));
-        // source_commit：PRD 的正确叫法；git_commit 是历史名。
-        // 【两个都保留，都恒 null，各带原因】不是冗余——见下方注释
+        // 【versions 节只有一个源码提交键：`git_commit`，不写 `source_commit`】（§15 C14″）
+        // 曾同时写 `git_commit` 与 `source_commit`（理由是「新旧包的脚本都能读」）。
+        // 那个理由不成立：本仓没有任何已固化基线，兼容保护的是**空集合**；
+        // 而多一个键的代价是永久的——将来有人补上 `git_commit` 却忘了 `source_commit`，
+        // 包里就是「一个说 null 一个说真值」，而两个键都不在点名清单里，
+        // **没有任何断言能发现它**。同一份 JSON 里两个字段说同一件事、内容不同，
+        // 正是本类反复在消灭的「两份都对、只是不同」。
+        // 正确的兼容手段是已存在的 `pack_rule_version`（它存在的理由就是
+        // 「两年后能判断缺某字段是格式旧还是包坏了」）——不要对同一个问题加第二个答案。
+        // 键名之所以是 `git_commit` 而不是 PRD 早期版本写的 `source_commit`：
+        // manifest 列名就是 `git_commit`，读者对读两份时不必先做一次名字映射。
         Object commit = in.gitCommit() != null ? in.gitCommit() : m.get("gitCommit");
         boolean commitAbsent = commit == null
                 || "null".equals(String.valueOf(commit)) || "".equals(commit);
         if (commitAbsent) {
             versions.put("git_commit", null);
+            // 【写 null 必须配原因】只写 null 会被读成「取数时忘了填」，
+            // 而实际是 pom 未接入 git-commit-id 插件、当前构建方式产不出。
+            // 这两件事的处置完全不同：前者去补代码，后者去补构建配置。
             versions.put("git_commit_missing_reason", GIT_COMMIT_MISSING_REASON);
-            // 【为什么同时留 git_commit 与 source_commit】
-            // 前者是 :568 附近注释与 PackTextWriter 类 javadoc 里已在用的名字，
-            // 后者是 PRD §3.4 的字段名。删掉前者的后果不是「格式变更需要升版本」
-            // （本仓没有已固化基线，加键不改任何守卫，我核过），
-            // 而是「上一版包里有这个键、这一版没有」——读旧包写脚本的人
-            // 会在新包上 NPE，而他会以为包坏了。两个键都写 null + 各自原因，
-            // 成本是一个字符串，收益是「新旧包都能被同一段脚本读」。
-            versions.put("source_commit", null);
-            versions.put("source_commit_missing_reason", GIT_COMMIT_MISSING_REASON);
         } else {
             versions.put("git_commit", commit);
-            versions.put("source_commit", commit);
         }
         versions.put("pack_format_version", PACK_FORMAT_VERSION);
         root.put("versions", versions);
@@ -648,6 +850,17 @@ public final class PackTextWriter {
         env.put("build_time", m.get("buildTime"));
         env.put("build_by", m.get("buildBy"));
         env.put("database_alias", DB_ALIAS);
+        // `date_range_semantics` 归本节，不归 `statistics`（PRD §3.4 末段 / §15 C14′①）。
+        // **与 `build_timezone` 同节是刻意的**：两者是同一件事的两面——
+        // 时区决定 DATE 边界落在哪一天，语义决定边界开闭；改一边就得改另一边。
+        // 按 `environment` 找它的读者在 `statistics` 下找不到它；
+        // 若两处都写，两条断言全绿，而读者只看到自己那一节的一份，改一处漏另一处。
+        // 也不另立 `time` 节：`build_timezone` 已在本节，新增第二套节名只会让
+        // 「它到底落哪」出现两个都说得通的答案。
+        env.put("date_range_semantics",
+                "入科日期区间**左闭右开**：含起始日当天、**含结束日当天**"
+                        + "（实现为上界写成 `< 次日 00:00`，不是 `<= 当日 23:59:59`）。"
+                        + "换写法会在边界日多筛或少筛一批人，而 n 一改，全套图表都要改。");
         env.put("timezone_note",
                 "build_timezone 决定 DATE 边界如何解释（如「入 ICU 日期」的当天起止）。"
                         + "**不同时区的包不可比**：同一条件会筛出不同的人。");
@@ -1556,11 +1769,103 @@ public final class PackTextWriter {
         return valueText(s.get("display"));
     }
 
+    /**
+     * {@code N}：Table 1 里<b>真的做了检验</b>的行数（PRD §3.4.3 第 5 句的占位符）。
+     *
+     * <p><b>为什么数 {@code test.computed}，而不是数 CSV 里的 p 列：</b>
+     * 三种「看起来更简单」的数法都错，且错法各不相同：
+     * <ul>
+     *   <li>数 p 列<b>非空</b> → 恒等于总行数。因为 {@code TestResult.formatP()}
+     *       在 {@code pValue == null} 时返回 {@code "—"}，未检验的行也有文本；</li>
+     *   <li>数 p 列<b>可 parse 为数字</b> → 漏掉 {@code p < 0.001} 的转义文本
+     *       （那一格写的是 {@code "<0.001"}，不是一个可 parse 的数）；</li>
+     *   <li>数 {@code test} 键<b>是否存在</b> → 单组／无分组时该键根本不存在，
+     *       于是数出来的 N 与「做了几次检验」无关。</li>
+     * </ul>
+     * <p>{@code computed} 是 {@code HypothesisTest.TestResult.computed()} 的直传
+     * （{@code !NONE.equals(method)}），不受 p 值四种文本形态影响——故它是唯一的主判据。
+     *
+     * <p><b>为什么口径是「行」不是「次」：</b>Table 1 是逐变量一行、检验挂在那一行上。
+     * 一个变量只做一次检验（分组数是 2 时），故行数即次数。
+     * 分组数 ≥3 时不发 p 值（{@code computed=false}），也不会被数进来。
+     */
+    static int computedTestCount(Map<String, Object> table1) {
+        int n = 0;
+        for (Map<String, Object> r : maps(table1 == null ? null : table1.get("rows"))) {
+            Map<String, Object> t = mapOf(r.get("test"));
+            Object computed = t.get("computed");
+            if (computed instanceof Boolean b && b) {
+                n++;
+            }
+        }
+        return n;
+    }
+
+    /**
+     * {@code N = 0} 时第 5b 句的「原因」（PRD §4.2.1 第 5b 行的 {@code <原因>}）。
+     *
+     * <p><b>为什么不能只按「两种措辞」二分：</b>PRD 原文说措辞固定为两种
+     * （多组未实现 / 每组例数不足），但实测可达的拒算路径有七条。其中
+     * {@code Table1Service} 的 {@code descriptiveOnly} 行（{@code sofaMissing} /
+     * {@code outcome}）与「本次分组只有一个取值」时，{@code N = 0} 而<b>既非多组、
+     * 也非小样本</b>。此时照发「各组例数不足 10」等于在包里写一句与事实不符的原因，
+     * 而那行会被抄进论文 Limitations——故宁可多第三个措辞，也不让原因说假话。
+     *
+     * <p>判定次序按「包内容易看出的证据」排，不看自由文本：
+     * ① 分组取值数 &gt; 2 → 多组未实现；② 有任何一行的 {@code test.note}
+     * 提到阈值（{@code HypothesisTest} 的小样本拒算文案带「阈值」二字）→ 例数不足；
+     * ③ 其余 → 描述性指标／分组不足。三者互斥且覆盖全部情形，故不会写出假原因。
+     */
+    static String gap5bReason(Map<String, Object> table1) {
+        List<String> groupValues = strings(table1 == null ? null : table1.get("groupValues"));
+        if (groupValues.size() > 2) {
+            return String.format(Locale.ROOT, GAP_5B_REASON_MULTI, groupValues.size());
+        }
+        for (Map<String, Object> r : maps(table1 == null ? null : table1.get("rows"))) {
+            String note = valueText(mapOf(r.get("test")).get("note"));
+            if (note.contains("阈值")) {
+                return String.format(Locale.ROOT, GAP_5B_REASON_SMALL, HypothesisTest.MIN_GROUP_N);
+            }
+        }
+        return GAP_5B_REASON_OTHER;
+    }
+
     static long num(Object o) {
         if (o instanceof Number n) {
             return n.longValue();
         }
         return 0L;
+    }
+
+    /**
+     * 把阈值常量渲染成「不带多余小数位」的文本，供方法学陈述插值。
+     *
+     * <p><b>为什么不用 {@code String.format("%s", d)} 或 {@code Double.toString}：</b>
+     * {@code 5.0} 会被渲染成 {@code "5.0"}，而 PRD §3.4 与 Table 1 表头都写「< 5」。
+     * 包里出现「期望频数 < 5.0」时，读者会以为判据是「< 5.0 即严格小于 5.0」——
+     * 与「< 5」等价，但读起来像另一条规则；更要紧的是守卫若按 {@code "5"} 断言就找不到。
+     *
+     * <p><b>为什么不用 {@code String.format} 的本地化格式：</b>{@code Locale} 会影响
+     * 小数点字符（部分区域用逗号），而这段文本进字节哈希——区域设置改变输出字节，
+     * 就在「同一份输入、不同机器」上造出不同包。
+     *
+     * <p>整数值 → {@code "5"}；非整数 → 最多两位并去尾零（{@code 5.5} → {@code "5.5"}）。
+     * 阈值只有 {@code EXPECTED_MIN = 5.0} 一处用它，但写成通用形式，
+     * 免得下一个人加阈值时又写一遍 {@code if (v == Math.floor(v))}。
+     */
+    static String trimNumber(double v) {
+        if (v == Math.floor(v) && !Double.isInfinite(v)) {
+            return Long.toString((long) v);
+        }
+        String s = String.format(Locale.ROOT, "%.2f", v);
+        // 去掉尾部的 0 与小数点：5.50 → 5.5，5.00 已被上面的整数分支处理
+        while (s.endsWith("0")) {
+            s = s.substring(0, s.length() - 1);
+        }
+        if (s.endsWith(".")) {
+            s = s.substring(0, s.length() - 1);
+        }
+        return s;
     }
 
     @SuppressWarnings("unchecked")

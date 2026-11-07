@@ -1183,6 +1183,214 @@ class PackDeterminismGuardTest {
         }
 
         /**
+         * <b>C14：{@code statistics} 的 11 个目标键逐字齐全，且 4 个旧键名 {@code grep -c} 为 0。</b>
+         *
+         * <p><b>为什么「键名」本身要断言，而不是只断言内容：</b>验收是按<b>键名</b>取值的。
+         * 实现者用近义键名（{@code continuous_test_rule} vs {@code continuous}）时
+         * 内容全对、验收取不到键，而实现者会说「我明明写了」。键名统一是更便宜的一边。
+         *
+         * <p><b>为什么旧键名必须删、不能只加新键：</b>只加不删时同一口径在包里有两份，
+         * 某人改新键漏旧键，读者按旧键读到的是过期口径——而两份都在、都读得通。
+         */
+        @Test
+        @DisplayName("C14：statistics 11 键齐全 + 4 个旧键名已删净")
+        void statisticsHasExactlyTheDeclaredKeys() {
+            PackBuilder.Built built = build(snapshot("2026-11-07 22:00:00"),
+                    "2026-11-07 22:00:00");
+            PackFile cfg = built.file(PackBuilder.P_CONFIG);
+            assertNotNull(cfg, "analysis-config.json 不存在");
+            String raw = text(cfg);
+            com.fasterxml.jackson.databind.JsonNode stats = jsonOf(built).get("statistics");
+
+            // 11 个目标键（10 个口径项 + p_correction 拆出的 p_correction_note）
+            List<String> required = List.of(
+                    "alpha", "min_group_n", "normality_rule", "continuous", "categorical",
+                    "smd", "p_correction", "p_correction_note", "rounding",
+                    "los_bucket_max_days", "sofa_usable_missing");
+            for (String k : required) {
+                assertTrue(stats.has(k), "statistics 缺少键 `" + k + "`。实际键集："
+                        + iterableToSet(stats.fieldNames()));
+            }
+
+            // 值形态：两个阈值必须是数字、p_correction 必须是三字符字面量
+            assertTrue(stats.path("alpha").isNumber(), "alpha 必须是数值 0.05");
+            assertTrue(stats.path("min_group_n").isNumber(),
+                    "min_group_n 必须是数值 10——写中文段落时 C14 取不到整数，"
+                            + "而那句中文应另起一键 min_group_n_rule");
+            assertTrue(stats.path("los_bucket_max_days").isNumber(),
+                    "los_bucket_max_days 必须是数值（= 90）");
+            assertTrue(stats.path("sofa_usable_missing").isNumber(),
+                    "sofa_usable_missing 必须是数值（= 1）");
+            assertEquals("none", stats.path("p_correction").asText(""),
+                    "p_correction 必须是字面量 \"none\"（三字符）。"
+                            + "塞整段中文时任何「本包未校正」的断言都只能做子串匹配，"
+                            + "而子串匹配在改成「未校正（除亚组分析外）」后照样绿");
+
+            // 旧键名：**在源码文本上**数，不在产物上数——产物里 grep 不到也说明可能压根没写
+            for (String old : List.of("continuous_test_rule", "categorical_test_rule",
+                    "smd_rule", "p_value_correction")) {
+                assertFalse(raw.contains("\"" + old + "\""),
+                        "analysis-config.json 不得残留旧键名 `" + old + "`。"
+                                + "旧名残留说明有人只加新键没删旧键，那时同一口径在包里有两份");
+                assertFalse(stats.has(old), "statistics 不得含旧键 `" + old + "`");
+            }
+        }
+
+        /**
+         * <b>C14：{@code continuous} 必须同时含「检验选择」与「统计量形态」两半。</b>
+         *
+         * <p>这是「两键并一键」的判据。只查「键都在」时，一个缺了一半的
+         * {@code continuous} 照样绿——而读者会缺掉一半判据：只知用 t 还是 U，
+         * 不知表里写 {@code mean±SD} 还是 {@code median[IQR]}。
+         */
+        @Test
+        @DisplayName("C14：continuous 两半俱全（检验选择 + 统计量形态）")
+        void continuousCarriesBothHalves() {
+            PackBuilder.Built built = build(snapshot("2026-11-07 22:00:00"),
+                    "2026-11-07 22:00:00");
+            String c = jsonOf(built).get("statistics").path("continuous").asText("");
+
+            assertFalse(c.isBlank(), "statistics.continuous 不得为空");
+            // 四十半：检验选择（t / U 的触发条件）
+            assertTrue(c.contains("Welch") || c.contains("t 检验"),
+                    "continuous 必须写出「用哪个检验」（Welch t / Mann-Whitney U）：" + c);
+            assertTrue(c.contains("Mann-Whitney") || c.contains("U"),
+                    "continuous 必须写出偏态时用 U 检验：" + c);
+            // 后半：统计量形态（表里那一格长什么样）
+            assertTrue(c.contains("均值") || c.contains("mean"),
+                    "continuous 必须写出正态时报「均值 ± 标准差」：" + c);
+            assertTrue(c.contains("中位数") || c.contains("median"),
+                    "continuous 必须写出偏态时报「中位数 [Q1, Q3]」：" + c);
+        }
+
+        /**
+         * <b>C14′①：{@code date_range_semantics} 在 {@code environment} 下，不在
+         * {@code statistics} 下、也不另立 {@code time} 节。</b>
+         *
+         * <p>「两处都写」时两条单向断言全绿，而读者只会看到自己那一节的那一份，
+         * 改一处漏另一处——故必须<b>双向</b>断言：在 environment 里有、
+         * 在 statistics 与顶层都没有。
+         */
+        @Test
+        @DisplayName("C14′①：date_range_semantics 只在 environment 下，且无 time 节")
+        void dateRangeSemanticsLivesInEnvironment() {
+            PackBuilder.Built built = build(snapshot("2026-11-07 22:00:00"),
+                    "2026-11-07 22:00:00");
+            com.fasterxml.jackson.databind.JsonNode root = jsonOf(built);
+
+            assertTrue(root.path("environment").has("date_range_semantics"),
+                    "environment 必须含 date_range_semantics——"
+                            + "它与 build_timezone 是同一件事的两面（时区决定边界落在哪，"
+                            + "语义决定边界开闭），改一边就得改另一边");
+            assertTrue(root.path("environment").has("build_timezone"),
+                    "environment 必须含 build_timezone（date_range_semantics 与它同节）");
+            assertFalse(root.path("statistics").has("date_range_semantics"),
+                    "statistics 不得含 date_range_semantics（C14′①）。"
+                            + "两处都写时两条断言全绿，而读者只改自己那一节的那一份");
+            assertFalse(root.has("time"),
+                    "不得另立 time 节——build_timezone 已在 environment 下，"
+                            + "新增第二套节名会让「它到底落哪」出现两个都说得通的答案");
+        }
+
+        /**
+         * <b>C14′③：{@code sofa_usable_missing} 只在 {@code statistics} 下。</b>
+         *
+         * <p>它曾被考虑过「另开一节讲 SOFA 完整度」。不另开：与
+         * {@code los_bucket_max_days} 并列才有意义（两个都是「判读前提」型阈值），
+         * 拆开读者会以为它们是两类东西。
+         */
+        @Test
+        @DisplayName("C14′③：sofa_usable_missing 只在 statistics 下")
+        void sofaThresholdOnlyInStatistics() {
+            PackBuilder.Built built = build(snapshot("2026-11-07 22:00:00"),
+                    "2026-11-07 22:00:00");
+            com.fasterxml.jackson.databind.JsonNode root = jsonOf(built);
+
+            assertTrue(root.path("statistics").has("sofa_usable_missing"),
+                    "statistics 必须含 sofa_usable_missing（与 los_bucket_max_days 并列）");
+            // 逐个节查：只断言「不在顶层」会漏掉「在某节里又写一份」
+            for (String section : List.of("binding", "filter", "versions", "environment",
+                    "evidence", "compiled")) {
+                assertFalse(root.path(section).has("sofa_usable_missing"),
+                        "`" + section + "` 节不得含 sofa_usable_missing——"
+                                + "它只在 statistics 下；两处都写时读者只改一处");
+            }
+            assertFalse(root.has("sofa_usable_missing"), "顶层不得含 sofa_usable_missing");
+        }
+
+        /**
+         * <b>C16：{@code INDEX.md} 的缺口声明含五句固定文案，第 5 与 5b <em>恰好一个</em>。</b>
+         *
+         * <p><b>为什么是「包含常量原文」而不是「意思相近」：</b>动态拼出来的中文会漂移，
+         * 而漂移在这类文本上没有症状——不报错，只让一年后的两份包对同一件事有两种说法。
+         * 第 5 句更是接收方唯一会直接抄进论文 Limitations 的一句。
+         *
+         * <p><b>为什么两个都出现即不合格：</b>读者会看到两段互相否定的声明，
+         * 并被告知都成立（「共进行 N 次比较」与「未进行组间检验」）。
+         */
+        @Test
+        @DisplayName("C16：INDEX 缺口区五句固定文案；第 5 / 5b 恰好一个；动态小节在后")
+        void indexGapSectionCarriesFixedSentences() {
+            PackBuilder.Built built = build(snapshot("2026-11-07 22:00:00"),
+                    "2026-11-07 22:00:00");
+            String idx = text(built.file(PackBuilder.P_INDEX));
+            assertNotNull(idx, "INDEX.md 必须存在");
+
+            // 四句无参数的原样断言
+            for (String fixed : List.of(PackTextWriter.GAP_1, PackTextWriter.GAP_2,
+                    PackTextWriter.GAP_4)) {
+                assertTrue(idx.contains(fixed),
+                        "INDEX.md 的缺口声明必须包含固定文案原文（不是意思相近）。"
+                                + "缺失的那一句：" + fixed);
+            }
+            // 第 3 句是模板，按实际产物渲染后再断言
+            long dictTotal = PackTextWriter.num(
+                    PackConsistencyChecker.denominators(
+                            PackMeasures.fromSnapshot(snapshot("2026-11-07 22:00:00")))
+                            .get("dictTotal"));
+            String gap3 = String.format(java.util.Locale.ROOT, PackTextWriter.GAP_3_TEMPLATE,
+                    dictTotal, com.ccr.web.cohort.MetricRegistry.all().size());
+            assertTrue(idx.contains(gap3), "INDEX.md 必须包含第 3 句（按实际条数渲染）：" + gap3);
+
+            // 第 5 / 5b：**恰好一个**
+            boolean has5 = idx.contains("共进行") && idx.contains("次组间比较");
+            boolean has5b = idx.contains("本表未进行组间假设检验（N = 0）");
+            assertTrue(has5 ^ has5b,
+                    "第 5 与 5b 必须恰好出现一个（实际 has5=" + has5 + ", has5b=" + has5b
+                            + "）。两个都在时读者会看到两段互相否定的声明并被告知都成立");
+
+            // 顺序：固定五句必须在动态小节之前
+            int fixedAt = idx.indexOf(PackTextWriter.GAP_1);
+            int dynamicAt = idx.indexOf("## 本次出包的缺口项");
+            assertTrue(fixedAt >= 0, "INDEX.md 里找不到第 1 句");
+            assertTrue(dynamicAt > fixedAt,
+                    "动态小节「## 本次出包的缺口项」必须在固定五句之后——"
+                            + "读者从上往下读，最先要看到的是「这份材料能证明什么」，"
+                            + "而不是「这次缺了哪一项」");
+        }
+
+        /**
+         * <b>C16′：{@code p_correction_note} 与 {@code INDEX.md} 里的同义声明不得矛盾。</b>
+         *
+         * <p>两处各自演化时，同一次投稿的方法学（读 JSON）与 Limitations（读 INDEX）
+         * 会对同一件事有两种说法——而那是同一篇论文的两节。
+         */
+        @Test
+        @DisplayName("C16′：p_correction_note 与 INDEX 未校正声明不矛盾")
+        void correctionNoteAgreesWithIndex() {
+            PackBuilder.Built built = build(snapshot("2026-11-07 22:00:00"),
+                    "2026-11-07 22:00:00");
+            String note = jsonOf(built).get("statistics").path("p_correction_note").asText("");
+            String idx = text(built.file(PackBuilder.P_INDEX));
+
+            assertFalse(note.isBlank(), "p_correction_note 不得为空");
+            assertTrue(note.contains("未做多重比较校正"),
+                    "p_correction_note 必须声明「未做多重比较校正」：" + note);
+            assertTrue(idx.contains("未做多重比较校正") || idx.contains("未校正"),
+                    "INDEX.md 的缺口声明必须同样声明未校正（否则方法与 Limitations 矛盾）");
+        }
+
+        /**
          * <b>C13：{@code evidence} 四字段齐全，且 {@code status != complete} 时
          * {@code note} 不得为空。</b>
          *
@@ -1282,32 +1490,42 @@ class PackDeterminismGuardTest {
         }
 
         /**
-         * <b>{@code git_commit} 与 {@code source_commit} 两个键必须同时在场。</b>
+         * <b>{@code versions} 节只有一个源码提交键：{@code git_commit}（§15 C14″）。</b>
          *
-         * <p>只留一个的后果不是「格式变更需要升版本」（本仓没有固化基线，我核过），
-         * 而是<b>读旧包写脚本的人会在新包上取不到键</b>，而他会以为包坏了。
-         * 两个键都写 null + 各自原因，成本是一个字符串。
+         * <p>曾同时写 {@code git_commit} 与 {@code source_commit}，理由是「新旧包的脚本
+         * 都能读」。那个理由不成立：本仓没有任何已固化基线，兼容保护的是<b>空集合</b>；
+         * 而多一个键的代价是永久的——将来有人补上 {@code git_commit} 却忘了
+         * {@code source_commit}，包里就是「一个说 null 一个说真值」，
+         * 而两个键都不在点名清单里，<b>没有任何断言能发现它</b>。
+         *
+         * <p>正确的兼容手段是已存在的 {@code pack_rule_version}（它存在的理由就是
+         * 「两年后能判断缺某字段是格式旧还是包坏了」）。
          */
         @Test
-        @DisplayName("versions 同时含 git_commit 与 source_commit，缺失原因共用一份文案")
-        void bothCommitKeysPresent() {
+        @DisplayName("versions 只含 git_commit；source_commit 必须为 0")
+        void onlyGitCommitInVersions() {
             PackBuilder.Built built = build(snapshot("2026-11-07 22:00:00"),
                     "2026-11-07 22:00:00");
             com.fasterxml.jackson.databind.JsonNode v = jsonOf(built).get("versions");
 
-            for (String key : List.of("git_commit", "source_commit")) {
-                assertTrue(v.has(key), "versions 必须含 " + key
-                        + "——两个都保留是为了「新旧包的读法一致」，"
-                        + "删一个会让读旧包脚本在新包上取不到键");
-            }
-            // 两份原因必须逐字相同：各写一遍时同一份 JSON 里会出现两句措辞不同的话，
-            // 读者会以为那是两个不同的缺口
+            assertTrue(v.has("git_commit"),
+                    "versions 必须含 git_commit（与 manifest 列名一致，读者对读两份时"
+                            + "不必先做一次名字映射）");
+            // 写 null 必须配原因：只写 null 会被读成「取数时忘了填」，
+            // 而实际是 pom 未接入 git-commit-id 插件——两件事的处置完全不同
             assertEquals(PackTextWriter.GIT_COMMIT_MISSING_REASON,
                     v.path("git_commit_missing_reason").asText(""),
                     "git_commit_missing_reason 必须来自常量");
-            assertEquals(PackTextWriter.GIT_COMMIT_MISSING_REASON,
-                    v.path("source_commit_missing_reason").asText(""),
-                    "source_commit_missing_reason 必须与 git_commit 那一份逐字相同");
+
+            // 【这条断言的重点不是「键不在」，而是「双写不再可能」】
+            // 双写时包里两个字段说同一件事、内容不同，而没有任何点名清单会查到它
+            assertFalse(v.has("source_commit"),
+                    "versions 不得含 source_commit（§15 C14″）。"
+                            + "同一份 JSON 里两个字段说同一件事、内容不同，"
+                            + "正是本类反复在消灭的「两份都对、只是不同」");
+            assertFalse(v.has("source_commit_missing_reason"),
+                    "versions 不得含 source_commit_missing_reason（它与 git_commit 那份"
+                            + "说的是同一件事，各写一遍必然有一处被改）");
         }
 
         /**
@@ -1885,6 +2103,21 @@ class PackDeterminismGuardTest {
                 // 若它偷偷调 charts 的任一方法就会 NPE，于是这条用例当场红。
                 // 这比「用 mock 并断言零调用」更直接（不需要 mock 框架）
                 new ChartExportService(null)::restamp);
+    }
+
+    /**
+     * 把 Jackson 的 {@code fieldNames()} 转成有序集合，用于「实际键集」这类失败信息。
+     *
+     * <p>直接打印 {@code fieldNames()} 会得到一个 Iterator 的 {@code toString}
+     * （形如 {@code java.util.LinkedHashMap$LinkedKeyIterator@1f2a3}），
+     * 而那句话不带任何键名——读失败信息的人仍不知道缺了什么。
+     */
+    private static java.util.Set<String> iterableToSet(java.util.Iterator<String> it) {
+        java.util.Set<String> out = new java.util.LinkedHashSet<>();
+        while (it.hasNext()) {
+            out.add(it.next());
+        }
+        return out;
     }
 
     private static String text(PackFile f) {

@@ -454,7 +454,11 @@ public class PackBuilder {
                         filterEcho, PackConsistencyChecker.denominators(measures), String.valueOf(
                                 PackTextWriter.num(snapshot.funnel() == null
                                         ? null : snapshot.funnel().get("finalCount"))),
-                        softGapsOf(items), snapshot.manifest(), rows)));
+                        softGapsOf(items), snapshot.manifest(), rows,
+                        // N（第 5 / 5b 句的判据）：数 Table 1 里真的做了检验的行数。
+                        // 走 test.computed，**不读 CSV**——三条「更简单」的数法都错，见方法注释
+                        PackTextWriter.computedTestCount(snapshot.table1()),
+                        PackTextWriter.gap5bReason(snapshot.table1()))));
         files.add(indexFile);
 
         // 【自我校验】对照表列出的路径集合必须 == 其余 21 个被校验文件
