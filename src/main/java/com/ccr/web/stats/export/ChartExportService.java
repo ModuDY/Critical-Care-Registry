@@ -1,5 +1,6 @@
 package com.ccr.web.stats.export;
 
+import com.ccr.web.cohort.CohortFilter;
 import com.ccr.web.stats.ChartService;
 import org.springframework.stereotype.Service;
 
@@ -57,22 +58,28 @@ public class ChartExportService {
     /**
      * 构建一张图。
      *
-     * @param key {@code los / outcome / score}
+     * @param key    {@code los / outcome / score}
+     * @param filter 队列筛选条件；{@code null} 或空条件等于全院口径
      */
-    public Built build(String key) {
+    public Built build(String key, CohortFilter filter) {
         return switch (key) {
-            case "los" -> buildLos();
-            case "outcome" -> buildOutcome();
-            case "score" -> buildScore();
+            case "los" -> buildLos(filter);
+            case "outcome" -> buildOutcome(filter);
+            case "score" -> buildScore(filter);
             default -> throw new ExportRefused(
                     "不支持的图表「" + key + "」，可选：" + String.join(" / ", KEYS));
         };
     }
 
+    /** 全院口径构建（保留原签名，避免既有调用点与测试被迫改动） */
+    public Built build(String key) {
+        return build(key, null);
+    }
+
     // ------------------------------------------------------------ 停留时长分布
 
-    private Built buildLos() {
-        Map<String, Object> r = charts.losDistribution();
+    private Built buildLos(CohortFilter filter) {
+        Map<String, Object> r = charts.losDistribution(filter);
         requireNoError(r, "停留时长分布");
 
         List<Map<String, Object>> buckets = maps(r.get("buckets"));
@@ -87,27 +94,52 @@ public class ChartExportService {
         }
 
         long total = num(r.get("total"));
+        long cohortTotal = num(r.get("cohortTotal"));
         long counted = num(r.get("counted"));
         long missing = num(r.get("missing"));
         long nonPositive = num(r.get("nonPositive"));
         long overMax = num(r.get("overMax"));
         int maxDays = (int) num(r.get("maxDays"));
+        String scope = String.valueOf(r.get("scope"));
 
-        String note = "分母 " + ChartFigure.fmt(total) + " 次停留（del_flag=0 且有入科时间），"
-                + "进图 " + ChartFigure.fmt(counted) + " 次。"
-                + "时长缺失 " + ChartFigure.fmt(missing) + " 次、时长≤0 的 "
-                + ChartFigure.fmt(nonPositive) + " 次单独计数、不进任何一档；"
-                + "超过 " + maxDays + " 天的 " + ChartFigure.fmt(overMax)
-                + " 次并入末档不展开。"
-                + "末档不展开的理由：实测最长 641 天，按时长展开会把其余 99.6% 压成一条细柱。";
+        // 【图注与副标题都要带口径】
+        // 导出的 PNG/PDF 会离开页面被单独转发、贴进 Word。图里没有条件，
+        // 读者无法判断这 3,849 例是筛出来的还是全部——而这两种情况
+        // 在论文里对应完全不同的样本描述。副标题写「队列 n=…」而不是
+        // 只写「n=…」，也是为了让缩略图尺寸下仍能看出这是子集。
+        // 【副标题只在两级分母不相等时才并列写两个数】
+        // 实测「停留 ≥3 天」时队列也是 3,849、图分母也是 3,849，
+        // 于是副标题成了「n = 3,849 次 ICU 停留（队列 3,849 例）」——
+        // 同一个数写两遍，读者会以为其中一个是别的什么东西（比如患者数）。
+        // 两个分母相等时只写一个，把「这是队列口径」交给后面的图注说清楚。
+        boolean twoLevels = cohortTotal > 0 && cohortTotal != total;
+        String subtitle = Boolean.TRUE.equals(r.get("scopeEmpty"))
+                ? "n = " + ChartFigure.fmt(total) + " 次 ICU 停留（全院口径）"
+                : twoLevels
+                    ? "n = " + ChartFigure.fmt(total) + " 次 ICU 停留（队列 "
+                        + ChartFigure.fmt(cohortTotal) + " 例）"
+                    : "n = " + ChartFigure.fmt(total) + " 次 ICU 停留（队列口径）";
 
-        Figure f = ChartFigure.bars("停留时长分布",
-                "n = " + ChartFigure.fmt(total) + " 次 ICU 停留", cats, vals, labels, note);
+        // 【图注必须复用 ChartService 产出的那一份，不得在导出侧另写一份】
+        // 本轮实测踩到这个坑：我给导出侧改成「只在全院口径下才引 99.6%」，
+        // 而 ChartService 里另有一份字面量相同的图注没跟着改，
+        // 结果页面上写着 99.6%、导出的 PNG 里没有——同一张图两种说法。
+        // 两份文案一旦分叉，谁也不会发现，因为两边单独看都通顺。
+        // 故导出侧只补充「图离开页面后必须自足」的部分（副标题、数据表），
+        // 图注正文一律取接口返回值。
+        String note = String.valueOf(r.get("note"));
+
+        Figure f = ChartFigure.bars("停留时长分布", subtitle, cats, vals, labels, note);
 
         // 绘图数据：与图上柱高完全一致，另附三个排除量
         StringBuilder csv = new StringBuilder();
         csv.append("# 图表,停留时长分布\n");
+        // 【条件必须进数据表首部】
+        // 数据表会被直接贴进 R/SPSS，贴进去之后没人再回头看一眼图注。
+        // 条件不在这张表里，后续复现时无从知道这份数据对应哪批人。
+        csv.append("# 口径,").append(csvSafe(scope)).append('\n');
         csv.append("# 分母,").append(total).append(",次停留（del_flag=0 且有入科时间）\n");
+        csv.append("# 队列分母,").append(cohortTotal).append(",次停留（该筛选条件下的全部）\n");
         csv.append("# 进图,").append(counted).append('\n');
         csv.append("# 时长缺失,").append(missing).append("\n");
         csv.append("# 时长≤0,").append(nonPositive).append("\n");
@@ -145,8 +177,8 @@ public class ChartExportService {
 
     // ------------------------------------------------------------ 结局构成
 
-    private Built buildOutcome() {
-        Map<String, Object> r = charts.outcomeMix();
+    private Built buildOutcome(CohortFilter filter) {
+        Map<String, Object> r = charts.outcomeMix(filter);
         requireNoError(r, "结局构成");
 
         List<Map<String, Object>> rows = maps(r.get("rows"));
@@ -165,19 +197,24 @@ public class ChartExportService {
         long death = num(r.get("death"));
         Double mortality = r.get("mortality") instanceof Number nm
                 ? nm.doubleValue() : null;
+        String scope = String.valueOf(r.get("scope"));
 
-        String note = "分母 " + ChartFigure.fmt(total) + " 次停留。"
-                + "死亡率 " + ChartFigure.pct(mortality) + "（死亡 " + ChartFigure.fmt(death)
-                + " / 已结算 " + ChartFigure.fmt(settled) + "），"
-                + "未结算 " + ChartFigure.fmt(total - settled)
-                + " 次不进分母——结局本就未知，含进分母会系统性低估死亡率。"
-                + "「未结算」单列而不并入存活或死亡：两种合并都是编造。";
+        String subtitle = Boolean.TRUE.equals(r.get("scopeEmpty"))
+                ? "n = " + ChartFigure.fmt(total) + " 次 ICU 停留（全院口径）"
+                : "n = " + ChartFigure.fmt(total) + " 次 ICU 停留（队列口径）";
 
-        Figure f = ChartFigure.bars("结局构成",
-                "n = " + ChartFigure.fmt(total) + " 次 ICU 停留", cats, vals, labels, note);
+        // 【图注复用接口返回的那一份，与 los 同一理由】
+        // 导出侧另写一份时，两边文案会各自演化：本轮实测就是导出侧仍写
+        // 「分母 3,849 例（del_flag=0 且有入科时间）」，而在筛选条件下
+        // 这 3,849 例是条件筛出来的，与 del_flag 无关——
+        // 两边单独看都通顺，合起来就是同一张图两种口径描述。
+        String note = String.valueOf(r.get("note"));
+
+        Figure f = ChartFigure.bars("结局构成", subtitle, cats, vals, labels, note);
 
         StringBuilder csv = new StringBuilder();
         csv.append("# 图表,结局构成\n");
+        csv.append("# 口径,").append(csvSafe(scope)).append('\n');
         csv.append("# 分母,").append(total).append(",次停留\n");
         csv.append("# 已结算,").append(settled).append(",death + 其他已结算\n");
         csv.append("# 死亡,").append(death).append('\n');
@@ -199,8 +236,8 @@ public class ChartExportService {
 
     // ------------------------------------------------------------ SOFA 子分
 
-    private Built buildScore() {
-        Map<String, Object> r = charts.scoreCompare();
+    private Built buildScore(CohortFilter filter) {
+        Map<String, Object> r = charts.scoreCompare(filter);
         requireNoError(r, "评分分项");
 
         List<Map<String, Object>> items = maps(r.get("items"));
@@ -248,6 +285,12 @@ public class ChartExportService {
                         + pctOf(fullCount, layerTotal) + "），"
                         + "故本图样本是「除缺项最少的那批」而非「测得最全」。");
 
+        // 【不得再拼一次「口径：」】
+        // baseNote 自己就以「口径：…。」开头（它来自 ChartService），
+        // 前面再写一次会让导出的图注读成
+        // 「口径：停留天数：≥3。n = 94 次停留。…口径：停留天数：≥3。队列 3,849 例…」
+        // ——像两段图注被拼在一起，读者不知道哪一段才是正经的分母说明。
+        // 故导出侧只补「空心框的含义」这一句离页必需信息。
         String note = "n = " + ChartFigure.fmt(n) + " 次停留。"
                 + "基线处的空心框表示该项在本子集内无任何取值。"
                 + baseNote;
@@ -258,6 +301,13 @@ public class ChartExportService {
 
         StringBuilder csv = new StringBuilder();
         csv.append("# 图表,SOFA 器官功能分项均值\n");
+        csv.append("# 口径,").append(csvSafe(String.valueOf(r.get("scope")))).append('\n');
+        // 队列分母与「其中有评分」也要进表：只写 n=94 时，
+        // 拿到数据的人无法知道该筛选条件下原本有多少人、有多少人有评分。
+        csv.append("# 队列分母,").append(num(r.get("cohortTotal")))
+                .append(",次停留（该筛选条件下的全部）\n");
+        csv.append("# 队列有评分,").append(num(r.get("cohortScored")))
+                .append(",次停留（其中有任一 SOFA 评分）\n");
         csv.append("# 分母,").append(n).append(",次停留（缺项 ≤1）\n");
         csv.append("# 满分,").append(fullMark).append(",单项上限\n");
         csv.append("# 说明,value 为空表示该子集内该项无任何取值；0 分表示该项正常，两者不可互换\n");
@@ -300,6 +350,25 @@ public class ChartExportService {
             return "不可计算";
         }
         return String.format(Locale.ROOT, "%.1f%%", part * 100.0 / whole);
+    }
+
+    /**
+     * 把条件文本转成可安全嵌入注释行的形式。
+     *
+     * <p><b>条件里一定有逗号</b>：多个条件是「；」分隔，但单个条件内部
+     * 就可能出现英文逗号（年龄区间、日期区间由前端拼装时用的是半角）。
+     * 直接写进 {@code # 口径,<文本>} 会让 CSV 解析器把它当成第三个字段，
+     * 于是整行错列——而错列不会报错，只会让读数据的人看到一列名为
+     * 「停留天数：≥3 天」的怪东西。
+     *
+     * <p>此外注释行里也不能留换行（{@code describe()} 不会产生换行，
+     * 但条件是用户可控输入，防御性地替换掉）。
+     */
+    private static String csvSafe(String s) {
+        if (s == null) {
+            return "";
+        }
+        return s.replace(",", "，").replace("\r", " ").replace("\n", " ");
     }
 
     private static void requireNoError(Map<String, Object> r, String what) {

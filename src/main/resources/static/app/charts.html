@@ -24,6 +24,12 @@
         </div>
     </div>
 
+    <!-- 口径横幅：告诉读者这三张图算的是「全部」还是「某个队列」。
+         不写这一条时，图注里的分母看起来都一样（「分母 3,849 例」），
+         而读者无从知道 3,849 是筛出来的还是全部——这两种情况
+         在论文的样本描述里是完全不同的两句话。 -->
+    <div id="scopeBar"></div>
+
     <div id="noticeSlot"></div>
 
     <!-- 图目录：先把"哪些图画了、哪些图没画、为什么没画"摆在最前。
@@ -408,8 +414,20 @@
          */
         function renderLos(d) {
             var buckets = d.buckets || [];
+            // meta 行同时给「队列分母」与「进图数」。
+            // 只写「分母」会让有筛选时的 3,849 与队列页的 total 看起来相同
+            // 而实际不同——图还额外要求有入科时间，这一层不能藏在图注里。
+            // 【两级分母相等时不能再写「其余缺入科时间」】
+            // 实测「停留 ≥3 天」时队列 3,849 且全部有入科时间，差额为 0。
+            // 无条件写「其余缺入科时间」等于凭空暗示有一批人被排除了，
+            // 而实际一个都没有——这句话会被抄进论文的样本描述。
+            var gap = (d.cohortTotal || 0) - (d.total || 0);
             document.getElementById('losMeta').textContent =
-                fmtNum(d.counted) + ' 例进图 / 分母 ' + fmtNum(d.total);
+                fmtNum(d.counted) + ' 例进图 / 分母 ' + fmtNum(d.total)
+                + (d.scopeEmpty === false && d.cohortTotal && gap > 0
+                    ? '（队列 ' + fmtNum(d.cohortTotal) + '，其余 '
+                        + fmtNum(gap) + ' 例缺入科时间）'
+                    : '');
 
             if (!buckets.length) {
                 document.getElementById('losSlots').innerHTML =
@@ -555,8 +573,23 @@
          */
         function renderScore(d) {
             var items = d.items || [];
+            // 有筛选时把「队列 → 有评分 → 可判读」三层一起写在 meta 上。
+            // 只写「94 例 · 缺项 ≤1」时，读者会以为队列里只有 94 例有 SOFA，
+            // 实际是 3,849 例的队列里 94 例可判读。
+            // 【「有评分」这层只在它与队列不等时才写】
+            // 实测「停留 ≥3 天」时队列 3,849、有评分也是 3,849，
+            // 于是成了「队列 3,849，其中 3,849 例有评分」——同一个数写两遍，
+            // 读者会以为第二个数是别的口径（比如「测得最全」那批）。
+            var unscored = (d.cohortTotal || 0) - (d.cohortScored || 0);
             document.getElementById('scoreMeta').textContent =
-                fmtNum(d.n) + ' 例 · 缺项 ≤' + d.threshold;
+                fmtNum(d.n) + ' 例 · 缺项 ≤' + d.threshold
+                + (d.scopeEmpty === false && d.cohortTotal
+                    ? '（队列 ' + fmtNum(d.cohortTotal)
+                      + (unscored > 0
+                          ? '，其中 ' + fmtNum(d.cohortScored) + ' 例有评分'
+                          : '')
+                      + '）'
+                    : '');
 
             if (!items.length) {
                 document.getElementById('scoreSlots').innerHTML =
@@ -779,7 +812,11 @@
             var url = '/api/charts/' + encodeURIComponent(key) + '/export'
                 + '?format=' + encodeURIComponent(fmt)
                 + '&recipient=' + encodeURIComponent(recipient)
-                + '&purpose=' + encodeURIComponent(purpose);
+                + '&purpose=' + encodeURIComponent(purpose)
+                // 条件必须一起带上：不带条件导出的图是全院口径，
+                // 而用户此刻看的是筛过的图，两者柱高完全不同。
+                // 少这个参数不会报错，只会让下载的文件与他看到的图不一样。
+                + '&filter=' + encodeURIComponent(queueFilter);
 
             var resp = await fetch(url, { credentials: 'same-origin' });
             if (resp.status === 401) {
@@ -993,6 +1030,62 @@
 
         // ---------------------------------------------------------- 加载
 
+        // ---------------------------------------------------------- 队列口径
+
+        /**
+         * 当前生效的队列条件（JSON 字符串）。
+         *
+         * <p><b>为什么从 URL 读而不是本页新建一个筛选器：</b>筛选条件的
+         * 唯一真源在队列页（`/app/cohort`）。本页再做一个筛选器，就等于
+         * 让「年龄按入科年相减」这类口径有两份实现——两份迟早分叉，
+         * 而分叉的表现是「队列页 3,849 例、图表页 3,851 例」，两边单独
+         * 看都对，最难查。
+         *
+         * <p>空串表示全院口径。{@code CohortFilterParser.parse("")}
+         * 返回空条件（等于不筛选），故「不传」与「传空」语义一致。
+         */
+        var queueFilter = (function () {
+            try {
+                return new URLSearchParams(location.search).get('filter') || '';
+            } catch (e) {
+                return '';
+            }
+        })();
+
+        /**
+         * 渲染口径横幅。
+         *
+         * <p>用图的返回字段 {@code scope / scopeEmpty} 而不是自己解析
+         * filter JSON：条件的最终解释权在后端（哪个字段算「已填」、
+         * 空集合算不算条件，这些规则都在 `CohortFilter` 里）。
+         * 前端自己再解释一遍，就会出现「横幅说筛了性别、实际 SQL 没筛」
+         * 这种只发生在某几种参数组合下的错。
+         */
+        function renderScopeBar(data) {
+            var bar = document.getElementById('scopeBar');
+            if (!bar) return;
+
+            var empty = data.scopeEmpty !== false;
+            var text = data.scope ? String(data.scope) : '全院（未设筛选）';
+
+            var html = '<div class="notice ' + (empty ? 'n-info' : 'n-warn') + '">'
+                + '<span class="b">口径：</span>'
+                // 用 CCR.escape 而不是本页自己写一个：全站只有这一份转义实现，
+                // 再写一份就有两套「哪些字符要转」的判断，而 HTML 转义漏一个
+                // 字符的表现是被条件文本里的尖括号截断，看起来像文案写坏了。
+                + CCR.escape(text)
+                + (empty
+                    ? '。三张图为全院分布，与队列页所设条件无关。'
+                    : '。三张图只统计该队列内的停留；与基线表、纳排漏斗同一份条件编译结果。')
+                + '<a href="/app/cohort" style="margin-left:8px">去队列页改条件</a>'
+                + '</div>';
+            bar.innerHTML = html;
+        }
+
+        function chartUrl(path) {
+            return path + (queueFilter ? ('?filter=' + encodeURIComponent(queueFilter)) : '');
+        }
+
         async function load() {
             var slot = document.getElementById('noticeSlot');
 
@@ -1010,13 +1103,13 @@
             // 任一张失败只影响它自己那一块，不连坐整页——
             // 一张图的 SQL 出问题不该让另外两张也看不见。
             var results = await Promise.all([
-                CCR.api('/api/charts/los').catch(function (e) {
+                CCR.api(chartUrl('/api/charts/los')).catch(function (e) {
                     return { error: e.detail || e.message };
                 }),
-                CCR.api('/api/charts/outcome').catch(function (e) {
+                CCR.api(chartUrl('/api/charts/outcome')).catch(function (e) {
                     return { error: e.detail || e.message };
                 }),
-                CCR.api('/api/charts/score').catch(function (e) {
+                CCR.api(chartUrl('/api/charts/score')).catch(function (e) {
                     return { error: e.detail || e.message };
                 })
             ]);
@@ -1024,6 +1117,11 @@
             var los = results[0];
             var outcome = results[1];
             var score = results[2];
+
+            // 横幅用第一张成功返回的图的 scope 字段。
+            // 三张图各自算了一遍 scope，但条件只有一份（同一个 filter），
+            // 故取任一张都等价；优先取成功的，避免失败时横幅显示空条件。
+            renderScopeBar(los.error ? (outcome.error ? score : outcome) : los);
 
             if (los.error) {
                 document.getElementById('losSlots').innerHTML =

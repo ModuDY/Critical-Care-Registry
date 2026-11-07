@@ -3,6 +3,8 @@ package com.ccr.web.stats.export;
 import com.ccr.config.DataSourceProperties;
 import com.ccr.db.DataSourceRegistry;
 import com.ccr.web.AuthService;
+import com.ccr.web.cohort.CohortFilter;
+import com.ccr.web.cohort.CohortFilterParser;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
@@ -67,6 +69,24 @@ public class ChartExportController {
             java.util.Set.of("png", "svg", "pdf", "csv");
 
     /**
+     * {@code research_export.desensitize_note} 的列宽（MySQL / DM8 双份都是
+     * {@code VARCHAR(1000)}）。
+     *
+     * <p><b>必须显式截断而不是依赖库报错。</b>条件回显的长度由用户输入决定
+     * （关键词、日期、多个指标区间可以拼出很长一串）。超长时若让数据库抛
+     * 「value too long」，现象是<b>导出直接 500</b>，而用户以为导出功能坏了
+     * ——这与「审计写不进去就不导」的设计叠加，错误信息还指向「审计写入失败」，
+     * 排查方向会被彻底带偏。截断并保留前半段是更好的选择：条件的前几项
+     * 通常已足以认出队列。
+     */
+    private static final int NOTE_MAX = 1000;
+
+    /** 供守卫测试核对「截断宽度与 DDL 一致」，不用于业务逻辑 */
+    public static int noteMax() {
+        return NOTE_MAX;
+    }
+
+    /**
      * 导出批次号生成器。
      *
      * <p><b>为什么不能只用「秒级时间戳」：</b>用户一次点「导出全部」会连发
@@ -128,6 +148,7 @@ public class ChartExportController {
                        @RequestParam(defaultValue = "") String format,
                        @RequestParam(defaultValue = "") String recipient,
                        @RequestParam(defaultValue = "") String purpose,
+                       @RequestParam(defaultValue = "") String filter,
                        HttpServletRequest req,
                        HttpServletResponse resp) throws IOException {
         requireWriter(req);
@@ -148,11 +169,22 @@ public class ChartExportController {
                     "请填写数据用途：导出留痕是审计要求，不是可选项");
         }
 
+        // 条件不合法时明确 400，不静默按全院导出。
+        // 静默回退会让用户拿到一张「数字对但前提错」的图，
+        // 而图里没有条件信息，事后没人能发现它其实不是所选队列的图。
+        CohortFilter scope;
+        try {
+            scope = CohortFilterParser.parse(filter);
+        } catch (CohortFilterParser.InvalidFilterException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "筛选条件不合法：" + e.getMessage(), e);
+        }
+
         // 第 1 步：全部准备（取数 + 排版 + 渲染）在写字节之前完成
         ChartExportService.Built built;
         byte[] bytes;
         try {
-            built = exporter.build(key);
+            built = exporter.build(key, scope);
             bytes = exporter.render(built, fmt);
         } catch (ChartExportService.ExportRefused e) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
@@ -168,7 +200,7 @@ public class ChartExportController {
         String user = session.user();
         try {
             insertAudit(exportCode, key, fmt, bytes.length, recipient, purpose,
-                    user, clientIp(req));
+                    scope, user, clientIp(req));
         } catch (SQLException e) {
             // 审计写不进去就不导。与数据集导出同一原则：
             // 「导了但没记录」正是事后无法追溯的那种情况
@@ -221,9 +253,35 @@ public class ChartExportController {
         return s;
     }
 
+    /**
+     * 写导出审计。
+     *
+     * <p><b>图表导出必须记下「按哪批人算的」。</b>这是 T7.2（一键可复现研究包）
+     * 的前置条件：研究包要能证明「包里那张图对应这个队列」。只记
+     * 「谁在什么时候导了 los.png」不足以复现——同一张 los 图在
+     * 全院口径与「停留 ≥3 天」口径下柱高完全不同，而两种导出的
+     * 审计行若不带条件，就分不开。
+     *
+     * <p><b>条件写进 {@code desensitize_note} 而不是新增一列。</b>
+     * 新增列要动 MySQL 与 DM8 两份 DDL、要写迁移脚本、要让已部署的
+     * 库升级——而这一列本来就是「本次导出的附加说明」，语义相符、
+     * VARCHAR(1000) 也够装条件回显。前缀 {@code 队列口径：} 让它
+     * 与其它说明可分辨，查审计时按该前缀搜索即可。
+     *
+     * <p>conditions 为空时写「全院口径」而不是留空：留空会让人分不清
+     * 「导出的是全院」与「这行记录不完整」。
+     */
     private void insertAudit(String exportCode, String key, String format, long bytes,
-                             String recipient, String purpose, String user, String ip)
+                             String recipient, String purpose, CohortFilter scope,
+                             String user, String ip)
             throws SQLException {
+        String scopeText = scope == null || scope.isEmpty()
+                ? "全院口径（未设筛选）"
+                : "队列口径：" + String.join("；", scope.describe());
+        // 与患者直接标识符脱敏说明合并成一条，两者都是「本次导出的附加说明」
+        String desens = clip("图表不含患者级标识符；柱高为聚合计数，无个体数据。"
+                + scopeText);
+
         try (Connection c = registry.getResearch().getConnection();
              PreparedStatement ps = c.prepareStatement(
                      "INSERT INTO " + db + ".research_export "
@@ -243,7 +301,7 @@ public class ChartExportController {
             ps.setLong(5, bytes);
             ps.setString(6, recipient);
             ps.setString(7, purpose);
-            ps.setString(8, "图表不含患者级标识符；柱高为聚合计数，无个体数据");
+            ps.setString(8, desens);
             ps.setString(9, user);
             ps.setString(10, ip);
             ps.setString(11, user);
@@ -252,8 +310,28 @@ public class ChartExportController {
         }
     }
 
-    private static String clientIp(HttpServletRequest req) {
-        String xff = req.getHeader("X-Forwarded-For");
+    /**
+     * 截断到列宽内并留下「已截断」的痕迹。
+     *
+     * <p>不加省略号而直接截断会让读到的人以为条件就这么多；
+     * 留一个明确的后缀，才能让人知道「还有更多条件没记下来」。
+     *
+     * <p>公开可见是为了让口径守卫测试能直接验证截断行为——
+     * 这条逻辑的失败模式（超长条件导致导出 500）只有超长输入才触发，
+     * 靠读代码看不出来。
+     */
+    public static String clip(String s) {
+        if (s == null) {
+            return null;
+        }
+        if (s.length() <= NOTE_MAX) {
+            return s;
+        }
+        String tail = "…（条件过长已截断，完整条件见导出时的 filter 请求参数）";
+        return s.substring(0, NOTE_MAX - tail.length()) + tail;
+    }
+
+    private static String clientIp(HttpServletRequest req) {        String xff = req.getHeader("X-Forwarded-For");
         if (xff != null && !xff.isBlank()) {
             String first = xff.split(",")[0].trim();
             if (!first.isEmpty()) {

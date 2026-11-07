@@ -3,6 +3,8 @@ package com.ccr.web.stats;
 import com.ccr.config.DataSourceProperties;
 import com.ccr.db.DataSourceRegistry;
 import com.ccr.web.QueryDialect;
+import com.ccr.web.cohort.CohortFilter;
+import com.ccr.web.cohort.CohortFilterSql;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -59,6 +61,53 @@ import java.util.Map;
 public class ChartService {
 
     private static final Logger log = LoggerFactory.getLogger(ChartService.class);
+
+    /**
+     * 一次取数的范围：队列条件 + 编译结果。
+     *
+     * <p><b>为什么要把「编译结果」和「条件」放在一起：</b>图的取数与队列、
+     * Table 1、数据集宽表必须是<b>同一份</b> WHERE。各自编译一次也能跑通，
+     * 但只要哪天两处对某个字段的解释不同（比如年龄估算用入科年还是当前年），
+     * 就会出现「队列 3,849 例、图里 3,851 例」这种差两例的不一致——
+     * 而两处单独看都完全正确，最难查。故条件只在
+     * {@link CohortFilterSql#compile} 一处编译。
+     *
+     * <p><b>为什么同时保留原 {@link CohortFilter}：</b>回显要用
+     * {@code describe()} 的中文条件（「停留天数：≥3 天」），而编译结果只有
+     * SQL 片段与参数，反推不出人话。图注要把条件原样写出来，
+     * 否则导出的图离开页面后无从知道它是按哪批人算的。
+     *
+     * @param filter 原条件，仅用于回显；空条件用 {@link CohortFilter#empty()}
+     * @param sql    编译结果，WHERE 片段与参数
+     */
+    record Scope(CohortFilter filter, CohortFilterSql.Compiled sql) {
+
+        static Scope of(CohortFilter filter, String db, boolean mysql) {
+            CohortFilter f = filter == null ? CohortFilter.empty() : filter;
+            return new Scope(f, CohortFilterSql.compile(f, db, mysql));
+        }
+
+        /** 队列口径的额外 WHERE 片段（已带括号，可直接 AND 进任何已有的 WHERE） */
+        String andClause() {
+            return sql.hasWhere() ? " AND (" + sql.whereClause() + ")" : "";
+        }
+
+        /**
+         * 条件的中文回显。
+         *
+         * <p>空条件返回「全院（未设筛选）」而不是空串：空串在图上会变成
+         * 一处看不见的空白，读者只会以为导出漏了内容；
+         * 写明「未设筛选」才能让人确认「这确实是全部，不是忘了带条件」。
+         */
+        String describe() {
+            List<String> parts = filter.describe();
+            return parts.isEmpty() ? "全院（未设筛选）" : String.join("；", parts);
+        }
+
+        boolean isEmpty() {
+            return filter.isEmpty();
+        }
+    }
 
     /**
      * 分布图末档下限（天）。
@@ -119,23 +168,50 @@ public class ChartService {
      * 「一天内出院」与「没记出科时间」会混成一件事。
      */
     public Map<String, Object> losDistribution() {
+        return losDistribution(null);
+    }
+
+    /**
+     * 停留时长分布（跟随队列筛选）。
+     *
+     * <p><b>分母是多级递减的，每一级都要说出原因。</b>按
+     * 「队列分母 → 有入科时间 → 时长可入档」逐级往下，任何一级被静默跳过，
+     * 读者就会拿一个比真实分母大的数去算百分比。实测（空条件）：
+     * 队列 6,623 → 有入科时间 6,623 → 进图 6,515。
+     *
+     * <p><b>为什么要跟随筛选。</b>见本类 {@link Scope} 的注释：
+     * Table 1 一直是队列口径，而这些图一直是全院口径。两者一旦同框
+     * （例如一键研究包里），就会出现同一个版本下「Table 1 的 n」与
+     * 「图注的分母」相差数千例。研究包的全部意义是「从同一冻结版本
+     * 可重建论文数字与图表」，数字对不上等于包不成立。
+     */
+    public Map<String, Object> losDistribution(CohortFilter filter) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("placeholder", false);
         List<Map<String, Object>> rows = new ArrayList<>();
 
         try (Connection c = registry.getResearch().getConnection()) {
             boolean mysql = QueryDialect.isMysql(c);
+            Scope scope = Scope.of(filter, db, mysql);
             String bucketExpr = bucketCase();
 
+            // 图自身的边界（有入科时间）在前，队列条件在后。
+            // 顺序只影响可读性，不影响结果；但「基础边界」
+            // 必须写在队列条件之前，读者才能一眼看出这是图的前提而非筛选项。
+            String figBase = " FROM " + db + ".dim_stay s"
+                    + " LEFT JOIN " + db + ".dim_patient p ON p.id = s.patient_id"
+                    + " WHERE s.del_flag = '0' AND s.in_depart_time IS NOT NULL"
+                    + scope.andClause();
+
             String sql = "SELECT " + bucketExpr + " AS bucket, COUNT(*) AS n"
-                    + " FROM " + db + ".dim_stay"
-                    + " WHERE del_flag = '0' AND in_depart_time IS NOT NULL"
-                    + " AND los_hours > 0"
+                    + figBase
+                    + " AND s.los_hours > 0"
                     + " GROUP BY " + bucketExpr;
 
             long counted = 0;
             long overMax = 0;
             try (PreparedStatement ps = c.prepareStatement(sql)) {
+                bindAll(ps, scope);
                 ps.setQueryTimeout(30);
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) {
@@ -160,29 +236,40 @@ public class ChartService {
                     BUCKET_ORDER.indexOf(a.get("bucket")),
                     BUCKET_ORDER.indexOf(b.get("bucket"))));
 
-            String base = " FROM " + db + ".dim_stay"
-                    + " WHERE del_flag = '0' AND in_depart_time IS NOT NULL";
+            // 队列分母与图分母必须分开算。
+            // 队列分母 = 该筛选条件下的全部停留（与 Table 1 / 漏斗 / 数据集的 n 同数）；
+            // 图分母 = 队列里「有入科时间」的那部分（图自身的前提）。
+            // 实测空条件时两者都是 6,623（全库没有缺入科时间的停留），
+            // 但换院后可能不等，届时差额必须能被解释，不能凭空消失。
+            long cohortTotal = scalarCount(c, "SELECT COUNT(*) AS n"
+                    + " FROM " + db + ".dim_stay s"
+                    + " LEFT JOIN " + db + ".dim_patient p ON p.id = s.patient_id"
+                    + " WHERE s.del_flag = '0'" + scope.andClause(), scope);
 
-            long total = scalarCount(c, "SELECT COUNT(*) AS n" + base);
-            long missing = scalarCount(c, "SELECT COUNT(*) AS n" + base
-                    + " AND los_hours IS NULL");
-            long nonPositive = scalarCount(c, "SELECT COUNT(*) AS n" + base
-                    + " AND los_hours <= 0");
+            long total = scalarCount(c, "SELECT COUNT(*) AS n" + figBase, scope);
+            long missing = scalarCount(c, "SELECT COUNT(*) AS n" + figBase
+                    + " AND s.los_hours IS NULL", scope);
+            long nonPositive = scalarCount(c, "SELECT COUNT(*) AS n" + figBase
+                    + " AND s.los_hours <= 0", scope);
+
+            // 有入科时间但时长缺失：这批人是「已入科尚未出科」，
+            // 与「los_hours 列为空」是同一件事的两种说法，单独计数即可。
+            long noInTime = cohortTotal - total;
 
             m.put("buckets", rows);
             m.put("total", total);
+            m.put("cohortTotal", cohortTotal);
+            m.put("noInDepartTime", noInTime);
+            m.put("scope", scope.describe());
+            m.put("scopeEmpty", scope.isEmpty());
             m.put("counted", counted);
             m.put("missing", missing);
             m.put("nonPositive", nonPositive);
             m.put("overMax", overMax);
             m.put("maxDays", LOS_MAX_DAYS);
             m.put("unit", "例");
-            m.put("note", "分母 " + fmt(total) + " 例（del_flag=0 且有入科时间）。"
-                    + "时长缺失 " + fmt(missing) + " 例、时长 ≤0 的 " + fmt(nonPositive)
-                    + " 例（出科早于入科或零时长）均单独计数、不进任一分档；"
-                    + "超过 " + LOS_MAX_DAYS + " 天的 " + fmt(overMax)
-                    + " 例落在末档而不展开——实测最长 641 天，"
-                    + "按时长展开会把其余 99.6% 压成一条细柱。");
+            m.put("note", losNote(scope, cohortTotal, total, counted,
+                    missing, nonPositive, overMax));
         } catch (SQLException e) {
             log.error("停留时长分布查询失败", e);
             m.put("error", "数据库查询失败：" + e.getMessage());
@@ -207,19 +294,32 @@ public class ChartService {
      * 的地方，故必须显式返回 {@code settled} 而不能让读者自己算。
      */
     public Map<String, Object> outcomeMix() {
+        return outcomeMix(null);
+    }
+
+    /** 结局构成（跟随队列筛选）。分母口径与 {@link #losDistribution} 同一套。 */
+    public Map<String, Object> outcomeMix(CohortFilter filter) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("placeholder", false);
 
         try (Connection c = registry.getResearch().getConnection()) {
+            boolean mysql = QueryDialect.isMysql(c);
+            Scope scope = Scope.of(filter, db, mysql);
             List<Map<String, Object>> rows = new ArrayList<>();
-            String sql = "SELECT COALESCE(outcome, '') AS outcome, COUNT(*) AS n"
-                    + " FROM " + db + ".dim_stay"
-                    + " WHERE del_flag = '0' AND in_depart_time IS NOT NULL"
-                    + " GROUP BY outcome ORDER BY n DESC";
+
+            String figBase = " FROM " + db + ".dim_stay s"
+                    + " LEFT JOIN " + db + ".dim_patient p ON p.id = s.patient_id"
+                    + " WHERE s.del_flag = '0' AND s.in_depart_time IS NOT NULL"
+                    + scope.andClause();
+
+            String sql = "SELECT COALESCE(s.outcome, '') AS outcome, COUNT(*) AS n"
+                    + figBase
+                    + " GROUP BY s.outcome ORDER BY n DESC";
 
             long total = 0;
             long death = 0;
             try (PreparedStatement ps = c.prepareStatement(sql)) {
+                bindAll(ps, scope);
                 ps.setQueryTimeout(30);
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) {
@@ -247,13 +347,38 @@ public class ChartService {
             long unknown = unknownCount(rows);
             long settled = total - unknown;
 
+            // 队列分母：与 los / score 同一口径，供「两级分母」显式对照
+            long cohortTotal = scalarCount(c, "SELECT COUNT(*) AS n"
+                    + " FROM " + db + ".dim_stay s"
+                    + " LEFT JOIN " + db + ".dim_patient p ON p.id = s.patient_id"
+                    + " WHERE s.del_flag = '0'" + scope.andClause(), scope);
+
             m.put("rows", rows);
             m.put("total", total);
+            m.put("cohortTotal", cohortTotal);
             m.put("settled", settled);
             m.put("death", death);
             m.put("mortality", settled == 0 ? null : round2(death * 100.0 / settled));
+            m.put("scope", scope.describe());
+            m.put("scopeEmpty", scope.isEmpty());
             m.put("unit", "例");
-            m.put("note", "分母 " + fmt(total) + " 例（del_flag=0 且有入科时间）。"
+            // 【「del_flag=0 且有入科时间」这半句只在全院口径下成立】
+            // 有筛选时这 3,849 例是条件筛出来的，把它归因于 del_flag 是错的；
+            // 而且读者需要知道「队列多少人」才能判断 3,849 是子集还是全部。
+            String denomNote;
+            if (scope.isEmpty()) {
+                denomNote = "分母 " + fmt(total) + " 例（del_flag=0 且有入科时间）。";
+            } else {
+                long noIn = cohortTotal - total;
+                denomNote = "队列 " + fmt(cohortTotal) + " 例"
+                        + (noIn > 0
+                            ? "，其中 " + fmt(total) + " 例有入科时间、可进本图（"
+                              + fmt(noIn) + " 例缺入科时间）"
+                            : "，全部有入科时间、可进本图")
+                        + "。";
+            }
+            m.put("note", "口径：" + scope.describe() + "。"
+                    + denomNote
                     + "死亡率按「死亡 " + fmt(death) + " / 已结算 " + fmt(settled) + "」计，"
                     + "未结算（outcome=unknown）" + fmt(unknown)
                     + " 例不进分母——其结局本就未知，含进分母会系统性低估死亡率。"
@@ -285,23 +410,58 @@ public class ChartService {
      * 在这个取值域上信息更清晰。
      */
     public Map<String, Object> scoreCompare() {
+        return scoreCompare(null);
+    }
+
+    /**
+     * 评分对比（跟随队列筛选）。
+     *
+     * <p><b>这里有一处必须用子查询而不能直接 JOIN 的理由。</b>
+     * {@code derived_sofa} 的唯一键含 {@code algorithm_version} /
+     * {@code window_rule} / {@code baseline_rule} / {@code load_batch}，
+     * 也就是<b>一次算法改版、一次重装载都会给同一个停留再加一行</b>。
+     * 若直接 {@code JOIN derived_sofa d ON d.stay_id = s.id}，
+     * 一个停留会按评分版本数扇出成多行，于是：
+     * <ul>
+     *   <li>{@code COUNT(*)} 数的是「停留×版本」而不是停留数，n 凭空变大；</li>
+     *   <li>{@code AVG} 把旧版本的分也算进去，均值被历史版本稀释；</li>
+     *   <li>两者都<b>不会报错</b>，图照常画出来。</li>
+     * </ul>
+     * 实测当前库只有 1 个版本、1 个批次，扇出尚未发生；
+     * 但这是 DDL 明确允许的状态，不能靠「本库刚好没有」来保证正确。
+     * 故队列筛选作用在「每个停留取最重的一次」的子查询上，
+     * 与 {@code Table1Service.selectSql} / {@code DatasetBuilderService.scoreSub}
+     * 同一形态。
+     */
+    public Map<String, Object> scoreCompare(CohortFilter filter) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("placeholder", false);
 
         try (Connection c = registry.getResearch().getConnection()) {
             boolean mysql = QueryDialect.isMysql(c);
+            Scope scope = Scope.of(filter, db, mysql);
 
+            // 每个停留取最重的一次（MAX），再按子分逐项取均值。
+            // 「最重的一次」与队列筛选「按最差状态判断是否入组」的临床口径一致；
+            // 取平均或首条会系统性少筛，且少得没有规律。
             StringBuilder sel = new StringBuilder("SELECT COUNT(*) AS n");
             for (String[] it : SOFA_ITEMS) {
                 sel.append(", AVG(").append(it[0]).append(") AS ").append(it[0]);
                 sel.append(", COUNT(").append(it[0]).append(") AS ").append(it[0]).append("_cnt");
             }
-            sel.append(" FROM ").append(db).append(".derived_sofa")
-                    .append(" WHERE missing_item_count <= ").append(SOFA_USABLE_MISSING);
+            sel.append(" FROM (")
+                    .append(sofaSub(scope))
+                    .append(") d WHERE d.missing_item_count <= ").append(SOFA_USABLE_MISSING);
 
             List<Map<String, Object>> items = new ArrayList<>();
             long n = 0;
             try (PreparedStatement ps = c.prepareStatement(sel.toString())) {
+                // 【必须绑定参数，否则报「Parameter at position 1 is not set」】
+                // sofaSub(scope) 里的 andClause 含着队列条件的占位符（"? "）。
+                // 漏掉这一句的效果不是「条件失效」，而是整条 SQL 直接报错——
+                // 这比其他图「静默按全院算」好一点，但同样只在设了条件时才暴露，
+                // 空条件的测试与守卫全部照绿。
+                bindAll(ps, scope);
                 ps.setQueryTimeout(30);
                 try (ResultSet rs = ps.executeQuery()) {
                     if (rs.next()) {
@@ -311,7 +471,7 @@ public class ChartService {
                             o.put("key", it[0].replace("_score", ""));
                             o.put("label", it[1]);
                             o.put("max", Integer.parseInt(it[2]));
-                            // 【wasNull 必须紧跟在 getDouble 之后调用，中间不得插入任何读取】
+                            // 【wasNull 必须紧跟在 getDouble 之后调用，中间不得插入 any 读取】
                             // wasNull() 报告的是「上一次 getXXX 是否为 SQL NULL」。
                             // 这里原先写成先取 avg、再取 cnt、最后才 wasNull()，
                             // 检查到的其实是 cnt 那一列（恒非空），于是凝血项
@@ -331,13 +491,15 @@ public class ChartService {
                 }
             }
 
-            // 完整度分层：让「这 145 例到底是什么」显式可见
+            // 完整度分层：让「这 145 例到底是什么」显式可见。
+            // 同样走子查询：分层要按停留计，不能按「停留×版本」计。
             List<Map<String, Object>> layers = new ArrayList<>();
             String layerSql = "SELECT missing_item_count AS miss,"
                     + " COUNT(*) AS n, MIN(missing_item_codes) AS codes"
-                    + " FROM " + db + ".derived_sofa"
+                    + " FROM (" + sofaSub(scope) + ") d"
                     + " GROUP BY missing_item_count ORDER BY missing_item_count";
             try (PreparedStatement ps = c.prepareStatement(layerSql)) {
+                bindAll(ps, scope);
                 ps.setQueryTimeout(30);
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) {
@@ -356,12 +518,36 @@ public class ChartService {
                 }
             }
 
+            // 队列分母：该筛选条件下全部停留数（与 Table 1 / 漏斗 / 数据集的 n 同数）。
+            long cohortTotal = scalarCount(c, "SELECT COUNT(*) AS n"
+                    + " FROM " + db + ".dim_stay s"
+                    + " LEFT JOIN " + db + ".dim_patient p ON p.id = s.patient_id"
+                    + " WHERE s.del_flag = '0'" + scope.andClause(), scope);
+
+            // 队列里有 SOFA 评分的停留数（不论缺项多少），用来说明「可用 145 例」的分母来源。
+            // 【队列条件必须放在 WHERE 的最后一个 AND 之后】——
+            // 本类所有带参查询都靠「整体顺序绑定」，若队列条件后面再跟一个带参数的子句，
+            // 参数就会错位；而错位不报错，典型症状是「筛选条件莫名不生效」。
+            // 这里把 EXISTS 写在队列条件之前，正是为了守住这个约定。
+            long cohortScored = scalarCount(c, "SELECT COUNT(*) AS n FROM ("
+                    + "SELECT s.id FROM " + db + ".dim_stay s"
+                    + " LEFT JOIN " + db + ".dim_patient p ON p.id = s.patient_id"
+                    + " WHERE s.del_flag = '0'"
+                    + " AND EXISTS (SELECT 1 FROM " + db + ".derived_sofa d"
+                    + " WHERE d.stay_id = s.id AND d.del_flag = '0')"
+                    + scope.andClause()
+                    + ") t", scope);
+
             m.put("n", n);
             m.put("items", items);
             m.put("layers", layers);
+            m.put("cohortTotal", cohortTotal);
+            m.put("cohortScored", cohortScored);
+            m.put("scope", scope.describe());
+            m.put("scopeEmpty", scope.isEmpty());
             m.put("threshold", SOFA_USABLE_MISSING);
             m.put("unit", "分");
-            m.put("note", scoreCompareNote(n, items));
+            m.put("note", scoreCompareNote(scope, cohortTotal, cohortScored, n, items));
         } catch (SQLException e) {
             log.error("评分对比查询失败", e);
             m.put("error", "数据库查询失败：" + e.getMessage());
@@ -433,10 +619,34 @@ public class ChartService {
      * <p>把「这 145 例是什么」写进 note，而不是只留在代码注释里：
      * 前端会原样展示 note，读者看到的是解释，不是一句「缺项 ≤1」。
      */
-    private static String scoreCompareNote(long n, List<Map<String, Object>> items) {
+    private static String scoreCompareNote(Scope scope, long cohortTotal, long cohortScored,
+                                          long n, List<Map<String, Object>> items) {
         StringBuilder sb = new StringBuilder();
-        sb.append("纳入 ").append(fmt(n)).append(" 例（SOFA 缺项 ≤")
-                .append(SOFA_USABLE_MISSING).append("，与 SofaScore.researchUsable() 同口径）。");
+        sb.append("口径：").append(scope.describe()).append("。");
+        if (scope.isEmpty()) {
+            // 空条件时的文案必须与改造前逐字一致地表达同一件事：
+            // 「纳入 145 例」而不是「队列 6,623 例，其中…」。
+            // 理由：这是全院基线口径，读者看的是「有多少人可判读」，
+            // 混进一个 6,623 会让分母看起来像 6,623 而图只有 145 根柱的来源。
+            sb.append("纳入 ").append(fmt(n)).append(" 例（SOFA 缺项 ≤")
+                    .append(SOFA_USABLE_MISSING).append("，与 SofaScore.researchUsable() 同口径）。");
+        } else {
+            // 有筛选时三层分母都要给：队列总数 → 其中有评分的 → 其中缺项 ≤1 可判读的。
+            // 少给任何一层，读者都无法判断「94 例」是筛出来的还是全院的。
+            // 【「有评分」这层只在它与队列不等时才写】
+            // 实测「停留 ≥3 天」时队列 3,849、有评分也是 3,849，
+            // 于是成了「队列 3,849 例，其中有 SOFA 评分 3,849 例」——
+            // 同一个数写两遍，读者会以为第二个数是「测得最全」那批。
+            sb.append("队列 ").append(fmt(cohortTotal)).append(" 例");
+            long unscored = cohortTotal - cohortScored;
+            if (unscored > 0) {
+                sb.append("，其中有 SOFA 评分 ").append(fmt(cohortScored)).append(" 例")
+                        .append("（").append(fmt(unscored)).append(" 例无评分）");
+            }
+            sb.append("，缺项 ≤").append(SOFA_USABLE_MISSING)
+                    .append(" 可判读 ").append(fmt(n))
+                    .append(" 例（与 SofaScore.researchUsable() 同口径）。");
+        }
         for (Map<String, Object> it : items) {
             if (it.get("value") == null) {
                 sb.append("「").append(it.get("label")).append("」在该子集内无任何值，"
@@ -457,13 +667,126 @@ public class ChartService {
         return 0;
     }
 
+    /**
+     * 「每停留取最重一次」的 SOFA 子查询。
+     *
+     * <p><b>队列条件写在这里，而不是写在子查询外面。</b>两种写法的结果不同：
+     * 写在子查询内是「先按队列筛停留，再取每一停留的最重一次」；
+     * 写在外面是「先取全库每停留最重一次，再按队列留停留」。
+     * 对 SOFA 而言两者等价（队列条件只涉及 dim_stay / dim_patient，
+     * 不涉及评分本身），但写在内侧的语义更明确，且将来若加入
+     * 「按 SOFA 阈值筛选」条件时，外侧写法<b>会先取全库最重值再比较</b>，
+     * 与「按最差状态判断入组」的口径一致——现在就写在内侧，避免日后改动时
+     * 没人注意到这个顺序问题。
+     *
+     * <p>别名统一为 {@code s} / {@code p}：与 {@link CohortFilterSql} 约定一致，
+     * 否则编译出来的片段会引用不存在的别名，报错「未知列 s.id」。
+     */
+    private String sofaSub(Scope scope) {
+        return "SELECT s.id AS stay_id,"
+                + " MAX(d.missing_item_count) AS missing_item_count,"
+                + " MAX(d.missing_item_codes) AS missing_item_codes,"
+                + " MAX(d.sofa_total) AS sofa_total,"
+                + " MAX(d.resp_score) AS resp_score,"
+                + " MAX(d.coag_score) AS coag_score,"
+                + " MAX(d.liver_score) AS liver_score,"
+                + " MAX(d.cardio_score) AS cardio_score,"
+                + " MAX(d.cns_score) AS cns_score,"
+                + " MAX(d.renal_score) AS renal_score"
+                + " FROM " + db + ".dim_stay s"
+                + " LEFT JOIN " + db + ".dim_patient p ON p.id = s.patient_id"
+                + " JOIN " + db + ".derived_sofa d ON d.stay_id = s.id AND d.del_flag = '0'"
+                + " WHERE s.del_flag = '0'" + scope.andClause()
+                + " GROUP BY s.id";
+    }
+
     private static long scalarCount(Connection c, String sql) throws SQLException {
+        return scalarCount(c, sql, null);
+    }
+
+    /**
+     * 带参数的计数。
+     *
+     * <p><b>参数顺序必须与 {@link CohortFilterSql.Compiled#params()} 一致：</b>
+     * 编译结果是「所有条件按出现顺序拼接」，故绑定也只能整体顺序绑定。
+     * 本类的所有计数查询都把队列条件放在 WHERE 的<b>最后一个</b>
+     * {@code AND} 之后，故绑定顺序天然对齐；若哪天有人在队列条件后面
+     * 再加一个带参数的子句，就必须改为分段记录参数，否则参数会错位——
+     * 而错位不报错的典型症状是「筛选条件莫名失效」。
+     */
+    private static long scalarCount(Connection c, String sql, Scope scope) throws SQLException {
         try (PreparedStatement ps = c.prepareStatement(sql)) {
+            if (scope != null) {
+                bindAll(ps, scope);
+            }
             ps.setQueryTimeout(30);
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next() ? rs.getLong(1) : 0L;
             }
         }
+    }
+
+    /** 把队列条件的参数整体绑定到语句上 */
+    private static void bindAll(PreparedStatement ps, Scope scope) throws SQLException {
+        if (scope == null) {
+            return;
+        }
+        int i = 1;
+        for (Object v : scope.sql().params()) {
+            ps.setObject(i++, v);
+        }
+    }
+
+    /**
+     * 停留时长图的图注。
+     *
+     * <p><b>必须写明「条件」与「两级分母」。</b>这张图会随筛选条件变化，
+     * 而导出的 PNG 离开页面之后就只剩这张图本身——不带条件，
+     * 读者无法知道这 3,849 例是筛出来的还是全部。
+     * 空条件时明确写「全院（未设筛选）」，避免读者以为「忘了写条件」。
+     */
+    private static String losNote(Scope scope, long cohortTotal, long figTotal,
+                                  long counted, long missing, long nonPositive, long overMax) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("口径：").append(scope.describe()).append("。");
+        if (scope.isEmpty()) {
+            sb.append("分母 ").append(fmt(figTotal)).append(" 例（del_flag=0 且有入科时间）。");
+        } else {
+            // 有筛选时必须同时给出两个分母并解释差额。
+            // 只给图分母，读者会拿它当「筛出来多少人」，与队列页的 total 对不上；
+            // 只给队列分母，读者会误以为所有筛出来的停留都进了图。
+            // 【差额为 0 时不能写「其中 N 例」】
+            // 实测「停留 ≥3 天」时队列 3,849 且全部有入科时间，
+            // 于是成了「队列 3,849 例，其中 3,849 例有入科时间」——
+            // 同一个数写两遍，读者会以为第二个数是别的口径
+            // （比如患者数、或「测得最全」那批）。而这句话会进论文图注。
+            long noIn = cohortTotal - figTotal;
+            sb.append("队列 ").append(fmt(cohortTotal)).append(" 例");
+            if (noIn > 0) {
+                sb.append("，其中 ").append(fmt(figTotal)).append(" 例有入科时间、可进本图（")
+                        .append(fmt(noIn)).append(" 例缺入科时间，无法分档故不进图）");
+            } else {
+                sb.append("，全部有入科时间、可进本图");
+            }
+            sb.append("。");
+        }
+        sb.append("时长缺失 ").append(fmt(missing)).append(" 例、时长 ≤0 的 ")
+                .append(fmt(nonPositive)).append(" 例（出科早于入科或零时长）"
+                        + "均单独计数、不进任一分档；")
+                .append("超过 ").append(LOS_MAX_DAYS).append(" 天的 ")
+                .append(fmt(overMax)).append(" 例落在末档而不展开。");
+        // 【末句不能再写「其余 99.6%」，与 ChartExportService 同一理由】
+        // 那个比例是全院 6,515 例的实测值。筛选后样本不同，沿用就是搬来一个
+        // 无法核对的数字，而它会被当作这批人的事实写进图注、甚至论文。
+        // 但直接删掉也不行：全院口径下这个理由本身是成立的，读者需要知道
+        // 为什么不按时长展开。所以只在空条件时附这句实测比例。
+        if (scope.isEmpty()) {
+            sb.append("实测最长 641 天；全院实测：落在 90 天内的占 99.6%，"
+                    + "按时长展开会把其余各档压成细柱。");
+        } else {
+            sb.append("实测最长 641 天，按时长展开会把其余各档压成细柱。");
+        }
+        return sb.toString();
     }
 
     private static double round2(double v) {
