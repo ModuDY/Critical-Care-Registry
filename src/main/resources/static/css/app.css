@@ -128,13 +128,23 @@ a:hover { color: var(--navy-hover); }
 .shell {
     display: flex;
     min-height: 100vh;
+    /* 侧栏改为 sticky + 100vh 后，必须让子项靠上而不是默认 stretch：
+       否则 .side 仍会被拉成"整页高度"，用户区被推到长页面的最底部，
+       滚到 1 万像素之外才看得见 —— 实测概览页高 1248px、用户区在 1164px，
+       而视口只有 900px，等于永远看不见。 */
+    align-items: flex-start;
 }
 
+/* 侧栏：贴在视口上，自身高度恒等于视口高，导航区内部滚动。
+   这样品牌区与用户区始终在首屏，页面再长也不影响导航可达性。 */
 .side {
-    width: 248px;
+    width: 256px;
     /* 侧栏绝不被内容挤压：只写 width 会被 .main 的 flex:1 压缩 */
-    flex: 0 0 248px;
-    min-width: 248px;
+    flex: 0 0 256px;
+    min-width: 256px;
+    position: sticky;
+    top: 0;
+    height: 100vh;
     background: var(--side-bg);
     display: flex;
     flex-direction: column;
@@ -154,15 +164,19 @@ a:hover { color: var(--navy-hover); }
     position: relative;
 }
 
-/* 品牌下沿的金线：全站唯一的装饰性颜色，用来把"机构名"与"功能菜单"分开 */
+/* 品牌下沿的铜线：全站唯一的装饰性颜色，用来把"机构名"与"功能菜单"分开。
+   此处原先是一段 90deg 渐变（铜色渐隐到 12% 透明）。渐变在 1px 高度上
+   会让线看起来是断的：它在右侧消失，读者读作"没画完"而不是"渐隐"。
+   现改为与品牌区等宽的实线，左右各留 20px 内缩——内缩是排版收笔，
+   中断才是缺陷。 */
 .side-brand::after {
     content: "";
     position: absolute;
     left: 20px;
     right: 20px;
-    bottom: -1px;
+    bottom: 0;
     height: 1px;
-    background: linear-gradient(90deg, var(--brass) 0%, rgba(154, 123, 63, .12) 100%);
+    background: var(--brass);
 }
 
 .side-brand .mark {
@@ -197,19 +211,35 @@ a:hover { color: var(--navy-hover); }
     overflow-y: auto;
 }
 
-/* 导航分组：小号中文，句首缩进对齐。中文没有大写形态，
-   加宽字距只会让「数据」两个字散开，读起来像装饰。 */
+/* 导航分组：序号 + 组名。
+   纯文字组名在深底上只是一行灰字，容易被当成分隔线跳过；
+   等宽序号 01/02/03 让它读作"章节编号"，与主区的眉标同一套编号语言。 */
 .side-nav .grp {
-    padding: 20px 20px 5px;
-    font-size: 11px;
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    padding: 22px 20px 7px;
     letter-spacing: 0;
     color: #7E90A4;
 }
 
+.side-nav .grp-no {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--brass-soft);
+    font-variant-numeric: tabular-nums;
+}
+
+.side-nav .grp-t { font-size: 11px; }
+
+/* 导航项：图标 + 文字。
+   图标在左、等宽对齐（16px 固定位宽），因此九个文字的左边缘完全成一条竖线；
+   若让图标按自身宽度参与排列，长短不一的图标会把文字推得参差不齐。 */
 .side-nav a {
     display: flex;
     align-items: center;
-    height: 36px;
+    gap: 11px;
+    height: 38px;
     padding: 0 20px;
     font-size: 13.5px;
     color: var(--side-text);
@@ -217,12 +247,38 @@ a:hover { color: var(--navy-hover); }
     transition: background-color .14s, color .14s, border-color .14s;
 }
 
+/* 图标：24×24 线框缩到 16px，1.5px 描边、无填充。
+   深底上图标比文字弱一档，它只承担"快速定位"，不承担信息；
+   与文字同亮会让每行都出现两个视觉焦点。 */
+.side-nav a .ico {
+    flex: 0 0 16px;
+    width: 16px;
+    height: 16px;
+    color: #8296AC;
+    transition: color .14s;
+}
+
+.side-nav a .ico svg {
+    display: block;
+    width: 16px;
+    height: 16px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.5;
+    stroke-linejoin: miter;
+    stroke-linecap: butt;
+}
+
+.side-nav a .t { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
 .side-nav a:hover {
     background: rgba(255, 255, 255, .04);
     color: #E8EEF4;
 }
 
-/* 激活态：铜色左线 + 极浅底。不用满条高亮色块——
+.side-nav a:hover .ico { color: #C3CFDB; }
+
+/* 激活态：铜色左线 + 极浅底 + 铜色图标。不用满条高亮色块——
    色块会把导航变成"彩色按钮列表"，这与工具的定位不符。 */
 .side-nav a.active {
     background: rgba(255, 255, 255, .05);
@@ -231,22 +287,63 @@ a:hover { color: var(--navy-hover); }
     font-weight: 500;
 }
 
+.side-nav a.active .ico { color: var(--brass-soft); }
+
 /* 兼容旧标记：早期版本在导航项里放了圆点，已废弃 */
 .side-nav .dot { display: none; }
 
+/* 用户区：方形头像 + 姓名/角色 + 退出，三行两列。
+   头像用首字衬线方块，与品牌方框同一形状语言；头像是装饰性的身份标识，
+   不参与交互。
+
+   布局要点：头像只占第一行（不再 grid-row: 1 / span 2，跨行会让后续
+   单元格落点不可预期，实测把退出按钮甩到中间那列悬空）；退出按钮独占
+   第二行、左对齐到姓名左边缘，与上方信息同属"文字列"。
+   早先把按钮塞进第三列右侧，读者要横跨整个侧栏去找它。 */
 .side-user {
-    padding: 16px 20px 18px;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: 6px 10px;
+    padding: 14px 20px 16px;
     border-top: 1px solid var(--side-line);
     font-size: 11px;
     color: var(--side-text-dim);
 }
 
-.side-user .who {
-    display: block;
-    font-size: 12px;
+.side-user .avatar {
+    width: 26px;
+    height: 26px;
+    border: 1px solid var(--side-line);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: var(--serif);
+    font-size: 13px;
     color: var(--side-text);
-    margin-bottom: 6px;
-    line-height: 1.5;
+}
+
+.side-user .who {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    line-height: 1.4;
+}
+
+.side-user .who .nm {
+    font-size: 12.5px;
+    color: var(--side-text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.side-user .who .rl { font-size: 11px; color: var(--side-text-dim); }
+
+/* 退出按钮与头像、姓名同列（第二列），左边缘与姓名对齐 */
+.side-user .link-btn {
+    grid-column: 2;
+    justify-self: start;
 }
 
 .link-btn {
@@ -1315,20 +1412,59 @@ td.num, th.num { text-align: right; }
         flex-direction: row;
         align-items: center;
         overflow-x: auto;
+        /* 横向降级时侧栏是页面顶部的一条，不能再 sticky + 100vh：
+           那会把整条栏固定住并盖住下方内容。 */
+        position: static;
+        height: 56px;
     }
     .side-brand { border-bottom: none; height: 56px; flex: 0 0 auto; }
     .side-brand::after { display: none; }
-    .side-nav { display: flex; padding: 6px 10px; flex: none; }
+    /* 横向降级时分组标题让位给入口本身：三行组名会把 56px 的高度撑破，
+       而横排的一行里"第几组"本来就看不出来。
+
+       滚动的承担者是导航区而不是整条侧栏：九个入口在 900px 宽下横溢
+       339px，若让 .side 自己 overflow-x 滚动，用户区会被一起推到最右侧，
+       读者得横滚到底才能找到"退出登录"。改为导航区内部滚动、品牌与
+       用户区两端的固定，退出按钮才始终留在原地。 */
+    .side-nav {
+        display: flex;
+        padding: 6px 10px;
+        flex: 1 1 auto;
+        min-width: 0;
+        overflow-x: auto;
+        overflow-y: hidden;
+    }
     .side-nav .grp { display: none; }
     .side-nav a {
         white-space: nowrap;
         height: 34px;
+        gap: 8px;
         padding: 0 12px;
         border-left: none;
         border-bottom: 2px solid transparent;
     }
     .side-nav a.active { border-left-color: transparent; border-bottom-color: var(--brass-soft); }
-    .side-user { border-top: none; white-space: nowrap; padding: 0 16px; }
+    /* 用户区收成头像 + 姓名 + 退出，横排一行，固定在右端 */
+    .side-user {
+        border-top: none;
+        grid-template-columns: auto auto auto;
+        align-items: center;
+        white-space: nowrap;
+        padding: 0 16px;
+        gap: 10px;
+        align-self: center;
+        flex: 0 0 auto;
+    }
+    .side-user .who { flex-direction: row; align-items: baseline; gap: 6px; }
+    .side-user .who .rl { display: none; }
+    /* 横排时姓名与操作之间没有行距可依，靠一道竖分隔线断开；
+       纯间距会让「退出登录」读作姓名的续词。 */
+    .side-user .link-btn {
+        grid-column: auto;
+        padding-left: 10px;
+        border-left: 1px solid var(--side-line);
+        line-height: 1.2;
+    }
 
     .main { padding: 24px 20px 56px; }
     .page-title { font-size: 23px; }

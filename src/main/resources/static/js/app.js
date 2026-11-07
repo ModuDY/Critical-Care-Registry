@@ -36,6 +36,64 @@
     };
 
     /**
+     * 侧栏图标：内联 SVG，随 currentColor 着色。
+     *
+     * 不引图标库是内网硬约束（规范 §10）：外部字体、CDN、图标库一律不可用，
+     * 因此图标只能是十几个 path 字面量。九个图标共用一套几何：24×24 网格、
+     * 1.5px 描边、无填充、四周留 3px 边距。混用线宽或混入实心图标，在深底上
+     * 会立刻显出拼贴感——那正是"随手抓几个图标"的样子。
+     *
+     * 图形取"技术制图"语言而不是产品图标语言：坐标轴、漏斗、叠片、清单、
+     * 表格、折角文档、流水线、校验框、滑杆。齿轮、铃铛、云朵一类属于 App
+     * 图标，放进学术界面会像给论文配了手机桌面。
+     *
+     * 一条实测经验：含多处小元素的图标（两个小圆 + 短箭头）缩到 16px 后
+     * 会糊成几个点，认不出形状。九枚图标的"主形状"都必须占满画框，
+     * 细节不超过两处。
+     */
+    CCR.ICONS = {
+        // 概览：坐标轴 + 折线。单画折线在小尺寸下太轻，加轴才有"图"的量感
+        dashboard: '<path d="M3.5 3.5v17h17"/><path d="M7 15.5l3.6-3.6 3.2 2.6 5.2-6.4"/>',
+        cohort: '<path d="M3.5 4.5h17l-6.5 7.8v6.4l-4 2.3v-8.7z"/>',
+        datasets: '<path d="M12 3.5 20.5 8l-8.5 4.5L3.5 8z"/><path d="M3.5 12.2 12 16.7l8.5-4.5"/>' +
+            '<path d="M3.5 16.4 12 20.9l8.5-4.5"/>',
+        // 变量字典：三行「项目名 + 值」的键值行。
+        // 旧稿用「短—长」六段短线，8 倍放大看是清楚的，但 16px 下短段
+        // 只剩 3.7px，被行距切成碎点，读作"虚线噪声"。改为每行一整条，
+        // 右侧留一段短尾表示"值"，密度就够承重了。
+        variables: '<path d="M3.5 6h9M15.5 6h5"/><path d="M3.5 12h9M15.5 12h5"/>' +
+            '<path d="M3.5 18h9M15.5 18h5"/>',
+        baseline: '<rect x="3.5" y="4.5" width="17" height="15"/><path d="M3.5 9.5h17M9 9.5v10"/>',
+        // 科研图表：轴 + 三根高低不一的柱。与「概览」的折线区分——
+        // 十个入口里必须有两个"图"形，靠折线与柱的差别才分得开。
+        charts: '<path d="M3.5 3.5v17h17"/><path d="M7.5 20V13M12 20V9.5M16.5 20V15.5"/>',
+        // 折角文档：折角放大到 5.5px，小尺寸下才看得出是"翻角"而非缺角
+        projects: '<path d="M14 3.5h-6.5v17h13V9.5z"/><path d="M14 3.5V9.5h6.5"/>' +
+            '<path d="M10 14h6M10 17h4"/>',
+        // ETL：上下两条通道各带一个右向箭头。"两条通道在推进"这个动作可读，
+        // 形状也与纯横线类图标区分开了。
+        etl: '<path d="M3.5 6h11M12.5 3.8 14.9 6 12.5 8.2"/>' +
+            '<path d="M3.5 18h11M12.5 15.8 14.9 18 12.5 20.2"/>',
+        quality: '<rect x="3.5" y="3.5" width="17" height="17"/><path d="M8 12.3l3 3 5.5-6.3"/>',
+        // 系统设置：两条轨道 + 两个定位滑块（实心小块，不是空心圆）。
+        // 空心圆在 16px 下只剩 3px 直径，与线混作一团；实心块有明确边界。
+        settings: '<path d="M3.5 7.5h17M3.5 16.5h17"/>' +
+            '<path d="M8 4.8v5.4M16 14.4v5.4" stroke-width="3"/>'
+    };
+
+    /** 取图标片段。页面 key 即图标 key。 */
+    CCR.icon = function (key) {
+        const body = CCR.ICONS[key];
+        if (!body) {
+            // 不静默退化：图标缺失会让那一行文字左移 27px，十个入口里
+            // 出现一条参差的缝，肉眼很难定位是哪一项。宁可报出来。
+            console.warn('[CCR] 导航项缺少图标：' + key);
+            return '';
+        }
+        return '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">' + body + '</svg>';
+    };
+
+    /**
      * 导航分组。
      * 八个入口平铺成一列时，读者只能靠顺序记位置；分组之后
      * 「看数」「做研究」「运维平台」三类职责在视觉上就分开了。
@@ -75,15 +133,25 @@
         const side = document.createElement('aside');
         side.className = 'side';
 
+        // 分组带序号：01 / 02 / 03。八个入口分三组后，序号让"我在第几段"
+        // 有位置感；纯文字组名在深底上只是一行灰字，容易被当成分隔线跳过。
         let navHtml = '';
-        CCR.NAV.forEach(function (g) {
-            navHtml += '<div class="grp">' + CCR.escape(g.group) + '</div>';
+        CCR.NAV.forEach(function (g, gi) {
+            navHtml += '<div class="grp">' +
+                '<span class="grp-no">0' + (gi + 1) + '</span>' +
+                '<span class="grp-t">' + CCR.escape(g.group) + '</span>' +
+                '</div>';
             g.items.forEach(function (n) {
-                const active = n[0] === activeKey ? ' active' : '';
-                navHtml += '<a class="' + active.trim() + '" href="/app/' + n[0] + '"' +
-                    ' title="' + CCR.escape(n[2] || '') + '">' + CCR.escape(n[1]) + '</a>';
+                const isActive = n[0] === activeKey;
+                navHtml += '<a' + (isActive ? ' class="active" aria-current="page"' : '') +
+                    ' href="/app/' + n[0] + '" title="' + CCR.escape(n[2] || '') + '">' +
+                    '<span class="ico">' + CCR.icon(n[0]) + '</span>' +
+                    '<span class="t">' + CCR.escape(n[1]) + '</span>' +
+                    '</a>';
             });
         });
+
+        const initial = (session.displayName || '?').slice(0, 1);
 
         side.innerHTML =
             '<div class="side-brand">' +
@@ -92,8 +160,11 @@
             '</div>' +
             '<nav class="side-nav">' + navHtml + '</nav>' +
             '<div class="side-user">' +
-            '<span class="who">' + CCR.escape(session.displayName) +
-            '（' + CCR.escape(CCR.roleName(session.role)) + '）</span>' +
+            '<span class="avatar">' + CCR.escape(initial) + '</span>' +
+            '<span class="who">' +
+            '<span class="nm">' + CCR.escape(session.displayName) + '</span>' +
+            '<span class="rl">' + CCR.escape(CCR.roleName(session.role)) + '</span>' +
+            '</span>' +
             '<button class="link-btn" id="logout">退出登录</button>' +
             '</div>';
 

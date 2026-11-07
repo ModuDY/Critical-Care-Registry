@@ -220,7 +220,7 @@ function inlineScripts(html) {
     // 规范写了"只允许 N 个取值"，就必须能被机器核对。过去 v3.1 文档声称
     // 八级、代码实际有十七个值，规范因此失去约束力。
     const SPEC_SIZES = [9, 11, 11.5, 12, 12.5, 13, 13.5, 14, 15, 16, 17,
-                        19, 20, 23, 24, 26, 28, 30, 42];
+                        19, 23, 24, 26, 28, 30, 42];
     const used = new Set();
     cssCode.replace(/font-size:\s*([0-9.]+)px/g, (_, v) => used.add(Number(v)));
     for (const f of ['cohort', 'datasets', 'variables', 'projects', 'etl', 'quality', 'settings', 'dashboard']) {
@@ -273,6 +273,45 @@ function inlineScripts(html) {
     ok('时间戳截断：带毫秒的形态', timeFn('2026-11-06T10:30:15.123') === '2026-11-06 10:30',
         '实际: ' + timeFn('2026-11-06T10:30:15.123'));
     ok('时间戳截断：空值显示占位', timeFn(null) === '—');
+
+    // ---------- 侧栏：图标与骨架（v4.2） ----------
+    // 侧栏在 v4.0 只有文字，十个入口全靠顺序记忆。本轮补了内联 SVG 图标。
+    // 这些断言放在服务端渲染之前：它们只读本地文件，不依赖服务，
+    // 服务没起时也能跑完 —— 放在 [6] 之后会随 fetch 失败一起被跳过。
+    const sideCss = (cssCode.match(/\.side\s*\{[^}]*\}/g) || []).join('\n');
+    ok('侧栏固定在视口内', /position:\s*sticky/.test(sideCss) && /height:\s*100vh/.test(sideCss),
+        '侧栏若随整页拉伸，用户区会被推到长页面底部，永远看不见');
+    ok('.shell 子项不拉伸', /align-items:\s*flex-start/.test(
+        (cssCode.match(/\.shell\s*\{[^}]*\}/g) || []).join('\n')),
+        '缺 align-items:flex-start 时 .side 仍被拉伸成整页高');
+    ok('导航项含图标容器', /\.side-nav a \.ico/.test(cssCode));
+    ok('图标用 currentColor 描边', /stroke:\s*currentColor/.test(cssCode),
+        '图标写死颜色就无法随激活态变化');
+
+    // 图标必须是内联 SVG 字面量：不得引外链 svg / iconfont
+    ok('图标为内联 SVG', /CCR\.ICONS/.test(appJs) && /<svg viewBox="0 0 24 24"/.test(appJs));
+    ok('未引入外部图标源', !/<img[^>]+\/icon|iconfont|fontawesome/i.test(appJs + cssCode));
+
+    // 每个导航项都必须配到图标。缺一个就会让那一行文字左移 27px，
+    // 十个入口里出现一条参差的缝，肉眼极难定位是哪一项。
+    const navKeys = [];
+    const navBlock = appJs.match(/CCR\.NAV = \[[\s\S]*?\n    \];/)[0];
+    navBlock.replace(/\[['"](\w+)['"]/g, (_, k) => navKeys.push(k));
+    const iconBlock = appJs.match(/CCR\.ICONS = \{[\s\S]*?\n    \};/)[0];
+    const iconKeys = [];
+    iconBlock.replace(/\n        (\w+):/g, (_, k) => iconKeys.push(k));
+    const missingIcon = navKeys.filter(k => !iconKeys.includes(k));
+    ok('每个导航项都有图标', missingIcon.length === 0, '缺图标: ' + missingIcon.join(','));
+    ok('导航项数为 10', navKeys.length === 10, '实测 ' + navKeys.length + ' 项');
+
+    // 品牌下沿不得用渐变：1px 高度上的渐变读作"线断了"，不是"渐隐"
+    const brandAfter = (cssCode.match(/\.side-brand::after\s*\{[^}]*\}/g) || []).join('\n');
+    ok('品牌下沿铜线不用渐变', !/gradient/.test(brandAfter),
+        '1px 渐变在视觉上是断线，规范明确不用渐变');
+
+    // 头像不得跨行：跨行会让后续单元格落点不可预期，实测把退出按钮甩到中间列
+    ok('用户区头像不跨行', !/grid-row:\s*1\s*\/\s*span\s*2/.test(
+        (cssCode.match(/\.side-user .avatar\s*\{[^}]*\}/g) || []).join('\n')));
 
     // ---------- 6. 服务端静态资源可达（含实际渲染验证） ----------
     section('[6] 服务端渲染');

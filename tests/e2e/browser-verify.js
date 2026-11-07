@@ -59,7 +59,17 @@ function run(args, timeoutMs = 25000) {
 
     // 2. 登录后落在首页
     console.log('\n[2] 登录后首页');
-    r = await run(['read']);
+
+    // 首页的度量带由 fetch('/api/dashboard/kpis') 异步填充，而真实库那几条
+    // 聚合查询要跑一两秒。固定等 2.5s 后再读，等于把断言押在"查询一定够快"上：
+    // 慢一点就读到空容器，报「实测 0 项」，而页面其实完全正常。
+    // 故改为轮询等数据出现，最多 15s。
+    r = null;
+    for (let i = 0; i < 15; i++) {
+        r = await run(['read']);
+        if (/\d[\d,]*(例|条)/.test(r.out) || r.out.includes('演示数据')) break;
+        await new Promise(res => setTimeout(res, 1000));
+    }
     ok('登录后进入数据概览', r.out.includes('数据概览'), r.out.slice(0, 80));
     ok('显示用户身份', r.out.includes('系统管理员'));
     // 「演示数据」提示条只在后端 placeholder=true 时渲染。真实库接通后它本就不该出现，
@@ -69,7 +79,12 @@ function run(args, timeoutMs = 25000) {
         r.out.includes('演示数据') || /例|条/.test(r.out));
     // 度量项名称由后端给出，写死「在研课题 / ICU 停留数」等于把断言绑在某一版数据上。
     // 改为验证度量带的骨架：至少有 4 个度量项，且每项后面跟一个量词。
-    const kpiCells = (r.out.match(/\n\d[\d,]*例|\n\d[\d,]*条/g) || []).length;
+    //
+    // 正则不能锚在行首：agent-browser 的 read 会把相邻节点压成同一行
+    // （"ICU 停留 | 6,623例 | 去重患者…"），锚 \n 时一条都匹配不到，
+    // 明明页面正常却报「实测 0 项」。改为只认 "数字紧接量词" 这个形状，
+    // 不管它落在行首还是行中。
+    const kpiCells = (r.out.match(/\d[\d,.]*[万亿]?例|\d[\d,.]*[万亿]?条/g) || []).length;
     ok('KPI 至少 4 项', kpiCells >= 4, '实测 ' + kpiCells + ' 项');
     ok('KPI 数值带量词单位', kpiCells >= 4);
 
