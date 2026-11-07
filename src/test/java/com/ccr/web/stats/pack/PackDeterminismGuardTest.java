@@ -1237,6 +1237,54 @@ class PackDeterminismGuardTest {
         }
 
         /**
+         * <b>C14：每个键的 {@code stats.put} 写入点必须<em>恰好一处</em>（不是至少一处）。</b>
+         *
+         * <p><b>为什么「恰好」而不是「至少」——这是第三种伪验收形态（§15 形态三）：</b>
+         * {@code LinkedHashMap.put} 同名<b>静默覆盖</b>。写两处时：一处引常量
+         * {@code HypothesisTest.ALPHA}、一处写字面量 {@code 0.05}，则「键在不在」全绿、
+         * 「值对不对」也绿；而有人改 {@code ALPHA} 时包里仍写 0.05。
+         * <b>编译不报、测试不红、产物看着正常</b>——这类错没有任何症状。
+         * 唯一能发现它的是「数写入点」。
+         *
+         * <p><b>为什么必须在 strip 注释后的源码上数（不是 grep 原文件）：</b>
+         * 本文件里已有多处历史说明形如「本处曾写成 {@code stats.put("alpha", 0.05)}」——
+         * 那是<b>正确的</b>注释，却会让裸 {@code grep -c} 数出 2。若不 strip，
+         * 这条断言会逼下一个人删掉解释历史的注释，或者更糟：把注释写含糊。
+         * 注释提到某个键名是<b>允许且应该</b>的，只有真正的写入才算写入点。
+         *
+         * <p><b>为什么还要数总键数：</b>「每键恰好一处」对缺失的键恒真（数到 0 会红，
+         * 但若有人把这份清单悄悄删掉一个键，循环就不再覆盖它）。
+         * 故另断言<b>目标键在这份清单里恰好 11 个</b>，清单本身被改动时红。
+         */
+        @Test
+        @DisplayName("C14：11 个键各恰好一处 stats.put 写入点（strip 注释后计数）")
+        void everyStatisticsKeyHasExactlyOneWritePoint() {
+            String src = stripJavaComments(readSource("src/main/java/com/ccr/web/stats/pack/"
+                    + "PackTextWriter.java"));
+
+            List<String> keys = List.of(
+                    "alpha", "min_group_n", "normality_rule", "continuous", "categorical",
+                    "smd", "p_correction", "p_correction_note", "rounding",
+                    "los_bucket_max_days", "sofa_usable_missing");
+            // 清单本身被改动（少列一个键）时这条红——否则「每键恰好一处」会对
+            // 「不在清单里的键」恒真，等于给自己留了一个后门
+            assertEquals(11, keys.size(),
+                    "目标键清单必须是 11 个（10 个口径项 + p_correction 拆出的 "
+                            + "p_correction_note）。改成 10 时最自然的动作是把 "
+                            + "p_correction_note 合回 p_correction——那样子串断言又开始假绿");
+
+            for (String k : keys) {
+                int n = countOf(src, "stats.put(\"" + k + "\"");
+                assertEquals(1, n,
+                        "statistics." + k + " 必须**恰好一处**写入点，实际 " + n + " 处。"
+                                + "多于一处时 LinkedHashMap 后者静默覆盖前者："
+                                + "一处引常量、一处写字面量时，改常量后包里仍写旧值——"
+                                + "编译不报、测试不红、产物看着正常。"
+                                + "少于一处说明这个键根本没写");
+            }
+        }
+
+        /**
          * <b>C14：{@code continuous} 必须同时含「检验选择」与「统计量形态」两半。</b>
          *
          * <p>这是「两键并一键」的判据。只查「键都在」时，一个缺了一半的
@@ -2112,6 +2160,91 @@ class PackDeterminismGuardTest {
      * （形如 {@code java.util.LinkedHashMap$LinkedKeyIterator@1f2a3}），
      * 而那句话不带任何键名——读失败信息的人仍不知道缺了什么。
      */
+    /**
+     * 读一个源码文件的全部文本（UTF-8）。
+     *
+     * <p><b>为什么路径写成相对仓库根的 {@code src/main/java/...}：</b>Surefire 的
+     * 工作目录就是模块根，与 {@code PackTaskStoreTest} 读 {@code deploy/sql} 的做法一致。
+     * 找不到时抛 {@link AssertionError} 而不是 IOException——「源码没了或路径改了」
+     * 是这条守卫要报的缺陷，不是测试环境问题。
+     */
+    private static String readSource(String relPath) {
+        try {
+            return java.nio.file.Files.readString(
+                    java.nio.file.Path.of(relPath), StandardCharsets.UTF_8);
+        } catch (java.io.IOException e) {
+            throw new AssertionError("读不到源码文件 " + relPath + "（结构断言依赖它）："
+                    + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * 去掉 Java 的 {@code //} 行注释与 {@code /* *}{@code /} 块注释，保留其余文本。
+     *
+     * <p><b>为什么不直接用正则删「以 // 开头到行尾」：</b>字符串字面量里可能出现
+     * {@code "http://..."}，那样会把半个字符串删掉，于是往后所有计数都错位。
+     * 本条按<b>逐字符状态机</b>走（认识双引号与字符常量、认识转义），
+     * 比正则可靠，且它对「注释里提到某个方法名」这类情况正是我们要的效果。
+     */
+    private static String stripJavaComments(String src) {
+        StringBuilder out = new StringBuilder(src.length());
+        int i = 0;
+        int n = src.length();
+        while (i < n) {
+            char c = src.charAt(i);
+            // 行注释：跳到行尾（保留换行，行号不变）
+            if (c == '/' && i + 1 < n && src.charAt(i + 1) == '/') {
+                while (i < n && src.charAt(i) != '\n') {
+                    i++;
+                }
+                continue;
+            }
+            // 块注释：跳到配对的 */
+            if (c == '/' && i + 1 < n && src.charAt(i + 1) == '*') {
+                i += 2;
+                while (i + 1 < n && !(src.charAt(i) == '*' && src.charAt(i + 1) == '/')) {
+                    i++;
+                }
+                i = Math.min(i + 2, n);
+                continue;
+            }
+            // 字符串 / 字符常量：整段照抄，内部的 // 与 /* 都不算注释
+            if (c == '"' || c == '\'') {
+                char quote = c;
+                out.append(c);
+                i++;
+                while (i < n) {
+                    char d = src.charAt(i);
+                    out.append(d);
+                    i++;
+                    if (d == '\\' && i < n) {
+                        out.append(src.charAt(i));
+                        i++;
+                        continue;
+                    }
+                    if (d == quote) {
+                        break;
+                    }
+                }
+                continue;
+            }
+            out.append(c);
+            i++;
+        }
+        return out.toString();
+    }
+
+    /** 统计 {@code needle} 在 {@code haystack} 里的出现次数（非重叠）。 */
+    private static int countOf(String haystack, String needle) {
+        int n = 0;
+        int at = haystack.indexOf(needle);
+        while (at >= 0) {
+            n++;
+            at = haystack.indexOf(needle, at + needle.length());
+        }
+        return n;
+    }
+
     private static java.util.Set<String> iterableToSet(java.util.Iterator<String> it) {
         java.util.Set<String> out = new java.util.LinkedHashSet<>();
         while (it.hasNext()) {
