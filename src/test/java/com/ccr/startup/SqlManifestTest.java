@@ -188,4 +188,21 @@ class SqlManifestTest {
         assertTrue(actual == declared,
                 "KEY_TABLES 实际 " + actual + " 项，但 KEY_TOTAL 写成 " + declared);
     }
+
+    @Test
+    @DisplayName("注释里的建表脚本份数必须与 SQL_FILES 实际长度一致")
+    void commentScriptCountMatchesArray() throws IOException {
+        String sh = Files.readString(INSTALL_SH, StandardCharsets.UTF_8);
+        int len = shArray(sh, "SQL_FILES").size();
+
+        // 只认 SQL_FILES=( 之前那行「# N 份建表脚本」，避免匹配正文里别的「N 份」
+        Matcher m = Pattern.compile("(?m)^#\\s*(\\d+)\\s*份建表脚本").matcher(sh);
+        assertTrue(m.find(), "install.sh 里找不到「# N 份建表脚本」这行注释");
+
+        int declared = Integer.parseInt(m.group(1));
+        assertTrue(declared == len,
+                "注释写「" + declared + " 份建表脚本」，但 SQL_FILES 实际有 " + len + " 个。"
+                        + "这个数字是现场断电中断后与日志「已跑 N 份」对账的唯一依据："
+                        + "少了会让人以为没跑完，多了会让人以为跑完了");
+    }
 }

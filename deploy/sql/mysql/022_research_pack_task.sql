@@ -73,7 +73,12 @@ CREATE TABLE IF NOT EXISTS zing_ccr_db_prod.research_pack_task (
     -- 进度按文件粒度递增（24 件）。只在内存 Map 增长时 +1，磁盘全程零字节，
     -- 故 done_count 与「已确认产出的文件数」严格一一对应，不是估算。
     done_count        INT           DEFAULT 0 NOT NULL COMMENT '已产出的文件数（0–24）；与已确认产出的文件一一对应',
-    total_count       INT           DEFAULT 24 NOT NULL COMMENT '预期文件总数，固定 24；写入初值而非运行时才算，列表页才能立即显示 0/24',
+    -- 预期文件总数（24）。**刻意不给 DEFAULT**：给了默认值就等于让「24」在 DDL
+    -- 与 Java 常量处各有一个真相来源，而两处失效方式不同且都难查——改 Java 忘改
+    -- DDL 会让界面显示 24 而实际产 22；改 DDL 忘改 Java 会让实际产 24 而校验按 22
+    -- 判定「缺失 2 件」，长得像构建失败。删掉默认值后，带外 INSERT 漏传这一列会
+    -- 立即撞非空约束，而不是悄悄写进一个可能已过期的 24。
+    total_count       INT           NOT NULL COMMENT '预期文件总数，固定 24；由 PackTaskStore.create(spec, exportCode, totalFiles) 显式传入，DDL 无默认值',
     file_count        INT           DEFAULT 0 NOT NULL COMMENT '成功包内实际文件数（应为 24）；留列以便失败包保留 0 而不与 total_count 混用',
     file_size         BIGINT        DEFAULT 0 NOT NULL COMMENT 'ZIP 字节数；与 research_export.file_size 同口径，0 视为未回填',
     zip_path          VARCHAR(512) COMMENT 'ZIP 落盘路径 runtime/packs/<pack_id>_<taskId>.zip；磁盘未命中走重生成而非报错',
@@ -106,6 +111,16 @@ CREATE TABLE IF NOT EXISTS zing_ccr_db_prod.research_pack_task (
     --   export_code    → 与 research_export 按批次号关联取 pack_id / zip_path（列表页 join 侧）
     --   (run_status, heartbeat_time) → 僵尸清理与 stale 判定，两者都按状态筛后再看心跳
     KEY idx_research_pack_ds (dataset_code),
-    KEY idx_research_pack_export (export_code),
-    KEY idx_research_pack_status (run_status, heartbeat_time)
+    KEY idx_research_pack_status (run_status, heartbeat_time),
+    -- 【为什么必须有唯一约束，不能只靠编码器保证】
+    -- export_code 是「一次外发」的唯一标识（PRD 定义），审计模型整个建立在这条上：
+    -- 下载权限核对、research_export 按批次号关联、重新生成时区分是哪一次外发，
+    -- 全都读它。而编码器是 yyyyMMddHHmmssSSS + 3 位序号 —— 毫秒级碰撞是概率问题，
+    -- 不是「不会发生」。research_export（016）就有这条约束；022 漏了它，
+    -- 配上 idByExportCode 用 MAX(id) 反查重号，重号会被静默掩盖成「能用」，
+    -- 然后在 join 出重复行时才暴露。约束在库层，是这层唯一不会被人绕过的地方。
+    --
+    -- 列导出索引（原 idx_research_pack_export (export_code)）**已被本条取代并删除**：
+    -- UNIQUE KEY 自带索引，同一列挂两个索引只是让每次 INSERT 多维护一份。
+    UNIQUE KEY uq_research_pack_task_export (export_code)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='研究包出包任务（状态机落库 + 心跳失联检测 + ZIP 路径）';

@@ -1,5 +1,13 @@
 -- DM8：研究包出包任务。
--- 与 mysql/022_research_pack_task.sql 逐列一致，仅自增写法、约束声明位置与注释写法不同。
+-- 与 mysql/022_research_pack_task.sql **列名集合、顺序、类型、可空性逐项一致**，
+-- 差异有两类，都是刻意的：
+--   ① 方言惯例：自增写法 IDENTITY(1,1) / CONSTRAINT 位置 / COMMENT ON 独立语句 /
+--      独立 CREATE INDEX / 无 CREATE TABLE IF NOT EXISTS（DM8 不支持，幂等落 DbInit）
+--   ② 中文列宽 ×3：本实例 LENGTH_IN_CHAR=0（按字节计，B 院实测留档），
+--      故 recipient 255→765、purpose 1000→3000、pack_note 1000→3000、last_error 2000→6000。
+--      规则见 docs/事实层与DQ列契约.md:62；021_dataset_manifest 的 dm 版同此处理。
+--      **不是「逐列宽度一致」**——按宽度等值写会让 B 院的中文列装不下，
+--      而 last_error 写不进去的后果是任务永远卡在 building（见该列注释）。
 --
 -- 【这张表回答的问题：界面写着「已生成 18 / 24」时，那件事还在不在跑】
 -- 出包是 40 秒左右的多步编排（取数 → 校验 → 24 件文件 → 落 ZIP → 写审计）。
@@ -38,21 +46,34 @@ CREATE TABLE zing_ccr_db_prod.research_pack_task (
     fingerprint       VARCHAR(64),
 
     -- ③ 外发审计：接收方与用途是必填
-    recipient         VARCHAR(255)  NOT NULL,
-    purpose           VARCHAR(1000) NOT NULL,
-    pack_note         VARCHAR(1000),
+    -- 【为什么这四列宽度不是 MySQL 侧的等值而是 ×3】
+    -- 本实例 LENGTH_IN_CHAR=0（按字节计，B 院已实测留档 deploy/T1.1执行记录模板.md:28），
+    -- 故 VARCHAR(255) 只能装 85 汉字——机构全称就够撞。全库规则见
+    -- docs/事实层与DQ列契约.md:62「DM 侧长度一律是 MySQL 侧的 3 倍」，
+    -- 021_dataset_manifest 的 dm 版已按此处理（evidence_note 1000→3000 等）。
+    --
+    -- 【last_error 这列尤其不能等值】：它按字节装 666 汉字，而
+    -- PackRefused.summary() 产出的是一段中文诊断（12 个缺失路径 + 首条诊断轻易越过）。
+    -- 一旦超宽，markFailed 的 UPDATE 本身抛 SQLException，那行就永远卡在 building，
+    -- 界面显示「已生成 18 / 24」而实际什么都没在跑——正是本特性硬约束要消灭的形态，
+    -- 且只在 B 院、只在原因超 666 汉字时出现，最难查。
+    recipient         VARCHAR(765)  NOT NULL,
+    purpose           VARCHAR(3000) NOT NULL,
+    pack_note         VARCHAR(3000),
 
     -- ④ 运行状态：界面唯一的真相来源
     run_status        VARCHAR(16)   DEFAULT 'queued' NOT NULL,
     done_count        INT           DEFAULT 0 NOT NULL,
-    total_count       INT           DEFAULT 24 NOT NULL,
+    -- 预期文件总数（24）。刻意不给 DEFAULT，理由见 mysql 版同列注释
+    total_count       INT           NOT NULL,
     file_count        INT           DEFAULT 0 NOT NULL,
     file_size         BIGINT        DEFAULT 0 NOT NULL,
     zip_path          VARCHAR(512),
 
     -- ⑤ 失联检测：心跳 + 原因
     heartbeat_time    TIMESTAMP     NULL,
-    last_error        VARCHAR(2000),
+    -- 6000 = MySQL 侧 2000 × 3。理由见 ③ 段：这列一旦写不进去，任务就永远卡在 building
+    last_error        VARCHAR(6000),
 
     -- ⑥ 发起人：列表过滤与追责
     export_by         VARCHAR(64),
@@ -69,17 +90,24 @@ CREATE TABLE zing_ccr_db_prod.research_pack_task (
     sort_no           INT,
     status            VARCHAR(16),
 
-    CONSTRAINT pk_research_pack_task PRIMARY KEY (id)
+    CONSTRAINT pk_research_pack_task PRIMARY KEY (id),
+    -- 【为什么必须有唯一约束，不能只靠编码器保证】
+    -- export_code 是「一次外发」的唯一标识（PRD 定义），审计模型整个建立在这条上：
+    -- 下载权限核对、research_export 按批次号关联、重新生成时区分是哪一次外发，
+    -- 全都读它。而编码器是 yyyyMMddHHmmssSSS + 3 位序号 —— 毫秒级碰撞是概率问题，
+    -- 不是「不会发生」。research_export（016）就有这条约束；022 漏了它，
+    -- 配上 idByExportCode 用 MAX(id) 反查重号，重号会被静默掩盖成「能用」，
+    -- 然后在 join 出重复行时才暴露。约束在库层，是这层唯一不会被人绕过的地方。
+    CONSTRAINT uq_research_pack_task_export UNIQUE (export_code)
 );
 
--- 三个索引各自对应一条真实查询，不建「以防万一」的索引：
+-- 两个索引各自对应一条真实查询，不建「以防万一」的索引：
 --   dataset_code               → /app/datasets 行内结论、同一数据集的历史任务
---   export_code                → 与 research_export 按批次号关联取 pack_id / zip_path
 --   (run_status, heartbeat_time)→ 僵尸清理与 stale 判定（先按状态筛，再看心跳）
+-- export_code 不再单独建普通索引：唯一约束 uq_research_pack_task_export 自带索引，
+-- 同一列挂两个索引只是让每次 INSERT 多维护一份。
 CREATE INDEX idx_research_pack_ds
     ON zing_ccr_db_prod.research_pack_task (dataset_code);
-CREATE INDEX idx_research_pack_export
-    ON zing_ccr_db_prod.research_pack_task (export_code);
 CREATE INDEX idx_research_pack_status
     ON zing_ccr_db_prod.research_pack_task (run_status, heartbeat_time);
 
