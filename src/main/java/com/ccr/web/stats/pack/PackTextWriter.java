@@ -937,11 +937,16 @@ public final class PackTextWriter {
                     + "否则读者会以为本包能证明「重跑可复现」。";
 
     /**
-     * 源码提交缺失的统一原因（{@code git_commit} 与 {@code source_commit} 共用）。
+     * 源码提交缺失的原因。配 {@code versions.git_commit = null} 使用。
      *
-     * <p><b>为什么两个键共用一份文案：</b>它们说的是同一件事（当前构建产不出提交号），
-     * 各写一遍必然有一处被改，于是同一份 JSON 里两句话措辞不同——
-     * 读者会以为那是两个不同的缺口。
+     * <p><b>为什么写 null 必须配这句：</b>只写 {@code null} 会被读成「取数时忘了填」，
+     * 而实际是当前构建方式<b>产不出</b>——两件事的处置完全不同（前者去补代码，
+     * 后者去补构建配置）。缺了这句，接收方会按前者去查，然后报一个不存在的缺陷。
+     *
+     * <p>历史说明（勿据此改回去）：本条曾同时用于 {@code source_commit} 与
+     * {@code git_commit} 两个键。现在只有 {@code git_commit} 一个键（§15 C14″），
+     * 故「两个键共用一份文案」这个说法不再成立——但**保留单键 + 单原因**这件事本身
+     * 不变：一个字段一个原因，不许因为「反正都是空的」而省掉。
      */
     public static final String GIT_COMMIT_MISSING_REASON =
             "pom 未接入 git-commit-id 插件，构建不注入版本信息，故本字段结构性为空；"
