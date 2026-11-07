@@ -62,6 +62,13 @@ public record PrecheckResult(boolean ok,
                                     WhereCheck whereCheck) {
         List<String> blocks = new java.util.ArrayList<>();
         List<String> gaps = new java.util.ArrayList<>();
+        // 冻结条件那一项在 items 里已经有一份（precheck() 里 items.add(whereItem(where))），
+        // 所以下面这个循环已经把它算进去了：UNKNOWN 时 softGap() 为真 → 进 gaps。
+        // 故此处不能再按 whereCheck.verdict() 加第二条 —— 同一个缺口会在诊断页出现两遍
+        // （一句讲差异、一句讲截断），用户会以为发现了两个不同的缺口。
+        boolean whereAlreadyInItems = items.stream()
+                .anyMatch(it -> "where.frozen".equals(it.key()));
+
         for (ConsistencyItem it : items) {
             if (it.blocks()) {
                 blocks.add(it.name() + "（" + it.verdict() + "）：" + it.explain());
@@ -69,15 +76,17 @@ public record PrecheckResult(boolean ok,
                 gaps.add(it.name() + "：" + it.explain());
             }
         }
-        // 冻结条件那一项也参与阻断判定，但它不在 items 里（它的形态是 WhereCheck，
-        // 带了三层降级与截断标记，塞进 ConsistencyItem 会把那些信息压平成一句话）
-        if (whereCheck != null && whereCheck.blocks()) {
+
+        // 兜底：若调用方没把冻结条件放进 items（例如将来有入口只传 WhereCheck），
+        // 这里仍要把它算进去，否则「冻结条件不一致」会成为唯一的漏检项。
+        if (!whereAlreadyInItems && whereCheck != null && whereCheck.blocks()) {
             blocks.add("冻结条件不一致："
                     + (whereCheck.differences().isEmpty()
                         ? "WHERE 文本或绑定参数与 manifest 不符"
                         : String.join("；", whereCheck.differences())));
-        } else if (whereCheck != null && whereCheck.verdict() == ConsistencyItem.Verdict.UNKNOWN) {
-            gaps.add("冻结条件比对仅覆盖已存前缀（manifest 存储受 TEXT_CLIP 截断），"
+        } else if (!whereAlreadyInItems && whereCheck != null
+                && whereCheck.verdict() == ConsistencyItem.Verdict.UNKNOWN) {
+            gaps.add("冻结条件比对仅覆盖已存前缀（manifest 存储的该列有长度上限，超出部分被截断为省略号），"
                     + "条件全等未能证明。重建该数据集后重出包可恢复逐字比对。");
         }
         return new PrecheckResult(blocks.isEmpty(), items, blocks, gaps,

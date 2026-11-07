@@ -178,6 +178,26 @@ public class VariableService {
                 // 而那种分叉没人比对过——包的字典会被当成页面的字典
                 Map<String, Object> v = variableRow(rs);
                 v.put("module", rs.getString("source_module"));
+                // 【包内字典要原始五列，故在此补上——不改 variableRow 一行】
+                // 本方法的 SQL（上面那条 SELECT）本来就把这五列查出来了，
+                // 只是 variableRow 把它们折叠成了「值类型」（三态）与
+                // 「参考区间」（一段给人读的描述串）。
+                // **不能从 type 与 referenceRange 反推**：那是「把描述串还原成
+                // 结构化字段」，而 referenceRange 是人读的区间文本（如
+                // 「正常 0 ~ 10；危急 0 ~ 1」），不是可解析的边界；
+                // 反推必然有损，且损失的方向不可知（写进包里的字典会被读成
+                // 「原始值就是这样」，而实际是反推出来的）。
+                // 为什么补在这里而不是改 variableRow：variableRow 是页面变量字典
+                // 也在用的同一实现（第 176-179 行注释），改它会让页面
+                // 跟着变——而页面那侧有既有基线。补在 listRowsUncapped 里，
+                // 影响的只有出包路径。
+                // isNumber 原样传（可能是 NULL）：NULL 表示「字典没声明」，
+                // 与 '0'（明确是文本）是两件事（见 variableRow 第 211-215 行注释）
+                v.put("isNumber", rs.getString("is_number"));
+                v.put("valMin", rs.getString("val_min"));
+                v.put("valMax", rs.getString("val_max"));
+                v.put("riskMin", rs.getString("risk_min"));
+                v.put("riskMax", rs.getString("risk_max"));
                 out.add(v);
             }
         } catch (SQLException e) {

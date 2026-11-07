@@ -1,6 +1,7 @@
 package com.ccr.web.stats.export;
 
 import com.ccr.web.cohort.CohortFilter;
+import com.ccr.web.stats.pack.Stamp;
 import com.ccr.web.stats.ChartService;
 import org.springframework.stereotype.Service;
 
@@ -73,7 +74,11 @@ public class ChartExportService {
     }
 
     /**
-     * 构建一张图。
+     * 构建一张图（页面导出路径：不带标识行）。
+     *
+     * <p>签名与字节都不得改动：既有「导出」按钮与全部历史基线都基于这条路径。
+     * 需要标识行（包内 12 件图件）时走 {@link #build(String, CohortFilter, Stamp)}
+     * 或 {@link #restamp}。
      *
      * @param key    {@code los / outcome / score}
      * @param filter 队列筛选条件；{@code null} 或空条件等于全院口径
@@ -93,12 +98,72 @@ public class ChartExportService {
         return build(key, null);
     }
 
+    /**
+     * 取数 + 画图 + 标识行。包内用这条。
+     *
+     * <p><b>为什么实现成 {@code restamp(build(key, filter), stamp)} 而不是另写一遍
+     * 「取数 + 画图」：</b>两条路径的图注必然分叉，而分叉的表现是
+     * 「页面导出的图没有指纹、包里的图有」——接收方会以为两个文件不同源。
+     * 写成转调，「取数与画图」就只有一条路径。
+     */
+    public Built build(String key, CohortFilter filter, Stamp stamp) {
+        return restamp(build(key, filter), stamp);
+    }
+
+    /**
+     * 零取数重排版：拿一份已取数的 {@link Built}，用它的 {@code source}
+     * 重画一次（可带标识行）。
+     *
+     * <p><b>为什么必须存在这条路径：</b>{@code compute_fingerprint} 的输入包含
+     * 取数结果（{@code total} / {@code rows} / {@code cohortTotal} 等），
+     * 故它只能在取数<b>之后</b>算出来；而图注要在画的时候写进去。
+     * 顺序是「取数 → 算指纹 → 画图」，故「已有数、重画一次」是必需的。
+     * 若让包侧自己再调一次 {@code build()}，就违反了「checking 与 building
+     * 共用同一快照实例、building 零查询」——两次取数之间数据可能被重算，
+     * 于是「包里的图」与「包里的数」不是同一批人。
+     *
+     * <p><b>本方法不许访问 {@code charts}</b>。它只读 {@code fetched.source()}。
+     * 这条由 {@code ChartExportGuardTest} 的「一调就抛的替身」守卫把关：
+     * {@code ChartService} 的任何方法被调用都会让那条测试红。
+     *
+     * @param fetched 已取数的构建结果；{@code null} 直接拒绝（NULL 画不出图）
+     * @param stamp   标识行；{@code null} 表示不写（此时与 {@code build(key, filter)} 字节相同）
+     */
+    public Built restamp(Built fetched, Stamp stamp) {
+        if (fetched == null) {
+            throw new ExportRefused(
+                    "restamp 需要一份已取数的构建结果，收到 null。"
+                            + "包内图件必须复用同一快照的取数结果，不得重新取数。");
+        }
+        String stampLine = stamp == null ? null : stamp.line();
+        return switch (fetched.key()) {
+            case "los" -> renderLos(fetched.source(), stampLine, stamp);
+            case "outcome" -> renderOutcome(fetched.source(), stampLine, stamp);
+            case "score" -> renderScore(fetched.source(), stampLine, stamp);
+            default -> throw new ExportRefused("不支持的图表「" + fetched.key() + "」");
+        };
+    }
+
     // ------------------------------------------------------------ 停留时长分布
 
+    /** 取数那一步。画图在 {@link #renderLos}，两者分开的理由见 {@link #restamp} */
     private Built buildLos(CohortFilter filter) {
         Map<String, Object> r = charts.losDistribution(filter);
         requireNoError(r, "停留时长分布");
+        return renderLos(r, null, null);
+    }
 
+    /**
+     * 画图 + 数据表。
+     *
+     * <p><b>本方法只读 {@code r}，不调 {@code charts}。</b>所有用到的值都来自
+     * {@code r}（即取数接口的原始返回），没有一个是在这里重算的——
+     * 重算等于同一个数两个来源，那正是本包最不能接受的事。
+     *
+     * @param stampLine 标识行（图注最后一行）；{@code null} 表示不写
+     * @param stamp     {@code Stamp} 原文，用于把前 16 位写进 CSV 首部；{@code null} 不写
+     */
+    private Built renderLos(Map<String, Object> r, String stampLine, Stamp stamp) {
         List<Map<String, Object>> buckets = maps(r.get("buckets"));
         List<String> cats = new ArrayList<>();
         List<Double> vals = new ArrayList<>();
@@ -146,11 +211,19 @@ public class ChartExportService {
         // 图注正文一律取接口返回值。
         String note = String.valueOf(r.get("note"));
 
-        Figure f = ChartFigure.bars("停留时长分布", subtitle, cats, vals, labels, note);
+        Figure f = ChartFigure.bars("停留时长分布", subtitle, cats, vals, labels, note,
+                stampLine);
 
         // 绘图数据：与图上柱高完全一致，另附三个排除量
         StringBuilder csv = new StringBuilder();
         csv.append("# 图表,停留时长分布\n");
+        // 【指纹行在「# 图表」之后、「# 口径」之前】
+        // 身份比口径更基本：口径说的是「这批人是按什么条件筛的」，
+        // 指纹说的是「这是哪一份数据」——先确定是哪一份，再谈它按什么筛。
+        // 只在 stamp 非空时写，故既有导出路径的 CSV 逐字节不变。
+        if (stamp != null) {
+            csv.append("# 计算指纹,").append(stamp.fingerprint16()).append('\n');
+        }
         // 【条件必须进数据表首部】
         // 数据表会被直接贴进 R/SPSS，贴进去之后没人再回头看一眼图注。
         // 条件不在这张表里，后续复现时无从知道这份数据对应哪批人。
@@ -194,10 +267,15 @@ public class ChartExportService {
 
     // ------------------------------------------------------------ 结局构成
 
+    /** 取数那一步。画图在 {@link #renderOutcome} */
     private Built buildOutcome(CohortFilter filter) {
         Map<String, Object> r = charts.outcomeMix(filter);
         requireNoError(r, "结局构成");
+        return renderOutcome(r, null, null);
+    }
 
+    /** 画图 + 数据表。只读 {@code r}，不调 {@code charts}（理由见 {@link #restamp}） */
+    private Built renderOutcome(Map<String, Object> r, String stampLine, Stamp stamp) {
         List<Map<String, Object>> rows = maps(r.get("rows"));
         List<String> cats = new ArrayList<>();
         List<Double> vals = new ArrayList<>();
@@ -227,10 +305,13 @@ public class ChartExportService {
         // 两边单独看都通顺，合起来就是同一张图两种口径描述。
         String note = String.valueOf(r.get("note"));
 
-        Figure f = ChartFigure.bars("结局构成", subtitle, cats, vals, labels, note);
+        Figure f = ChartFigure.bars("结局构成", subtitle, cats, vals, labels, note, stampLine);
 
         StringBuilder csv = new StringBuilder();
         csv.append("# 图表,结局构成\n");
+        if (stamp != null) {
+            csv.append("# 计算指纹,").append(stamp.fingerprint16()).append('\n');
+        }
         csv.append("# 口径,").append(csvSafe(scope)).append('\n');
         csv.append("# 分母,").append(total).append(",次停留\n");
         csv.append("# 已结算,").append(settled).append(",death + 其他已结算\n");
@@ -253,10 +334,22 @@ public class ChartExportService {
 
     // ------------------------------------------------------------ SOFA 子分
 
+    /** 取数那一步。画图在 {@link #renderScore} */
     private Built buildScore(CohortFilter filter) {
         Map<String, Object> r = charts.scoreCompare(filter);
         requireNoError(r, "评分分项");
+        return renderScore(r, null, null);
+    }
 
+    /**
+     * 画图 + 数据表。只读 {@code r}，不调 {@code charts}（理由见 {@link #restamp}）。
+     *
+     * <p>注意本方法里的 {@code fullCount} / {@code layerTotal} 是<b>对
+     * {@code r.get("layers")} 的求和</b>，不是另一次取数：它们由返回 Map 里的
+     * 分层数组派生。这类「派生但同源」的算法留在这一层是安全的，
+     * 因为它与取数侧用的是同一份 {@code layers} 数组，没有第二个来源。
+     */
+    private Built renderScore(Map<String, Object> r, String stampLine, Stamp stamp) {
         List<Map<String, Object>> items = maps(r.get("items"));
         List<String> cats = new ArrayList<>();
         List<Double> vals = new ArrayList<>();
@@ -314,10 +407,13 @@ public class ChartExportService {
 
         Figure f = ChartFigure.barsWithRef("SOFA 器官功能分项均值",
                 "n = " + ChartFigure.fmt(n) + " 次 ICU 停留", cats, vals, labels,
-                fullMark, "该项满分 " + fullMark + " 分", note);
+                fullMark, "该项满分 " + fullMark + " 分", note, stampLine);
 
         StringBuilder csv = new StringBuilder();
         csv.append("# 图表,SOFA 器官功能分项均值\n");
+        if (stamp != null) {
+            csv.append("# 计算指纹,").append(stamp.fingerprint16()).append('\n');
+        }
         csv.append("# 口径,").append(csvSafe(String.valueOf(r.get("scope")))).append('\n');
         // 队列分母与「其中有评分」也要进表：只写 n=94 时，
         // 拿到数据的人无法知道该筛选条件下原本有多少人、有多少人有评分。

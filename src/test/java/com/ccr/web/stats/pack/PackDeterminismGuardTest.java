@@ -1,0 +1,1418 @@
+package com.ccr.web.stats.pack;
+
+import com.ccr.web.cohort.CohortFilter;
+import com.ccr.web.stats.export.ChartExportService;
+import com.ccr.web.stats.export.ChartFigure;
+import com.ccr.web.stats.export.Figure;
+import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
+
+import java.io.ByteArrayInputStream;
+import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
+
+import static org.junit.jupiter.api.Assertions.assertAll;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * 构建器的确定性守卫（T7.2c）。
+ *
+ * <p><b>这一批用例守的不是「能跑出 24 个文件」，而是「两次跑出的 24 个文件是不是同一份」。</b>
+ * 后者是整条链路唯一无法事后补救的性质：包一旦发出去，接收方手里的那份就是终局，
+ * 没有人能回去证明「它当时确实是这个内容」。
+ *
+ * <p>五条守卫各自的失败形态都<b>不会报错、不会崩溃、不会被 sha256sum 发现</b>：
+ * <ol>
+ *   <li><b>确定性</b>——某一件产物混进了时间戳/哈希序/默认 locale，
+ *       22 件仍全部「格式合法」，只有把两份包并排比哈希时才发现；</li>
+ *   <li><b>覆盖数</b>——{@code SHA256SUMS.txt} 少一行，{@code sha256sum -c} 仍然全 OK
+ *       （它只校验列出的文件）；{@code pack_fingerprint} 少一项同理，
+ *       而少掉的可能正是 {@code manifest.csv}（承载全部证据）；</li>
+ *   <li><b>身份不越界</b>——{@code pack_id} 漏进那 22 件时，同一快照两次出包
+ *       就不再逐字节相同，而症状是「明明没改数据，怎么两个包不一样」；</li>
+ *   <li><b>ZIP entry 时间</b>——{@code sha256sum -c} 解压后逐文件全 OK，
+ *       因为变的只是 ZIP 里的元数据。这条只能靠读回 entry 时间发现；</li>
+ *   <li><b>{@code pack_id} 不含时间</b>——若它是时间函数，同一快照两次出包会拿到两个
+ *       {@code pack_id}，「同名即同一快照」这条直觉在 {@code pack_id} 层失效
+ *       （这正是架构判断 5 明确要否决的方案）。</li>
+ * </ol>
+ *
+ * <p><b>为什么用真实 {@code PackSnapshot} 而不是 mock：</b>mock 的
+ * {@code los/outcome/score} 只要各返回一个 {@code new byte[0]} 就能让测试全绿，
+ * 而真实的三后端渲染恰恰是「不确定」最可能混进来的地方（PNG 的 pHYs、
+ * PDF 的 Producer、SVG 的属性顺序）。用真实的 {@code Figure} + 真实后端，
+ * 才能让守卫真的守住东西。
+ */
+class PackDeterminismGuardTest {
+
+    // ================================================================
+    @Nested
+    @DisplayName("守卫 1：同一快照两次构建，22 件逐件 SHA-256 相同")
+    class SameSnapshotTwice {
+
+        @Test
+        @DisplayName("先比 compute_fingerprint 再比文件哈希——判据分两步，不是一条")
+        void twoBuildsProduceIdenticalBytes() {
+            PackSnapshot a = snapshot("2026-11-07 22:00:00");
+            PackSnapshot b = snapshot("2026-11-07 22:00:00");
+
+            // 【第一步：比 compute_fingerprint】PRD §9.2 B3′ 的核心
+            // 指纹相同而文件哈希不同 = 功能缺陷；指纹不同 = 数据变了，属预期。
+            // 若不先比指纹就直接比哈希，拿一个被重算过的数据集去测会得出
+            // 「这个功能做不到」的结论，而实际是数据变了
+            Assumptions.assumeTrue(a.computeFingerprint().equals(b.computeFingerprint()),
+                    "两次快照的 compute_fingerprint 不同（数据变了，属预期），"
+                            + "此时不得判「功能做不到」——已中止而非失败");
+
+            PackBuilder.Built ran1 = build(a, "2026-11-07 22:00:00");
+            PackBuilder.Built ran2 = build(b, "2026-11-07 22:00:00");
+
+            // 【第二步：逐件比哈希】比的是「字节」而不是「存在」，也不是「件数」
+            int compared = 0;
+            for (PackFile f1 : ran1.files()) {
+                if (!f1.verified()) {
+                    continue;
+                }
+                PackFile f2 = ran2.file(f1.path());
+                assertNotNull(f2, "第二次构建缺少 " + f1.path());
+                assertEquals(PackTextWriter.sha256Hex(f1.bytes()),
+                        PackTextWriter.sha256Hex(f2.bytes()),
+                        "两次构建的 " + f1.path() + " 字节不同。"
+                                + "确定性一旦在某一件上失效，那一件必然是"
+                                + "「格式合法、内容不同」——sha256sum 也会通过");
+                compared++;
+            }
+            assertEquals(PackFile.VERIFIED_TOTAL, compared,
+                    "比对的被校验件数必须为 22；少比一件等于那一件没有守卫");
+
+            assertEquals(ran1.packFingerprint(), ran2.packFingerprint(),
+                    "pack_fingerprint 必须相同——它是「两次出包是否同一份」的唯一值");
+            assertEquals(ran1.packId(), ran2.packId(),
+                    "pack_id 由 pack_fingerprint 派生，故同快照必然相同");
+        }
+
+        @Test
+        @DisplayName("PACK-LOG.txt 是包内唯一允许不同的那一件（其余 22 件必须相同）")
+        void onlyPackLogMayDiffer() {
+            PackSnapshot a = snapshot("2026-11-07 22:00:00");
+            PackSnapshot b = snapshot("2026-11-07 09:15:00");
+            Assumptions.assumeTrue(a.computeFingerprint().equals(b.computeFingerprint()),
+                    "指纹不同（数据变了），中止");
+
+            PackBuilder.Built ran1 = build(a, "2026-11-07 22:00:00");
+            PackBuilder.Built ran2 = build(b, "2026-11-07 09:15:00");
+
+            // PACK-LOG 必然不同：它含时间。这条同时证明「只有它不同」——
+            // 若别处也在变，上面那个用例会红，这个用例能说明「变的是它」
+            PackFile log1 = ran1.file(PackBuilder.P_LOG);
+            PackFile log2 = ran2.file(PackBuilder.P_LOG);
+            assertNotNull(log1);
+            assertNotNull(log2);
+            assertFalse(PackTextWriter.sha256Hex(log1.bytes())
+                            .equals(PackTextWriter.sha256Hex(log2.bytes())),
+                    "PACK-LOG 含生成时间，两次必然不同。若它相同，说明时间没写进去——"
+                            + "而那会让「谁什么时候给谁的」这条审计彻底失效");
+
+            // 被校验 22 件必须仍然相同（这是「只有 PACK-LOG 不同」的另一半）
+            for (PackFile f1 : ran1.files()) {
+                if (!f1.verified()) {
+                    continue;
+                }
+                PackFile f2 = ran2.file(f1.path());
+                assertEquals(PackTextWriter.sha256Hex(f1.bytes()),
+                        PackTextWriter.sha256Hex(f2.bytes()),
+                        f1.path() + " 不该随时间变化——它只由快照内容决定");
+            }
+        }
+    }
+
+    // ================================================================
+    @Nested
+    @DisplayName("守卫 2：两个覆盖数分开断言（22 与 21 不是同一个数）")
+    class CoverageCounts {
+
+        @Test
+        @DisplayName("SHA256SUMS.txt 覆盖 22 行，且不含 PACK-LOG.txt 与自身")
+        void sumsCover22Lines() {
+            PackBuilder.Built built = build(snapshot("2026-11-07 22:00:00"),
+                    "2026-11-07 22:00:00");
+
+            String sums = text(built.file(PackBuilder.P_SUMS));
+            List<String> dataLines = new ArrayList<>();
+            for (String line : sums.split("\n", -1)) {
+                if (!line.isBlank() && !line.startsWith("#")) {
+                    dataLines.add(line);
+                }
+            }
+            // 必须分开写：只断言「行数 > 0」等于什么都没测；
+            // 而 21 与 22 混成一个断言时，写错的那个数不会被发现
+            assertEquals(PackFile.VERIFIED_TOTAL, dataLines.size(),
+                    "SHA256SUMS.txt 必须覆盖 22 个被校验文件。"
+                            + "少一行的失败形态是 sha256sum -c 仍然全 OK——"
+                            + "它只校验列出的文件，漏项不会被工具发现");
+            assertTrue(sums.contains("# pack_fingerprint "),
+                    "首行注释必须给出 pack_fingerprint，且以 # 开头"
+                            + "（GNU coreutils 的 sha256sum -c 忽略 # 行）");
+            for (String line : dataLines) {
+                assertFalse(line.contains(PackBuilder.P_LOG),
+                        "PACK-LOG.txt 每次不同，放进清单等于让 sha256sum -c 永远报 FAILED");
+                assertFalse(line.contains(PackBuilder.P_SUMS),
+                        "清单校验自身是自指环——写自身哈希时该文件还没写完");
+            }
+            // 格式：hash<两个空格>path。单空格会让 sha256sum 报「improperly formatted」
+            for (String line : dataLines) {
+                assertTrue(line.matches("[0-9a-f]{64}  \\S+"),
+                        "行格式必须为 hash<两个空格>path: " + line);
+            }
+        }
+
+        @Test
+        @DisplayName("pack_fingerprint 覆盖 21 项（22 − INDEX.md），且确实是 21 而不是 20")
+        void packFingerprintCovers21() {
+            PackSnapshot s = snapshot("2026-11-07 22:00:00");
+            PackBuilder.Built built = build(s, "2026-11-07 22:00:00");
+
+            // 直接数「能进指纹的件」：被校验 且 不是 INDEX.md
+            int eligible = 0;
+            for (PackFile f : built.files()) {
+                if (f.verified() && !PackBuilder.P_INDEX.equals(f.path())) {
+                    eligible++;
+                }
+            }
+            assertEquals(PackBuilder.FINGERPRINT_COVERED, eligible,
+                    "pack_fingerprint 覆盖数必须为 21 = 22 被校验 − INDEX.md");
+            assertEquals(21, PackBuilder.FINGERPRINT_COVERED,
+                    "21 这个数必须以「22 − 1」的形式被断言。"
+                            + "若被改成 20，等于把 SHA256SUMS.txt 在 22 里减了两次，"
+                            + "结果是漏掉 manifest.csv——而它承载全部证据项");
+
+            // 【关键：manifest.csv 必须被覆盖】这条是「写成 20」的直接反证
+            // 计算一次 pack_fingerprint 的输入串，确认里面含 manifest.csv 的路径
+            String fpInput = fingerprintInputText(built.files());
+            assertTrue(fpInput.contains(PackBuilder.P_MANIFEST + ":"),
+                    "pack_fingerprint 的输入里必须有 manifest.csv。"
+                            + "它承载「用的是哪批数据、哪版算法」的全部证据，"
+                            + "漏掉它等于让证据部分不受内容指纹保护");
+            assertFalse(fpInput.contains(PackBuilder.P_INDEX + ":"),
+                    "pack_fingerprint 的输入里不得有 INDEX.md——"
+                            + "它的对照表要列其余文件的哈希，纳进来就成环");
+            // 项数：21 行 path:hash
+            assertEquals(21, fpInput.split("\n", -1).length,
+                    "pack_fingerprint 的输入必须是 21 行 path:hash");
+        }
+    }
+
+    // ================================================================
+    @Nested
+    @DisplayName("守卫 3：INDEX.md 与 analysis-config.json 不含 pack_fingerprint / pack_id")
+    class NoPackIdentityLeak {
+
+        @Test
+        @DisplayName("两个文件全文都 grep 不到 pack_fingerprint 与 pack_id")
+        void indexAndConfigCarryNoPackIdentity() {
+            PackBuilder.Built built = build(snapshot("2026-11-07 22:00:00"),
+                    "2026-11-07 22:00:00");
+            String packId = built.packId();
+            String packFp = built.packFingerprint();
+
+            for (String path : List.of(PackBuilder.P_INDEX, PackBuilder.P_CONFIG)) {
+                String text = text(built.file(path));
+                // 正则扫全文而不是只查首部：任何位置出现都算越界
+                assertFalse(text.matches("(?s).*pack_fingerprint.*"),
+                        path + " 不得含 pack_fingerprint。"
+                                + "写进去会让「索引 → 指纹 → pack_id → PACK-LOG」多一条回边，"
+                                + "同一快照两次出包就不再逐字节相同");
+                assertFalse(text.matches("(?s).*pack_id.*"),
+                        path + " 不得含 pack_id。它只允许进 PACK-LOG.txt 与库表");
+                // 值本身也要查：光查键名挡不住「把值直接写进去」的写法
+                assertFalse(text.contains(packFp),
+                        path + " 不得含 pack_fingerprint 的值：" + packFp);
+                assertFalse(text.contains(packId),
+                        path + " 不得含 pack_id 的值：" + packId);
+            }
+        }
+
+        @Test
+        @DisplayName("PACK-LOG.txt 确实有 pack_id，而 SHA256SUMS.txt 正文没有")
+        void packIdOnlyInLog() {
+            PackBuilder.Built built = build(snapshot("2026-11-07 22:00:00"),
+                    "2026-11-07 22:00:00");
+            String log = text(built.file(PackBuilder.P_LOG));
+            assertTrue(log.contains(built.packId()),
+                    "PACK-LOG.txt 必须含 pack_id——「这是哪一份内容」的唯一出处");
+            assertTrue(log.contains(built.computeFingerprint()),
+                    "PACK-LOG.txt 必须含完整的 compute_fingerprint（完整值只进两份文件，这是其一）");
+
+            String sums = text(built.file(PackBuilder.P_SUMS));
+            // 首行注释里有 pack_fingerprint（这是**唯一**允许出现它的地方），
+            // 但正文（数据行）不得含 pack_id
+            assertTrue(sums.contains(built.packFingerprint()),
+                    "SHA256SUMS.txt 首行注释必须给 pack_fingerprint");
+            for (String line : sums.split("\n", -1)) {
+                if (line.startsWith("#")) {
+                    continue;
+                }
+                assertFalse(line.contains(built.packId()),
+                        "SHA256SUMS.txt 的正文（数据行）不得含 pack_id: " + line);
+            }
+        }
+    }
+
+    // ================================================================
+    @Nested
+    @DisplayName("守卫 6：§4.1.1 原文在 INDEX.md 与 analysis-config.json 里逐字相同（PRD §9 E4）")
+    class BindingNoteIsVerbatim {
+
+        @Test
+        @DisplayName("两处都包含同一个 bindingNote(datasetCode) 的完整字符串——一个 assertEquals，不是「意思相近」")
+        void sameNoteInBothFiles() {
+            PackSnapshot s = snapshot("2026-11-07 22:00:00");
+            PackBuilder.Built built = build(s, "2026-11-07 22:00:00");
+
+            // 【这是 E4 的原话：用一个 assertEquals 级别的守卫】
+            // 判据是「同一个字符串在两处都完整出现」，而不是「两处都提到数据集与指纹」。
+            // 后一种写法在两处措辞分叉时仍然通过，而分叉正是这一条要拦的东西
+            String expected = PackTextWriter.bindingNote(s.datasetCode());
+            String md = text(built.file(PackBuilder.P_INDEX));
+            String json = text(built.file(PackBuilder.P_CONFIG));
+
+            assertTrue(md.contains(expected),
+                    "INDEX.md 里找不到 bindingNote(" + s.datasetCode() + ") 的完整原文。"
+                            + "允许各人自行措辞的后果是有人会写成"
+                            + "「本包绑定了数据集版本，结果可复现」——省掉三个限定，"
+                            + "读起来更顺，也正是最危险的一句");
+            // JSON 里引号转义了，故比对转义后的形态；其余字符逐字不变
+            String escaped = expected.replace("\\", "\\\\").replace("\"", "\\\"");
+            assertTrue(json.contains(escaped),
+                    "analysis-config.json 的 binding.note 里找不到同一段完整原文。"
+                            + "两处必须逐字相同——分叉的表现是「两个文件说法不一致」，"
+                            + "而接收方会以为它们来自不同的包");
+        }
+
+        @Test
+        @DisplayName("模板里的 DS-xxx 占位被替换成真实编码，两处替换结果仍相同")
+        void placeholderIsReplacedWithRealCode() {
+            PackSnapshot s = snapshot("2026-11-07 22:00:00");
+            PackBuilder.Built built = build(s, "2026-11-07 22:00:00");
+            String note = PackTextWriter.bindingNote(s.datasetCode());
+
+            assertAll(
+                    // 占位符必须被替换掉：留着 DS-xxx 会让读者以为数据集编码是三个 x
+                    () -> assertFalse(note.contains("DS-xxx"),
+                            "bindingNote() 里仍留着 DS-xxx 占位符——"
+                                    + "读者会以为数据集编码真的叫这个名字"),
+                    // 两处出现（「不是从数据集 …」与「= 数据集编码 …」）都必须是真实编码
+                    () -> assertTrue(note.contains("`" + s.datasetCode() + "`"),
+                            "原文里两处 DS-xxx 都必须换成真实编码 " + s.datasetCode()),
+                    // 同一个常量只能有一个生产入口：模板与成品的关系必须可验证
+                    () -> assertEquals(note,
+                            String.format(java.util.Locale.ROOT,
+                                    PackTextWriter.BINDING_NOTE_TEMPLATE, s.datasetCode()),
+                            "bindingNote() 必须就是「模板 + 替换数据集编码」，"
+                                    + "不得另加前缀或后缀——加一句就改掉了那段冻结的承诺"));
+        }
+
+        @Test
+        @DisplayName("§4.1.2 的接收方指引紧随其后，且标题逐字为「如果你拿到两份包」")
+        void recipientNoteFollows() {
+            PackSnapshot s = snapshot("2026-11-07 22:00:00");
+            PackBuilder.Built built = build(s, "2026-11-07 22:00:00");
+            String md = text(built.file(PackBuilder.P_INDEX));
+
+            // 位置要求：§4.1.1 原文必须出现在 §4.1.2 之前（PRD「紧接 §4.1.1 之后」）
+            int bind = md.indexOf(PackTextWriter.bindingNote(s.datasetCode()));
+            int recipient = md.indexOf(PackTextWriter.RECIPIENT_NOTE);
+            int title = md.indexOf("如果你拿到两份包");
+            assertAll(
+                    () -> assertTrue(bind >= 0, "INDEX.md 里没有 §4.1.1 原文"),
+                    () -> assertTrue(recipient > bind,
+                            "§4.1.2 的接收方指引必须在 §4.1.1 之后（实际位次 "
+                                    + bind + " → " + recipient + "）"),
+                    () -> assertTrue(title >= 0 && title < recipient,
+                            "标题必须逐字为「如果你拿到两份包」，且在正文之前"),
+                    // 判定顺序不能反：原文里「先比三项、再判数据」的顺序必须保持。
+                    // 反过来读会让接收方永远停在「不确定变了什么」
+                    () -> assertTrue(recipient >= 0
+                                    && md.substring(recipient).indexOf("algorithm_versions")
+                                    < md.substring(recipient).indexOf("数据本身变了"),
+                            "§4.1.2 必须先写「比对三项」再写「数据变了」——"
+                                    + "三项是枚举过的有限项，数据变化是开放的无法枚举的"));
+        }
+    }
+
+    // ================================================================
+    @Nested
+    @DisplayName("守卫 4：ZIP 每个 entry 的 getTime 都是 0")
+    class ZipEntryTimeIsZero {
+
+        @Test
+        @DisplayName("用 ZipInputStream 遍历全部 entry，逐个断言 time == 0")
+        void everyEntryHasZeroTime() throws Exception {
+            PackBuilder.Built built = build(snapshot("2026-11-07 22:00:00"),
+                    "2026-11-07 22:00:00");
+            byte[] zip = built.zip();
+            assertTrue(zip.length > 0, "ZIP 不应为空");
+
+            int entries = 0;
+            try (ZipInputStream in = new ZipInputStream(new ByteArrayInputStream(zip))) {
+                ZipEntry e;
+                while ((e = in.getNextEntry()) != null) {
+                    // 用当前时间会把「字节可变」从 1 处扩到 24 处；
+                    // 而 sha256sum -c 解压后逐文件全 OK——变的只是 ZIP 元数据，
+                    // 故这条只能靠读回 entry 时间发现
+                    assertEquals(0L, e.getTime(),
+                            "entry " + e.getName() + " 的 time 不是 0（实际 "
+                                    + e.getTime() + "）。"
+                                    + "它会让同一份内容在不同时刻打出不同字节的 ZIP，"
+                                    + "而解压后逐文件比对完全看不出差异");
+                    entries++;
+                }
+            }
+            assertEquals(PackFile.FILE_TOTAL, entries,
+                    "ZIP 内 entry 数必须为 24（22 被校验 + PACK-LOG + SHA256SUMS）");
+        }
+
+        @Test
+        @DisplayName("两次构建的 ZIP 字节相同（唯一不同的 PACK-LOG 内容相同时）")
+        void twoZipsAreIdenticalWhenLogIdentical() {
+            PackSnapshot s = snapshot("2026-11-07 22:00:00");
+            // 传同一个 computedAt，则连 PACK-LOG 都相同 → 整个 ZIP 必须逐字节相同。
+            // 这条把「entry 时间」这条不确定源钉死：时间戳一旦混进来，
+            // 即使内容全同，ZIP 也会不同
+            byte[] z1 = build(s, "2026-11-07 22:00:00").zip();
+            byte[] z2 = build(s, "2026-11-07 22:00:00").zip();
+            assertEquals(PackTextWriter.sha256Hex(z1), PackTextWriter.sha256Hex(z2),
+                    "内容全同的两份包，ZIP 也必须逐字节相同。"
+                            + "不同即说明混进了时间戳（entry mtime 是最常见的一处）");
+        }
+    }
+
+    // ================================================================
+    @Nested
+    @DisplayName("守卫 5：pack_id 不含时间成分")
+    class PackIdIsNotATimeFunction {
+
+        @Test
+        @DisplayName("两个时间不同、内容相同的快照 → pack_id 必须相同")
+        void packIdIgnoresTime() {
+            // 【这条是「pack_id 不是时间函数」的唯一证明】
+            // 构造方式：同一份快照 + 不同的 computedAt。产物里唯一含时间的
+            // 是 PACK-LOG，而它不进 pack_fingerprint——故 pack_id 不受影响。
+            // 若有人把 pack_id 改成「pk + 时间戳前 12 位」，这条立刻红
+            PackSnapshot s = snapshot("2026-11-07 22:00:00");
+            PackBuilder.Built morning = build(s, "2026-11-07 08:30:00");
+            PackBuilder.Built evening = build(s, "2026-11-07 23:59:59");
+
+            assertEquals(morning.packId(), evening.packId(),
+                    "两次「出包时间」不同，pack_id 必须相同。"
+                            + "它是内容身份，不是时间身份——"
+                            + "若它随时间变，「同名即同一快照」这条直觉在 pack_id 层就失效了");
+            assertEquals(morning.packFingerprint(), evening.packFingerprint(),
+                    "pack_fingerprint 同理：它算的是 21 件被校验文件的字节，"
+                            + "而那些字节不含出包时间");
+
+            // 反面：pack_id 必须由 pack_fingerprint 派生，而不是 compute_fingerprint
+            String expected = PackBuilder.PACK_ID_PREFIX
+                    + morning.packFingerprint().substring(0, PackBuilder.PACK_ID_CHARS);
+            assertEquals(expected, morning.packId(),
+                    "pack_id 必须是 pk + pack_fingerprint 的前 12 位。"
+                            + "取 compute_fingerprint 前 12 位会让它只反映「算的是同一件事」，"
+                            + "一个人名不同就变成两个 pack_id");
+            assertFalse(morning.packId().contains(
+                            morning.computeFingerprint().substring(0, PackBuilder.PACK_ID_CHARS)),
+                    "pack_id 不得等于 compute_fingerprint 的前缀——两者是不同的身份");
+        }
+    }
+
+    // ================================================================
+    @Nested
+    @DisplayName("自我反证：selfCheckIndex 必须真的会抛")
+    class SelfCheckIndexRejects {
+
+        @Test
+        @DisplayName("反射调用私有 selfCheckIndex，传漏列一件的残缺列表 → 必须抛")
+        void missingOneRowThrows() throws Exception {
+            PackBuilder builder = builder();
+            PackSnapshot s = snapshot("2026-11-07 22:00:00");
+            PackSpec spec = spec();
+
+            // 先正常构建，拿到一份完整的 24 件
+            PackBuilder.Built ok = build(s, "2026-11-07 22:00:00");
+
+            // 用它反射调私有方法，喂「原件全部」→ 不抛（证明方法与构建共存不冲突）
+            Method m = PackBuilder.class.getDeclaredMethod("selfCheckIndex", List.class);
+            m.setAccessible(true);
+            m.invoke(builder, ok.files());
+
+            // 再从 INDEX.md 的对照表里「漏掉一件」——做法是替换 INDEX.md 的字节，
+            // 让它少列 figures/los.png。**不能只从 files 里删一件**：
+            // 删一件后对照表与文件都少了，两边仍然一致，守卫不会抛——
+            // 那正是「守卫看起来在工作、实际什么都没查」的形态
+            List<PackFile> broken = new ArrayList<>();
+            for (PackFile f : ok.files()) {
+                if (PackBuilder.P_INDEX.equals(f.path())) {
+                    String md = text(f);
+                    String line = md.lines()
+                            .filter(l -> l.contains("| figures/los.png |"))
+                            .findFirst()
+                            .orElseThrow(() -> new AssertionError(
+                                    "INDEX.md 里找不到 figures/los.png 那一行——"
+                                            + "说明它本来就没被列进去"));
+                    String without = md.replace(line + "\n", "");
+                    broken.add(new PackFile(f.path(), f.kind(), f.verified(),
+                            PackTextWriter.utf8(without)));
+                } else {
+                    broken.add(f);
+                }
+            }
+
+            PackBuildException ex = assertThrows(PackBuildException.class,
+                    () -> invokeSelfCheck(builder, broken),
+                    "对照表漏列一件时必须抛。漏列的失败模式是：接收方以为拿到了完整的包，"
+                            + "而清单里也没提——比报错危险得多，因为它不会引发任何追问");
+            assertTrue(ex.getMessage().contains("figures/los.png"),
+                    "拒绝报文必须点名漏了哪一件具体路径，"
+                            + "而不是「有一个文件未列出」: " + ex.getMessage());
+        }
+
+        @Test
+        @DisplayName("对照表多列一件不存在的路径 → 也必须抛（多列同样危险）")
+        void extraRowThrows() throws Exception {
+            PackBuilder builder = builder();
+            PackSnapshot s = snapshot("2026-11-07 22:00:00");
+            PackBuilder.Built ok = build(s, "2026-11-07 22:00:00");
+
+            List<PackFile> broken = new ArrayList<>();
+            for (PackFile f : ok.files()) {
+                if (PackBuilder.P_INDEX.equals(f.path())) {
+                    String md = text(f).replace("<!-- files:end -->",
+                            "| figures/nonexistent.png | 不存在的图 | 0 | — | 是 |\n"
+                                    + "<!-- files:end -->");
+                    broken.add(new PackFile(f.path(), f.kind(), f.verified(),
+                            PackTextWriter.utf8(md)));
+                } else {
+                    broken.add(f);
+                }
+            }
+
+            PackBuildException ex = assertThrows(PackBuildException.class,
+                    () -> invokeSelfCheck(builder, broken),
+                    "对照表多列一件时也必须抛：接收方按索引找不到那个文件，"
+                            + "会以为包在传输中丢了");
+            assertTrue(ex.getMessage().contains("figures/nonexistent.png"),
+                    "报文必须点名多列的是哪一件: " + ex.getMessage());
+        }
+
+        private void invokeSelfCheck(PackBuilder builder, List<PackFile> files) {
+            try {
+                Method m = PackBuilder.class.getDeclaredMethod("selfCheckIndex", List.class);
+                m.setAccessible(true);
+                m.invoke(builder, files);
+            } catch (java.lang.reflect.InvocationTargetException e) {
+                Throwable cause = e.getCause();
+                if (cause instanceof RuntimeException re) {
+                    throw re;
+                }
+                throw new AssertionError("selfCheckIndex 抛出非运行时异常", cause);
+            } catch (ReflectiveOperationException e) {
+                throw new AssertionError("无法反射调用 selfCheckIndex："
+                        + "它的签名改动会让这条守卫彻底失效", e);
+            }
+        }
+    }
+
+    // ================================================================
+    @Nested
+    @DisplayName("序列化硬约束（BOM / 字典行数 / 无部署拓扑）")
+    class SerializationHardConstraints {
+
+        @Test
+        @DisplayName("table1.csv 带 BOM，table1.md 不带——两处都加是常见错法")
+        void bomOnlyOnCsv() {
+            PackBuilder.Built built = build(snapshot("2026-11-07 22:00:00"),
+                    "2026-11-07 22:00:00");
+            byte[] csv = built.file(PackBuilder.P_TABLE1_CSV).bytes();
+            byte[] md = built.file(PackBuilder.P_TABLE1_MD).bytes();
+
+            assertTrue(hasBom(csv),
+                    "table1.csv 必须带 UTF-8 BOM：Excel 双击打开无 BOM 的 UTF-8 CSV "
+                            + "会把中文显示成乱码，而 Table 1 最常见的用法就是编辑直接打开");
+            assertFalse(hasBom(md),
+                    "table1.md **不得**带 BOM：部分 Markdown 解析器把 BOM 当正文首字符，"
+                            + "首行标题会渲染成乱码方块。两处都加是常见错法");
+        }
+
+        @Test
+        @DisplayName("字典 CSV 数据行数 == dictionaryRows.size() == dictionaryCounts 之和")
+        void dictionaryRowCountMatches() {
+            PackSnapshot s = snapshot("2026-11-07 22:00:00");
+            PackBuilder.Built built = build(s, "2026-11-07 22:00:00");
+
+            String csv = text(built.file(PackBuilder.P_DICT));
+            int dataRows = 0;
+            boolean headerSeen = false;
+            for (String line : csv.split("\n", -1)) {
+                if (line.isBlank() || line.startsWith("#")) {
+                    continue;
+                }
+                if (!headerSeen) {
+                    headerSeen = true;
+                    continue;
+                }
+                dataRows++;
+            }
+            assertEquals(s.dictionaryRows().size(), dataRows,
+                    "字典数据行数必须等于 dictionaryRows.size()。"
+                            + "若少于它，说明摊平时静默跳过了一些行——"
+                            + "而那份文件形式上完全合格（存在、被清单列出、校验值通过），只缺条目");
+            long sum = 0;
+            for (Long v : s.dictionaryCounts().values()) {
+                sum += v == null ? 0 : v;
+            }
+            assertEquals(sum, dataRows,
+                    "字典数据行数必须等于 dictionaryCounts 逐模块之和。"
+                            + "两个来源对不上时，错的一定是摊平那一步");
+        }
+
+        @Test
+        @DisplayName("analysis-config.json 不含连接串、主机、端口、账号、口令、schema 名")
+        void configCarriesNoDeploymentTopology() {
+            PackBuilder.Built built = build(snapshot("2026-11-07 22:00:00"),
+                    "2026-11-07 22:00:00");
+            String json = text(built.file(PackBuilder.P_CONFIG));
+
+            // 逐项扫：任何一项出现都意味着包泄露了部署拓扑，而包会发到外部机构
+            for (String forbidden : List.of("jdbc:", "mysql:", "dm:", "://",
+                    "zing_ccr_db", "host", "port", "password", "username")) {
+                assertFalse(json.toLowerCase().contains(forbidden.toLowerCase()),
+                        "analysis-config.json 不得含「" + forbidden + "」。"
+                                + "库一律称「科研库」——schema 名会暴露部署拓扑（库名含环境标识）");
+            }
+            // 【schema 这一项要按「键名白名单」判，不能按裸词判】
+            // PRD §3.4 第一行要求本节标题就叫 schema、字段叫 schema_version，
+            // 故裸词 "schema" 必然出现两次。要拦的不是这个词，而是<b>库的 schema 名</b>
+            // （如 zing_ccr_db_prod）。做法：先抹掉这两个合法键，再看剩余文本里
+            // 还有没有 "schema"——若还有，那一定是被当成值写进去了
+            String withoutLegalKeys = json
+                    .replace("\"schema\":{", "")
+                    .replace("\"schema_version\"", "")
+                    .replace("\"pack_rule_version\"", "");
+            assertFalse(withoutLegalKeys.toLowerCase().contains("schema"),
+                    "analysis-config.json 里出现了 schema 这个名字，而它只允许作为"
+                            + "键名（PRD §3.4 的 schema 节）。schema 名会暴露部署拓扑"
+                            + "（库名含环境标识），而包会发到外部机构");
+            // 正例：必须写的东西写在
+            assertTrue(json.contains("binding"), "必须写 binding");
+            assertTrue(json.contains("compute_fingerprint"), "binding 必须含 compute_fingerprint");
+            assertTrue(json.contains("fingerprint_inputs"), "binding 必须含 fingerprint_inputs 逐项");
+            // binding.note 必须是 §4.1.1 原文（逐字，不得改写）。
+            // JSON 转义后引号会变成 \"，故比对时把原文也做同样的转义再取前 20 字。
+            // 取模板（不是成品）：占位符 %1$s 在 JSON 里会被替换成真实 dataset_code，
+            // 故比对只能取「占位符之前」的那一段，那里的字不含变量
+            String notePrefix = PackTextWriter.BINDING_NOTE_TEMPLATE.substring(0, 20)
+                    .replace("\\", "\\\\").replace("\"", "\\\"");
+            assertTrue(json.contains(notePrefix),
+                    "binding.note 必须是 §4.1.1 原文（逐字，不得改写）。"
+                            + "允许各实现自行措辞的后果是有人会写成"
+                            + "「本包绑定了数据集版本，结果可复现」——那句话省掉了三个限定，"
+                            + "读起来更顺，也正是最危险的一句");
+            assertTrue(json.contains("derived_columns"), "必须含 derived_columns（MetricRegistry.all()）");
+            assertTrue(json.contains("git_commit_missing_reason"),
+                    "源码提交为 null 时必须写缺失原因——只给 null 会被读成「作者偷懒没填」");
+        }
+
+        @Test
+        @DisplayName("WHERE 只含 ? 占位符，实际值在 params 数组")
+        void whereHasOnlyPlaceholders() {
+            PackSnapshot s = snapshot("2026-11-07 22:00:00");
+            PackBuilder.Built built = build(s, "2026-11-07 22:00:00");
+            String json = text(built.file(PackBuilder.P_CONFIG));
+
+            // 编译后 WHERE 里不得出现具体取值。本用例用「≥3 天」这个条件，
+            // 若 WHERE 里出现 3，说明值被拼进了 SQL 文本
+            assertTrue(json.contains("compiled_where"), "必须写 compiled_where");
+            String where = s.whereClause();
+            if (!where.isEmpty()) {
+                assertTrue(where.contains("?"),
+                        "compiled_where 必须含 ? 占位符: " + where);
+                int paramsCount = s.params().size();
+                int qCount = where.length() - where.replace("?", "").length();
+                assertEquals(qCount, paramsCount,
+                        "? 的个数必须与 params 数组长度一致——"
+                                + "不一致时包里写的是「有 3 个条件但只给了 2 个值」");
+            }
+        }
+
+        @Test
+        @DisplayName("consistency-check.csv 恰好 11 列；差额列在必须相等项上留空（不是 0）")
+        void consistencyCsvColumnsAndGap() {
+            PackBuilder.Built built = build(snapshot("2026-11-07 22:00:00"),
+                    "2026-11-07 22:00:00");
+            String csv = text(built.file(PackBuilder.P_CONSISTENCY));
+
+            String header = null;
+            List<String> dataRows = new ArrayList<>();
+            for (String line : csv.split("\n", -1)) {
+                if (line.isBlank() || line.startsWith("#")) {
+                    continue;
+                }
+                if (header == null) {
+                    header = line;
+                    continue;
+                }
+                dataRows.add(line);
+            }
+            assertNotNull(header, "consistency-check.csv 没有表头");
+            String[] cols = header.split(",", -1);
+            assertEquals(11, cols.length,
+                    "列数必须为 11（PRD §6.8 逐项数得：校验项/分组/A标签/A值/A来源/"
+                            + "B标签/B值/B来源/判定/差额/说明）。实际 " + cols.length
+                            + "，表头=" + header);
+            assertEquals(List.of("校验项", "分组", "数字A_标签", "数字A_值", "数字A_来源",
+                            "数字B_标签", "数字B_值", "数字B_来源", "判定", "差额", "说明"),
+                    List.of(cols), "列序必须逐字照 PRD §6.8，顺序不得变");
+
+            // 必须相等项（PASS 分母类）的差额必须是空，不是 0。
+            // 写 0 会让人以为差额是算出来的；留空表达「这类不适用差额」
+            assertFalse(dataRows.isEmpty(), "必须有数据行");
+            boolean sawPassDenominator = false;
+            for (String row : dataRows) {
+                String[] cells = splitCsv(row);
+                if (cells.length < 11 || !"PASS".equals(cells[8])) {
+                    continue;
+                }
+                sawPassDenominator = true;
+                assertEquals("", cells[9],
+                        "PASS 且属于必须相等类的项，差额列必须留空（不是 0）: " + row);
+            }
+            assertTrue(sawPassDenominator,
+                    "本用例假设 fixture 里至少有一条 PASS 项；没有则这条断言什么都没测");
+
+            // 来源列必须写可直接复调的接口路径，参数名与控制器逐字一致。
+            // 最关键的是 groupBy（不是 groupKey）：写错等于让人调不通
+            assertTrue(csv.contains("/api/stats/table1"),
+                    "来源列必须给出可直接复调的接口路径");
+            assertTrue(csv.contains("/api/cohort/funnel"),
+                    "来源列必须给出纳排漏斗的接口路径");
+            // 不得含生成时间：时间只进 PACK-LOG，否则「两次出包字节相同」失效
+            assertFalse(csv.matches("(?s).*\\b\\d{4}-\\d{2}-\\d{2}[ T]\\d{2}:\\d{2}.?"),
+                    "consistency-check.csv 不得含生成时间——时间只进 PACK-LOG.txt，"
+                            + "否则「两次出包字节相同」这条验收就失效了");
+        }
+
+        @Test
+        @DisplayName("内容哈希项的说明列必须带「不证明包内图表与宽表一致」")
+        void contentHashDisclaimerPresent() {
+            PackBuilder.Built built = build(snapshot("2026-11-07 22:00:00"),
+                    "2026-11-07 22:00:00");
+            String csv = text(built.file(PackBuilder.P_CONSISTENCY));
+
+            // 不写这句，接收方会做一个错误外推：他以为哈希通过就等于图表是宽表算出来的，
+            // 而实际不是（PRD §1.4：图表是实时算的）
+            assertTrue(csv.contains(PackTextWriter.CONTENT_HASH_DISCLAIMER),
+                    "内容哈希项的说明列必须带「" + PackTextWriter.CONTENT_HASH_DISCLAIMER
+                            + "」。不写这句，接收方会以为哈希通过就等于图表是宽表算出来的");
+        }
+
+        @Test
+        @DisplayName("字典 CSV 必须是 11 列，且表头逐字含五个原始列名")
+        void dictionaryHasElevenColumns() {
+            PackBuilder.Built built = build(snapshot("2026-11-07 22:00:00"),
+                    "2026-11-07 22:00:00");
+            String csv = text(built.file(PackBuilder.P_DICT));
+
+            String header = null;
+            int dataRows = 0;
+            for (String line : csv.split("\n", -1)) {
+                if (line.isBlank() || line.startsWith("#")) {
+                    continue;
+                }
+                if (header == null) {
+                    header = line;
+                    continue;
+                }
+                dataRows++;
+            }
+            assertNotNull(header, "字典 CSV 没有表头");
+
+            String[] cols = header.split(",", -1);
+            assertEquals(11, cols.length, "字典必须 11 列（PRD §3.1 第 22 件）：实际 "
+                    + cols.length + " 列，表头=" + header);
+            assertEquals(List.of("模块", "模块中文名", "item_code", "item_name", "item_unit",
+                            "is_number", "val_min", "val_max", "risk_min", "risk_max", "io_type"),
+                    List.of(cols),
+                    "列序必须逐字照 PRD。五个原始列（is_number / val_min / val_max / "
+                            + "risk_min / risk_max）不得被折叠成「值类型」与「参考区间」——"
+                            + "审稿人问「肌酐参考区间哪来的」时，答案必须是源表的 risk_min/risk_max，"
+                            + "而不是一句拼出来的「正常 0 ~ 10；危急 0 ~ 1」");
+
+            // 每一行的列数必须与表头一致：某行少一列说明该行有字段没被写出来，
+            // 而 CSV 里少列不会报错，只会让后面所有列整体左移
+            for (String line : csv.split("\n", -1)) {
+                if (line.isBlank() || line.startsWith("#")) {
+                    continue;
+                }
+                assertEquals(11, line.split(",", -1).length,
+                        "字典数据行列数必须与表头一致: " + line);
+            }
+            assertTrue(dataRows > 0, "字典必须有数据行");
+        }
+    }
+
+    @Nested
+    @DisplayName("两个版本号必须同源（PACK_FORMAT_VERSION / PACK_RULE_VERSION）")
+    class VersionPairStaysInSync {
+
+        /**
+         * <b>为什么这条必须有：</b>两个版本号分别出现在不同产物里——
+         * {@code PACK_FORMAT_VERSION}（字符串 {@code "1.0"}）进 {@code INDEX.md} 与
+         * {@code PACK-LOG.txt}，{@code PACK_RULE_VERSION}（整数 {@code 1}）进
+         * {@code analysis-config.json} 的 {@code schema} 节。
+         * 它们描述的是同一件事（包内字段规则版本），故必须一起变。
+         *
+         * <p><b>失败形态不报错：</b>只改一个的话，包里两份文件各自都「看起来对」，
+         * 而接收方读 {@code INDEX} 说是第 1 版、读 JSON 说是第 2 版时会以为拿到了混合包。
+         * 更麻烦的是复现者按错的版本号去找对应字段规则，找不到也不会怀疑版本号。
+         *
+         * <p>本条断言「派生关系」而不是「两个都是 1」：写死数字的话，
+         * 改 {@code PACK_FORMAT_VERSION} 时由于本守卫也写死 1，它会继续绿。
+         */
+        @Test
+        @DisplayName("PACK_RULE_VERSION 必须是 PACK_FORMAT_VERSION 的主版本号")
+        void ruleVersionDerivesFromFormatVersion() {
+            String format = PackTextWriter.PACK_FORMAT_VERSION;
+            String major = format.split("\\.")[0];
+            assertEquals(Integer.parseInt(major), PackTextWriter.PACK_RULE_VERSION,
+                    "PACK_RULE_VERSION 必须等于 PACK_FORMAT_VERSION（" + format
+                            + "）的主版本号。两者描述的是同一件事（包内字段规则版本），"
+                            + "分别进 analysis-config.json 与 INDEX.md/PACK-LOG——"
+                            + "只改一个会出现「JSON 说第 " + PackTextWriter.PACK_RULE_VERSION
+                            + " 版、PACK-LOG 说 " + format + "」");
+        }
+
+        @Test
+        @DisplayName("两个版本号都必须真的出现在对应产物里")
+        void bothVersionsLandInTheirOwnFiles() {
+            PackBuilder.Built built = build(snapshot("2026-11-07 22:00:00"),
+                    "2026-11-07 22:00:00");
+
+            String json = text(built.file(PackBuilder.P_CONFIG));
+            assertTrue(json.contains("\"pack_rule_version\":" + PackTextWriter.PACK_RULE_VERSION),
+                    "analysis-config.json 的 schema 节必须含 pack_rule_version="
+                            + PackTextWriter.PACK_RULE_VERSION + "。缺它时"
+                            + "复现者无法判断「缺某个字段」是格式旧还是包坏了");
+            assertTrue(json.contains("\"schema_version\":" + PackTextWriter.PACK_RULE_VERSION),
+                    "schema_version 与 pack_rule_version 必须同值（PRD §3.4 的 schema 节同时要求两者）");
+
+            assertTrue(text(built.file(PackBuilder.P_LOG)).contains(PackTextWriter.PACK_FORMAT_VERSION),
+                    "PACK-LOG.txt 必须含 pack_format_version="
+                            + PackTextWriter.PACK_FORMAT_VERSION
+                            + "：它是给人读的包版本，也是审计追「这一次外发用的是哪版规则」的线索");
+        }
+    }
+
+    @Nested
+    @DisplayName("C11：包里 12 件图件必须带本包指纹")
+    class FiguresCarryFingerprint {
+
+        /**
+         * <b>这条守的是 PRD §9.3 C11 的落地，而不是「代码里有 requireStamped」。</b>
+         *
+         * <p>为什么必须用<b>真实产物字节</b>断言：{@code requireStamped} 是个抛异常的门，
+         * 它「存在并被调用」和它「真的守住了」是两件事。若只断言方法被调用过，
+         * 那么将来有人把判据从「值等于 stampFp」放宽成「含 # 计算指纹 一行」，
+         * 测试照样绿——而放宽之后，一份<b>旧包</b>的 CSV 复制进来就能过。
+         *
+         * <p>三张图的 {@code -data.csv} 各查一次，因为它们的首部是三条独立拼装路径
+         * （{@code renderLos} / {@code renderOutcome} / {@code renderScore}），
+         * 只查一张的话，另外两条漏写指纹不会被发现。
+         */
+        @Test
+        @DisplayName("三张图的 -data.csv 都含本包指纹，且不是别包的指纹")
+        void allThreeDataCsvCarryOwnFingerprint() {
+            PackSnapshot s = snapshot("2026-11-07 22:00:00");
+            PackBuilder.Built built = build(s, "2026-11-07 22:00:00");
+            String stampFp = s.computeFingerprint().substring(0, PackBuilder.STAMP_CHARS);
+
+            for (String key : List.of("los", "outcome", "score")) {
+                String csv = text(built.file("figures/" + key + "-data.csv"));
+                assertTrue(csv.contains("# 计算指纹," + stampFp),
+                        "figures/" + key + "-data.csv 首部必须含「# 计算指纹," + stampFp
+                                + "」，即<b>本包</b> compute_fingerprint 的前 "
+                                + PackBuilder.STAMP_CHARS + " 位。"
+                                + "这份 CSV 会被直接贴进 R/SPSS，脱离包之后它是唯一能说明"
+                                + "「这份数据属于哪一次出包」的东西。实际首部："
+                                + csv.substring(0, Math.min(80, csv.length())));
+
+                // 【反向】：不得含别的 16 位指纹形态。只查「有指纹行」是不够的——
+                // 带错包的指纹比不带更难发现，因为它看起来有身份
+                assertFalse(csv.contains("# 计算指纹,0000000000000000"),
+                        "figures/" + key + "-data.csv 带了占位指纹，说明 restamp 未被真正执行");
+            }
+        }
+
+        /**
+         * <b>反证用：restamp 被绕过时构建必须失败，而不是出一份没身份的包。</b>
+         *
+         * <p>做法是把「零取数重排版」换成一个<b>直接透传</b>的替身——即模拟
+         * 「编排层忘了调 restamp，把 checking 阶段取的原样 Built 递给 builder」。
+         * 此时 CSV 首部没有指纹行，{@code requireStamped} 必须抛。
+         *
+         * <p>若这条绿而上面那条也绿，说明两道门都在位：一道保证「正常路径带指纹」，
+         * 一道保证「漏调时出不了包」。
+         */
+        @Test
+        @DisplayName("restamp 被绕过时必须抛 PackBuildException，不得静默出无指纹的包")
+        void bypassingRestampFailsBuild() {
+            PackSnapshot s = snapshot("2026-11-07 22:00:00");
+            PackBuilder lenient = new PackBuilder(code -> fixedManifestRows(),
+                    (fetched, stamp) -> fetched);   // 直接透传：模拟漏调 restamp
+
+            PackBuildException e = assertThrows(PackBuildException.class,
+                    () -> lenient.build(s, precheck().items(),
+                            PackMeasures.fromSnapshot(s),
+                            new PackBuilder.ChartFigures(s.los(), s.outcome(), s.score()),
+                            spec(), "PK20261107220000001", "2026-11-07 22:00:00"),
+                    "漏调 restamp 时必须抛，不得静默出包。"
+                            + "静默出包的形态是：包形式上完全合格、SHA256SUMS 逐行通过、"
+                            + "只是 12 件图没有身份——而 los.png 会被贴进 PPT，脱离后无法分辨来源");
+
+            assertTrue(e.getMessage().contains("未带本包计算指纹"),
+                    "错误文案必须点明「未带本包计算指纹」，而不是笼统的「构建失败」。"
+                            + "实际：" + e.getMessage());
+        }
+    }
+
+    // ================================================================
+    // 构造器：真实数据，不用 mock
+    // ================================================================
+
+    /**
+     * 一份「干净」的 {@link PackSnapshot}。
+     *
+     * <p><b>三个 {@code Built} 用真实 {@link Figure} + 真实 CSV 文本：</b>
+     * 用空字节会让「四格式同源」「图注与数据表一致」这些性质无法被测。
+     *
+     * @param unusedTime 保留参数只是为了在用例里**显式表达**「时间不进快照」——
+     *                   {@link PackSnapshot} 本来就没有时间字段，这是刻意的：
+     *                   有的话，确定性从「同一对象两次构建」退化成「两次构建时间相同」
+     */
+    private static PackSnapshot snapshot(String unusedTime) {
+        Map<String, Object> manifest = new LinkedHashMap<>();
+        manifest.put("available", true);
+        manifest.put("datasetCode", "DS-20261107-001");
+        manifest.put("tableName", "research_ds_ds_20261107_001");
+        manifest.put("evidenceStatus", "partial");
+        manifest.put("missingEvidence", "git_commit, source_watermark");
+        manifest.put("evidenceNote", "证据不完整（2 项）");
+        manifest.put("cohortFilter", "停留天数：≥3");
+        manifest.put("cohortWhereSql", "(s.los_days >= ?)");
+        manifest.put("cohortParams", "[3]");
+        manifest.put("baseRowCount", 6623L);
+        manifest.put("sourceWatermark", null);
+        manifest.put("loadBatches", null);
+        manifest.put("algorithmVersions", "sofa_1996:first_24h_worst:icu_admission");
+        manifest.put("appVersion", "1.2.0");
+        manifest.put("gitCommit", null);
+        manifest.put("dictionaryVersion", "dim_item@2026-11-01");
+        manifest.put("contentHash", "0123456789abcdef0123456789abcdef");
+        manifest.put("hashColumns", "stay_id,subject_id,los_days");
+        manifest.put("hashAlgorithm", "sha256");
+        manifest.put("buildTimezone", "Asia/Shanghai");
+        manifest.put("buildTime", "2026-11-07T10:00:00Z");
+        manifest.put("buildBy", "zhang.san");
+
+        Map<String, Object> table1 = new LinkedHashMap<>();
+        table1.put("placeholder", false);
+        table1.put("groupKey", "deceased");
+        table1.put("groupLabel", "住院死亡");
+        table1.put("groupValues", List.of("存活", "死亡"));
+        table1.put("total", 3849L);
+        table1.put("filter", "停留天数：≥3");
+        table1.put("filterEmpty", false);
+        table1.put("note", "整体列与各分组列均来自同一次查询（共 3,849 次停留）");
+        table1.put("columnCount", 2);
+        table1.put("rows", List.of(
+                continuousRow("age", "年龄", "岁", List.of("存活", "死亡")),
+                categoricalRow("outcome", "结局", "", List.of("存活", "死亡", "其他"))));
+
+        Map<String, Object> funnel = new LinkedHashMap<>();
+        funnel.put("placeholder", false);
+        funnel.put("baseAvailable", 6623L);
+        funnel.put("finalCount", 3849L);
+        funnel.put("consistent", true);
+        funnel.put("inconsistencies", List.of());
+        funnel.put("note", "口径：停留天数：≥3。n = 3,849 次停留。");
+        funnel.put("steps", List.of(
+                stepRow("停留天数：≥3", 3849L, 2774L, 6623L),
+                stepRow("入 ICU 日期 2020-01-01 – 2023-12-31", 3849L, 0L, 3849L)));
+
+        return new PackSnapshot("DS-20261107-001", "research_ds_ds_20261107_001",
+                manifest, filter(),
+                table1, funnel,
+                chart("los", "停留时长分布", "los.csv", 3849L, 3702L, 3849L, null),
+                chart("outcome", "结局构成", "outcome.csv", 3849L, 3849L, null, 3849L),
+                chart("score", "SOFA 器官功能分项均值", "score.csv", 3849L, null, null, 288L),
+                dictionaryRows(), dictionaryCounts(),
+                6623L, 42L,
+                "(s.los_days >= ?)", List.of(3),
+                null, "预检阶段不重算内容哈希",
+                // 计算指纹：本测试用一个固定值模拟 checking 阶段算出的结果。
+                // **不是在本测试里算的**：PackBuilder 不算指纹（三个身份分离）
+                "f0e1d2c3b4a5968778695a4b3c2d1e0ff0e1d2c3b4a5968778695a4b3c2d1e0f");
+    }
+
+    /** 与 snapshot 里 funnel/table1 的 WHERE 一致的条件对象 */
+    private static CohortFilter filter() {
+        // 用真实 CohortFilter（17 位构造器）而不是空条件：describe() 的输出会进包内回显，
+        // 空条件会让「口径回显」这条产物内容永远是「未加任何筛选条件」，
+        // 于是「回显是否如实」这件事没被测试覆盖
+        return new CohortFilter(null, null, null, java.util.Set.of(),
+                null, null, null, null,
+                null, null,
+                null, null,
+                3.0, null,
+                false, CohortFilter.DEFAULT_SORT, true);
+    }
+
+    private static ChartExportService.Built chart(String key, String title, String csvName,
+                                                  long cohortTotal, Long total, Long settled,
+                                                  Long n) {
+        // 真实 Figure：三个后端真渲染，才能暴露「不确定混进字节」的路径。
+        // 尺寸用 ChartFigure 的柱状图常量（288×216），与既有导出路径一致
+        List<String> cats = List.of("<1d", "1-3d", "3-7d", "7-14d", "14-30d");
+        List<Double> vals = List.of(120.0, 340.0, 520.0, 610.0, 430.0);
+        List<String> labels = List.of("120", "340", "520", "610", "430");
+        String note = "口径：" + (key.equals("score") ? "n = 288 次停留" : "n = 3,849 次停留")
+                + "。分母与缺失按图内说明。";
+        Figure fig = key.equals("score")
+                ? ChartFigure.barsWithRef(title, "n = 288 次 ICU 停留", cats, vals, labels,
+                        4.0, "该项满分 4 分", note)
+                : ChartFigure.bars(title, "n = 3,849 次 ICU 停留", cats, vals, labels, note);
+
+        Map<String, Object> source = new LinkedHashMap<>();
+        source.put("placeholder", false);
+        source.put("cohortTotal", cohortTotal);
+        if (total != null) {
+            source.put("total", total);
+        }
+        if (settled != null) {
+            source.put("settled", settled);
+        }
+        if (n != null) {
+            source.put("n", n);
+        }
+        // 三图各自的 source 键必须齐全：PackSnapshot.requireClean 只查 error/placeholder，
+        // 而一致性判定要读 total/counted/settled/cohortScored/n。缺键时判定读到 0
+        source.put("counted", 3702L);
+        source.put("missing", 103L);
+        source.put("nonPositive", 8L);
+        source.put("overMax", 36L);
+        source.put("cohortScored", 288L);
+        source.put("scope", "停留天数：≥3");
+        source.put("note", note);
+
+        StringBuilder csv = new StringBuilder();
+        csv.append("# 图表,").append(title).append('\n');
+        csv.append("# 口径,停留天数：≥3\n");
+        csv.append("# 分母,").append(cohortTotal).append('\n');
+        csv.append("档位,例数\n");
+        for (int i = 0; i < cats.size(); i++) {
+            csv.append(cats.get(i)).append(',').append(vals.get(i).longValue()).append('\n');
+        }
+        return new ChartExportService.Built(key, fig, title, csvName, csv.toString(), source);
+    }
+
+    private static Map<String, Object> continuousRow(String key, String label, String unit,
+                                                     List<String> groups) {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("key", key);
+        row.put("label", label);
+        row.put("group", "基本信息");
+        row.put("kind", "continuous");
+        row.put("unit", unit);
+        row.put("note", "");
+        Map<String, Object> overall = new LinkedHashMap<>();
+        overall.put("n", 3849);
+        overall.put("missing", 0);
+        overall.put("mean", 61.2);
+        overall.put("sd", 17.8);
+        overall.put("median", 62.0);
+        overall.put("q1", 50.0);
+        overall.put("q3", 74.0);
+        overall.put("min", 18.0);
+        overall.put("max", 98.0);
+        overall.put("normal", false);
+        overall.put("display", "62.0 [50.0, 74.0]");
+        overall.put("missingRate", 0.0);
+        row.put("overall", overall);
+        Map<String, Object> byGroup = new LinkedHashMap<>();
+        for (String g : groups) {
+            Map<String, Object> c = new LinkedHashMap<>(overall);
+            c.put("display", g.equals("死亡") ? "66.0 [54.0, 78.0]" : "61.0 [49.0, 73.0]");
+            byGroup.put(g, c);
+        }
+        row.put("byGroup", byGroup);
+        row.put("test", testMap("Mann-Whitney U", 0.0812, "数据偏态，用 Mann-Whitney U"));
+        row.put("smd", smdMap(0.278, true));
+        return row;
+    }
+
+    private static Map<String, Object> categoricalRow(String key, String label, String unit,
+                                                      List<String> cats) {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("key", key);
+        row.put("label", label);
+        row.put("group", "结局");
+        row.put("kind", "categorical");
+        row.put("unit", unit);
+        row.put("note", "");
+        Map<String, Object> overall = new LinkedHashMap<>();
+        overall.put("total", 3849);
+        overall.put("missing", 0);
+        List<Map<String, Object>> cs = new ArrayList<>();
+        long[] ns = {3681, 168, 0};
+        for (int i = 0; i < cats.size(); i++) {
+            Map<String, Object> c = new LinkedHashMap<>();
+            c.put("label", cats.get(i));
+            c.put("n", ns[i]);
+            c.put("pct", ns[i] * 100.0 / 3849);
+            c.put("display", ns[i] + " (" + String.format(java.util.Locale.ROOT,
+                    "%.1f", ns[i] * 100.0 / 3849) + "%)");
+            cs.add(c);
+        }
+        overall.put("categories", cs);
+        overall.put("missingRate", 0.0);
+        row.put("overall", overall);
+        row.put("categories", cats);
+        Map<String, Object> byGroup = new LinkedHashMap<>();
+        for (String g : List.of("存活", "死亡")) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("total", g.equals("死亡") ? 168 : 3681);
+            m.put("missing", 0);
+            m.put("missingRate", 0.0);
+            List<Map<String, Object>> gc = new ArrayList<>();
+            for (String c : cats) {
+                Map<String, Object> one = new LinkedHashMap<>();
+                one.put("label", c);
+                long n = g.equals("死亡") ? (c.equals("死亡") ? 168 : 0)
+                        : (c.equals("存活") ? 3681 : 0);
+                one.put("n", n);
+                one.put("pct", n * 100.0 / (g.equals("死亡") ? 168 : 3681));
+                one.put("display", n + " (" + String.format(java.util.Locale.ROOT,
+                        "%.1f", n * 100.0 / (g.equals("死亡") ? 168 : 3681)) + "%)");
+                gc.add(one);
+            }
+            m.put("categories", gc);
+            byGroup.put(g, m);
+        }
+        row.put("byGroup", byGroup);
+        row.put("test", testMap("χ²", 0.0001, "期望频数 ≥5，用卡方"));
+        row.put("smd", smdMap(1.750, true));
+        return row;
+    }
+
+    private static Map<String, Object> testMap(String method, double p, String note) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("method", method);
+        m.put("computed", true);
+        m.put("statistic", 1.234);
+        m.put("df", 1.0);
+        m.put("p", p);
+        m.put("pDisplay", p < 0.0001 ? "<0.0001" : String.format(java.util.Locale.ROOT, "%.4f", p));
+        m.put("significant", p < 0.05);
+        m.put("note", note);
+        return m;
+    }
+
+    private static Map<String, Object> smdMap(double v, boolean computed) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("value", v);
+        m.put("computed", computed);
+        m.put("balanced", v < 0.1);
+        m.put("display", String.format(java.util.Locale.ROOT, "%.3f", v));
+        m.put("note", "合并标准差为分母（Austin 2011 口径）");
+        return m;
+    }
+
+    /** 漏斗步骤行。{@code remaining} 是执行本步后的剩余，{@code excluded} 是本步边际排除 */
+    private static Map<String, Object> stepRow(String label, long remaining,
+                                               long excluded, long prev) {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("label", label);
+        row.put("remaining", remaining);
+        row.put("excluded", excluded);
+        row.put("excludedPercent", prev <= 0 ? null : excluded * 100.0 / prev);
+        return row;
+    }
+
+    /**
+     * 字典行。**总行数必须与 dictionaryCounts 之和一致**，否则守卫会红——
+     * 这本身就是它要守的东西，故不能用「随便几行」。
+     *
+     * <p>用真实行结构（{@code VariableService.variableRow} 的产物形态）：
+     * {@code code/name/unit/type/referenceRange/module}，io 模块另带 {@code ioType}。
+     */
+    private static List<Map<String, Object>> dictionaryRows() {
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (int i = 0; i < 3; i++) {
+            rows.add(dictRow("drug", "D" + i, "药品" + i, "mg", "数值（带单位）", "正常 0 ~ 10"));
+        }
+        for (int i = 0; i < 2; i++) {
+            rows.add(dictRow("io", "I" + i, "出入量" + i, "ml", "数值（带单位）", null));
+        }
+        rows.add(dictRow("observe", "O0", "观测0", "", "未声明", null));
+        rows.add(dictRow("abs", "A0", "血气0", "", "未声明", "正常 7.35 ~ 7.45"));
+        rows.add(dictRow("lab", "L0", "检验0", "mmol/L", "未声明", "正常 3.5 ~ 5.5"));
+        return rows;
+    }
+
+    private static Map<String, Object> dictRow(String module, String code, String name,
+                                               String unit, String type, String ref) {
+        Map<String, Object> r = new LinkedHashMap<>();
+        r.put("module", module);
+        r.put("code", code);
+        r.put("name", name);
+        r.put("unit", unit);
+        // type / referenceRange 是<b>页面</b>形态（装配后的三态与描述串），
+        // 包内字典<b>不用它们</b>（见 PackTextWriter.dictionaryCsv）。
+        // 仍写进 fixture，是为了让「包里没用页面形态」这件事可被反证：
+        // 若有人改回读 type/referenceRange，列名与列数都会变，守卫当场红
+        r.put("type", type);
+        r.put("referenceRange", ref);
+        // 五个原始列：与 VariableService.listRowsUncapped() 补进来的键同名。
+        // 真库里这些列可能为 NULL（risk_min/risk_max 常见），故这里也留空
+        r.put("isNumber", "1");
+        r.put("valMin", "0");
+        r.put("valMax", "100");
+        r.put("riskMin", module.equals("lab") ? "3.5" : null);
+        r.put("riskMax", module.equals("lab") ? "5.5" : null);
+        if (module.equals("io")) {
+            r.put("ioType", "i");
+        }
+        return r;
+    }
+
+    /** 逐模块计数。**必须与 {@link #dictionaryRows} 的实际条数逐模块一致** */
+    private static Map<String, Long> dictionaryCounts() {
+        Map<String, Long> m = new LinkedHashMap<>();
+        m.put("drug", 3L);
+        m.put("io", 2L);
+        m.put("observe", 1L);
+        m.put("abs", 1L);
+        m.put("lab", 1L);
+        return m;
+    }
+
+    /** 固定的 manifest 行，替代 {@code ExportService.manifestRows}（那里要连库） */
+    private static List<String[]> fixedManifestRows() {
+        return List.of(
+                new String[]{"证据状态", "不完整（缺项见下方清单；数据集可用，但论文须声明缺口）"},
+                new String[]{"数据集编码", "DS-20261107-001"},
+                new String[]{"物理表名", "research_ds_ds_20261107_001"},
+                new String[]{"基线停留数（分母）", "6623"},
+                new String[]{"队列筛选条件", "停留天数：≥3"},
+                new String[]{"编译后 WHERE", "(s.los_days >= ?)"},
+                new String[]{"绑定参数", "[3]"},
+                new String[]{"源码提交", "(未取到)"},
+                new String[]{"缺失证据项", "git_commit, source_watermark"});
+    }
+
+    private static PackSpec spec() {
+        return new PackSpec("DS-20261107-001", "{\"losDaysMin\":3}", filter(), "deceased",
+                // 来源 IP 用文档保留段（RFC 5737 的 192.0.2.0/24）。不用内网段是刻意的：
+                // tools/scan-secrets.js 会把任何内网 IP 判为阻断，而它拦得对——
+                // 真实 IP 一旦进了测试代码就会随仓库扩散。取一个「明确不可路由」的值，
+                // 既满足断言需要，又让涉密扫描保持干净。
+                "统计科", "论文投稿", null, "zhang.san", "192.0.2.10");
+    }
+
+    /**
+     * 一份「全部 PASS」的预检结果。
+     *
+     * <p>构造真实 {@link ConsistencyItem} 而不是 mock：{@code consistencyCsv} 要读
+     * 十几个字段，mock 只能覆盖调用点用到的那些，而「用不到的字段」在序列化时
+     * 会写空——那是**看起来通过的测试**。
+     */
+    private static PrecheckResult precheck() {
+        List<ConsistencyItem> items = new ArrayList<>();
+        items.add(item("table1.vs.datasetRowCount", "队列分母：Table 1 与纳排漏斗", "A",
+                "table1.total", 3849L, "funnel.finalCount", 3849L,
+                ConsistencyItem.Verdict.PASS,
+                // 【必须相等类的差额必须是 null，不是 0】
+                // 写 0 会让人以为差额是算出来的；留空表达的是「这类不适用差额」。
+                // 真实现（PackConsistencyChecker.equal）也是 ok ? null : aValue-bValue
+                null,
+                "相等：两侧都是 3,849，且来自同一次取数的两个入口。"));
+        items.add(item("where.frozen", "冻结条件比对：本次编译 WHERE 与 manifest 记录", "-",
+                "本次 WHERE", "(s.los_days >= ?)", "manifest WHERE", "(s.los_days >= ?)",
+                ConsistencyItem.Verdict.PASS, null,
+                "逐字相同（只忽略空白差异），绑定参数 JSON 归一后一致。"));
+        items.add(item(PackTextWriter.CONTENT_HASH_ITEM_KEY,
+                "宽表内容哈希：出包时重算 vs 构建时记录", "-",
+                "重算值", "0123456789abcdef", "记录值", "0123456789abcdef",
+                ConsistencyItem.Verdict.PASS, null,
+                // 与 PackConsistencyChecker.contentHashItem 的 PASS 分支同文案：
+                // 它已含 CONTENT_HASH_DISCLAIMER 原文，故序列化处不会补第二次
+                "重算的宽表内容哈希与构建时记录相同。"
+                        + PackTextWriter.CONTENT_HASH_DISCLAIMER
+                        + "——图表的数字来自各自取数，不是宽表算出来的。"));
+        // 一条软缺口：证据类 UNKNOWN，允许出包但必须标注（INDEX.md 的缺口声明区靠它）
+        items.add(item("source_watermark", "源抽取水位：manifest 是否记录", "-",
+                "记录值", null, "应有值", "非空",
+                ConsistencyItem.Verdict.UNKNOWN, null,
+                "manifest 未记录源抽取水位（数据缺口，增量抽取启用后才有）。"
+                        + "故不能证明「从源库重跑可复现」。",
+                ConsistencyItem.ItemClass.EVIDENCE));
+
+        Map<String, Long> dens = new LinkedHashMap<>();
+        dens.put("base", 6623L);
+        dens.put("cohort", 3849L);
+        dens.put("table1", 3849L);
+        dens.put("los", 3849L);
+        dens.put("outcome", 3849L);
+        dens.put("score", 3849L);
+        dens.put("scoreN", 288L);
+        dens.put("dictTotal", 8L);
+
+        Map<String, Long> counts = dictionaryCounts();
+
+        // 用 of() 而不是直接构造：阻断/缺口的判定规则只在那里一处
+        // （自己 new 一个 PrecheckResult 会让「哪些项阻断」这条规则出现第二个副本）
+        return PrecheckResult.of(items, dens, counts, null);
+    }
+
+    private static ConsistencyItem item(String key, String name, String group,
+                                        String aLabel, Object aValue, String bLabel,
+                                        Object bValue, ConsistencyItem.Verdict v,
+                                        Long gap, String explain) {
+        return item(key, name, group, aLabel, aValue, bLabel, bValue, v, gap, explain,
+                ConsistencyItem.ItemClass.DENOMINATOR);
+    }
+
+    private static ConsistencyItem item(String key, String name, String group,
+                                        String aLabel, Object aValue, String bLabel,
+                                        Object bValue, ConsistencyItem.Verdict v,
+                                        Long gap, String explain,
+                                        ConsistencyItem.ItemClass cls) {
+        return new ConsistencyItem(key, name, group,
+                aLabel, aValue, "/api/stats/table1?filter=…（build() 的 raw.size()）",
+                bLabel, bValue, "/api/cohort/funnel?filter=…",
+                v, gap, explain, cls);
+    }
+
+    // ---------------------------------------------------------------- 调用辅助
+
+    /**
+     * 出包调用：<b>7 参</b>（snapshot / items / measures / figures / spec / exportCode / time）。
+     *
+     * <p><b>为什么 items 与 measures 都要传，而且都从同一个 snapshot 派生：</b>
+     * 包内校验记录的每一行必须来自本次取数。这里传进去的 {@code precheck().items()}
+     * 是从同一份 {@code snapshot} 造出来的（同一个 3,849 / 6,623），故
+     * 「校验说 3,849、图里也是 3,849」是结构性的，不是运气。
+     *
+     * <p><b>figures 走 restamper 而不是 snapshot 里那三个 Built：</b>
+     * 取数时还没有指纹，指纹的输入包含取数结果，故顺序必须是
+     * 「取数 → 算指纹 → 重排版」。这个辅助方法模拟的就是编排层的那一步。
+     */
+    private static PackBuilder.Built build(PackSnapshot snapshot, String computedAt) {
+        return builder().build(snapshot, precheck().items(),
+                PackMeasures.fromSnapshot(snapshot),
+                new PackBuilder.ChartFigures(snapshot.los(), snapshot.outcome(), snapshot.score()),
+                spec(), "PK20261107220000001", computedAt);
+    }
+
+    /** 带真实 restamper 的构建器。restamper 用 {@code ChartExportService} 的实现，不 mock 字节 */
+    private static PackBuilder builder() {
+        return new PackBuilder(code -> fixedManifestRows(),
+                // 传 null 的 ChartService 是刻意的：restamp 按契约<b>不得取数</b>，
+                // 若它偷偷调 charts 的任一方法就会 NPE，于是这条用例当场红。
+                // 这比「用 mock 并断言零调用」更直接（不需要 mock 框架）
+                new ChartExportService(null)::restamp);
+    }
+
+    private static String text(PackFile f) {
+        assertNotNull(f, "文件不存在");
+        return new String(f.bytes(), StandardCharsets.UTF_8);
+    }
+
+    private static boolean hasBom(byte[] b) {
+        return b != null && b.length >= 3
+                && b[0] == (byte) 0xEF && b[1] == (byte) 0xBB && b[2] == (byte) 0xBF;
+    }
+
+    /**
+     * 复算 {@code pack_fingerprint} 的**输入串**（不是结果）。
+     *
+     * <p>用它来断言「21 行」「含 manifest.csv」「不含 INDEX.md」——
+     * 这三条只有看到输入串才查得出。只看结果是一个 64 位十六进制，
+     * 无法判断它覆盖了谁。
+     */
+    private static String fingerprintInputText(List<PackFile> files) {
+        List<PackFile> covered = new ArrayList<>();
+        for (PackFile f : files) {
+            if (f.verified() && !PackBuilder.P_INDEX.equals(f.path())) {
+                covered.add(f);
+            }
+        }
+        covered.sort(java.util.Comparator.comparing(PackFile::path));
+        StringBuilder sb = new StringBuilder();
+        for (PackFile f : covered) {
+            if (sb.length() > 0) {
+                sb.append('\n');
+            }
+            sb.append(f.path()).append(':').append(PackTextWriter.sha256Hex(f.bytes()));
+        }
+        return sb.toString();
+    }
+
+    /**
+     * 按 RFC 4180 拆一行 CSV（支持双引号包裹与引号翻倍）。
+     *
+     * <p><b>为什么不能直接 {@code split(",")}：</b>说明列里常含中文逗号与英文逗号，
+     * 而含逗号时 {@code PackTextWriter.csv()} 会加引号。裸 {@code split} 会把一个字段
+     * 拆成两三段，于是「列数恰好 11」这种断言在真数据上永远失败，
+     * 而失败信息指向列数、真因是拆错了。
+     */
+    private static String[] splitCsv(String line) {
+        List<String> out = new ArrayList<>();
+        StringBuilder cur = new StringBuilder();
+        boolean quoted = false;
+        for (int i = 0; i < line.length(); i++) {
+            char c = line.charAt(i);
+            if (quoted) {
+                if (c == '"') {
+                    if (i + 1 < line.length() && line.charAt(i + 1) == '"') {
+                        cur.append('"');
+                        i++;
+                    } else {
+                        quoted = false;
+                    }
+                } else {
+                    cur.append(c);
+                }
+            } else if (c == '"') {
+                quoted = true;
+            } else if (c == ',') {
+                out.add(cur.toString());
+                cur.setLength(0);
+            } else {
+                cur.append(c);
+            }
+        }
+        out.add(cur.toString());
+        return out.toArray(new String[0]);
+    }
+}

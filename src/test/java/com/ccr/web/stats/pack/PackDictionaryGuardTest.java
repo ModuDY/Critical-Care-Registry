@@ -142,6 +142,39 @@ class PackDictionaryGuardTest {
                             "列名不能漏出来：摊平后的对外键是 module，"
                                     + "两个名字并存会让调用方各取一个"));
         }
+        @Test
+        @DisplayName("包内字典需要的那五个原始键必须在每行上（is_number / val_min / val_max / risk_min / risk_max）")
+        void rowsCarryRawFiveColumns() {
+            // 【为什么必须有这一条】包内 variable-dictionary.csv 要求 11 列
+            // （PRD §3.1 第 22 件），其中五列是 dim_item 的原始值。
+            // variableRow() 把它们折叠成了「值类型」与「参考区间」两列，
+            // 而**不能从 type / referenceRange 反推**：referenceRange 是给人读的
+            // 描述串（「正常 0 ~ 10；危急 0 ~ 1」），反推必然有损，且损失方向不可知。
+            // 故 listRowsUncapped() 必须在每行补这五个键——
+            // 漏一个键时 CSV 仍会写出 11 列，只是那一列全空，而**全空的列看起来像
+            // 「源表本来就没填」**，没有任何工具会发现。
+            FakeDictionary db = new FakeDictionary().module("drug", 3).module("io", 2);
+            VariableService vars = service(db);
+            List<Map<String, Object>> rows = vars.listRowsUncapped();
+
+            List<String> mustHave = List.of("isNumber", "valMin", "valMax", "riskMin", "riskMax");
+            assertFalse(rows.isEmpty(), "本用例前提是字典非空");
+            for (Map<String, Object> row : rows) {
+                assertTrue(row.keySet().containsAll(mustHave),
+                        "行 " + row.get("code") + " 缺包内字典必需的键，实有: " + row.keySet());
+            }
+            // 五个键必须是「原始值直传」，不是折叠后反推：
+            // 它们必须与 variableRow 造出的 type/referenceRange 并存，而不是取代它们
+            // （页面那份仍在用 type/referenceRange，包这份额外要原始五列）
+            Map<String, Object> first = rows.get(0);
+            assertAll(
+                    () -> assertTrue(first.containsKey("type"),
+                            "type 必须仍在（页面字典用它）——补键不是替换键"),
+                    () -> assertTrue(first.containsKey("referenceRange"),
+                            "referenceRange 必须仍在（页面字典用它）"),
+                    () -> assertFalse(first.containsKey("source_module"),
+                            "不许多出列名：对外键是 module，两个名字并存会让调用方各取一个"));
+        }
     }
 
     // ================================================================

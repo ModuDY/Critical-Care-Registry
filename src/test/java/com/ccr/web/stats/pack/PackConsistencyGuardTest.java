@@ -377,6 +377,52 @@ class PackConsistencyGuardTest {
                     () -> assertTrue(r.softGaps().stream().anyMatch(s -> s.contains("截断")),
                             "必须进 softGaps: " + r.softGaps()));
         }
+
+        @Test
+        @DisplayName("冻结条件项已在 items 里时，同一缺口不得被报告两遍")
+        void whereGapNotReportedTwice() {
+            // 【为什么需要这一条】precheck() 的真实形态是
+            //   items = evaluate(...); items.add(whereItem(where));
+            //   return PrecheckResult.of(items, ..., where);
+            // 即同一个 where 既进了 items（EVIDENCE + UNKNOWN → softGap 进 gaps），
+            // 又作为第 4 个参数传进来。若 of() 再按 verdict 加一次，诊断页会出现
+            // 两条近义中文（一句讲差异、一句讲截断），用户以为有两个缺口。
+            //
+            // 上面 whereUnknownIsSoftGap 传的是空 items，走不到这条路径 ——
+            // 用 anyMatch 也看不见重复，这正是它一直绿的原因。
+            WhereCheck wc = WhereCheck.compare(
+                    filter("a"), compiled("s.del_flag='0' AND k LIKE ?", List.of("%a%")),
+                    "s.del_flag='0' AND k LIKE ?...", "[\"%a%\"]");
+
+            // 模拟 precheck 的真实形态：把 whereItem 放进 items 再调 of()
+            java.lang.reflect.Method whereItem = null;
+            ConsistencyItem item;
+            try {
+                whereItem = Class.forName("com.ccr.web.stats.pack.PackConsistencyChecker")
+                        .getDeclaredMethod("whereItem", WhereCheck.class);
+                whereItem.setAccessible(true);
+                item = (ConsistencyItem) whereItem.invoke(null, wc);
+            } catch (ReflectiveOperationException e) {
+                throw new AssertionError("找不到 whereItem(WhereCheck)：本用例必须与实现同步", e);
+            }
+
+            PrecheckResult r = PrecheckResult.of(List.of(item), Map.of(), Map.of(), wc);
+            long mentioning = r.softGaps().stream()
+                    .filter(s -> s.contains("冻结条件"))
+                    .count();
+            assertAll(
+                    () -> assertTrue(r.ok(), "被截断的前缀比对不得阻断出包"),
+                    () -> assertTrue(r.blocks().isEmpty(), "不得进 blocks: " + r.blocks()),
+                    // 恰好 1 条：来自 items 循环里 whereItem 的 softGap()。
+                    // 若变 2 条，说明 of() 又按 whereCheck.verdict() 加了一条 ——
+                    // 同一个缺口在诊断页出现两遍，用户会以为发现两个不同缺口。
+                    () -> assertEquals(1, mentioning,
+                            "冻结条件缺口必须恰好报告 1 次（2 次即重复）。实际 softGaps="
+                                    + r.softGaps()),
+                    () -> assertEquals(1, r.softGaps().size(),
+                            "softGaps 总数也必须是 1（items 里只有 where.frozen 一条）。实际="
+                                    + r.softGaps()));
+        }
     }
 
     // ================================================================

@@ -585,7 +585,8 @@ public class PackConsistencyChecker {
                     + "包声称「这批数字是在 dataset_code 锚定的那一版上算出来的」，"
                     + "而那一版已不是我拿到的这一份，故不出包。";
         }
-        return new ConsistencyItem("contentHash", "宽表内容哈希是否仍与构建时一致", "-",
+        return new ConsistencyItem(PackTextWriter.CONTENT_HASH_ITEM_KEY,
+                "宽表内容哈希是否仍与构建时一致", "-",
                 "重算哈希", m.contentHashNow,
                 "ManifestService.contentHash(connection, table, hashColumns)",
                 "manifest.contentHash", manifestHash,
