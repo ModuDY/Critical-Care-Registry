@@ -398,27 +398,90 @@ class PackServiceGuardTest {
     class ProgressIsPerFile {
 
         /**
-         * <b>正例：{@code progress} 的实参序列必须是 1..24 的递增</b>（末尾再加 {@code markReady} 带出的 24）。
+         * <b>正例：{@code progress} 的实参序列必须是 1..24 的递增</b>（末尾不加额外一项）。
          *
-         * <p><b>反证方式（已实测）：</b>把 {@code PackService.runTask} 里的回调改成
-         * 空实现 {@code f -> { }}、并在组装后补一次
-         * {@code store.progress(taskId, built.fileCount())}，本用例立刻红在
-         * 「序列退化」那句上——实测 {@code was: [0, 24]}。
+         * <p><b>反证方式（已实测，见 {@link #callBackOffCollapsesToTwoValuedColumn}）：</b>
+         * 把 {@code PackService.runTask} 里的回调改成空实现 {@code f -> { }}、
+         * 并在组装后补一次 {@code store.progress(taskId, built.fileCount())}，
+         * 本用例立刻红，实测 {@code expected: <[1, 2, …, 24]> but was: <[24]>}。
          * <b>没有这条反证，「回调写了」与「回调写了但只有最后一次生效」无法区分。</b>
+         *
+         * <p><b>为什么这里的 {@code was:} 是 {@code [24]} 而不是 {@code [0, 24]}：</b>
+         * 因为本用例断言的是 <b>{@code progress()} 的实参</b>，而 {@code 0} 从来没被作为
+         * 实参传进去过——它是 {@code markBuilding} 之前那一行的初始列值。
+         * team-lead 原判据里的「序列变成 {@code [0, 24]}」描述的是 <b>{@code done_count}
+         * 这一列的值序列</b>（含 seed 初值），那是另一条断言对象，由
+         * {@link #callBackOffCollapsesToTwoValuedColumn} 单独守。
+         * 两条都留下，因为它们的反证力不同：实参序列能抓「回调没接上」，
+         * 列值序列能抓「界面看到的那个数」。
          */
         @Test
-        @DisplayName("改坏动作：把 runTask 的回调改成 f -> {} 并在组装后补一次 progress → 本用例红（实测 was: [0, 24]）")
+        @DisplayName("改坏动作：回调改成 f -> {} 并在组装后补一次 progress → 本用例红（实测 was: [24]）")
         void progressAdvancesPerFile() {
             ProgressProbe probe = runAndProbe(true, new EngineSpy());
 
             assertEquals(expectedRamp(), probe.doneWrites,
                     "progress(taskId, done) 的实参序列必须是 1.." + PackBuilder.TOTAL_FILES
-                            + " 的逐个递增（markReady 之后还有一次重复的末值，属正常："
-                            + "SQL_MARK_READY 自己也写 done_count = total_count）。"
-                            + "实际序列：" + probe.doneWrites + "。"
-                            + "若它是 [0, 24]，说明回调没有被真实接上——"
+                            + " 的逐个递增。实际序列：" + probe.doneWrites + "。"
+                            + "若它是空的或只有一个 24，说明回调没有被真实接上——"
                             + "而那种包完全合格（24 件齐备、校验全过），"
                             + "只是界面上的进度条永远只有两头。");
+        }
+
+        /**
+         * <b>{@code done_count} 这一列的取值序列——team-lead 那条判据的可执行形态。</b>
+         *
+         * <p><b>它与上一条的区别是断言对象：</b>上一条看 {@code progress()} 被调用时
+         * 传了什么，这一条看 <b>库里那一列在每次写入之后读回来是什么</b>。后者多出来
+         * 一个 {@code 0}，因为 {@code seed} 把行造成 {@code done_count=0}；
+         * 前者没有 0，因为 {@code progress(0)} 从未被调用。
+         *
+         * <p><b>为什么这一条值得单独存在（不只是上一条的重复）：</b>
+         * 上一条抓不到 {@code SQL_PROGRESS} 写错列的情形——
+         * 例如把 {@code SET done_count = ?} 写成 {@code SET done_count = total_count}，
+         * 那时 {@code progress(1..24)} 照传，实参序列完全正确，而界面永远显示 24/24。
+         * 本条在每次写入后回读列值，故它能看见「传给 SQL 的值」与「落到列上的值」不一致。
+         *
+         * <p><b>关于 team-lead 原判据里的 {@code [0, 24]}——这里有一处必须说清的差异。</b>
+         * 那条判据描述的形态是「回调关掉 + 组装后补一次 {@code progress(fileCount)}」，
+         * 我实测过它确实产生 {@code [0, 24]}。但那是<b>旧实现</b>的形态；现在的实现
+         * 除了回调之外还有一道 {@code done != fileCount 就中止}，故回调关掉时
+         * <b>列值停在 {@code [0]} 并抛异常</b>，走不到补写那一步。
+         *
+         * <p>于是本用例断言 {@code [0]} 而不是 {@code [0, 24]}——
+         * <b>当前实现比那条判据更严，断言旧的宽松形态会把它判成失败</b>。
+         * 而 {@code [0, 24]} 作为<b>失败信息</b>留在这里：一旦有人去掉那道中止、
+         * 又补上「组装后写一次」的兜底，列值就会变成 {@code [0, 24]}，本用例当场红。
+         */
+        @Test
+        @DisplayName("done_count 列值 = [0,1,…,24]；回调关掉时停在 [0] 并中止（若见 [0,24] 说明有人补了兜底）")
+        void doneCountColumnAdvancesPerFile() {
+            ProgressProbe perFile = runAndProbe(true, new EngineSpy());
+            ProgressProbe off = runAndProbe(false, new EngineSpy());
+
+            // 正向：列值序列 = seed 的 0 加上 1..24
+            List<Integer> expectedColumns = new ArrayList<>();
+            expectedColumns.add(0);
+            expectedColumns.addAll(expectedRamp());
+            assertEquals(expectedColumns, perFile.columnWrites,
+                    "每件回调时 done_count 的列值序列必须是 [0, 1, …, " + PackBuilder.TOTAL_FILES
+                            + "]（0 是 seed 的初值，不是某次写入）。实际 " + perFile.columnWrites
+                            + "。中间缺值说明某次 progress 的 UPDATE 被 WHERE 挡掉了——"
+                            + "SQL_PROGRESS 的 WHERE 含 run_status = 'building'，"
+                            + "状态没推进到 building 时它 0 行且不抛异常");
+
+            // 反证：回调关掉 → 列值不得越过初值，且必须中止
+            assertEquals(List.of(0), off.columnWrites,
+                    "回调一次都不发时，done_count 必须停在初值 0。实际 " + off.columnWrites
+                            + "。**若这里是 [0, " + PackBuilder.TOTAL_FILES + "]，说明有人"
+                            + "在组装后补了一次 progress(fileCount())——那正是要禁掉的形态："
+                            + "界面只有两端，中间 23 个状态从来没出现过**。"
+                            + "**若这里是 1.." + PackBuilder.TOTAL_FILES + " 的递增，说明回调根本没关掉，"
+                            + "本反证无效**（那时这条断言测的不是兜底，是别的东西）");
+            assertNotNull(off.abortedWith,
+                    "回调次数与实际产出不等时必须中止。实际未中止，列值 " + off.columnWrites
+                            + "。不中止的后果是任务照常走到 ready，而界面停在 0/24——"
+                            + "包里 24 件齐备、校验全过，只有进度是错的");
         }
 
         /**
@@ -436,10 +499,8 @@ class PackServiceGuardTest {
          * 得到的包完全合格（24 件齐备、校验全过），只是界面上的进度停在 23/24——
          * 不报错、不红任何断言。故必须抛。
          *
-         * <p><b>实测：</b>本用例当前红过一条（原断言写成 {@code [0, 24]}），
-         * 而实现抛的是
+         * <p><b>实测：</b>实现抛的是
          * {@code [assemble] 进度回调被触发 0 次，而实际产出 24 件}。
-         * 那条红说明的是<b>实现比断言更严</b>，故这里改成断言那个更严的形态。
          */
         @Test
         @DisplayName("改坏动作：回调一次都不调 → progress 调用次数必须为 0（不是 1 次 24），且出包中止")
@@ -493,7 +554,16 @@ class PackServiceGuardTest {
 
     /** 一次 {@code runTask} 里记下的两类写入，外加「出包被中止」的证据 */
     private static final class ProgressProbe {
+        /** {@code progress()} 的<b>实参</b>序列（0 不会出现在这里：从没调过 progress(0)） */
         final List<Integer> doneWrites = new ArrayList<>();
+        /**
+         * {@code done_count} 这一列<b>写完之后读回来</b>的取值序列，含 {@code seed} 的初值。
+         *
+         * <p>它与 {@link #doneWrites} 不是同一件事：实参序列对了而 SQL 写错列时，
+         * 这一列会照实暴露（例如写成 {@code SET done_count = total_count}，
+         * 实参仍是 1..24，而列值永远是 24）。
+         */
+        final List<Integer> columnWrites = new ArrayList<>();
         int heartbeatWrites;
         /** 替身声明的件数（用来证明「次数 0」不是「件数也不对」） */
         int declaredFileCount;
@@ -529,6 +599,9 @@ class PackServiceGuardTest {
         FakePackDb db = new FakePackDb();
         long taskId = db.seed(PackStatus.QUEUED.code(), null, "alice");
         ProgressProbe p = new ProgressProbe();
+        // seed 之后、任何写入之前的列值。**必须在这里取**：它证明 [0, 24] 里的那个 0
+        // 不是某次 progress(0) 写进去的，而是 markBuilding 之前那一行的初值
+        p.columnWrites.add(db.row(taskId).i("done_count"));
         probe.set(p);
 
         PackTaskStore store = new PackTaskStore(db.registry(), props()) {
@@ -540,6 +613,9 @@ class PackServiceGuardTest {
                 ProgressProbe cur = probe.get();
                 if (cur != null) {
                     cur.doneWrites.add(done);
+                    // 回读列值。**必须在 super.progress 之后**：这条断言要的是
+                    // 「落到库里的数字」，不是「准备写进去的数字」
+                    cur.columnWrites.add(db.row(id).i("done_count"));
                 }
             }
 

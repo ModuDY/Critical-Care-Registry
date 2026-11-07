@@ -786,6 +786,169 @@ class PackDeterminismGuardTest {
         }
     }
 
+    /**
+     * <b>{@code filter} 节是「用户提交了什么」，恰好三个键；{@code is_empty} 的判据是两个条件。</b>
+     *
+     * <p><b>这条守的是什么：</b>{@code described} 与 {@code is_empty} 是包里唯一能回答
+     * 「这批人到底被筛过没有」的两个字段。<b>少了它们，包完全合格</b>——24 件齐备、
+     * {@code sha256sum -c} 逐行通过、分母账本齐全——只是读到 {@code {"losDaysMin":3}}
+     * 的接收方无法反推「≥3 天且含不含入科当天」，而那一项会改变 n，n 改了全套图表都要改。
+     *
+     * <p><b>为什么「只有这三个键」也要断言：</b>{@code compiled} 节搬迁时最自然的写法是
+     * 「顺手把 {@code database_alias} 也留在 {@code filter} 下」（它曾经确实在两节各写一份）。
+     * 两处同值时没有任何断言会红，而改一处之后包里就有两个「库叫什么」的答案——
+     * <b>两份都读得通，都不报错</b>。故键集本身是断言对象，不是文档。
+     *
+     * <p><b>为什么 {@code is_empty} 必须写成四条（两条正向 + 两条反向）：</b>
+     * 实测过一件事——只写三条正向（空描述+空 where、空描述+手写 {@code 1=1}、
+     * 有描述+where 为空）时，<b>把实现改坏成「只看 {@code described}」这四条全绿</b>。
+     * 原因很直白：那三条恰好都是「{@code described} 为空」或「{@code described} 非空」
+     * 的一侧，交叉的那一侧从来没被喂过。两个反向用例就是补这个交叉：
+     * <ul>
+     *   <li><b>描述为空 + where 非恒真</b> ⇒ 必须是 {@code false}（抓「只看 {@code described}」）；</li>
+     *   <li><b>描述非空 + where 是 {@code 1=1}</b> ⇒ 必须是 {@code false}（抓「只看 where」）。</li>
+     * </ul>
+     */
+    @Nested
+    @DisplayName("P：filter 恰好 raw/described/is_empty 三键，is_empty 判据是两个条件")
+    class FilterSectionIsInputOnly {
+
+        /**
+         * @see FilterSectionIsInputOnly 类注释（四条用例的分工与反证方式都写在那里）
+         */
+        @Test
+        @DisplayName("改坏动作：filter 里多写一个 database_alias，或删掉 described / is_empty → 本用例红")
+        void filterHasExactlyThreeKeys() {
+            PackBuilder.Built built = build(snapshot("2026-11-07 22:00:00"),
+                    "2026-11-07 22:00:00");
+            com.fasterxml.jackson.databind.JsonNode filter = jsonOf(built).get("filter");
+            assertNotNull(filter, "analysis-config.json 必须含 filter 节");
+
+            List<String> keys = fieldNames(filter);
+            assertEquals(List.of("raw", "described", "is_empty"), keys,
+                    "filter 节必须恰好是 raw / described / is_empty 三个键，实际 " + keys + "。"
+                            + "多出 database_alias 时：它既不是「用户提交了什么」也不是"
+                            + "「编译出什么」，而是构建环境，只在 environment 节写一次——"
+                            + "两处同值时没有任何断言会红，而改一处之后包里就有两个"
+                            + "「库叫什么」的答案，两份都读得通。"
+                            + "少了 described 时：接收方从 {\"losDaysMin\":3} 反推不出"
+                            + "「含不含入科当天」，而那一项会改变 n。"
+                            + "少了 is_empty 时：读者无法区分「这批人没筛过」与「筛过但条件忘了回显」。");
+
+            // 反面：compiled 的那些键一个都不许留在 filter 下。
+            // 这条与上面那条重复度高，但它守的是「搬迁只搬了一半」这个具体形态——
+            // 那时键集断言会因为多键而红，而失败信息里点不出是哪个键搬漏了
+            for (String moved : List.of("where_sql", "params", "params_note", "db_engine",
+                    "group_key", "group_label", "missing_group_label", "compiled_where")) {
+                assertFalse(filter.has(moved),
+                        "filter 下不得出现 " + moved + "：它是「编译出什么」，归 compiled 节。"
+                                + "filter.raw 含实际取值、compiled.where_sql 只含 ?，"
+                                + "混在一节时读者无法判断某个 where 是原文还是编译结果——"
+                                + "而这两者恰好必须不同");
+            }
+        }
+
+        @Test
+        @DisplayName("described 必须逐条等于 CohortFilter.describe()（「有内容」不算过）")
+        void describedIsVerbatimEcho() {
+            PackSnapshot s = snapshot("2026-11-07 22:00:00");
+            PackBuilder.Built built = build(s, "2026-11-07 22:00:00");
+            com.fasterxml.jackson.databind.JsonNode filter = jsonOf(built).get("filter");
+
+            List<String> expected = s.filter().describe();
+            List<String> actual = new ArrayList<>();
+            for (com.fasterxml.jackson.databind.JsonNode n : filter.path("described")) {
+                actual.add(n.asText());
+            }
+            assertEquals(expected, actual,
+                    "filter.described 必须逐条等于 snapshot.filter().describe()。"
+                            + "**不能只断言「非空」**：那样把回显写成一整句拼串也会绿，"
+                            + "而拼串时「≥3 天」与「不含入科当天」被合成一句话，"
+                            + "接收方无法逐条对上原始条件。期望 " + expected + "，实际 " + actual);
+            assertFalse(actual.isEmpty(),
+                    "本用例的 fixture 带有 losDaysMin=3.0，describe() 必须非空——"
+                            + "空的话这条断言什么都没测，是 fixture 坏了不是实现坏了");
+        }
+
+        /**
+         * <b>判据本身：四条交叉，两条正向两条反向。</b>
+         *
+         * <p>这是 <b>纯函数级</b>的用例，它证明的是「判据对了」；下面
+         * {@link #builderFeedsBothArguments()} 才证明「构建器真的把两个条件都喂进来了」。
+         * 两条不能合并：判据对但只传一个实参时，包里的值照样是错的。
+         */
+        @Test
+        @DisplayName("改坏动作：isEmptyFilter 改成只看 described（或只看 where）→ 本用例红")
+        void isEmptyRequiresBothConditions() {
+            assertAll(
+                    // ---- 两条正向：两个条件都成立才为 true ----
+                    () -> assertTrue(PackTextWriter.isEmptyFilter(List.of(), ""),
+                            "空描述 + 空 where ⇒ 必须 true（最常见形态（真正没筛过）"),
+                    () -> assertTrue(PackTextWriter.isEmptyFilter(List.of(), " 1 = 1 "),
+                            "空描述 + 手写 1=1 ⇒ 必须 true。**只看 where 或只看描述都不够**："
+                                    + "有人确实会手写恒真 where，那时条件是「无条件」而描述是空的"),
+
+                    // ---- 两条反向：交叉的那一侧。缺这两条时上面两条 + 第三条全绿 ----
+                    () -> assertFalse(PackTextWriter.isEmptyFilter(List.of(), "s.los_days >= ?"),
+                            "空描述 + where 非恒真 ⇒ **必须 false**。"
+                                    + "这条抓的是「只看 described」那种改法——"
+                                    + "描述为空并不等于没有筛选，条件可能写在别处"),
+                    () -> assertFalse(PackTextWriter.isEmptyFilter(List.of("停留天数：≥3"), "1=1"),
+                            "描述非空 + where 是 1=1 ⇒ **必须 false**。"
+                                    + "这条抓的是「只看 where_sql」那种改法——"
+                                    + "描述非空说明系统认为有筛选，"
+                                    + "而 where 恒真说明「筛选非空却编译不出条件」，"
+                                    + "那是 WhereCheck 有 fail 路径的矛盾状态，"
+                                    + "包里的 is_empty 若判成 true，这个信号就丢了"));
+        }
+
+        /**
+         * <b>接线：{@code is_empty} 必须就是「拿包里自己写的 described 与 where_sql 复算」的结果。</b>
+         *
+         * <p><b>为什么用「自洽」而不是「等于常量」：</b>写 {@code assertFalse(is_empty)}
+         * 在 fixture 上确实会绿，但有人把构建器改成「恒传空描述」时它<b>也绿</b>——
+         * 那时包里 described 是空的、is_empty 是 true，两者彼此一致，只是都不对。
+         * 自洽断言的形状是「包里的 is_empty 与包里的另外两个字段复算一致」，
+         * 它抓不了「两个都错但彼此一致」，所以下面还有一条独立的断言把 described 钉在
+         * {@code snapshot.filter().describe()} 上（见 {@link #describedIsVerbatimEcho}）。
+         *
+         * <p>两条合起来才是完整的：一条管「值来自哪里」，一条管「值算得对不对」。
+         */
+        @Test
+        @DisplayName("改坏动作：构建器恒传空描述（is_empty 跟着变 true）→ 本用例红")
+        void builderFeedsBothArguments() {
+            PackSnapshot s = snapshot("2026-11-07 22:00:00");
+            PackBuilder.Built built = build(s, "2026-11-07 22:00:00");
+            com.fasterxml.jackson.databind.JsonNode filter = jsonOf(built).get("filter");
+            String whereSql = jsonOf(built).path("compiled").path("where_sql").asText("");
+
+            List<String> described = new ArrayList<>();
+            for (com.fasterxml.jackson.databind.JsonNode n : filter.path("described")) {
+                described.add(n.asText());
+            }
+
+            boolean recomputed = PackTextWriter.isEmptyFilter(described, whereSql);
+            assertEquals(recomputed, filter.path("is_empty").asBoolean(),
+                    "包里的 filter.is_empty 必须等于「用包里自己的 described 与 "
+                            + "compiled.where_sql 复算」的结果。实际包内值 "
+                            + filter.path("is_empty") + "，复算值 " + recomputed
+                            + "。不一致说明写到包里的那个布尔不是从这两个字段算出来的——"
+                            + "它可能来自另一个变量，而那个变量与写进包里的这个不是同一个");
+
+            // 本 fixture 是「有筛选」：描述非空且 where 带 ?，故必须 false。
+            // 这一条是上一条的锚：两者都错但彼此一致时（恒传空描述）只有这条会红
+            assertEquals(s.filter().describe().isEmpty(), described.isEmpty(),
+                    "构建器喂给 is_empty 的 described 必须来自 snapshot.filter().describe()。"
+                            + "**恒传 List.of() 是最容易写出的错**："
+                            + "那时包里 described 为空、is_empty 为 true，两者自洽，"
+                            + "而读者会以为这批人没筛过——后面的分母全都对不上");
+            assertFalse(filter.path("is_empty").asBoolean(),
+                    "本 fixture 带 losDaysMin=3.0 且 where 含 ?，is_empty 必须是 false。"
+                            + "若是 true，读者会把「筛过的人群 3,849」读成「全量 6,623 的一个子集"
+                            + "但从没筛过」，而这个误读不会触发任何报错");
+        }
+    }
+
     @Nested
     @DisplayName("两个版本号必须同源（PACK_FORMAT_VERSION / PACK_RULE_VERSION）")
     class VersionPairStaysInSync {
@@ -2317,6 +2480,27 @@ class PackDeterminismGuardTest {
 
     private static java.util.Set<String> iterableToSet(java.util.Iterator<String> it) {
         java.util.Set<String> out = new java.util.LinkedHashSet<>();
+        while (it.hasNext()) {
+            out.add(it.next());
+        }
+        return out;
+    }
+
+    /**
+     * 取一个 JSON 对象的键名，<b>保持出现顺序</b>。
+     *
+     * <p><b>为什么返回 {@code List} 而不是 {@code Set}：</b>键集断言在这里有两件事要说——
+     * 「恰好这几个」与「顺序没变」。用 Set 会把后者丢掉，而 {@code filter} 节的键序
+     * 是给人读的（{@code raw} → {@code described} → {@code is_empty} 是由粗到细），
+     * 有人调整顺序时接收方读到的第一句就变了。
+     *
+     * <p>Jackson 的 {@code ObjectNode} 由 {@code LinkedHashMap} 支撑，故
+     * {@code fieldNames()} 的迭代顺序就是写入顺序，可以当顺序依据。
+     */
+    private static List<String> fieldNames(com.fasterxml.jackson.databind.JsonNode node) {
+        assertNotNull(node, "要对键集断言的节点不存在");
+        List<String> out = new ArrayList<>();
+        java.util.Iterator<String> it = node.fieldNames();
         while (it.hasNext()) {
             out.add(it.next());
         }
