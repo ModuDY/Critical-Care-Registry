@@ -65,9 +65,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * 以及 {@code assumeTrue} 的跳过信息里明写「未设 CCR_RESEARCH_PASSWORD：连接会被拒。
  * 跳过不等于通过」。
  *
- * <p><b>实测记录（A 院研发库上跑过，2026-11-07）：</b>
- * {@code Behavioral} 1 例通过（39.76 s）、{@code StructuralGuard} 6 例通过，共 7 例、
- * 0 跳过；<b>6,623 / 6,623 与 3,849 / 3,849 四组数字全部对上</b>。
+ * <p><b>实测记录（A 院研发库，2026-11-07 首跑、2026-11-08 复跑）：</b>
+ * {@code Behavioral} 1 例通过、{@code StructuralGuard} 6 例通过，共 7 例、
+ * <b>0 跳过</b>；<b>6,623 / 6,623 与 3,849 / 3,849 四组数字两次全部对上</b>。
+ * 复跑那次同时把全量用例一起跑过：<b>0 跳过、0 失败</b>——本组不再退化为 skip，
+ * 故在这台机器上「跳过」与「通过」是可分辨的两件事，不必只靠 Skipped 计数猜。
  * 于是「{@code PackMeasures.table1Total} 在两个工厂里同名」这个理由<b>是被验证过的事实，
  * 不再是推理</b>。无库环境下退化正确：{@code Tests run: 7, Skipped: 1}（跳过而非失败）。
  */
