@@ -139,9 +139,24 @@ public class ChartService {
             new String[]{"cns_score", "神经", "4"},
             new String[]{"renal_score", "肾", "4"});
 
+    /**
+     * 分档的日界（天）。<b>7 档 = 6 个日界 + 末档开口。</b>
+     *
+     * <p><b>90 天的唯一来源是 {@link #LOS_MAX_DAYS}，这里是它唯一被读成「天界」的地方。</b>
+     * 边界原先在四处分写：本类的分档表达式与中文标签、导出侧 CSV 的小时边界、
+     * 以及常量 {@code LOS_MAX_DAYS} 本身。前三处都是它的副本，且改一处不会连带
+     * 改另一处——最坏的结果是 SQL 的末档边界变了而 CSV 的「区间小时数」没变，
+     * 于是同一份 {@code los.csv} 里图注与数据表各说一个天数区间，两边看起来都对。
+     *
+     * <p><b>本数组必须声明在 {@link #BUCKET_ORDER} 之前</b>：类初始化按源码顺序执行，
+     * 而 {@code BUCKET_ORDER} 由本数组派生。调换顺序会读到全 0 的数组。
+     */
+    private static final int[] BUCKET_DAYS = {1, 3, 7, 14, 30, LOS_MAX_DAYS};
+
     /** 分档的稳定顺序。DB 分组返回的顺序不保证，排序放到 Java 侧 */
     static final List<String> BUCKET_ORDER = List.of(
-            "<1d", "1-3d", "3-7d", "7-14d", "14-30d", "30-90d", ">90d");
+            bucketKeyAt(0), bucketKeyAt(1), bucketKeyAt(2), bucketKeyAt(3),
+            bucketKeyAt(4), bucketKeyAt(5), bucketKeyAt(6));
 
     private final DataSourceRegistry registry;
     private final String db;
@@ -218,7 +233,7 @@ public class ChartService {
                         String bucket = rs.getString("bucket");
                         long n = rs.getLong("n");
                         counted += n;
-                        if (">90d".equals(bucket)) {
+                        if (bucketKeyAt(bucketCount() - 1).equals(bucket)) {
                             overMax = n;
                         }
                         Map<String, Object> o = new LinkedHashMap<>();
@@ -567,32 +582,90 @@ public class ChartService {
      * 用 {@code los_hours} 已算好的列而不实时折算，正是为了避免
      * {@code TIMESTAMPDIFF}（MySQL）与 {@code DATEDIFF}（DM8）的分歧。
      *
+     * <p><b>本表达式与 {@link #bucketKeyAt(int)} / {@link #bucketUpperHours(int)} 共用
+     * {@link #BUCKET_DAYS} 一个来源</b>，故「末档边界叫什么名字」与「末档边界是多少小时」
+     * 不可能各说一个天数（改 {@link #LOS_MAX_DAYS} 时两者必然同时变）。
+     *
      * <p>调用方固定加 {@code los_hours > 0} 过滤，
      * 故本表达式只需处理正时长。
      */
     static String bucketCase() {
-        return "CASE"
-                + " WHEN los_hours < " + 24 + " THEN '<1d'"
-                + " WHEN los_hours < " + 24 * 3 + " THEN '1-3d'"
-                + " WHEN los_hours < " + 24 * 7 + " THEN '3-7d'"
-                + " WHEN los_hours < " + 24 * 14 + " THEN '7-14d'"
-                + " WHEN los_hours < " + 24 * 30 + " THEN '14-30d'"
-                + " WHEN los_hours < " + 24 * LOS_MAX_DAYS + " THEN '30-90d'"
-                + " ELSE '>90d' END";
+        StringBuilder sb = new StringBuilder("CASE");
+        for (int i = 0; i < bucketCount() - 1; i++) {
+            sb.append(" WHEN los_hours < ").append(bucketUpperHours(i))
+                    .append(" THEN '").append(bucketKeyAt(i)).append('\'');
+        }
+        return sb.append(" ELSE '").append(bucketKeyAt(bucketCount() - 1)).append("' END").toString();
     }
 
     /** 分档取值 → 中文标签 */
     static String bucketLabel(String bucket) {
-        return switch (bucket) {
-            case "<1d" -> "不足 1 天";
-            case "1-3d" -> "1–3 天";
-            case "3-7d" -> "3–7 天";
-            case "7-14d" -> "7–14 天";
-            case "14-30d" -> "14–30 天";
-            case "30-90d" -> "30–90 天";
-            case ">90d" -> "超过 90 天";
-            default -> bucket;
-        };
+        int i = BUCKET_ORDER.indexOf(bucket);
+        // 未知取值原样返回而不是猜一个中文名——猜错比显示英文更误导
+        if (i < 0) {
+            return bucket;
+        }
+        if (i == 0) {
+            return "不足 " + BUCKET_DAYS[0] + " 天";
+        }
+        if (i == bucketCount() - 1) {
+            return "超过 " + BUCKET_DAYS[i - 1] + " 天";
+        }
+        // 分隔符是 en dash（U+2013）而不是 ASCII 减号：图注与表格里读的是
+        // 「30–90 天」这个区间，写成减号会被读成一个负数区间。
+        return BUCKET_DAYS[i - 1] + "–" + BUCKET_DAYS[i] + " 天";
+    }
+
+    /**
+     * 分档档数（= 日界数 + 1）。
+     *
+     * <p>供导出侧按同一个顺序枚举边界，避免那边自己再写一遍七档。
+     */
+    public static int bucketCount() {
+        return BUCKET_DAYS.length + 1;
+    }
+
+    /**
+     * 第 {@code i} 档的取值代号，如 {@code "<1d"} / {@code "30-90d"} / {@code ">90d"}。
+     *
+     * <p><b>这些代号是拼接结果，不在源码里以字面量形式存在</b>——代号里含有天数，
+     * 写成字面量就等于把 {@link #BUCKET_DAYS} 的值又抄了一遍。
+     */
+    public static String bucketKeyAt(int i) {
+        if (i == 0) {
+            return "<" + BUCKET_DAYS[0] + "d";
+        }
+        if (i == bucketCount() - 1) {
+            return ">" + BUCKET_DAYS[i - 1] + "d";
+        }
+        return BUCKET_DAYS[i - 1] + "-" + BUCKET_DAYS[i] + "d";
+    }
+
+    /**
+     * 第 {@code i} 档的小时下界（左闭）。首档为 {@code "0"}。
+     *
+     * <p>返回值是字符而不是数字：导出侧要把它原样写进 CSV，
+     * 而末档的上界是空串（开口），两者需要同一种类型。
+     */
+    public static String bucketLowerHours(int i) {
+        if (i == 0) {
+            return "0";
+        }
+        return String.valueOf(24 * BUCKET_DAYS[i - 1]);
+    }
+
+    /**
+     * 第 {@code i} 档的小时上界（右开）。末档为 {@code ""}（开口）。
+     *
+     * <p><b>本方法是「末档边界」的第二个出口</b>：SQL 里
+     * {@code WHEN los_hours < 2160} 与导出 CSV 里末档的下界是同一个数，
+     * 两者都从这里取，故不可能分叉。
+     */
+    public static String bucketUpperHours(int i) {
+        if (i == bucketCount() - 1) {
+            return "";
+        }
+        return String.valueOf(24 * BUCKET_DAYS[i]);
     }
 
     /**

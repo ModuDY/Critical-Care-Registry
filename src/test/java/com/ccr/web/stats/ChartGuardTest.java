@@ -77,6 +77,258 @@ class ChartGuardTest {
                 prev = at;
             }
         }
+
+        /**
+         * <p><b>区间标签的分隔符必须是 en dash（U+2013），不是 ASCII 减号。</b>
+         * 「30–90 天」读的是区间，「30-90 天」里的那一横在无衬线字体下与减号同形，
+         * 但它同时会让人读成「30 减 90」；更要紧的是图注与表格里两种横线混用时，
+         * 同一份产物内部就不一致。
+         *
+         * <p><b>这条守的是一处真实存在的覆盖空洞。</b>导出侧的两个 SHA-256 基线
+         * （{@code StrobeFlowTest.baselineLos()}、{@code ChartExportGuardTest.BEFORE_SPLIT}）
+         * <u>读不到本方法</u>：它们的夹具把每个分档的 {@code label} 直接设成档位代号，
+         * 于是 {@code bucketLabel()} 的返回值根本不进产物。实测：把下面的 U+2013
+         * 换成 ASCII 减号，67 例全绿——包括全部十二个字节基线。
+         * 故「标签里的横线是哪一种」只能由本条断言来守。
+         */
+        @Test
+        @DisplayName("区间标签的分隔符必须是 en dash（U+2013），不是 ASCII 减号")
+        void intervalLabelsUseEnDash() {
+            int buckets = ChartService.bucketCount();
+            for (int i = 1; i < buckets - 1; i++) {
+                String key = ChartService.bucketKeyAt(i);
+                String lb = ChartService.bucketLabel(key);
+                // 用转义写，免得「看起来一样」的两个字符在评审时被看成同一个
+                String enDash = "\u2013";
+                assertTrue(lb.contains(enDash),
+                        "分档 " + key + " 的标签「" + lb + "」里没有 en dash（U+2013）。"
+                                + "区间必须用 U+2013；写成 ASCII 减号会被读成「减」");
+                assertFalse(lb.contains("-"),
+                        "分档 " + key + " 的标签「" + lb + "」里出现了 ASCII 减号。"
+                                + "区间分隔符必须是 U+2013——两种横线混用时产物内部自相矛盾");
+            }
+        }
+    }
+
+    // ==================================================================
+    /**
+     * <b>分档边界不许在源码里留字面量副本。</b>
+     *
+     * <p><b>为什么必须打源码，而不能打值：</b>
+     * 「引用常量派生出来的值」与「把常量值又抄一遍」这两种写法，
+     * <b>在运行时的值永远相等</b>——所以 {@code assertTrue(csv.contains("2160"))}、
+     * {@code assertEquals(2160, ...)} 这类断言<b>在结构上不可能区分它们</b>，
+     * 抄一遍的人<b>一定会是绿的</b>。而「抄一遍」正是这处缺陷的全部内容：
+     * 值没算错，只是多了一个需要同步的副本。
+     *
+     * <p>于是「只有一个来源」这件事<u>只有读源码才能验</u>：
+     * <ul>
+     *   <li><b>允许</b>的形态：从 {@link ChartService#bucketKeyAt(int)} /
+     *       {@link ChartService#bucketLowerHours(int)} /
+     *       {@link ChartService#bucketUpperHours(int)} 取值；</li>
+     *   <li><b>不允许</b>的形态：源码文本里再写一份天数、小时数或档位代号。</li>
+     * </ul>
+     *
+     * <p><b>必须先剥注释再数。</b>剥离前，两个文件各有一处命中，都在注释里：
+     * {@code ChartService} 的 javadoc 里用来举例的分档代号、
+     * {@code ChartExportService} 里「末档的 2160 = 24 × 90」这段解释。
+     * 注释里的值是<b>说明</b>，不参与任何计算；不剥注释就会把解释当成副本，
+     * 把人逼去删注释——而那段注释正是「为什么不能抄」的唯一记录。
+     *
+     * <p><b>本条与产物侧的值断言必须成对存在</b>：只有值断言时，
+     * 「抄一遍但抄对了」仍能过；只有本条时，一个绕开常量、从入参取边界的新出口
+     * 也能过（源码里确实没有字面量）。两条分开写在两个文件里，是故意的。
+     */
+    @Nested
+    @DisplayName("分档边界不许有字面量副本（源码级）")
+    class NoLiteralCopies {
+
+        private static final String SERVICE_SRC =
+                "src/main/java/com/ccr/web/stats/ChartService.java";
+        private static final String EXPORT_SRC =
+                "src/main/java/com/ccr/web/stats/export/ChartExportService.java";
+
+        @Test
+        @DisplayName("导出侧不写末档小时数，也不写任何档位代号")
+        void exportSideWritesNoEdgeLiteral() {
+            String raw = readSource(EXPORT_SRC);
+            String src = stripJavaComments(raw);
+            // 活性检查：扫描器若把整个文件当注释剥掉，下面每一条「数为 0」都会自动通过
+            assertTrue(src.contains("appendLosRows"),
+                    "剥注释后读不到 appendLosRows，扫描器可能把整个文件吞掉了");
+
+            String lastEdge = String.valueOf(24 * ChartService.LOS_MAX_DAYS);
+            assertEquals(0, countOf(src, lastEdge),
+                    "ChartExportService.java（去注释后）仍出现末档边界的小时数 " + lastEdge
+                            + "。它恰好等于 24 × ChartService.LOS_MAX_DAYS，"
+                            + "抄一遍就又是一份副本：改阈值时 SQL 的分档与图注会跟着变、"
+                            + "这份 CSV 不会，于是同一份 los.csv 里"
+                            + "图注说「超过 N 天」而数据表仍写旧的小时数——"
+                            + "两个数在同一份文件里，各自都自洽，没有断言会红。"
+                            + "请改用 ChartService.bucketLowerHours(i) / bucketUpperHours(i)");
+            for (int i = 0; i < ChartService.bucketCount(); i++) {
+                String key = ChartService.bucketKeyAt(i);
+                assertEquals(0, countOf(src, "\"" + key + "\""),
+                        "ChartExportService.java（去注释后）仍写死档位代号 \"" + key + "\"。"
+                                + "代号里含天数，写成字面量等于把日界表又抄一遍");
+            }
+        }
+
+        @Test
+        @DisplayName("ChartService 自身也不写档位代号与末档小时数字面量")
+        void serviceWritesNoBucketLiteral() {
+            String raw = readSource(SERVICE_SRC);
+            String src = stripJavaComments(raw);
+            assertTrue(src.contains("bucketCase"),
+                    "剥注释后读不到 bucketCase，扫描器可能把整个文件吞掉了");
+
+            for (int i = 0; i < ChartService.bucketCount(); i++) {
+                String key = ChartService.bucketKeyAt(i);
+                assertEquals(0, countOf(src, "\"" + key + "\""),
+                        "ChartService.java（去注释后）仍出现档位代号字面量 \"" + key + "\"。"
+                                + "这是最早的那一份副本：它同时被分档 SQL 与中文标签使用，"
+                                + "所以它会和 BUCKET_DAYS 一起漂。代号请由 bucketKeyAt(i) 拼接");
+            }
+            String lastEdge = String.valueOf(24 * ChartService.LOS_MAX_DAYS);
+            assertEquals(0, countOf(src, lastEdge),
+                    "ChartService.java（去注释后）仍出现末档边界的小时数 " + lastEdge
+                            + "，它应由 bucketUpperHours(i) 现算出来");
+        }
+
+        /**
+         * <p><b>一条「数到 0」的断言，最危险的失败方式是被测的扫描器自己坏了</b>：
+         * 例如把所有内容都当注释剥掉，于是任何文件都「没有副本」，全绿。
+         * 本条用一段人造源码校准扫描器本身——注释里的不算、代码里的必须数到。
+         */
+        @Test
+        @DisplayName("扫描器校准：注释里的值不算，代码里的值必须数到")
+        void scannerStripsCommentsButKeepsCode() {
+            // 用字符串拼接构造，避免这一段自己变成「注释 + 代码」的混淆样本
+            String probe = "// 注释里的 2160 不算\n" + "String a = \"2160\";\n";
+            assertEquals(2, countOf(probe, "2160"), "校准基准本身不对：原文应有两处");
+            assertEquals(1, countOf(stripJavaComments(probe), "2160"),
+                    "扫描器未剥掉行注释（数到 2），或把代码也剥掉了（数到 0）");
+        }
+
+        /** 按相对路径读源码（相对项目根，surefire 的工作目录就是项目根） */
+        private static String readSource(String relPath) {
+            try {
+                return java.nio.file.Files.readString(
+                        java.nio.file.Path.of(relPath), java.nio.charset.StandardCharsets.UTF_8);
+            } catch (java.io.IOException e) {
+                throw new AssertionError("读不到源码：" + relPath, e);
+            }
+        }
+
+        /** 数 {@code needle} 在 {@code haystack} 里出现的次数（不重叠） */
+        private static int countOf(String haystack, String needle) {
+            if (needle.isEmpty()) {
+                return 0;
+            }
+            int hits = 0;
+            int from = 0;
+            while (true) {
+                int at = haystack.indexOf(needle, from);
+                if (at < 0) {
+                    return hits;
+                }
+                hits++;
+                from = at + needle.length();
+            }
+        }
+
+        /**
+         * 剥掉注释，原样保留字符串与字符常量。
+         *
+         * <p>必须认识字符串与字符常量：{@code "WHERE s.del_flag = '0'"} 里的
+         * {@code '0'} 若被当成字符常量的开始，行尾剩下的那个单引号会把后面的代码
+         * 整段当成「未闭合的字符常量」吞掉——扫描器于是永远数到 0。
+         * 也认识文本块（{@code """}），并把注释替换成一个空格而不是删掉，
+         * 免得相邻两段代码粘连出新的字面量。
+         */
+        private static String stripJavaComments(String s) {
+            StringBuilder out = new StringBuilder(s.length());
+            int i = 0;
+            int n = s.length();
+            while (i < n) {
+                char c = s.charAt(i);
+                // 文本块：""" ... """
+                if (c == '"' && i + 2 < n && s.charAt(i + 1) == '"' && s.charAt(i + 2) == '"') {
+                    out.append("\"\"\"");
+                    i += 3;
+                    while (i < n) {
+                        if (s.charAt(i) == '\\' && i + 1 < n) {
+                            out.append(s.charAt(i)).append(s.charAt(i + 1));
+                            i += 2;
+                        } else if (s.charAt(i) == '"' && i + 2 < n
+                                && s.charAt(i + 1) == '"' && s.charAt(i + 2) == '"') {
+                            out.append("\"\"\"");
+                            i += 3;
+                            break;
+                        } else {
+                            out.append(s.charAt(i));
+                            i++;
+                        }
+                    }
+                    continue;
+                }
+                // 行注释
+                if (c == '/' && i + 1 < n && s.charAt(i + 1) == '/') {
+                    while (i < n && s.charAt(i) != '\n') {
+                        i++;
+                    }
+                    out.append(' ');
+                    continue;
+                }
+                // 块注释（含 javadoc）
+                if (c == '/' && i + 1 < n && s.charAt(i + 1) == '*') {
+                    i += 2;
+                    while (i + 1 < n && !(s.charAt(i) == '*' && s.charAt(i + 1) == '/')) {
+                        i++;
+                    }
+                    i = Math.min(n, i + 2);
+                    out.append(' ');
+                    continue;
+                }
+                // 字符串常量：整体原样保留，内部不认注释标记
+                if (c == '"') {
+                    out.append(c);
+                    i++;
+                    while (i < n) {
+                        char d = s.charAt(i);
+                        out.append(d);
+                        i++;
+                        if (d == '\\' && i < n) {
+                            out.append(s.charAt(i));
+                            i++;
+                        } else if (d == '"' || d == '\n') {
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                // 字符常量：同上
+                if (c == '\'') {
+                    out.append(c);
+                    i++;
+                    while (i < n) {
+                        char d = s.charAt(i);
+                        out.append(d);
+                        i++;
+                        if (d == '\\' && i < n) {
+                            out.append(s.charAt(i));
+                            i++;
+                        } else if (d == '\'' || d == '\n') {
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                out.append(c);
+                i++;
+            }
+            return out.toString();
+        }
     }
 
     // ==================================================================

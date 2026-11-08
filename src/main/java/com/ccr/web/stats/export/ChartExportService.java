@@ -244,15 +244,18 @@ public class ChartExportService {
     private void appendLosRows(StringBuilder csv, List<Map<String, Object>> buckets,
                                long total) {
         // 档位边界写进数据表：只有「<1d」这种标签时，读者无法知道 1 天的
-        // 边界是 24 小时还是 24.0001 小时，复现时对不上
+        // 边界是 24 小时还是 24.0001 小时，复现时对不上。
+        //
+        // 【边界从 ChartService 派生，本文件不写任何天数或小时数】
+        // 原先这里手写了七对字面量，其中末档的 2160 = 24 × 90 是 LOS_MAX_DAYS 的
+        // 第二份副本。改阈值时 SQL 的末档边界会跟着变、这份 CSV 不会，于是同一份
+        // los.csv 里图注（读常量）与数据表（读字面量）各说一个天数区间，
+        // 而两边看起来都对——没有断言能发现，因为两边都「自洽」。
         Map<String, String[]> edges = new LinkedHashMap<>();
-        edges.put("<1d", new String[]{"0", "24"});
-        edges.put("1-3d", new String[]{"24", "72"});
-        edges.put("3-7d", new String[]{"72", "168"});
-        edges.put("7-14d", new String[]{"168", "336"});
-        edges.put("14-30d", new String[]{"336", "720"});
-        edges.put("30-90d", new String[]{"720", "2160"});
-        edges.put(">90d", new String[]{"2160", ""});
+        for (int i = 0; i < ChartService.bucketCount(); i++) {
+            edges.put(ChartService.bucketKeyAt(i),
+                    new String[]{ChartService.bucketLowerHours(i), ChartService.bucketUpperHours(i)});
+        }
         for (Map<String, Object> b : buckets) {
             String bucket = String.valueOf(b.get("bucket"));
             long n = ((Number) b.get("n")).longValue();
