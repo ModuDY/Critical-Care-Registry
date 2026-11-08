@@ -187,10 +187,20 @@ public final class PackTextWriter {
      * 同一件事。两处各写一遍时，某人改一处而漏另一处，包里就是
      * 「continuous 说 mean±SD、continuous_summary 说 median[IQR]」——
      * 两份都在、都读得通、互相矛盾。用同一个常量取，改一处必然改两处。
+     *
+     * <p><b>为什么拆成 {@link #CONTINUOUS_SHAPE} + 一句百分比说明：</b>
+     * {@code continuous} 只需要「形态」那半句，把整段（含百分比那句）拼进去会
+     * 让连续变量的口径里混进一句讲百分比的话。故拆开：{@code continuous} 引用
+     * {@code CONTINUOUS_SHAPE}，本节 = {@code CONTINUOUS_SHAPE} + 百分比说明。
+     * <b>两个产物都由同一个子串拼出，矛盾在结构上不可能发生。</b>
+     * （此前 {@code CONTINUOUS_SUMMARY} 虽已提出，但 {@code continuous} 仍是手写的
+     * 逐字副本——注释写着「两处从同一个常量取」，而代码并没有，注释在撒谎。）
      */
+    public static final String CONTINUOUS_SHAPE =
+            "正态时给「均值 ± 标准差」，否则给「中位数 [Q1, Q3]」";
+
     public static final String CONTINUOUS_SUMMARY =
-            "正态时给「均值 ± 标准差」，否则给「中位数 [Q1, Q3]」；"
-                    + "百分比的非缺失分母，不含缺失。";
+            CONTINUOUS_SHAPE + "；百分比的非缺失分母，不含缺失。";
 
     // ================================================================
     // 缺口声明的固定文案（PRD §4.2.1）
@@ -847,10 +857,23 @@ public final class PackTextWriter {
                         + "判据决定「mean±SD 还是 median[IQR]」，也决定用 t 还是 U 检验。");
         // 舍入位数。读者算到 0.0001 的差异会被误判为「复现失败」，
         // 而实际只是这里多舍了一位。
+        //
+        // 【这几个数必须与真正写表格的方法一致，不许「按惯例写」】
+        // 实测过两处不一致（下文的写法已按实现改正，两处都改错过）：
+        // ① 原写「p 保留 4 位」，而表里的 p 来自 TestResult.formatP()，它是 %.3f；
+        //    pValue < 0.001 时它输出**字面量** <0.001，不是 0.000。复现者按 4 位复算，
+        //    看到 0.0123 与 0.012 的差会判「复现失败」——而两份都「看起来对」。
+        // ② 原写「连续变量…及最值均保留 2 位」，而表内单元格来自
+        //    Descriptive.Line.format()，它是 %.1f。2 位只存在于 map 的原始字段里，
+        //    **不随本包发出**——故这句话在包内无法兑现。
+        // 判据：PackDeterminismGuardTest$RoundingClaimMatchesTable
+        // （它同时钉住「格式化器真的输出几位」与「本段文字写的是几位」，两边互锁）。
         stats.put("rounding",
-                "p 保留 4 位（显示层 <0.001 作转义）；检验统计量 3 位；df 自由度 2 位；"
-                        + "SMD 3 位；百分比与缺失率 1 位；连续变量的均值/标准差/中位数/四分位数"
-                        + "及最值均保留 2 位。");
+                "p 保留 3 位；pValue < 0.001 时写字面量 `<0.001`（不写 0.000）；"
+                        + "SMD 3 位；百分比与缺失率 1 位；"
+                        + "连续变量在表内按 1 位小数显示（`Descriptive.Line.format()`："
+                        + "正态时「均值 ± 标准差」，否则「中位数 [Q1, Q3]」）；"
+                        + "检验统计量与自由度不进本包（Table 1 只有 p 与检验方法两列）。");
         // `date_range_semantics` **不在这里**，在 `environment` 节（PRD §3.4 末段与 C14′①）。
         // 理由：它与 `build_timezone` 是同一件事的两面——时区决定边界落在哪、
         // 语义决定边界开闭，改一边就得改另一边。拆到两节会让读者只改一处。
@@ -861,13 +884,19 @@ public final class PackTextWriter {
         // （报什么统计量）两个键，而**两个半句缺任何一个都会让复现者算出别的表**：
         // 只留检验选择，读者不知表里写 mean±SD 还是 median[IQR]；
         // 只留统计量形态，读者不知用 t 还是 U。故并进同一个键，两半都写全。
-        // 判据「两半都在」由 C14 断言（只查「键都在」时，缺一半的 `continuous` 照样绿）。
+        // 判据「两半都在」由 PackDeterminismGuardTest$EvidenceAndStatisticsArePresent
+        // 的 continuousCarriesBothHalves 断言（其 DisplayName 以 C14 开头）。
+        // 原注释只写「由 C14 断言」——在 PackTextWriter 里 grep「C14」找不到指向哪条用例，
+        // 故此处写明类名与方法名。
+        // 另有 continuousShapeIsSharedWithSummary 断言两处形态句是**同一个字符串**
+        // （前者查「两半都在」，后者查「两处不可能各说各的」，两者不重复：
+        //  逐字副本时前者全绿、后者会红）。
         stats.put("continuous",
                 "**检验选择**：两组均判为正态 → Welch t（不假设等方差）；"
                         + "任一组判为非正态 → Mann-Whitney U。"
                         + "组数 ≥3 时不退化为两两 t 检验，显式标注「不支持」"
                         + "（多组比较需方差分析或 Kruskal-Wallis，本版未实现）。 "
-                        + "**统计量形态**：正态时给「均值 ± 标准差」，否则给「中位数 [Q1, Q3]」。");
+                        + "**统计量形态**：" + CONTINUOUS_SHAPE + "。");
         // 分类变量的期望频数阈值**从常量插值，不写死 5**（§15 C14‴ 结构断言）。
         // 写死 5 的后果：某人把 EXPECTED_MIN 调成 10（部分期刊要求）后，
         // 包里方法学仍声明「< 5 用 Fisher」，而实际判据已是 10——
@@ -879,11 +908,20 @@ public final class PackTextWriter {
                         + trimNumber(HypothesisTest.EXPECTED_MIN)
                         + " → Fisher 精确检验（仅 2×2）；否则 → 卡方"
                         + "（2×2 时带 Yates 连续性校正）。");
+        // 【比较符必须写出来，不能只给一个数】
+        // smd_balanced 是数值 0.1，光看这个数分不清是 < 还是 ≤。
+        // 实现是 **严格小于**（EffectSize.Smd.balanced()：value < SMD_BALANCED），
+        // 恰好等于 0.1 不算平衡。这类分歧在小样本亚组里会正好卡在边界上，
+        // 而两边都能自圆其说。
+        // 【null 语义也必须写】SMD 未计算时 value 为 null、表内显示「—」，
+        // 而「—」被读成 0 就会得出「该变量完全平衡」的结论。
         stats.put("smd",
                 "连续变量：|均值差| / **合并**标准差（Austin 2011）；"
                         + "二分类：用比例的标准差形式；"
                         + "多分类：取各「该类 vs 其余」二分类 SMD 的最大值。"
-                        + "**SMD 与样本量无关**，判「平衡」的阈值见 smd_balanced。");
+                        + "**SMD 与样本量无关**。判「平衡」的比较符是**严格小于**："
+                        + "`|SMD| < smd_balanced`（= 0.1），**等于 0.1 不算平衡**。"
+                        + "未计算时 SMD 为 `null`、表内显示「—」，**「—」不得读作 0**。");
         // 【p_correction 与 p_correction_note 是两个键，不许合成一个】（PRD §3.4）
         // 合成一个（把整段中文塞进 p_correction）时，任何想断言「本包未校正」的检查
         // 都只能做**子串匹配**，而子串匹配在一句话被改成「未校正（除亚组分析外）」后

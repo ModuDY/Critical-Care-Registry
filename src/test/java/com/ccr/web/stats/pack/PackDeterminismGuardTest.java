@@ -1,5 +1,7 @@
 package com.ccr.web.stats.pack;
 
+import com.ccr.stats.Descriptive;
+import com.ccr.stats.HypothesisTest;
 import com.ccr.web.cohort.CohortFilter;
 import com.ccr.web.stats.Table1Service;
 import com.ccr.web.stats.export.ChartExportService;
@@ -1183,6 +1185,149 @@ class PackDeterminismGuardTest {
                                     + "接收方按半角 grep 表头 0 命中，会把缺失组当真实类别"),
                     () -> assertFalse(md.contains(half),
                             "table1.md 不得出现半角「" + half + "」，理由同 table1.csv"));
+        }
+    }
+
+    /**
+     * <b>{@code statistics} 里的散文必须与真正写表格的格式化器一致。</b>
+     *
+     * <p>这一节最危险的错法不是「写错一个字」，而是<b>写了一个看起来合理的数</b>：
+     * 「p 保留 4 位」读起来比「3 位」更专业，「连续变量保留 2 位」也符合很多期刊要求——
+     * 而实际格式化器给的是 3 位与 1 位。复现者拿包里声明的位数去复算，得到
+     * 0.0123，表里是 0.012，于是结论是<b>「我复现失败」</b>——
+     * 而真正失败的是这段声明，且它不会报错、不会崩溃、sha256sum 也发现不了。
+     *
+     * <p><b>为什么要同时钉「格式化器」与「散文里的数」：</b>只钉一侧时，
+     * 改另一侧照样绿。两边都钉住，任何一边单独改动都会红，
+     * 而红的失败信息会告诉改动者「另一边也要改」。
+     */
+    @Nested
+    @DisplayName("R：statistics 的位数与形态声明必须与实际格式化器一致")
+    class StatisticsClaimsMatchTable {
+
+        /**
+         * <b>改坏动作：把 {@code formatP()} 的 {@code %.3f} 改成 {@code %.4f} → 本用例红。</b>
+         *
+         * <p>三个值分别守三件事：3 位、{@code <0.001} 的字面量转义、以及
+         * <b>不输出 0.000</b>（p 恰为 0 时小数格式会给出 0.000，读者会误以为算错了）。
+         */
+        @Test
+        @DisplayName("表内 p 是 3 位小数；<0.001 走字面量")
+        void pIsPrintedWithThreeDecimals() {
+            assertEquals("0.123",
+                    new HypothesisTest.TestResult("chi2", 3.0, 1.0, 0.123456, null).formatP(),
+                    "表内 p 必须是 3 位小数。声明（statistics.rounding）与这里不一致时，"
+                            + "复现者会按声明的位数复算，然后把 0.0123 vs 0.012 判成复现失败");
+            assertEquals("<0.001",
+                    new HypothesisTest.TestResult("chi2", 3.0, 1.0, 0.0009, null).formatP(),
+                    "pValue < 0.001 必须输出字面量 <0.001，不许输出 0.001 或 0.000");
+            assertEquals("<0.001",
+                    new HypothesisTest.TestResult("chi2", 3.0, 1.0, 0.0, null).formatP(),
+                    "p 恰为 0 时同样走 <0.001，绝不输出 0.000——"
+                            + "0.000 会让读者以为「完全没有差异」而不是「小于千分之一」");
+        }
+
+        /**
+         * <b>改坏动作：把 {@code Descriptive.Line.round()} 的 {@code %.1f} 改成 {@code %.2f} → 本用例红。</b>
+         *
+         * <p>取 {@code n = 6}（&lt; 8 判非正态），故走「中位数 [Q1, Q3]」分支；
+         * 断言方式是「文本里每一段小数都恰好 1 位」，而不是比对整串——
+         * 整串比对会把「数字对不对」和「位数对不对」混成一条失败信息。
+         */
+        @Test
+        @DisplayName("表内连续变量是 1 位小数（不是 2 位）")
+        void continuousCellIsPrintedWithOneDecimal() {
+            String cell = Descriptive.describeContinuous(
+                    List.of(1.0, 2.0, 3.0, 4.0, 5.0, 6.0), false).format();
+            java.util.regex.Matcher m = java.util.regex.Pattern
+                    .compile("\\.(\\d+)").matcher(cell);
+            int seen = 0;
+            while (m.find()) {
+                seen++;
+                assertEquals(1, m.group(1).length(),
+                        "连续变量单元格里的每个数都必须是 1 位小数，实际单元格为「" + cell + "」。"
+                                + "改成 2 位会让包内声明（1 位）与表内取值（2 位）不一致，"
+                                + "而两份都看起来对");
+            }
+            assertTrue(seen >= 2,
+                    "本用例要求单元格里至少有 2 个带小数的数（中位数与四分位数），"
+                            + "实际「" + cell + "」——fixture 或分支选错了，"
+                            + "这条断言就什么都没测");
+        }
+
+        /**
+         * <b>改坏动作：把 {@code rounding} 的「3 位」改回「4 位」，或改回「均保留 2 位」→ 本用例红。</b>
+         *
+         * <p>读的是<b>产物里</b>的那段文字，不是源码里的字符串：源码里拼串时
+         * 断行位置会变、引号风格会变，只有产物里的那段是接收方真正看到的。
+         * 同时断言旧错法<b>不得复活</b>——「4 位」与「均保留 2 位」是本条要防的两种原话。
+         */
+        @Test
+        @DisplayName("rounding 的声明与上面两条实测位数一致")
+        void roundingTextDeclaresTheSameNumbers() {
+            PackBuilder.Built built = build(snapshot("2026-11-07 22:00:00"),
+                    "2026-11-07 22:00:00");
+            String rounding = jsonOf(built).path("statistics").path("rounding").asText("");
+            assertFalse(rounding.isEmpty(), "statistics.rounding 必须存在且非空");
+
+            assertAll(
+                    () -> assertTrue(rounding.contains("p 保留 3 位"),
+                            "rounding 必须声明 p 为 3 位（实际：" + rounding + "）"),
+                    () -> assertTrue(rounding.contains("1 位小数"),
+                            "rounding 必须声明连续变量按 1 位小数显示（实际：" + rounding + "）"),
+                    () -> assertFalse(rounding.contains("p 保留 4 位"),
+                            "旧错法「p 保留 4 位」不得复活：表里是 3 位"),
+                    () -> assertFalse(rounding.contains("均保留 2 位"),
+                            "旧错法「连续变量…均保留 2 位」不得复活：2 位的原始值不随本包发出，"
+                                    + "这句话在包内无法兑现"),
+                    () -> assertTrue(rounding.contains("<0.001"),
+                            "rounding 必须写明 <0.001 的字面量转义，否则读者会把 0.001 当成实测值"));
+        }
+
+        /**
+         * <b>{@code continuous} 的形态句必须<b>引用</b> {@code CONTINUOUS_SHAPE}，不是逐字副本。</b>
+         *
+         * <p><b>本条不重复 {@link EvidenceAndStatisticsArePresent#continuousCarriesBothHalves()}：</b>
+         * 那条查「两半都在」（内容覆盖），本条查「两处是同一个字符串」（结构）。
+         *
+         * <p><b>⚠️ 产物侧的断言单独是盲的，这一点实测过：</b>把
+         * {@code + CONTINUOUS_SHAPE} 换回逐字副本之后，产物侧那三条
+         * （{@code contains} / {@code startsWith} / 不含 {@code median[IQR]}）<b>全绿</b>——
+         * 因为「逐字副本」的值<b>就是常量值</b>。故
+         * {@code contains(某个常量的值)} <b>在结构上不可能</b>区分「引用」与「复制」。
+         * 能区分的只有源码文本：{@code + CONTINUOUS_SHAPE} 的出现次数。
+         *
+         * <p>这正是本类反复在防的弱判据形态：断言写得像在守结构，实际只守住了值。
+         */
+        @Test
+        @DisplayName("continuous 的形态句必须引用 CONTINUOUS_SHAPE（副本时产物侧全绿，只有源码侧会红）")
+        void continuousShapeIsSharedWithSummary() {
+            PackBuilder.Built built = build(snapshot("2026-11-07 22:00:00"),
+                    "2026-11-07 22:00:00");
+            com.fasterxml.jackson.databind.JsonNode stats = jsonOf(built).path("statistics");
+            String continuous = stats.path("continuous").asText("");
+            String summary = stats.path("continuous_summary").asText("");
+
+            // ---- 产物侧：两处都含同一个形态句（内容对，但区分不了引用与复制）----
+            assertAll(
+                    () -> assertTrue(continuous.contains(PackTextWriter.CONTINUOUS_SHAPE),
+                            "continuous 的「统计量形态」半句必须取自 CONTINUOUS_SHAPE，"
+                                    + "实际：" + continuous),
+                    () -> assertTrue(summary.startsWith(PackTextWriter.CONTINUOUS_SHAPE),
+                            "continuous_summary 必须以同一个 CONTINUOUS_SHAPE 开头，"
+                                    + "实际：" + summary),
+                    () -> assertFalse(continuous.contains("median[IQR]"),
+                            "不得出现与「中位数 [Q1, Q3]」并列的另一种写法："
+                                    + "两处各写一遍正是本条要防的形态"));
+
+            // ---- 源码侧：必须是引用（这一条才真正抓「逐字副本」）----
+            String src = stripJavaComments(readSource("src/main/java/com/ccr/web/stats/pack/"
+                    + "PackTextWriter.java"));
+            assertEquals(1, countOf(src, "+ CONTINUOUS_SHAPE"),
+                    "PackTextWriter 源码里必须恰好有一处 `+ CONTINUOUS_SHAPE`"
+                            + "（即 continuous 的形态半句）。写成逐字副本时这里是 0，"
+                            + "而上面三条产物断言全绿——那正是「改一处漏一处」的起点："
+                            + "两份都在、都读得通、互相矛盾。");
         }
     }
 
