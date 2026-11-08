@@ -414,6 +414,40 @@ class PackConsistencyGuardTest {
                             "必须进 softGaps: " + r.softGaps()));
         }
 
+        /**
+         * <b>截断说明里不许写具体的字符上限数。</b>
+         *
+         * <p>原写「该列历史上限 900 字符，现为 8000」。两个数都读不到出处：
+         * {@code ManifestService.CLIP_COHORT_TEXT} 是 {@code private}（跨包读编译不过），
+         * 而同类的 {@code CLIP_SHORT_COL} <b>恰好也是 900</b> —— 那是另一类列的上限
+         * （{@code hash_columns} / {@code algorithm_versions}），其注释明写
+         * 「两类语义不同，上限不能共用」。引用它等于把一个正确的数贴到错误的语义上。
+         * 而 {@code 8000} 一旦随版本改动，产物里没有任何断言会发现，文案静默变成假话。
+         *
+         * <p><b>本条断言的是「这件事本身」（不写数），不是某个具体数字</b>：
+         * 断言 {@code import} 一个常量值会把未来的正确改动判成红。
+         */
+        @Test
+        @DisplayName("截断说明不得写死字符上限（900 / 8000），且必须仍说明「被截断」")
+        void clipNoteCarriesNoHardcodedLimit() {
+            WhereCheck wc = WhereCheck.compare(
+                    filter("a"), compiled("s.del_flag='0' AND k LIKE ?", List.of("%a%")),
+                    "s.del_flag='0' AND k LIKE ?...", "[\"%a%\"]");
+            String note = wc.compareNote();
+            assertAll(
+                    () -> assertTrue(wc.whereTruncated(),
+                            "本用例要的是「WHERE 被截断」这一支，否则下面断言的是别处的文案"),
+                    () -> assertFalse(note.contains("900"),
+                            "截断说明不得出现 900：那是 CLIP_SHORT_COL 的值（另一语义族），"
+                                    + "而 CLIP_COHORT_TEXT 是 private 读不到。实际：" + note),
+                    () -> assertFalse(note.contains("8000"),
+                            "截断说明不得出现 8000：它随平台版本变，产物里没有断言会发现"
+                                    + "它已过期。实际：" + note),
+                    () -> assertTrue(note.contains("截断"),
+                            "删掉数字不是删掉信息：必须仍告诉读者「为什么只比到前缀」。"
+                                    + "实际：" + note));
+        }
+
         @Test
         @DisplayName("冻结条件项已在 items 里时，同一缺口不得被报告两遍")
         void whereGapNotReportedTwice() {
