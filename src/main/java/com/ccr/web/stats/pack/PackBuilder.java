@@ -983,12 +983,23 @@ public class PackBuilder {
                         + "**只判有无记录，不判分项是否为空**——有一条记录即算「有评分」，"
                         + "哪怕六项全缺。（ChartService.scoreCompare 第 532–539 行）",
                 PackConsistencyChecker.SRC_SCORE));
+        // 【本条的 definition 只许写判据，不许写例数】
+        // 曾在此处写「实测全库仅 41 例」，而 Table1Variables 的缺项分档表
+        // （缺 1 项 145、2 项 1894、3 项 1010、4 项 197、5 项 52、6 项 3325，
+        // 合计 6,623，且没有「0 项」这一档）推出的「六项齐全 = 0 例」。
+        // 两个数在同一个仓库里互相矛盾，且本字段经 denominatorLedger() 进
+        // analysis-config.json 的 denominators[].definition —— 是**会发给外部机构**的
+        // 定义文本，读者无从判断该信哪一个。
+        // 处置是删掉那半句，而不是换成动态值：那句话的唯一作用是举例说明
+        // 「齐全 ≠ 可用」，而例子举错了；前半句「齐全要求缺项 = 0」本身正确且不依赖任何数。
+        // ⚠️ 不许补 assertEquals(41, …) 或 assertEquals(0, …) 把它钉住 ——
+        // 这个数**已经变过一次而没人发现**（41 与 0 的矛盾即证据），
+        // 补断言会把它从「与事实脱钩的数」升级成「契约」。
         out.add(denom("score_scored_n", "其中缺项 ≤1、可判读者", d.get("scoreN"),
                 "SOFA 六项（呼吸/凝血/肝/循环/神经/肾）中缺项数 ≤ 1，"
                         + "即 SofaScore.researchUsable() 的 missingItemCount() <= 1"
                         + "（SofaScore.java 第 107–109 行；ChartService.SOFA_USABLE_MISSING = 1，"
-                        + "第 454 行据此过滤）。**不是「六项齐全」**——齐全要求缺项 = 0，"
-                        + "实测全库仅 41 例",
+                        + "第 454 行据此过滤）。**不是「六项齐全」**——齐全要求缺项 = 0。",
                 PackConsistencyChecker.SRC_SCORE));
         out.add(denom("dictionary_total", "字典条目总数", d.get("dictTotal"),
                 "dim_item 全量（del_flag='0'），不经过页面 MAX_ITEMS_PER_MODULE 截断",

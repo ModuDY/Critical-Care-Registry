@@ -1,6 +1,7 @@
 package com.ccr.web.stats.pack;
 
 import com.ccr.web.cohort.CohortFilter;
+import com.ccr.web.stats.Table1Service;
 import com.ccr.web.stats.export.ChartExportService;
 import com.ccr.web.stats.export.ChartFigure;
 import com.ccr.web.stats.export.Figure;
@@ -16,6 +17,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeSet;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
@@ -871,7 +873,11 @@ class PackDeterminismGuardTest {
         }
 
         /**
-         * <b>判据本身：四条交叉，两条正向两条反向。</b>
+         * <b>判据本身：四条交叉（两条正向 + 两条反向）+ 一条真实形态。</b>
+         *
+         * <p>第五条（描述非空 + where 是<b>空串</b>）与第四条走同一个分支，
+         * 不增加分之覆盖，它守的是「真实会发生的输入」——WhereCheck 编译不出条件时
+         * 产出的就是空串而不是 {@code 1=1}。写它的理由见 {@link #isEmptyRequiresBothConditions()}。
          *
          * <p>这是 <b>纯函数级</b>的用例，它证明的是「判据对了」；下面
          * {@link #builderFeedsBothArguments()} 才证明「构建器真的把两个条件都喂进来了」。
@@ -899,7 +905,19 @@ class PackDeterminismGuardTest {
                                     + "描述非空说明系统认为有筛选，"
                                     + "而 where 恒真说明「筛选非空却编译不出条件」，"
                                     + "那是 WhereCheck 有 fail 路径的矛盾状态，"
-                                    + "包里的 is_empty 若判成 true，这个信号就丢了"));
+                                    + "包里的 is_empty 若判成 true，这个信号就丢了"),
+
+                    // ---- 第五格：矛盾状态的**真实形态** ----
+                    // 上面第四条用的是 1=1（一个假设出来的恒真式），而 WhereCheck 的
+                    // fail 路径产出的其实是**空串**。两者在本实现里走同一个分支
+                    // （noDescribe==false 已短路），故这一条不增加分之覆盖——
+                    // 它的价值是把「真实会发生的那种输入」写进测试，
+                    // 将来若有人给 whereSql 的空串加特例（"空串说明无条件"），
+                    // 这一条会红，而 1=1 那一条抓不到同一个改动
+                    () -> assertFalse(PackTextWriter.isEmptyFilter(List.of("停留天数：≥3"), ""),
+                            "描述非空 + where 为空串 ⇒ **必须 false**。这是 WhereCheck "
+                                    + "编译不出条件时包里的真实形态（不是 1=1）；"
+                                    + "判成 true 时读者会以为这批人没筛过，后续所有分母都对不上"));
         }
 
         /**
@@ -946,6 +964,225 @@ class PackDeterminismGuardTest {
                     "本 fixture 带 losDaysMin=3.0 且 where 含 ?，is_empty 必须是 false。"
                             + "若是 true，读者会把「筛过的人群 3,849」读成「全量 6,623 的一个子集"
                             + "但从没筛过」，而这个误读不会触发任何报错");
+        }
+    }
+
+    /**
+     * <b>节键集：读者「按节找字段」的唯一依据。</b>
+     *
+     * <p>这一批守的不是「字段有没有值」，而是<b>字段在哪一节、一共几个</b>。
+     * 它对应的失败形态有两个，都不会报错：
+     * <ol>
+     *   <li><b>搬迁只搬了一半</b>——旧键留在原节、新键也写了一份。两处同值时
+     *       没有任何断言会红，改一处之后包里就有两个答案，而两份都读得通；</li>
+     *   <li><b>「顺手多写一个」</b>——例如把 {@code database_alias} 也从 environment
+     *       复制进 {@code compiled}，理由是「它跟 where_sql 有关」。这不会破坏任何解析。</li>
+     * </ol>
+     *
+     * <p><b>为什么键数写成「恰好 7 / 恰好 14」而不是「至少 7 / 至少 14」：</b>
+     * 上界断言是唯一能抓「多写一个」的形状。下界断言抓不到第 2 类失败形态。
+     *
+     * <p><b>⚠️ {@code statistics} 是 14 不是 11。</b>曾有报告称「{@code statistics}
+     * 应当恰好 11 键」，若照此写断言，真包上<b>必红</b>，而红的方向会诱导人去删掉
+     * {@code min_group_n_rule} / {@code smd_balanced} / {@code continuous_summary}
+     * 这三个<b>合法补充键</b>——它们是「数值键 + 中文说明键」分离的产物，
+     * 与 {@code p_correction} / {@code p_correction_note} 拆开同源。删掉是真实损失：
+     * 接收方读得到 0.05，读不出「为什么是 0.05、小样本时怎么办」。
+     */
+    @Nested
+    @DisplayName("Q：compiled 恰好 7 键 / statistics 恰好 14 键 / 顶层 10 必在、至多 12")
+    class ConfigSectionKeySets {
+
+        /**
+         * <b>改坏动作：把 {@code db_engine} 移回 {@code filter}，或删掉
+         * {@code params_note}，或往本节复制 {@code database_alias} → 本用例红。</b>
+         *
+         * <p>顺序也在断言里：{@code where_sql} 必须先于 {@code params}（读者按
+         * 「SQL → 占位符对应值」的顺序读），{@code params_note} 必须紧跟 {@code params}
+         * （它是后者的注脚，隔开就成了对整节的注脚）。
+         */
+        @Test
+        @DisplayName("compiled 恰好 7 键，顺序即读者读它的顺序")
+        void compiledHasExactlySevenKeys() {
+            PackBuilder.Built built = build(snapshot("2026-11-07 22:00:00"),
+                    "2026-11-07 22:00:00");
+            com.fasterxml.jackson.databind.JsonNode compiled = jsonOf(built).get("compiled");
+            assertNotNull(compiled, "analysis-config.json 必须含 compiled 节");
+
+            List<String> keys = fieldNames(compiled);
+            assertEquals(List.of("where_sql", "params", "params_note", "db_engine",
+                            "group_key", "group_label", "missing_group_label"), keys,
+                    "compiled 节必须恰好是这 7 个键（实际 " + keys + "）。"
+                            + "多出 database_alias 时：它描述的是构建环境，environment 节已有一份，"
+                            + "两处同值时没有任何断言会红。"
+                            + "少了 db_engine 时：同一段 WHERE 在 MariaDB 与 DM8 上行为不同"
+                            + "（本项目有 LENGTH_IN_CHAR 的教训），缺族名则 where_sql 是一条"
+                            + "**能被错误执行**的 SQL，而不是一条说明。"
+                            + "少了 group_label / missing_group_label 时：读者会把"
+                            + "「（缺失）」当成一个真实取值得出临床结论。");
+        }
+
+        /**
+         * <b>改坏动作：删掉三个补充键之一（让 14 变 13），或多写一个散文键 → 本用例红。</b>
+         *
+         * <p>用集合比而不是 {@code size()==14}：失败信息要能点出<b>是哪个键</b>。
+         * 只报「期望 14 实际 13」时，下一次改动还要再花一轮才定位。
+         */
+        @Test
+        @DisplayName("statistics 恰好 14 键：11 个阈值键 + 3 个补充键（不是 11）")
+        void statisticsHasExactlyFourteenKeys() {
+            PackBuilder.Built built = build(snapshot("2026-11-07 22:00:00"),
+                    "2026-11-07 22:00:00");
+            com.fasterxml.jackson.databind.JsonNode stats = jsonOf(built).get("statistics");
+            assertNotNull(stats, "analysis-config.json 必须含 statistics 节");
+
+            java.util.Set<String> expected = new TreeSet<>(List.of(
+                    // ---- 判据（写方法学要抄的就是这 11 个）----
+                    "alpha", "min_group_n", "smd_balanced", "los_bucket_max_days",
+                    "sofa_usable_missing", "normality_rule", "rounding",
+                    "continuous", "categorical", "smd", "p_correction",
+                    // ---- 补充键：中文说明，与上面某些键成对 ----
+                    "min_group_n_rule", "p_correction_note", "continuous_summary"));
+            java.util.Set<String> actual = new TreeSet<>(fieldNames(stats));
+
+            java.util.Set<String> missing = new TreeSet<>(expected);
+            missing.removeAll(actual);
+            java.util.Set<String> extra = new TreeSet<>(actual);
+            extra.removeAll(expected);
+            assertAll(
+                    () -> assertTrue(missing.isEmpty(),
+                            "statistics 缺少键 " + missing + "。**不要用删键来让本用例变绿**："
+                                    + "min_group_n_rule / p_correction_note / continuous_summary "
+                                    + "是刻意与数值键成对的中文说明，删掉后读者读得到 0.05，"
+                                    + "却读不出「小样本时怎么办、做了哪种校正」。"),
+                    () -> assertTrue(extra.isEmpty(),
+                            "statistics 多出未声明的键 " + extra + "。新增阈值请同时改本用例的"
+                                    + "期望集合——这一步的意义就是逼改动者读一遍这段说明："
+                                    + "该节是「判据」而不是「备注」，散文进这里会被当成判据抄走。"),
+                    () -> assertEquals(14, actual.size(),
+                            "statistics 必须是 14 键（实际 " + actual.size() + "：" + actual + "）。"
+                                    + "**不是 11**：11 是「阈值键」的个数，另 3 个是与它们成对的"
+                                    + "中文说明键。按 11 写断言会在真包上必红，"
+                                    + "而红的方向是去删那三个键。"));
+        }
+
+        /**
+         * <b>顶层键：10 个必在 + 2 个条件写入。</b>
+         *
+         * <p><b>为什么不断言「恰好 11」：</b>顶层实际是 <b>12 个声明、其中 2 个在
+         * {@code if} 内写入</b>（{@code denominators} 与 {@code denominator_relations}，
+         * 条件分别是账本/关系表非空）。故：
+         * <ul>
+         *   <li>两者都成立时 = <b>12</b>；</li>
+         *   <li>只一个成立时 = 11；</li>
+         *   <li>都不成立（空列表路径）= <b>10</b>。</li>
+         * </ul>
+         * 写 {@code assertEquals(11, …)} 只在第三种以外的某一种上偶然成立，
+         * 换一个 fixture 就假红——而假红的代价是有人去「修」正确的代码。
+         * 故本条锚的是<b>声明键集合</b>：必在的 10 个一个不许少，出现未声明的键即为红，
+         * 总数落在 [10, 12] 内。
+         *
+         * <p>两个条件键单独守：在<b>本 fixture</b>（账本非空）上必须都在，
+         * 这条同时防「账本悄悄变成空列表」——那时总数会静默退到 10，
+         * 而 {@code [10,12]} 区间断言照样绿。
+         */
+        @Test
+        @DisplayName("顶层：10 个必在、未声明键即红、本 fixture 上两个条件键必须在")
+        void topLevelKeysAreTenPlusTwoConditional() {
+            PackBuilder.Built built = build(snapshot("2026-11-07 22:00:00"),
+                    "2026-11-07 22:00:00");
+            List<String> keys = fieldNames(jsonOf(built));
+
+            List<String> mustHave = List.of("schema", "binding", "filter", "compiled",
+                    "charts", "statistics", "evidence", "versions", "environment",
+                    "derived_columns");
+            List<String> conditional = List.of("denominators", "denominator_relations");
+            List<String> declared = new ArrayList<>(mustHave);
+            declared.addAll(conditional);
+
+            java.util.Set<String> extra = new TreeSet<>(keys);
+            extra.removeAll(declared);
+
+            assertAll(
+                    () -> assertTrue(keys.containsAll(mustHave),
+                            "顶层缺少必在键：实际 " + keys + "，必须包含 " + mustHave),
+                    () -> assertTrue(extra.isEmpty(),
+                            "顶层出现未声明的键 " + extra + "。**这一条抓的是「顺手加一节」**："
+                                    + "多出来的键不会破坏解析，故没有任何下游会报错，"
+                                    + "而接收方按 INDEX.md 的节清单去对时会对不上。"),
+                    () -> assertTrue(keys.size() >= 10 && keys.size() <= 12,
+                            "顶层键数必须落在 [10, 12]（实际 " + keys.size() + "：" + keys + "）。"
+                                    + "少于 10 说明有必在键被条件化；多于 12 说明多写了节。"),
+                    () -> assertTrue(keys.containsAll(conditional),
+                            "本 fixture 的账本与关系表都非空，故 denominators 与 "
+                                    + "denominator_relations 都必须写出（实际 " + keys + "）。"
+                                    + "缺一个时总数退到 11、缺两个退到 10，而 [10,12] 区间断言"
+                                    + "照样绿——故这两个键必须单独守。"));
+        }
+
+        /**
+         * <b>{@code compiled.missing_group_label} 的正面断言。</b>
+         *
+         * <p>此前该键在全仓测试里<b>只有反向断言</b>（「不许留 {@code filter} 下」那个循环），
+         * 故把它写成 {@code null}、写成空串、写成另一件产物的标签，<b>四种写法全绿</b>。
+         *
+         * <p>判据锚在 {@link Table1Service#MISSING_GROUP} 上而不是字面量上：这个标签
+         * 同时出现在真实表头与三件产物里，写死任意一种拼写都会在另一次改动后失配——
+         * 而失配的后果是接收方按半角去 grep 表头 0 命中，得出「本包没有缺失组」，
+         * 进而把那个组里的例数当成一个真实取值范围。
+         */
+        @Test
+        @DisplayName("compiled.missing_group_label 必须等于 Table1Service.MISSING_GROUP")
+        void missingGroupLabelIsTheTable1Label() {
+            PackBuilder.Built built = build(snapshot("2026-11-07 22:00:00"),
+                    "2026-11-07 22:00:00");
+            com.fasterxml.jackson.databind.JsonNode compiled = jsonOf(built).path("compiled");
+
+            // fixture 的 table1 带 groupKey=deceased，故缺失组标签必然写出
+            assertEquals("deceased", compiled.path("group_key").asText(),
+                    "本 fixture 是「有分组」，group_key 必须是 deceased——否则下面的断言"
+                            + "测的是「无分组时不写标签」，那是另一件事");
+            assertEquals(Table1Service.MISSING_GROUP,
+                    compiled.path("missing_group_label").asText(null),
+                    "missing_group_label 必须等于 Table1Service.MISSING_GROUP（实际 "
+                            + compiled.path("missing_group_label") + "）。"
+                            + "这个键的作用是告诉接收方「表里那一列不是真实取值」，"
+                            + "写成 null 或空串时读者会把它当成一个类别；"
+                            + "写成半角括号时读者按表头原样 grep 会 0 命中。");
+        }
+
+        /**
+         * <b>同一个标签在三件产物里必须是同一个字符串。</b>
+         *
+         * <p>实测缺陷：{@code table1/service} 的常量是全角「（缺失）」（注释写明刻意，
+         * 避免与真实类别名冲突），而 {@code table1.csv} 的说明行与 {@code table1.md}
+         * 的第 4 条脚注曾手写成半角「(缺失)」。<b>三件产物两个答案，而现在两边都取常量。</b>
+         *
+         * <p><b>为什么这条缺陷能活到今天：</b>按两种拼写分别 grep 各得 1，
+         * 「命中一次」这件事本身就是自证——谁也没发现两边不一致。
+         * 故断言必须<b>同时</b>判「全角在」与「半角不在」，只判一侧仍会漏。
+         */
+        @Test
+        @DisplayName("table1 两件的缺失组标签 = 常量，且不得出现半角拼写")
+        void table1ArtifactsShareOneMissingLabel() {
+            PackBuilder.Built built = build(snapshot("2026-11-07 22:00:00"),
+                    "2026-11-07 22:00:00");
+            String csv = text(built.file(PackBuilder.P_TABLE1_CSV));
+            String md = text(built.file(PackBuilder.P_TABLE1_MD));
+
+            String label = Table1Service.MISSING_GROUP;
+            String half = label.replace('\uFF08', '(').replace('\uFF09', ')');
+
+            assertAll(
+                    () -> assertTrue(csv.contains(label),
+                            "table1.csv 的说明行必须引用常量标签「" + label + "」"),
+                    () -> assertTrue(md.contains(label),
+                            "table1.md 的第 4 条脚注必须引用常量标签「" + label + "」"),
+                    () -> assertFalse(csv.contains(half),
+                            "table1.csv 不得出现半角「" + half + "」：与表头全角不一致时，"
+                                    + "接收方按半角 grep 表头 0 命中，会把缺失组当真实类别"),
+                    () -> assertFalse(md.contains(half),
+                            "table1.md 不得出现半角「" + half + "」，理由同 table1.csv"));
         }
     }
 

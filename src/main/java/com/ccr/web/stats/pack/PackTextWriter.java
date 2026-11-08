@@ -5,6 +5,7 @@ import com.ccr.stats.HypothesisTest;
 import com.ccr.web.ManifestService;
 import com.ccr.web.cohort.MetricRegistry;
 import com.ccr.web.stats.ChartService;
+import com.ccr.web.stats.Table1Service;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
@@ -1478,7 +1479,17 @@ public final class PackTextWriter {
         sb.append("# p 值说明,逐项双侧检验的原始 p 值，**未做多重比较校正**；")
                 .append("每组少于 10 例时不发布 p 值（标注为样本量不足），SMD 照给。")
                 .append('\n');
-        sb.append("# 缺失说明,百分比的分母是非缺失数，不含缺失；「(缺失)」组单列不并入任何类别。")
+        // 【缺失组标签必须取 Table1Service.MISSING_GROUP，不许手写】
+        // 这个标签在包里出现三次：table1.csv 的说明行、table1.md 的第 4 条脚注、
+        // 以及 compiled.missing_group_label（与真实表头同源）。曾有两处手写成
+        // 半角「(缺失)」而另一处是全角「（缺失）」—— 三件产物里有两个答案，
+        // 而**接收方按半角去 grep 表头会 0 命中**，进而得出「本包没有缺失组」的结论，
+        // 而那个组里的例数会被当成一个真实取值。
+        // 按两种拼写分别 grep 各得 1，故「命中一次」这件事本身就是自证，
+        // 谁也没发现两边不一致。取常量后改一处即全改。
+        sb.append("# 缺失说明,百分比的分母是非缺失数，不含缺失；「")
+                .append(Table1Service.MISSING_GROUP)
+                .append("」组单列不并入任何类别。")
                 .append('\n');
         sb.append('\n');
 
@@ -1585,7 +1596,10 @@ public final class PackTextWriter {
                 .append('\n');
         sb.append("3. SMD 连续变量为 |均值差| / 合并标准差；多分类取各「该类 vs 其余」的最大值。")
                 .append('\n');
-        sb.append("4. 百分比的分母是非缺失数，不含缺失；缺失单列为「(缺失)」，不并入任何类别。")
+        // 同 table1.csv 说明行：标签取常量，理由见那边的注释（三件产物两个答案）
+        sb.append("4. 百分比的分母是非缺失数，不含缺失；缺失单列为「")
+                .append(Table1Service.MISSING_GROUP)
+                .append("」，不并入任何类别。")
                 .append('\n');
         sb.append("5. 整体列与各分组列来自同一次查询，故「整体 n = 各组 n 之和」恒成立。")
                 .append('\n');
