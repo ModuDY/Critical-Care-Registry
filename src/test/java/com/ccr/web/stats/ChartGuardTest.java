@@ -108,6 +108,36 @@ class ChartGuardTest {
                                 + "区间分隔符必须是 U+2013——两种横线混用时产物内部自相矛盾");
             }
         }
+
+        /**
+         * <p><b>这条与导出侧的 {@code ChartExportGuardTest$LosEdgesSingleSource
+         * .csvLastEdgeEqualsMaxHours} 是同一个不变量的两半</b>：
+         * SQL 侧的「末档<u>上界</u>」与 CSV 侧的「末档<u>下界</u>」必须都等于
+         * {@code 24 * LOS_MAX_DAYS}，由传递性保证两边同值。
+         * 两半各自只说「等于常量」，谁也不是谁的复读机。
+         *
+         * <p><b>为什么故意分成两个包各测一半，而不是合进一个类：</b>
+         * {@code bucketCase()} 是包内私有（只有 {@code ChartService} 自己拼 SQL 时用）。
+         * 为了合成一条断言把它转成 {@code public}，会永久放宽
+         * 「谁能拼这段 SQL」这个约束——而放宽之后没有任何断言会红。
+         * 本类与 {@code ChartService} 同包（{@link #bucketBoundariesAreExact} 早已直接调它），
+         * 故 SQL 这一半放在这里，一行反射也不用写；
+         * CSV 那一半放在 {@code export} 包，那里只读产物文本。
+         *
+         * <p><b>断言里不出现 2160 / "30-90d" 字面量</b>：小时数从常量算、
+         * 代号从 {@code bucketKeyAt} 派生——否则本用例自己就变成了第三份副本，
+         * 而它正是为了消灭副本才存在的。
+         */
+        @Test
+        @DisplayName("末档上界 == 24 × LOS_MAX_DAYS，且末档代号作 ELSE 兜底")
+        void sqlLastEdgeIsDerivedFromConstant() {
+            String sql = ChartService.bucketCase();
+            int maxHours = 24 * ChartService.LOS_MAX_DAYS;
+            String secondLast = ChartService.bucketKeyAt(ChartService.bucketCount() - 2);
+            String last = ChartService.bucketKeyAt(ChartService.bucketCount() - 1);
+            assertTrue(sql.contains("los_hours < " + maxHours + " THEN '" + secondLast + "'"), sql);
+            assertTrue(sql.endsWith("ELSE '" + last + "' END"), sql);
+        }
     }
 
     // ==================================================================

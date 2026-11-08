@@ -673,7 +673,7 @@ class ChartExportGuardTest {
 
     // ==================================================================
     /**
-     * <b>分档边界只许有一个来源。</b>
+     * <b>分档边界只许有一个来源 —— 这里是 CSV 侧的那一半。</b>
      *
      * <p>守的是「同一份 {@code los.csv} 里两个数各说一个天数区间」这件事。
      * 末档边界（90 天 → 2160 小时）原先分写在四处：分档 SQL 表达式、
@@ -682,21 +682,33 @@ class ChartExportGuardTest {
      * 而数据表仍写 {@code 2160}——两个数在同一份文件、相邻几行，
      * 各自都自洽，<b>没有任何断言会红</b>。
      *
-     * <p><b>本条从产物侧验「两个出口是同一个数」。</b>源码侧的「不许抄字面量」
-     * 在 {@code ChartGuardTest.NoLiteralCopies}，两条必须同时存在，因为
-     * 「值相等」这件事在结构上区分不了「引用常量」与「抄一遍常量值」：
+     * <p><b>同一个不变量的两半，故意分在两个包里各测一半：</b>
      * <ul>
-     *   <li>只有本条时，把 2160 抄一遍到 CSV 仍然能过（值恰好相等）；</li>
+     *   <li><b>CSV 侧（本类）</b>：产出文本里末档的「区间小时数下限」
+     *       必须等于 {@code 24 * LOS_MAX_DAYS}；</li>
+     *   <li><b>SQL 侧（{@code ChartGuardTest.BucketSemantics.sqlLastEdgeIsDerivedFromConstant}）</b>：
+     *       {@code bucketCase()} 里末档的上界必须等于同一个 {@code 24 * LOS_MAX_DAYS}。</li>
+     * </ul>
+     * 两半各自断言「等于常量」，由传递性保证两边同值。
+     * <b>为什么不合到一个类里</b>：{@code bucketCase()} 是包内私有，
+     * 只有 {@code com.ccr.web.stats} 包能直接调它。为了合成一条而把它转 public，
+     * 会永久放宽「谁能拼这段 SQL」这个约束，而放宽之后没有任何断言会红。
+     *
+     * <p>源码侧的「不许抄字面量」在 {@code ChartGuardTest.NoLiteralCopies}。
+     * 值断言与源码断言必须同时存在，因为「值相等」这件事在结构上区分不了
+     * 「引用常量」与「抄一遍常量值」：
+     * <ul>
+     *   <li>只有值断言时，把 2160 抄一遍到 CSV 仍然能过（值恰好相等）；</li>
      *   <li>只有源码那条时，一个绕开常量、从入参取边界的新出口也能过。</li>
      * </ul>
      */
     @Nested
-    @DisplayName("los.csv 的档位边界与分档 SQL 同源")
+    @DisplayName("los.csv 的末档下界 == 24 × LOS_MAX_DAYS（CSV 侧那一半）")
     class LosEdgesSingleSource {
 
         @Test
-        @DisplayName("末档下界 == 24 × LOS_MAX_DAYS，同一数在 SQL 里紧跟「30-90d」之前")
-        void lastEdgeIsTheSameNumberInBothPlaces() {
+        @DisplayName("七档上下界逐档等于派生值，且末档下界 == 24 × LOS_MAX_DAYS")
+        void csvLastEdgeEqualsMaxHours() {
             String csv = stubService().build("los", null).csv();
 
             // 列序：档位,区间小时数下限,区间小时数上限,例数,占分母比%
@@ -739,46 +751,14 @@ class ChartExportGuardTest {
                     "末档（" + ChartService.bucketKeyAt(buckets - 1) + "）的小时上界必须是空："
                             + "末档是开口区间，填一个数会让读者以为超过该数的病例不存在");
 
-            // 【核心】末档下界 == 24 × LOS_MAX_DAYS
+            // 【核心，本条只讲 CSV 这一半】末档下界 == 24 × LOS_MAX_DAYS
+            // SQL 那一半（bucketCase() 里末档的上界 == 同一个数）见
+            // ChartGuardTest.BucketSemantics.sqlLastEdgeIsDerivedFromConstant
             String edge = String.valueOf(24 * ChartService.LOS_MAX_DAYS);
             assertEquals(edge, lastCells[1],
                     "los.csv 末档的小时下界与常量 LOS_MAX_DAYS 不一致。"
                             + "改阈值时这里没跟着变，于是数据表与图注各说一个天数区间"
                             + "（期望 " + edge + "，CSV 写 " + lastCells[1] + "）");
-
-            // 同一个数必须出现在分档 SQL 里，且紧跟「30-90d」这一档之前——
-            // 也就是 SQL 的末档边界与 CSV 的末档下界是同一个数，而不是两个恰好相近的数
-            String sql = bucketCaseSql();
-            String prevKey = ChartService.bucketKeyAt(buckets - 2);
-            String branch = "WHEN los_hours < " + edge + " THEN '" + prevKey + "'";
-            assertTrue(sql.contains(branch),
-                    "分档 SQL 里找不到「" + branch + "」。"
-                            + "SQL 的末档边界与 CSV 的末档下界必须由同一个来源算出，"
-                            + "否则改阈值时两者会分叉而两边都自洽。sql=" + sql);
-            int atEdge = sql.indexOf(branch);
-            int atPrev = sql.indexOf("'" + prevKey + "'");
-            assertTrue(atEdge >= 0 && atEdge < atPrev,
-                    "末档边界的小时数 " + edge + " 应出现在「" + prevKey + "」之前"
-                            + "（CASE 分支是「WHEN 边界 THEN 代号」）：" + sql);
-        }
-
-        /**
-         * 读分档 SQL 表达式。
-         *
-         * <p><b>为什么用反射而不是把 {@code bucketCase()} 改成 public</b>：
-         * 它是包内实现细节（只有 {@code ChartService} 自己拼 SQL 时用），
-         * 本测试要的是「产物文本」而不是「新的公开契约」。为了少写四行反射
-         * 去扩大生产类的可见性，会把「谁能拼这段 SQL」这个约束永久放宽——
-         * 而放宽之后没有任何断言会红。
-         */
-        private static String bucketCaseSql() {
-            try {
-                java.lang.reflect.Method m = ChartService.class.getDeclaredMethod("bucketCase");
-                m.setAccessible(true);
-                return (String) m.invoke(null);
-            } catch (ReflectiveOperationException e) {
-                throw new AssertionError("读不到 ChartService.bucketCase()", e);
-            }
         }
     }
 
