@@ -55,7 +55,9 @@ import java.util.function.Supplier;
  * </ol>
  *
  * <p><b>对账口径：</b>源总数取 {@code stg_diagnosis} 本批行数。
- * <b>过滤（{@code filtered}）在本表占多数（实测约七成），这是正常形态，不是缺陷</b>
+ * <b>过滤（{@code filtered}）在本表占多数（预期 55%~60%：主要诊断配对实测 59% 的
+ * {@code diag_time} 早于入院时间；全量行的准确比例以真库跑完的对账数字为准），
+ * 这是正常形态，不是缺陷</b>
  * ——源表把该患者历次住院的诊断全堆在一个 {@code patient_info.id} 下，
  * 按住院窗切开后，被过滤的自然是「上一次住院」「入院前门诊」「出院很久之后的迟录」。
  * 三条原因必须分开计数：
@@ -627,7 +629,7 @@ public class FactDiagnosisLoader {
                     }
                     case FILTERED -> {
                         // 主动不收：诊断时间为空，或不在住院窗内（上一次住院 / 出院后迟录）。
-                        // 本表 filtered 约占七成，是正常形态（见类注释）；
+                        // 本表 filtered 占多数，是正常形态（见类注释）；
                         // 三条原因是固定文案、由 Tally 分组计数，
                         // 所以对账里能看出到底丢在哪一段，而不是一个笼统的「过滤」。
                         tally.filtered++;

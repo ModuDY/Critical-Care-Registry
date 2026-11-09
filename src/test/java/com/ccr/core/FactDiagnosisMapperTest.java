@@ -553,14 +553,15 @@ class FactDiagnosisMapperTest {
     @Test
     @DisplayName("对账口径：filtered 占多数是正常形态，且必须能在报告里被看见")
     void filteredIsExpectedToBeTheMajority() throws Exception {
-        // 本表 filtered ≈ 七成是设计使然（源表把历次住院的诊断堆在一个停留 id 下）。
+        // 本表 filtered 占多数是设计使然（源表把历次住院的诊断堆在一个停留 id 下），
+        // 预期 55%~60%；准确比例以真库跑完的对账数字为准，代码里不写死一个实测值。
         // 若某天它变成 0，只可能是住院窗没生效——对账仍平衡、界面无异常，
         // 只有这一个数字变了，所以它必须出现在对账报告里（Reconciliation.filteredCount）。
         String loader = Files.readString(
                 Path.of("src/main/java/com/ccr/core/FactDiagnosisLoader.java"));
         assertTrue(loader.contains("filtered 占多数") || loader.contains("占多数"),
                 "load() 的注释里必须写清『filtered 占多数是正常形态』，"
-                        + "否则接手的人会把七成过滤当成 bug 去『修』");
+                        + "否则接手的人会把大部分过滤当成 bug 去『修』");
         assertTrue(loader.contains("tally.filtered"),
                 "filtered 必须独立计数并进对账，不能被并进 loaded 或被丢掉");
         // 三条原因文案住在 Mapper 里（Tally 用它当分组键），必须逐条可辨：

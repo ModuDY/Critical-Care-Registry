@@ -254,7 +254,9 @@ public final class FactDiagnosisMapper {
      *   <li><b>FILTERED</b> —— <b>主动不收</b>：诊断时间为空，或诊断时间在住院窗之外
      *       （上一次住院、入院前门诊、出院很久之后的迟录）。这三种原因文案固定、
      *       分开计数，理由见 {@link EncounterWindow#missReason}。
-     *       实测这一档约七成，是<b>正常形态而不是缺陷</b>：源表把该患者历次住院的
+     *       预期这一档占多数（主要诊断配对实测 59% 的 {@code diag_time} 早于入院时间；
+     *       全量行的比例以真库跑完的对账数字为准），是<b>正常形态而不是缺陷</b>：
+     *       源表把该患者历次住院的
      *       诊断全堆在一个 {@code patient_info.id} 下，不按住院窗切就会把上一次住院的
      *       「股骨粗隆间骨折」写成这次因脓毒症入院的主要诊断；</li>
      *   <li><b>QUARANTINED</b> —— 源数据缺陷（{@code src_patient_id} 失效、列超宽），
