@@ -61,6 +61,27 @@ logs/
 tools/dm-probe/*.txt
 tools/dm-probe/*.err
 tools/dm-probe/*.out
+
+# 一次性审计修补脚本（AuditFix1..36 等）：查数时随手写、用完即弃，
+# 含院内真实库表名与样本值，且未按仓库探针命名规范（XxxProbe）组织。
+# 规则按前缀挡，不按具体文件名枚举——这类脚本会持续产出。
+# 若要长期保留某个探针，改名为 XxxProbe.java 即可绕开本规则。
+tools/dm-probe/Audit*.java
+tools/dm-probe/ChartShape*.java
+# 上面这些脚本的输出（院内真实表/列清单与样本值）。
+# 【为什么单列一条】上面已有的 tools/dm-probe/*.txt 只匹配一层，
+# 挡不住 audit/ 子目录里的同名输出，而那里恰恰是样本值最集中的地方。
+tools/dm-probe/audit/
+
+# 文档生成用的一次性脚本（改格式、数空行等），跑完即弃。
+# docs/.tmp-t5.js 这类还会直接覆写正文，留在库里等于给后来人一个误伤文档的入口。
+docs/.tmp-*
+
+# 文献检索的原始返回与中间清洗数据（约 2.9MB），由 scripts/lit_*.py 再生。
+# 只留可再生能力、不留中间快照：结论已写进 docs/科研方向*.md 与 T7.2 各篇，
+# 原始结果一旦入库，后续每轮检索都会产生一份新的、彼此矛盾的副本。
+docs/_lit_*
+
 .git-commit-msg.tmp
 
 # browser-verify.js 生成的页面截图，属本地产物
