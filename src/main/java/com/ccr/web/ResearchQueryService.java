@@ -693,7 +693,12 @@ public class ResearchQueryService {
         if (total > 0 && diagCovered < total) {
             double percent = Math.round(diagCovered * 1000.0 / total) / 10.0;
             // 单位写「条停留」而不是「例」：见方法注释——「例」在这里会被读成人数
-            sb.append("本队列主要诊断覆盖 ").append(diagCovered).append("/").append(total)
+            // 千分位沿用本类既有的 String.format("%,d", …) 写法（见 quality 那一段）。
+            // 不加千分位的话，后端是「412/1306」而前端兜底行是「412/1,306」——
+            // 同一页两处数字长得不一样，读者第一反应是「这两个不是同一个数」。
+            sb.append("本队列主要诊断覆盖 ")
+                    .append(String.format("%,d", diagCovered)).append("/")
+                    .append(String.format("%,d", total))
                     // 【逐字对齐前端兜底行】src/main/resources/static/app/cohort.html 的
                     // 覆盖率兜底行写的是「… 条停留（31.5%，按 ICU 停留计）」，连缩写词
                     // 与全角逗号都一致。前端那道去重守卫判数字不判措辞，所以措辞一旦
