@@ -180,6 +180,15 @@ public class AuthService {
         return sessions.size();
     }
 
+    /**
+     * 口令摘要。公开出来是为了让账号管理（{@link com.ccr.web.auth.UserService}）
+     * 与登录走同一个实现 —— 两处各写一份 {@code MessageDigest} 的后果是
+     * 「管理员重置了密码，用户仍登不上」，而且两边都不报错。
+     */
+    public static String hashPassword(String plain) {
+        return sha256(plain);
+    }
+
     private static String sha256(String s) {
         try {
             MessageDigest md = MessageDigest.getInstance("SHA-256");

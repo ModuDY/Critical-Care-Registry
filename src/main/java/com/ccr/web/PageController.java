@@ -45,6 +45,17 @@ public class PageController {
     }
 
     /**
+     * 课题工作台。
+     *
+     * <p>{@code 6deb1e3} 提交了页面文件却没提交这条路由，
+     * 于是 workspace.html 在库里、界面上的入口点进去是 404。
+     */
+    @GetMapping("/app/workspace")
+    public String workspace() {
+        return "forward:/app/workspace.html";
+    }
+
+    /**
      * 基线表 Table 1。
      * <p>单独成页而不塞进队列页：队列页回答「哪些人进了队列」，
      * 这张表回答「这批人是什么样的」。同一份 filter 下会反复切换分组变量

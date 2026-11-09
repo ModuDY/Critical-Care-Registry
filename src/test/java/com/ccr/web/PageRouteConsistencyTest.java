@@ -55,6 +55,23 @@ class PageRouteConsistencyTest {
     private static final Pattern FORWARD =
             Pattern.compile("forward:/app/([a-z0-9-]+)\\.html");
 
+    /**
+     * 详情页：必须带参数才能进入，因此<b>不该</b>占用顶级导航项。
+     *
+     * <p>目前只有一个：{@code workspace}（课题工作台，入口是
+     * {@code /app/workspace?code=PRJ-…}，从课题列表的「工作台」进）。
+     *
+     * <p><b>为什么不直接把它加进 CCR.NAV：</b>导航项是不带参数的链接，
+     * 点进去会得到「未找到课题」。把详情页塞进主导航，用户看到的是一个
+     * 点了就报错的入口——比没有这个入口更糟。
+     *
+     * <p><b>为什么白名单不会让本测试失效：</b>白名单里的页面必须
+     * <b>真的被某个页面链接到</b>（见 {@link #linkedFromSomePage}）。
+     * 所以「加了页面但忘了接入口」仍然会被抓住；只是接入方式从
+     * 「进导航」变成了「从列表进」。
+     */
+    private static final Set<String> DETAIL_PAGES = Set.of("workspace");
+
     private static Set<String> navKeys() throws IOException {
         String js = Files.readString(APP_JS, StandardCharsets.UTF_8);
         Set<String> out = new LinkedHashSet<>();
@@ -101,6 +118,26 @@ class PageRouteConsistencyTest {
         return out;
     }
 
+    /**
+     * 某个页面是否被至少一个其他页面链接到。
+     *
+     * <p>详情页不能进导航，那它就必须有别的入口。这里扫全部页面文件里
+     * 是否出现过 {@code /app/<key>} 这个串——它正是列表页「工作台」按钮
+     * 与新建后跳转用的那个地址前缀。扫不到，说明这个页面做了等于没做。
+     */
+    private static boolean linkedFromSomePage(String key) throws IOException {
+        List<Path> all = new ArrayList<>();
+        try (var files = Files.list(APP_DIR)) {
+            files.filter(f -> f.toString().endsWith(".html")).forEach(all::add);
+        }
+        for (Path f : all) {
+            if (Files.readString(f, StandardCharsets.UTF_8).contains("/app/" + key)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     @Test
     @DisplayName("每个导航项都必须有路由和页面文件——否则点进去是 404")
     void everyNavItemHasRouteAndPage() throws IOException {
@@ -129,12 +166,25 @@ class PageRouteConsistencyTest {
     void everyPageFileIsReachable() throws IOException {
         Set<String> nav = navKeys();
         Set<String> pages = pageFiles();
+        Set<String> routes = routePaths();
 
         List<String> problems = new ArrayList<>();
         for (String p : pages) {
-            if (!nav.contains(p)) {
-                problems.add("页面文件 " + p + ".html 不在导航里，用户无法到达");
+            if (nav.contains(p)) {
+                continue;
             }
+            // 详情页不必进导航，但必须被别人链接到。
+            // 若只是加进白名单、页面上却没有任何入口，仍是「做了等于没做」。
+            if (DETAIL_PAGES.contains(p)) {
+                if (!linkedFromSomePage(p)) {
+                    problems.add("详情页 " + p + ".html 不在导航里，也没有任何页面链接到 /app/"
+                            + p + "，用户无法到达");
+                } else if (!routes.contains(p)) {
+                    problems.add("详情页 " + p + ".html 有入口链接，但没有 PageController 路由——点进去是 404");
+                }
+                continue;
+            }
+            problems.add("页面文件 " + p + ".html 不在导航里，用户无法到达");
         }
         assertTrue(problems.isEmpty(),
                 "存在无入口的页面（文件在库里，但界面上根本看不到）：\n"
