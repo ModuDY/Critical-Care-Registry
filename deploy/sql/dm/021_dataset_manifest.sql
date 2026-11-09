@@ -93,7 +93,7 @@ COMMENT ON COLUMN zing_ccr_db_prod.research_dataset_manifest.base_row_count
 COMMENT ON COLUMN zing_ccr_db_prod.research_dataset_manifest.source_watermark
     IS '源抽取水位快照；watermark 表为空时写 NULL 并记入 missing_evidence';
 COMMENT ON COLUMN zing_ccr_db_prod.research_dataset_manifest.load_batches
-    IS '参与本次构建的 ETL 批次号集合，逗号分隔；重跑同批次号可得同样结果';
+    IS '逐指标装载来源：key=batch@装载时刻，多批用逗号、指标间用分号（如 sofa=full-20261101@2026-11-01 23:10:05;fluid=fluid-dm-probe-20261108@2026-11-08 21:31:59）；只统计实际参与本次构建的行，各指标批次不一致即说明该数据集跨快照';
 COMMENT ON COLUMN zing_ccr_db_prod.research_dataset_manifest.algorithm_versions
     IS '算法三件套（algorithm_version:window_rule:baseline_rule）逐指标列出';
 COMMENT ON COLUMN zing_ccr_db_prod.research_dataset_manifest.app_version

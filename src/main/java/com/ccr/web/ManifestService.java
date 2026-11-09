@@ -237,7 +237,7 @@ public class ManifestService {
             missing.add("source_watermark");
         }
 
-        String batches = loadBatches(c);
+        String batches = loadBatches(c, tableName);
         if (batches == null) {
             missing.add("load_batches");
         }
@@ -345,31 +345,97 @@ public class ManifestService {
     }
 
     /**
-     * 参与本次构建的 ETL 批次号集合。
-     *
-     * <p>取「当前库内在用的批次」而非「全部历史批次」：后者包含已废弃批次，
-     * 写进论文会让人以为数据来自更早的抽取。判据是 {@code job_etl_task}
-     * 里 {@code run_status='success'} 的批次——失败的批次没有产出数据。
+     * 取证用的派生表条目：{@code key} 是证据串里的标签，{@code table} 是物理表名。
      */
-    private String loadBatches(Connection c) {
-        String sql = "SELECT DISTINCT load_batch FROM " + db + ".job_etl_task"
-                + " WHERE run_status = 'success' AND del_flag = '0'"
-                + " ORDER BY load_batch";
-        try (PreparedStatement ps = c.prepareStatement(sql);
-             ResultSet rs = ps.executeQuery()) {
-            StringBuilder sb = new StringBuilder();
-            while (rs.next()) {
-                if (sb.length() > 0) {
-                    sb.append(',');
-                }
-                sb.append(rs.getString(1));
-            }
-            // load_batches 落 VARCHAR(512)，必须用 500 档（见 CLIP_NARROW_COL 的说明）
-            return sb.length() == 0 ? null : clip(sb.toString(), CLIP_NARROW_COL);
-        } catch (SQLException e) {
-            log.warn("读取 ETL 批次集合失败，manifest 记该证据缺失", e);
-            return null;
+    private record DerivedTable(String key, String table) {
+    }
+
+    /**
+     * 参与取证的派生表清单。
+     *
+     * <p><b>为什么不能只遍历 {@link MetricRegistry#all()}：</b>那张登记表收的是
+     * 「可作为<b>筛选轴</b>的指标」（有 min/max 取值域、可排序），而
+     * {@code derived_fluid} 产出的是 Table 1 的累积平衡列，不是筛选轴，故不在其中。
+     * 但它的 vintage 同样必须进证据 —— <b>实测的分叉恰恰发生在「三张 registry 表
+     * vs fluid」之间</b>，只遍历 registry 会把分叉的另一半整个漏掉，
+     * 于是 manifest 看起来"各表同批"，而实际情况正相反。
+     *
+     * <p>换句话说：这份清单的判据是「哪些派生表的数据进入了本次数据集」，
+     * 与 registry 的判据「哪些指标可以拿来筛人」是两件事。
+     * 两者当前只在 fluid 上分叉，但分叉的原因不会消失。
+     */
+    private static final List<DerivedTable> DERIVED_TABLES = derivedTables();
+
+    private static List<DerivedTable> derivedTables() {
+        List<DerivedTable> t = new ArrayList<>();
+        for (MetricRegistry.Metric m : MetricRegistry.all()) {
+            t.add(new DerivedTable(m.key(), m.table()));
         }
+        t.add(new DerivedTable("fluid", "derived_fluid"));
+        return List.copyOf(t);
+    }
+
+    /**
+     * 逐指标记录「这几列的数据来自哪一次装载」，含装载时刻。
+     *
+     * <p><b>为什么不能是全库批次清单（这是原实现的缺陷）：</b>原 SQL 是
+     * {@code SELECT DISTINCT load_batch FROM job_etl_task WHERE run_status='success'}，
+     * 不带任何表名条件 —— 它列的是「这台库上成功过的所有批次」，
+     * 而不是「本次构建实际读到的表各自来自哪一批」。两者在单一快照的库上恰好相同，
+     * 一旦各表分批装载就会分叉，而<b>分叉正是复现失败的原因</b>。
+     *
+     * <p><b>实测反例（B 院 DM8，2026-11-09 核实）：</b>派生层
+     * {@code derived_sofa / derived_kdigo / derived_apache2} 来自 {@code full-20261101}，
+     * 而 {@code derived_fluid} 来自 {@code fluid-dm-probe-20261108}；
+     * 更关键的是 {@code full-20261101} 在 {@code job_etl_task} 里<b>没有 success 记录</b>。
+     * 于是原实现列了六个批次，却把产出四张派生表里三张的那个批次整个漏掉 ——
+     * 读者会以为数据只来自那六批，而六批里没有一批产出了那三张表。
+     * 这不是"不够精确"，是把 vintage 说反了。
+     *
+     * <p><b>为什么按 {@code stay_id IN (数据集宽表)} 圈定：</b>与
+     * {@link #algorithmVersions} 同一判据 —— 证据必须限定在「实际参与本次构建的行」上。
+     * 少了这个限定，表里残留的历史批次会被当成「本次用到的批次」，
+     * 而历史批次恰恰是最容易被误读成"当前口径"的东西。
+     *
+     * <p><b>格式</b>：{@code key=batch@yyyy-MM-dd HH:mm:ss}，同指标多批次用 {@code ,}
+     * 连接（重装过一次的表会留下两批），指标之间用 {@code ;} 分隔。
+     * 装载时刻取该批次的 {@code MIN(create_time)} —— 派生装载器是在开事务时取一次
+     * {@code Instant.now()} 绑给全部行的，所以它记的是<b>装载起点</b>，不是耗时；
+     * 看到同一表的两批时刻只差几秒时，要想到这是"起点"而非"跨度"。
+     *
+     * <p>某张派生表读不到时整项记缺失（返回 {@code null}），不返回部分结果：
+     * 只报部分指标会让读者以为「这份清单覆盖了全部派生层」。
+     */
+    private String loadBatches(Connection c, String tableName) {
+        StringBuilder sb = new StringBuilder();
+        for (DerivedTable t : DERIVED_TABLES) {
+            String sql = "SELECT d.load_batch, MIN(d.create_time)"
+                    + " FROM " + db + "." + t.table() + " d"
+                    + " WHERE d.del_flag = '0' AND d.stay_id IN (SELECT stay_id_key FROM "
+                    + db + "." + tableName + ")"
+                    + " GROUP BY d.load_batch ORDER BY d.load_batch";
+            try (PreparedStatement ps = c.prepareStatement(sql);
+                 ResultSet rs = ps.executeQuery()) {
+                StringBuilder per = new StringBuilder();
+                while (rs.next()) {
+                    if (per.length() > 0) {
+                        per.append(',');
+                    }
+                    per.append(rs.getString(1)).append('@').append(formatTime(rs.getTimestamp(2)));
+                }
+                if (per.length() > 0) {
+                    if (sb.length() > 0) {
+                        sb.append(';');
+                    }
+                    sb.append(t.key()).append('=').append(per);
+                }
+            } catch (SQLException e) {
+                log.warn("读取 {} 的装载批次失败，manifest 记该证据缺失", t.table(), e);
+                return null;
+            }
+        }
+        // load_batches 落 VARCHAR(512)，必须用 500 档（见 CLIP_NARROW_COL 的说明）
+        return sb.length() == 0 ? null : clip(sb.toString(), CLIP_NARROW_COL);
     }
 
     /**
@@ -682,7 +748,12 @@ public class ManifestService {
             switch (m) {
                 case "git_commit" -> parts.add("git_commit 属结构性缺口——构建未注入版本信息，须改 pom");
                 case "source_watermark" -> parts.add("source_watermark 属数据缺口——水位表为空，增量抽取启用后才有");
-                case "load_batches" -> parts.add("load_batches 属数据缺口——无成功批次记录");
+                // 语义已改：不再是「job_etl_task 里有没有成功批次」（那是全库口径），
+                // 而是「四张派生表在本次队列里各自来自哪一批读不到」。
+                // 旧文案会把排查引向「ETL 没跑成功」，而真因往往是某张派生表
+                // 根本没建、或宽表为空导致 IN 子查询没有行。
+                case "load_batches" -> parts.add(
+                        "load_batches 读取失败——派生表不可用或宽表为空，无法确认各指标来自哪一批");
                 case "algorithm_versions" -> parts.add("algorithm_versions 读取失败——派生表不可用或宽表为空");
                 case "dictionary_version" -> parts.add("dictionary_version 读取失败——dim_item 不可用");
                 case "content_hash" -> parts.add("content_hash 计算失败——宽表为空或读取异常");

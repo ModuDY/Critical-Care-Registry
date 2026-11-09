@@ -367,7 +367,88 @@ class ManifestGuardTest {
         }
     }
 
+    // ================================================================
+    @Nested
+    @DisplayName("装载批次必须逐指标、且只统计参与本次构建的行")
+    class LoadBatchesScope {
+
+        @Test
+        @DisplayName("不得再是全库 DISTINCT 清单——那会把 vintage 说反")
+        void notGlobalDistinctList() {
+            // 【这条守的是一个「看起来更完整、其实更假」的口径】
+            // 旧实现是 SELECT DISTINCT load_batch FROM job_etl_task
+            // WHERE run_status='success'，不带任何表名条件。在单一快照的库上
+            // 它与「逐指标」恰好同值，于是一直没被发现；一旦各表分批装载就分叉，
+            // 而分叉正是复现失败的直接原因。
+            //
+            // 实测反例（B 院 DM8，2026-11-09）：
+            //   derived_sofa / kdigo / apache2 -> full-20261101
+            //   derived_fluid                 -> fluid-dm-probe-20261108
+            // 而 full-20261101 在 job_etl_task 里没有 success 记录。
+            // 旧口径于是列了六个无关批次、把真正产出三张表的那个批次漏掉 ——
+            // 这不是「不够精确」，是把 vintage 说反了。
+            String body = methodBody("loadBatches");
+            assertAll(
+                    () -> assertFalse(body.contains(".job_etl_task"),
+                            "装载批次不得读 job_etl_task：那是「任务跑过哪些批」，"
+                                    + "不是「这批数据来自哪一批」。分表装载时两者必然分叉"),
+                    () -> assertTrue(body.contains("d.load_batch"),
+                            "批次必须取自派生表自身的 load_batch 列"));
+        }
+
+        @Test
+        @DisplayName("必须按宽表圈定「实际参与本次构建的行」")
+        void scopedByCohortTable() {
+            // 与 algorithmVersions 同一判据。缺这个限定的话，表里残留的历史批次
+            // 会被当成「本次用到的批次」——而历史批次恰恰最容易被误读成当前口径。
+            String body = methodBody("loadBatches");
+            assertAll(
+                    () -> assertTrue(body.contains("stay_id IN (SELECT stay_id_key FROM"),
+                            "必须限定在宽表里的行；不圈定就会把历史批次算进本次证据"),
+                    // 不能只断言 contains("tableName")：方法签名里就有这个词，
+                    // 那样即使 SQL 完全不用宽表名也照样绿。必须断言它被拼进了 SQL。
+                    () -> assertTrue(body.contains("+ tableName +"),
+                            "宽表名必须拼进圈定子查询，而不是只出现在方法签名里"));
+        }
+
+        @Test
+        @DisplayName("必须逐表循环并带装载时刻，且不能漏掉 fluid")
+        void iteratesMetricsWithLoadTime() {
+            String body = methodBody("loadBatches");
+            String src = source("ManifestService");
+            assertAll(
+                    () -> assertTrue(body.contains("DERIVED_TABLES"),
+                            "必须遍历取证清单：新增派生表自动进入证据，不在方法里硬编码表名"),
+                    () -> assertTrue(body.contains("t.key()"),
+                            "每张表必须带 key，否则读者无法把批次对应到表"),
+                    () -> assertTrue(body.contains("formatTime("),
+                            "必须记装载时刻：只给批次号无法判断这批数据有多旧；"
+                                    + "而「旧」正是复现差异的主因"),
+                    // 【这一条守的是本次缺陷的另一半】
+                    // derived_fluid 不在 MetricRegistry 里（那张表收的是可筛选指标），
+                    // 而实测分叉恰恰是「三张 registry 表 vs fluid」。
+                    // 只遍历 registry 会让 manifest 看起来「各表同批」——正是要防的假象。
+                    () -> assertTrue(src.contains("new DerivedTable(\"fluid\", \"derived_fluid\")"),
+                            "取证清单必须显式登记 derived_fluid：它不在 MetricRegistry 里，"
+                                    + "漏掉它等于把 vintage 分叉的另一半藏起来"));
+        }
+    }
+
     // ---------- 小工具 ----------
+
+    /**
+     * 取某个 {@code private String} 方法的方法体（已剥注释）。
+     *
+     * <p>用切片而不是整文件 {@code contains}：整文件断言会被别处同名片段满足，
+     * 而这条守的恰恰是「这个方法内部怎么取数」。
+     */
+    private static String methodBody(String name) {
+        String src = source("ManifestService");
+        int start = src.indexOf("private String " + name + "(");
+        assertTrue(start > 0, name + " 方法应存在于 ManifestService");
+        int end = src.indexOf("\n    private ", start + 1);
+        return end > start ? src.substring(start, end) : src.substring(start);
+    }
 
     /** 去掉注释后的源码：注释里为了说明问题会引用错误写法，扫注释会让守则自己违反自己 */
     private static String source(String simpleName) {

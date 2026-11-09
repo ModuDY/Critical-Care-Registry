@@ -47,9 +47,14 @@ CREATE TABLE IF NOT EXISTS zing_ccr_db_prod.research_dataset_manifest (
     -- 训练/推理时点。**仅当前数据装载按批次推进时可用**；
     -- 若 watermark 表为空（现状），本列写 NULL 并在 missing_evidence 记明
     source_watermark  VARCHAR(512) COMMENT '源数据抽取水位；watermark 表为空时写 NULL 并记入 missing_evidence',
-    -- 参与本次构建的 ETL 批次号集合，逗号分隔（如 20261105,20261106）。
-    -- 这是「同一批数据」最直接的证据：重跑同一批次号可得同样结果
-    load_batches      VARCHAR(512) COMMENT '参与本次构建的 ETL 批次号集合，逗号分隔；重跑同批次可得同样结果',
+    -- 逐指标装载来源：key=batch@装载时刻，多批用逗号、指标间用分号
+    -- （如 sofa=full-20261101@2026-11-01 23:10:05;fluid=fluid-dm-probe-20261108@2026-11-08 21:31:59）。
+    -- 【口径】只统计实际参与本次构建的行（stay_id IN 宽表），不是全库成功批次清单。
+    -- 旧口径是全库 DISTINCT load_batch，在各表分批装载时会把 vintage 说反：
+    -- 实测有一批数据的三张派生表来自某个在 job_etl_task 里没有 success 记录的批次，
+    -- 旧口径于是列了六个无关批次、漏掉真正的那一个。
+    -- 各指标批次不一致 ⇒ 该数据集跨快照，复现时须声明。
+    load_batches      VARCHAR(512) COMMENT '逐指标装载来源（key=batch@装载时刻），分号分隔指标、逗号分隔多批；各指标批次不一致即说明跨快照',
 
     -- ---------- ③ 算法版本（可复现的「同一版算出来的」） ----------
     -- 形如 sofa_1996:first_24h_worst:icu_admission;apache2_1985:...
