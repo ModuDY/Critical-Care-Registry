@@ -532,7 +532,7 @@ class FactDiagnosisMapperTest {
         // winner 只能从「会入表」的候选里挑：去掉这条限制、纯按 diag_time DESC 挑，
         // 会有一档住院的 winner 落在一条最终不入表的行上 → 该住院一条 '1' 都没有。
         // 量级没有落盘产物、无法由实测基数复算，故此处不写数字（见 readFinalPrimary 注释）。
-        // 对账仍然完全平衡、页面只表现为那几个住院的「主要诊断」为空 —— 没人会发现，
+        // 对账仍然完全平衡、页面只表现为受影响的住院「主要诊断」为空 —— 没人会发现，
         // 所以它是代码保证，不是事后核对项。
         assertTrue(loader.contains("!window.contains(diagTime)"),
                 "readFinalPrimary 必须把窗外/无窗的候选排除在竞争之外"
