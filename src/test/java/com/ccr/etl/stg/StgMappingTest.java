@@ -36,7 +36,7 @@ class StgMappingTest {
     private static final Path DM_DIR = Path.of("deploy/sql/dm");
     private static final String[] SCRIPTS = {
             "007_stg_events.sql", "008_stg_pipeline_lab.sql", "009_stg_advice_tube_patient.sql",
-            "010_stg_score.sql"
+            "010_stg_score.sql", "025_stg_diagnosis.sql"
     };
 
     /** 由 STG 层自己填、不需要从源映射的列 */
@@ -332,7 +332,7 @@ class StgMappingTest {
     }
 
     @Test
-    @DisplayName("十二张 STG 表必须全部有映射——少一张就是某层数据缺失")
+    @DisplayName("十三张 STG 表必须全部有映射——少一张就是某层数据缺失")
     void allTenTablesMapped() {
         Set<String> expected = Set.of(
                 "stg_observe_module_item_record", "stg_io_module_item_record",
@@ -340,7 +340,7 @@ class StgMappingTest {
                 "stg_crrt_module_item_record", "stg_ecmo_module_item_record",
                 "stg_patient_info_lis_item", "stg_advice_execute",
                 "stg_advice_execute_drug", "stg_tube_record", "stg_patient_info",
-                "stg_doc_record_score");
+                "stg_doc_record_score", "stg_diagnosis");
         Set<String> actual = new LinkedHashSet<>();
         for (StgMapping m : StgMappings.all()) {
             actual.add(m.stgTable());

@@ -467,9 +467,9 @@ fi
 # 而这里每项都绑定了具体脚本，将来脚本变动只需同步这份清单。
 # ⚠️ 新增脚本时必须同时改三处：这里、下面的 SQL_FILES、以及 tools/pack.js 的 expected。
 #    只改其中一处会出现「脚本执行了但复核不查」或「打包时判定缺脚本」两种不一致。
-KEY_TABLES="map_patient,job_etl_task,dim_stay,fact_observation,derived_sofa,stg_observe_module_item_record,stg_patient_info_lis_item,stg_advice_execute,stg_doc_record_score,job_etl_checkpoint,job_table_stat,fact_medication,job_sys_user,fact_observation_revision,research_project,research_dataset,research_export,job_etl_watermark,derived_fluid,research_dataset_manifest,research_pack_task"
-KEY_TOTAL=21
-# 20 份建表脚本，按编号顺序执行（顺序 = 依赖顺序，不要随意调整）
+KEY_TABLES="map_patient,job_etl_task,dim_stay,fact_observation,derived_sofa,stg_observe_module_item_record,stg_patient_info_lis_item,stg_advice_execute,stg_doc_record_score,job_etl_checkpoint,job_table_stat,fact_medication,job_sys_user,fact_observation_revision,research_project,research_dataset,research_export,job_etl_watermark,derived_fluid,research_dataset_manifest,research_pack_task,research_project_member,research_dataset_acl,job_audit_log,stg_diagnosis,fact_diagnosis"
+KEY_TOTAL=24
+# 23 份建表脚本，按编号顺序执行（顺序 = 依赖顺序，不要随意调整）
 # ⚠️ 这个数字由 SqlManifestTest 断言与数组实际长度一致——新增脚本时忘了改它就会红。
 #    写死数字而不是让它只存在于 ${#SQL_FILES[@]} 里，是因为现场断电中断后运维要靠
 #    「应该跑了 20 份」和日志里「已跑 12 份」对账；文档里搜不到的数字没法对账。
@@ -515,6 +515,28 @@ SQL_FILES=(
   # 故这是一次**可以先行**的加列迁移，唯一要求是别把顺序反过来。
   # 重复执行安全：DbInit 对 ADD COLUMN 先查列存在再执行（见文件头第 32 行的幂等说明）。
   "023_dataset_snapshot_batch.sql"
+  # 027 是权限管理的三张实体表：课题成员、数据集授权、操作审计。
+  # **必须自动建**，理由比 021/022 更硬：应用侧的 UserService 一启动就会读
+  # job_sys_user 并 JOIN 成员表；缺表不是「功能缺失」而是登录后第一屏就报错，
+  # 而登录页是唯一入口，现场会表现为「进不去系统」。
+  # 纯建表、不重建既有表、不改数据，故没有任何理由延迟执行。
+  # 编号跳过 025/026：那两个号已被诊断相关迁移占用，同号会让
+  # 「编号即依赖顺序」这条约定失效。
+  "027_rbac.sql"
+  # 025_stg_diagnosis 是诊断的 STG 表（源 patient_info_diagnosis）。
+  # **必须自动建**：诊断一直在源库里，但 007~024 从未镜像它，于是队列检索里
+  # diagnosis 硬编码为 null、页面显示「—」——医生看到的是「这个人没有诊断」，
+  # 而真相是「我们没搬」。缺表时 STG 抽取通道会在执行期才报「表不存在」，
+  # 而队列页照旧正常显示（只是诊断列全空），属于最难发现的一类缺失。
+  # 纯建表、不重建既有表、不改数据，故没有任何理由延迟执行。
+  "025_stg_diagnosis.sql"
+  # 026_fact_diagnosis 是诊断事实表。
+  # **必须自动建**：FactDiagnosisLoader 的 REPLACE INTO 显式写全部列，
+  # 缺表时事实装载通道在执行期直接失败（不是证据缺失，是功能不可用）。
+  # 与 025 是「源表镜像 + 事实落地」一组，必须一起就位：
+  # 只有 025 没有 026，队列页的诊断列照旧全空，看起来像「源库没诊断」。
+  # 纯建表、不重建既有表、不改数据，故没有任何理由延迟执行。
+  "026_fact_diagnosis.sql"
 )
 # 可选脚本：**刻意不放进 SQL_FILES**，部署时绝不自动执行。
 #

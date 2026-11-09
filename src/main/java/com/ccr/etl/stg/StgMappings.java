@@ -3,7 +3,7 @@ package com.ccr.etl.stg;
 import java.util.List;
 
 /**
- * 十张 STG 表的源表映射（任务 T2.5）。
+ * 十三张 STG 表的源表映射（任务 T2.5）。
  * <p>
  * <b>列名来自实测，不是推断。</b>源表列清单由 tools/dm-probe/DumpSrcColumns 从
  * A 院 MariaDB 的 information_schema 导出（见 src-columns.txt），目标列来自
@@ -68,13 +68,13 @@ public final class StgMappings {
     private StgMappings() {
     }
 
-    /** 十二张表全部映射，顺序与脚本编号一致 */
+    /** 十三张表全部映射，顺序与脚本编号一致 */
     public static List<StgMapping> all() {
         return List.of(
                 observe(), io(), measure(),
                 crrt(), ecmo(), abs(), lis(),
                 patientInfo(), advice(), adviceDrug(), tube(),
-                docScore());
+                docScore(), diagnosis());
     }
 
     /** 观测记录（A 院 1,810 万行） */
@@ -748,6 +748,92 @@ public final class StgMappings {
                                 "NOT EXISTS (SELECT 1 FROM {srcDb}.patient_doc_record y"
                                         + "         WHERE y.id = s.doc_record_id)",
                                 true)));
+    }
+
+    /**
+     * 诊断记录（源 {@code patient_info_diagnosis}，23 列中保留 16 列）。
+     *
+     * <p><b>为什么现在才建这张表：</b>源表一直在库，但 007~024 从未镜像它，
+     * 于是队列检索里 {@code diagnosis} 一直硬编码为 {@code null}，页面显示「—」。
+     * 医生看到的是「这个人没有诊断」，而真相是「我们没搬」——
+     * 这两种情况在屏幕上长得一模一样，后果却完全不同：
+     * 前者会被当成临床事实写进论文的基线表。
+     *
+     * <p><b>【四个最容易被人「顺手改坏」的地方，改之前先读完】</b>
+     * <ol>
+     *   <li><b>{@code src_patient_id} 是源 {@code patient_info.id}，即一次 ICU 停留的源主键，
+     *       是把诊断挂回住院的唯一可靠入口。</b>加载顺序必须是
+     *       {@code stg_diagnosis.src_patient_id → dim_stay.src_stay_id → stay.encounter_id}，
+     *       不能跳过停留直接按住院号关联。</li>
+     *   <li><b>{@code in_hospital_no} 在 A 院是病案号，跨住院不变</b>——
+     *       同一患者多次入院共用一个号。因此它<b>不能当关联键</b>用，
+     *       只留作人工核对与院方对账。若有人「为了简单」改成按它 JOIN 住院，
+     *       同一患者历次住院的诊断会互相串台，且行数看上去仍然正常。</li>
+     *   <li><b>源 {@code diag_level} 实测 69,974 行全为 NULL</b>，列注释写的
+     *       「01 主要诊断 / 02 次要诊断」从未被源系统写入过。按它判主要诊断会得到
+     *       0 条；唯一可用的是 {@code diag_type_name = '主要诊断'}（4,613 条，6.6%）。
+     *       本列仍原样搬运，让「源确实为空」可验证，而不是靠文档断言。</li>
+     *   <li><b>诊断是住院级概念，却被塞在停留字段上，所以不能在 STG 阶段按时间窗裁剪。</b>
+     *       源表用 {@code patient_info.id}（一次停留）做关联，而一次住院的历次诊断
+     *       （出院诊断、他科会诊、入院前门诊）全堆在同一个 id 上：
+     *       69,974 条里只有 16,880 条（24.5%）落在停留时间窗内。
+     *       若按停留窗过滤，会丢掉 75% 的真实诊断，只剩 619 个停留（9.3%）。
+     *       正确做法是让整次住院的诊断适用于本次住院的所有 ICU 停留（见 026）。</li>
+     * </ol>
+     *
+     * <p><b>为什么 {@code src_status} / {@code src_sort_no} 要改名：</b>
+     * 源表自带 {@code status}（1 正常 / 0 不启用）与 {@code sort_no}，
+     * 而本平台每张 stg 表统一有同名审计列（由 STG 层自己填）。同名不同义，
+     * 混用会让「诊断已停用」被当成「行已停用」。故源侧两列加 {@code src_} 前缀。
+     *
+     * <p><b>不映射的列：</b>{@code del_by / create_by / update_by}（操作人，无分析价值且含人员标识）、
+     * {@code tenant_id}（本院单租户）、{@code create_time / update_time}
+     * （行维护时间，不是临床时间；误当成诊断时间会全线错位）。
+     * 目标表里这些列由 STG 层自己填，{@code StgMappingTest.NOT_MAPPED} 已列入
+     * 「允许不映射」，不是漏写。
+     *
+     * <p><b>数值列不加 CAST：</b>{@code is_auto} / {@code diag_type} 是 TINYINT、
+     * {@code src_sort_no} 是 INT，与 {@link #adviceDrug()} 里 {@code liquid_amount} /
+     * {@code is_master} 同理——原样搬运，转成字符串再转回数值只会引入格式风险。
+     */
+    public static StgMapping diagnosis() {
+        return new StgMapping(
+                "stg_diagnosis",
+                "patient_info_diagnosis",
+                List.of(
+                        // 源 id 是 varchar(32) 主键
+                        col("src_record_id", cast("id", 96)),
+                        // 病案号：跨住院不变，只作核对，不作关联键（见方法注释第 2 条）
+                        col("in_hospital_no", cast("in_hospital_no", 96)),
+                        // 一次 ICU 停留的源主键，诊断挂回住院的唯一可靠入口（第 1 条）
+                        col("src_patient_id", cast("patient_id", 96)),
+                        // 诊断名称：源 varchar(50)，中文按 UTF-8 计 150 字符足够
+                        col("diag_name", cast("diag_name", 150)),
+                        // 诊断编码：兼容院内码与 ICD-10，实测长度 <= 12
+                        col("diag_code", cast("diag_code", 60)),
+                        // 诊断方式：1-西医 / 2-中医，保留源语义不做翻译
+                        col("diag_kind_code", cast("diag_kind_code", 30)),
+                        col("diag_kind_name", cast("diag_kind_name", 30)),
+                        // 诊断类别。实测取值域：其它诊断 56,002 / 门诊诊断 4,619
+                        // / 主要诊断 4,613 / 入院初诊 4,610 / 损伤和中毒的外部原因 118
+                        // / 根本死亡原因 12
+                        col("diag_type_code", cast("diag_type_code", 150)),
+                        col("diag_type_name", cast("diag_type_name", 150)),
+                        // 源注释 01主要/02次要，实测 100% 为 NULL，不可用（第 3 条）。
+                        // 仍原样搬运：让「源确实为空」可验证
+                        col("diag_level", cast("diag_level", 30)),
+                        // 诊断时间：最早 2020 年，MySQL TIMESTAMP 下界 1970，够用
+                        col("diag_time", "diag_time"),
+                        col("is_auto", "is_auto"),
+                        col("diag_type", "diag_type"),
+                        col("src_status", cast("status", 16)),
+                        col("src_sort_no", "sort_no"),
+                        col("src_del_flag", cast("del_flag", 1)),
+                        col("src_del_time", "del_time"),
+                        col("load_batch", batchPlaceholder())),
+                // 只排除逻辑删除，不做任何时间窗裁剪——
+                // 诊断是住院级概念，按停留窗过滤会丢掉 75% 的真实诊断（第 4 条）
+                NOT_DELETED);
     }
 
     /** 批次占位符：由 StgExtractor 在执行前替换为实际 load_batch */

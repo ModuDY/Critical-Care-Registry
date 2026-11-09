@@ -36,11 +36,17 @@ class StgScriptTest {
     private static final Path DM_DIR = Paths.get("deploy/sql/dm");
     private static final Path MY_DIR = Paths.get("deploy/sql/mysql");
 
-    /** STG 脚本：007–009 */
+    /**
+     * STG 脚本：007–009 与 025。
+     * <p>
+     * 010（文书评分）暂未列入：它引入的 stg_doc_record_score 由
+     * {@code StgMappingTest} 的另一套断言守护，本类只覆盖最初的三张主表与诊断表。
+     */
     private static final String[] STG_FILES = {
             "007_stg_events.sql",
             "008_stg_pipeline_lab.sql",
-            "009_stg_advice_tube_patient.sql"
+            "009_stg_advice_tube_patient.sql",
+            "025_stg_diagnosis.sql"
     };
 
     private static String read(Path p) throws IOException {

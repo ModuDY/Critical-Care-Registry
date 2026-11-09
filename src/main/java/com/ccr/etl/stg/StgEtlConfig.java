@@ -9,8 +9,8 @@ import org.springframework.context.annotation.Configuration;
 /**
  * STG 抽取通道的注册（任务 T2.5）。
  * <p>
- * <b>为什么用配置类集中声明，而不是给十张表各写一个 {@code @Component}：</b>
- * 十个 handler 之间除了映射对象没有任何区别，写成十个类会让「新增一张 STG 表」
+ * <b>为什么用配置类集中声明，而不是给十三张表各写一个 {@code @Component}：</b>
+ * 十三个 handler 之间除了映射对象没有任何区别，写成十三个类会让「新增一张 STG 表」
  * 变成「建类 + 改注册」两步，都可能漏。这里每个通道仍是一个独立 {@code @Bean}，
  * 但由 {@link StgMappings} 的工厂方法产出，新增表只需改映射与 DDL。
  *
@@ -28,7 +28,7 @@ import org.springframework.context.annotation.Configuration;
 public class StgEtlConfig {
 
     /**
-     * 十个通道共用一个无状态抽取器。
+     * 十三个通道共用一个无状态抽取器。
      * <p>
      * 传 registry 而不是 {@code registry.getResearch()}：后者在 Bean 构造时就会建池连库，
      * 让「无库可连」的开发模式直接启动失败。抽取器内部转成 Supplier，取连接时才求值。
@@ -41,7 +41,7 @@ public class StgEtlConfig {
         return StgExtractor.from(props, registry, etlProps);
     }
 
-    // 以下十个通道各一个 Bean。taskCode 形如 etl_stg_observe_module_item_record，
+    // 以下十三个通道各一个 Bean。taskCode 形如 etl_stg_observe_module_item_record，
     // 与表名一致，便于从任务表反查。
     @Bean
     public EtlTaskHandler etlStgObserve(StgExtractor ex) {
@@ -120,5 +120,22 @@ public class StgEtlConfig {
     @Bean
     public EtlTaskHandler etlStgDocScore(StgExtractor ex) {
         return StgTableHandler.forTable(StgMappings.docScore(), ex);
+    }
+
+    /**
+     * 诊断（第 13 张 STG 表，源 {@code patient_info_diagnosis}）。
+     * <p>
+     * 方法名 {@code etlStgDiagnosis} 就是任务号 {@code etl_stg_diagnosis}
+     * （{@link StgTableHandler#taskCode()} 按「前缀 + 表名」拼），
+     * 与其余通道同一规律，便于从任务表反查是哪张 STG 表。
+     * <p>
+     * 不能漏：{@link com.ccr.core.CoreDimHandler} 的前置依赖由
+     * {@link StgMappings#all()} 派生，少注册这一个，CORE 会因「依赖未注册的通道」
+     * 在启动期直接抛异常。反过来说，注册了但映射没进 {@code all()}，
+     * CORE 就会在诊断还没搬的情况下开跑——那时诊断列为空但没人报错。
+     */
+    @Bean
+    public EtlTaskHandler etlStgDiagnosis(StgExtractor ex) {
+        return StgTableHandler.forTable(StgMappings.diagnosis(), ex);
     }
 }
