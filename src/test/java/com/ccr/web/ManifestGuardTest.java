@@ -106,61 +106,37 @@ class ManifestGuardTest {
     }
 
     @Nested
-    @DisplayName("persist 的列、占位符与参数下标必须自洽")
-    class PersistColumnAlignment {
+    @DisplayName("按位置绑定的 INSERT 必须自洽")
+    class InsertColumnAlignment {
 
-        // 【为什么这批断言值钱】persist 用位置绑定 24 个参数，insert 的列清单
-        // 与 setString(1..24) 是两串手工维护、互不引用的下标。
+        // 【为什么这批断言值钱】本仓有两处 INSERT 用位置绑定参数：
+        // ManifestService.persist 绑 24 个、DatasetBuilderService.register 绑 10 个。
+        // 两处的「列清单」与「setXxx(1..n)」都是手工维护、互不引用的两串下标。
+        //
         // 往中间插一列的后果不是报错，而是「之后每个值整体错一位」：
-        // cohort_params 落进 base_row_count，base_row_count 被当水位表……
-        // 类型恰好都能转，SQL 也不报错，只有逐列比对才看得出。
+        // persist 里 cohort_params 落进 base_row_count，base_row_count 被当水位表……
+        // 类型恰好都能转，SQL 也不报错，只有逐列比对数据才看得出。
         // javac 对此完全无能为力，所以只能把下标关系写成断言。
+        //
+        // 【为什么 register 也要守】它写的是「这份数据集按哪一批读」的唯一来源。
+        // 该列错位后出包侧读到 null，PackConsistencyChecker 会静默退回跨批取 MAX ——
+        // 上一轮花 12 处改动修掉的那个 bug，会从登记这一端原地复活。
 
         @Test
-        @DisplayName("列总数 = 占位符数 + 字面量数，且最后一个参数下标对得上")
-        void placeholderCountMatchesColumns() {
-            String body = persistBody();
-            int columns = columnList(body).size();
-            long placeholders = placeholderCount(body);
-            long literals = valuesList(body).size() - placeholders;
-            int lastIndex = lastParamIndex(body);
-
-            assertAll(
-                    () -> assertTrue(columns > 0 && placeholders > 0,
-                            "解析失败：没读到列清单或 VALUES，断言会变成空转"),
-                    () -> assertEquals(columns, placeholders + literals,
-                            "列清单有 " + columns + " 列，VALUES 却有 " + placeholders
-                                    + " 个问号 + " + literals + " 个字面量：列数必须等于"
-                                    + "括号里的表达式个数，否则 INSERT 直接报列数不符"),
-                    () -> assertEquals(columns, lastIndex + literals,
-                            "最后一个 setXxx 下标是 " + lastIndex + "，但列数是 " + columns
-                                    + "（字面量 " + literals + " 个）。二者不符意味着"
-                                    + "有参数没被绑定，或绑到了不存在的下标上"),
-                    () -> assertEquals(literals, 1L,
-                            "VALUES 里应当只有 del_flag 一个 '0' 字面量。"
-                                    + "多出字面量就会让「参数序号 = 列序号 - 字面量数」这条"
-                                    + "换算关系失真，而下面的 snapshot_batch 断言依赖它"));
+        @DisplayName("persist：列数 = 占位符数 + 1 个字面量，末尾下标 24")
+        void persistColumnsAlign() {
+            assertAligned(persistBody(), 1);
+            assertSnapshotBatchLast(persistBody(), 24, "ev.snapshotBatch()");
         }
 
         @Test
-        @DisplayName("snapshot_batch 必须在列清单末尾，且由第 24 个问号承接")
-        void snapshotBatchIsLastColumnAndLastParam() {
-            String body = persistBody();
-            List<String> cols = columnList(body);
-            int lastIndex = lastParamIndex(body);
-
-            assertAll(
-                    () -> assertEquals("snapshot_batch", cols.get(cols.size() - 1),
-                            "snapshot_batch 只能追加在列清单末尾。插在中间会让它之后的"
-                                    + "每个 setXxx 下标错位，且错位不报错"),
-                    () -> assertEquals(24, lastIndex,
-                            "最后一个参数下标应为 24（25 列减去 del_flag 字面量）。"
-                                    + "改动列数时必须同步改下标，这两者是手工维护的"),
-                    () -> assertTrue(body.matches("(?s).*ps\\.setString\\(\\s*24\\s*,"
-                                    + "\\s*ev\\.snapshotBatch\\(\\)\\).*"),
-                            "第 24 个问号必须由 ev.snapshotBatch() 承接。"
-                                    + "个数对但顺序错是最难发现的一种：证据里记的是"
-                                    + "「按 A 批读的」，实际宽表取自 B 批，两边都自洽"));
+        @DisplayName("register：列数 = 占位符数 + 4 个字面量，末尾下标 10")
+        void registerColumnsAlign() {
+            // register 有 14 列但只绑 10 个参数，差在 4 个字面量：
+            // row_count=0、column_count=0、data_layer='research'、del_flag='0'。
+            // 这四个是「建表当下就确定」的常量，写死不占问号。
+            assertAligned(registerBody(), 4);
+            assertSnapshotBatchLast(registerBody(), 10, "batch");
         }
 
         @Test
@@ -182,11 +158,60 @@ class ManifestGuardTest {
                             "必须把 snapshot_batch 记进 missing_evidence"));
         }
 
+        private void assertAligned(String body, long expectedLiterals) {
+            int columns = columnList(body).size();
+            long placeholders = placeholderCount(body);
+            long literals = valuesList(body).size() - placeholders;
+            int lastIndex = lastParamIndex(body);
+
+            assertAll(
+                    () -> assertTrue(columns > 0 && placeholders > 0,
+                            "解析失败：没读到列清单或 VALUES，断言会变成空转"),
+                    () -> assertEquals(expectedLiterals, literals,
+                            "VALUES 里的字面量个数变了（应为 " + expectedLiterals
+                                    + "，实际 " + literals + "）。「参数序号 = 列序号 - 字面量数」"
+                                    + "这条换算是本组断言的基准，基准一动，下面的下标断言全部失真"),
+                    () -> assertEquals(columns, placeholders + literals,
+                            "列清单有 " + columns + " 列，VALUES 却有 " + placeholders
+                                    + " 个问号 + " + literals + " 个字面量：列数必须等于"
+                                    + "括号里的表达式个数，否则 INSERT 直接报列数不符"),
+                    () -> assertEquals(columns, lastIndex + literals,
+                            "最后一个 setXxx 下标是 " + lastIndex + "，但列数是 " + columns
+                                    + "（字面量 " + literals + " 个）。二者不符意味着"
+                                    + "有参数没被绑定，或绑到了不存在的下标上"));
+        }
+
+        private void assertSnapshotBatchLast(String body, int expectedIndex, String arg) {
+            List<String> cols = columnList(body);
+            int lastIndex = lastParamIndex(body);
+
+            assertAll(
+                    () -> assertEquals("snapshot_batch", cols.get(cols.size() - 1),
+                            "snapshot_batch 只能追加在列清单末尾。插在中间会让它之后的"
+                                    + "每个 setXxx 下标错位，且错位不报错"),
+                    () -> assertEquals(expectedIndex, lastIndex,
+                            "最后一个参数下标应为 " + expectedIndex
+                                    + "。改动列数时必须同步改下标，这两者是手工维护的"),
+                    () -> assertTrue(body.matches("(?s).*ps\\.setString\\(\\s*"
+                                    + expectedIndex + "\\s*,\\s*" + Pattern.quote(arg) + "\\).*"),
+                            "第 " + expectedIndex + " 个问号必须由 " + arg + " 承接。"
+                                    + "个数对但顺序错是最难发现的一种：证据里记的是"
+                                    + "「按 A 批读的」，实际宽表取自 B 批，两边都自洽"));
+        }
+
         private String persistBody() {
             String src = source("ManifestService");
             int start = src.indexOf("private void persist(");
             int end = src.indexOf("private static void setLong(");
             assertTrue(start > 0 && end > start, "persist 应位于 setLong 之前");
+            return src.substring(start, end);
+        }
+
+        private String registerBody() {
+            String src = source("DatasetBuilderService");
+            int start = src.indexOf("private void register(");
+            int end = src.indexOf("private void markReady(");
+            assertTrue(start > 0 && end > start, "register 应位于 markReady 之前");
             return src.substring(start, end);
         }
 
