@@ -384,6 +384,78 @@ class CohortFilterTest {
 
     // ================================================================
     @Nested
+    @DisplayName("用药维度")
+    class DrugFilter {
+
+        @Test
+        @DisplayName("药名条件必须用 EXISTS，不能用 JOIN——JOIN 会按给药次数放大队列")
+        void drugUsesExistsNotJoin() {
+            // 一个停留会有多次给药：用万古霉素 12 次，JOIN 就让这个病人出现 12 行，
+            // 「共 N 条」变成「共 N 次给药」，队列人数直接失真。
+            // EXISTS 只判存在性，一行都不多。
+            CohortFilter f = CohortFilterParser.parse("{\"drugKeyword\":\"万古霉素\"}");
+            CohortFilterSql.Compiled c =
+                    CohortFilterSql.compile(f, "zing_ccr_db_prod", true);
+            String sql = c.whereClause();
+
+            assertAll(
+                    () -> assertTrue(sql.contains("EXISTS"),
+                            "药名条件必须用 EXISTS：" + sql),
+                    () -> assertFalse(sql.contains("JOIN"),
+                            "不得 JOIN fact_medication：会把队列按给药次数膨胀：" + sql),
+                    () -> assertTrue(sql.contains("fact_medication"),
+                            "必须查用药事实表：" + sql),
+                    () -> assertTrue(sql.contains("m.stay_id = s.id"),
+                            "必须按停留关联，否则筛出的是「某医生开过这个药」"
+                                    + "而非「这个病人用过」：" + sql),
+                    () -> assertFalse(sql.contains("万古霉素"),
+                            "药名不得拼进 SQL（注入面）：" + sql),
+                    () -> assertTrue(c.params().contains("%万古霉素%"),
+                            "药名应以参数形式模糊匹配，实际参数：" + c.params()));
+        }
+
+        @Test
+        @DisplayName("单个字符的药名关键词必须拒绝——「素」能匹配近千种药")
+        void singleCharDrugKeywordRejected() {
+            // 查出来的队列等于没筛，而用户会以为筛过了。
+            // 这类「看起来生效、实际无效」的条件比报错更危险。
+            assertThrows(CohortFilterParser.InvalidFilterException.class,
+                    () -> CohortFilterParser.parse("{\"drugKeyword\":\"素\"}"),
+                    "单字符药名关键词应被拒绝");
+        }
+
+        @Test
+        @DisplayName("只看药名的条件不得被 isEmpty() 判成「没筛选」")
+        void drugOnlyFilterIsNotEmpty() {
+            // isEmpty() 为真时，某些按空条件短路取全量的路径会绕开这个条件，
+            // 结果是「筛了药却返回全部病人」——而且页面看不出异常。
+            CohortFilter f = CohortFilterParser.parse("{\"drugKeyword\":\"万古霉素\"}");
+            assertFalse(f.isEmpty(), "只有药名条件时 isEmpty() 必须为 false");
+        }
+
+        @Test
+        @DisplayName("药名与关键词是两个独立条件，可以同时生效")
+        void drugAndKeywordCoexist() {
+            // 「找用过万古霉素的那个人」需要两个条件并存。
+            // 若合并成一个框，这个查询无法表达。
+            CohortFilter f = CohortFilterParser.parse(
+                    "{\"keyword\":\"300268404\",\"drugKeyword\":\"万古霉素\"}");
+            assertEquals("300268404", f.keyword());
+            assertEquals("万古霉素", f.drugKeyword());
+            CohortFilterSql.Compiled c =
+                    CohortFilterSql.compile(f, "zing_ccr_db_prod", true);
+            assertAll(
+                    () -> assertTrue(c.whereClause().contains("dim_encounter"),
+                            "关键词条件应仍在（住院号）"),
+                    () -> assertTrue(c.whereClause().contains("fact_medication"),
+                            "药物条件应同时生效"),
+                    () -> assertEquals(5, c.params().size(),
+                            "4 个住院号参数 + 1 个药名参数，实际：" + c.params()));
+        }
+    }
+
+    // ================================================================
+    @Nested
     @DisplayName("派生批次必须下推进评分条件的相关子查询")
     class BatchPinning {
 

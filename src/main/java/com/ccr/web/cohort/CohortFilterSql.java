@@ -81,6 +81,29 @@ public final class CohortFilterSql {
                                                String batch) {
         List<Condition> steps = new ArrayList<>();
 
+        // 【用药维度】此前 17 个条件里没有任何一项碰得到用药——
+        // 而 fact_medication 有 23.7 万行、drug_name 100% 非空、字典 8,745 种，
+        // 数据一直在，只是没人能从「用过某药」这个方向反查病人。
+        if (f.drugKeyword() != null) {
+            // 【为什么用 EXISTS 而不是 JOIN】一个停留会有多次给药：用万古霉素 12 次，
+            // JOIN 就让这个病人出现 12 行，「共 N 条」变成「共 N 次给药」，
+            // 队列人数直接失真。EXISTS 只判存在性，一行都不多。
+            //
+            // 【为什么不用钉派生快照批次】fact_medication 是事实层，主键
+            // (stay_id, execute_time, src_record_id) 不含 load_batch，装载器用
+            // REPLACE 覆盖而非按批累积——与 derived_* 那种「历次装载都留着」
+            // 是两回事。给它挂批次谓词只会筛掉数据。
+            //
+            // 【性能】drug_name 上目前没有索引，23.7 万行全表 LIKE 在毫秒级，
+            // 可以先接受。若用药事实涨到千万级，应改为按 drug_code 精确匹配
+            // （idx_fact_medication_drug 已就绪）并配前端药品选择器。
+            steps.add(new Condition("用药「" + f.drugKeyword() + "」",
+                    List.of("EXISTS (SELECT 1 FROM " + db + ".fact_medication m"
+                            + "  WHERE m.stay_id = s.id AND m.del_flag = '0'"
+                            + "    AND m.drug_name LIKE ?)"),
+                    List.of("%" + f.drugKeyword() + "%")));
+        }
+
         if (f.keyword() != null) {
             String like = "%" + f.keyword() + "%";
             // 【2026-11-09 补上住院号】原条件只匹配 s.patient_id / s.encounter_id，

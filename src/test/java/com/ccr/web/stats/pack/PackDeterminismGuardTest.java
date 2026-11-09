@@ -2365,7 +2365,7 @@ class PackDeterminismGuardTest {
                 null, null,
                 null, null,
                 3.0, null,
-                false, CohortFilter.DEFAULT_SORT, true);
+                false, CohortFilter.DEFAULT_SORT, true, null);
     }
 
     private static ChartExportService.Built chart(String key, String title, String csvName,

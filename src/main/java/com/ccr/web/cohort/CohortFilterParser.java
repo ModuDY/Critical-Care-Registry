@@ -39,7 +39,7 @@ public final class CohortFilterParser {
             "sofaMin", "sofaMax", "apache2Min", "apache2Max",
             "kdigoMin", "kdigoMax",
             "inDepartFrom", "inDepartTo", "losDaysMin", "losDaysMax",
-            "onlyDeceased", "sortBy", "sortDesc");
+            "onlyDeceased", "sortBy", "sortDesc", "drugKeyword");
 
     /** 明确的拒绝原因，供 Controller 转成 400 */
     public static class InvalidFilterException extends RuntimeException {
@@ -169,10 +169,22 @@ public final class CohortFilterParser {
         // sortDesc 缺省为 true（最近的在前），与页面默认一致
         Boolean sortDesc = root.hasNonNull("sortDesc") ? boolField(root, "sortDesc") : Boolean.TRUE;
 
+        // 药名关键词：医生记得住「万古霉素」，记不住药品编码。
+        // 与 keyword 分开两个字段，是因为它们的语义和匹配目标完全不同——
+        // keyword 找的是「这次停留」，drugKeyword 找的是「用过这个药的停留」，
+        // 合进一个框会让用户无法表达「找用过万古霉素的张三」。
+        String drugKeyword = textField(root, "drugKeyword");
+        if (drugKeyword != null && drugKeyword.length() < 2) {
+            // 单个字符能匹配上近千种药（「素」「酸」「钠」遍地都是），
+            // 查出来的队列等于没筛，而用户会以为筛过了
+            throw new InvalidFilterException(
+                    "药名关键词至少 2 个字符：「" + drugKeyword + "」会匹配过多药品");
+        }
+
         return new CohortFilter(textField(root, "keyword"), ageMin, ageMax, genders,
                 sofaMin, sofaMax, apacheMin, apacheMax, kdigoMin, kdigoMax,
                 from, to, losMin, losMax, onlyDeceased,
-                sortBy, Boolean.TRUE.equals(sortDesc));
+                sortBy, Boolean.TRUE.equals(sortDesc), drugKeyword);
     }
 
     // ---------- 取值辅助：类型与取值域统一在这里拒绝 ----------

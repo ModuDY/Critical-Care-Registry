@@ -36,7 +36,25 @@
         <form id="filterForm" class="filter-grid" hidden>
             <div class="field">
                 <label for="q">关键词</label>
-                <input id="q" type="text" placeholder="患者号 / 住院次">
+                <input id="q" type="text" placeholder="住院号 / 病案号 / 停留号">
+            </div>
+
+            <!--
+              药物筛选：此前 17 个条件里没有任何一项碰得到用药，
+              而 fact_medication 有 23.7 万行、药名 100% 非空、字典 8,745 种。
+              数据一直在，只是没人能从「用过某药」这个方向反查病人。
+              只匹配药名不匹配编码：医生记得住「万古霉素」，记不住 2201210254。
+
+              为什么不做下拉候选：dim_item 的 drug 模块有 8,745 条，
+              而变量清单接口按模块截断（MAX_ITEMS_PER_MODULE），
+              下拉只能给到前若干条。医生搜「万古霉素」若不在那几条里，
+              会以为「库里没有这个药」——比没有下拉更误导。
+              改成服务端 LIKE，任意关键词都能命中。
+            -->
+            <div class="field">
+                <label for="drugKeyword">用药</label>
+                <input id="drugKeyword" type="text"
+                       placeholder="药名关键词，≥2 字，如 万古霉素">
             </div>
 
             <div class="field">
@@ -307,6 +325,12 @@
             var f = {};
             var q = document.getElementById('q').value.trim();
             if (q) f.keyword = q;
+
+            // 药名关键词单独一个字段，不和 keyword 合并：
+            // keyword 找的是「这次停留」，drugKeyword 找的是「用过这个药的停留」。
+            // 合并后就无法表达「找用过万古霉素的那个人」。
+            var drug = document.getElementById('drugKeyword').value.trim();
+            if (drug) f.drugKeyword = drug;
 
             [['ageMin', num('ageMin')], ['ageMax', num('ageMax')],
              ['sofaMin', num('sofaMin')], ['sofaMax', num('sofaMax')],

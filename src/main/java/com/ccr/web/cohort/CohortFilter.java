@@ -49,7 +49,20 @@ public record CohortFilter(
         Double losDaysMax,
         boolean onlyDeceased,
         String sortBy,
-        boolean sortDesc
+        boolean sortDesc,
+        /**
+         * 药物名称关键词。
+         *
+         * <p><b>为什么是名称而不是编码</b>：医生记得住「万古霉素」，记不住
+         * {@code 2201210254}。编码留给将来的精确多选（那时前端要药品选择器），
+         * 关键词解决「我现在就要找用过这个药的人」。
+         *
+         * <p><b>为什么追加在末尾</b>：本 record 靠位置构造，历史上有 12 处
+         * {@code new CohortFilter(...)}。插在中间会让之后每个参数整体错一位，
+         * 而编译器只在类型不匹配时才报错——两个同为 {@code Integer} 的字段
+         * 换位是静默的。追加到末尾，错位只会表现为「少传一个参数」这种必然报错。
+         */
+        String drugKeyword
 ) {
 
     /**
@@ -72,19 +85,20 @@ public record CohortFilter(
         genders = genders == null ? Set.of() : Set.copyOf(genders);
         sortBy = sortBy == null || sortBy.isBlank() ? DEFAULT_SORT : sortBy.trim();
         keyword = keyword == null || keyword.isBlank() ? null : keyword.trim();
+        drugKeyword = drugKeyword == null || drugKeyword.isBlank() ? null : drugKeyword.trim();
     }
 
     /** 全空条件：不筛选 */
     public static CohortFilter empty() {
         return new CohortFilter(null, null, null, Set.of(), null, null, null, null,
-                null, null, null, null, null, null, false, DEFAULT_SORT, true);
+                null, null, null, null, null, null, false, DEFAULT_SORT, true, null);
     }
 
     /**
      * 把自由文本关键词并入条件。
      *
-     * <p><b>为什么单独成方法：</b>这段逻辑此前手写在控制器里，用 17 个参数
-     * 逐位重排 {@code new CohortFilter(...)}。加第 18 个字段时漏一处不会报错，
+     * <p><b>为什么单独成方法：</b>这段逻辑此前手写在控制器里，用逐位参数
+     * 重排 {@code new CohortFilter(...)}。漏一处不会报错，
      * 只会让某个条件静默丢失。队列接口与漏斗接口都要用它，
      * 两处各写一遍则「同一组条件在漏斗里的人数与列表里不一致」。
      *
@@ -98,7 +112,7 @@ public record CohortFilter(
         return new CohortFilter(q.trim(), ageMin, ageMax, genders,
                 sofaMin, sofaMax, apache2Min, apache2Max,
                 kdigoMin, kdigoMax, inDepartFrom, inDepartTo,
-                losDaysMin, losDaysMax, onlyDeceased, sortBy, sortDesc);
+                losDaysMin, losDaysMax, onlyDeceased, sortBy, sortDesc, drugKeyword);
     }
 
     /** 条件是否全部为空——用于区分「没筛选」与「筛出 0 条」 */
@@ -107,7 +121,10 @@ public record CohortFilter(
                 && sofaMin == null && sofaMax == null && apache2Min == null && apache2Max == null
                 && kdigoMin == null && kdigoMax == null
                 && inDepartFrom == null && inDepartTo == null
-                && losDaysMin == null && losDaysMax == null && !onlyDeceased;
+                && losDaysMin == null && losDaysMax == null && !onlyDeceased
+                // drugKeyword 也要算进来：漏了它，只按药筛的查询会被 isEmpty()
+                // 判成「没筛选」，某些按空条件短路取全量的路径就会绕开这个条件
+                && drugKeyword == null;
     }
 
     /**
