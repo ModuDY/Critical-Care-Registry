@@ -789,7 +789,8 @@ public final class StgMappings {
      *             剩 1,941 个停留（29.3%），内容干净：只掉 4 个停留，
      *             却清掉上面那 59% 的历次住院诊断。见 026。</li>
      *       </ul>
-     *       <b>本映射因此不做任何时间或状态裁剪（只排除 {@code del_flag}）：
+     *       <b>本映射因此不做任何时间窗裁剪（只排除 {@code del_flag}，
+     *       外加一条「时间越界」隔离，理由见下方 unmatchedRules）：
      *       STG 的职责是如实镜像源表，裁剪是事实层的语义判断。</b>
      *       但「事实层要裁」不等于「事实层可以随便裁」：别把 026 的住院窗
      *       改回停留窗，也别为了「覆盖率好看」把窗整个拆掉。</li>
@@ -836,7 +837,10 @@ public final class StgMappings {
                         // 源注释 01主要/02次要，实测 100% 为 NULL，不可用（第 3 条）。
                         // 仍原样搬运：让「源确实为空」可验证
                         col("diag_level", cast("diag_level", 30)),
-                        // 诊断时间：最早 2020 年，MySQL TIMESTAMP 下界 1970，够用
+                        // 诊断时间：源为 datetime（1000~9999 年），本列为 TIMESTAMP
+                        //（1970-01-01 00:00:01 ~ 2038-01-19 03:14:07）。
+                        // 实测源里 min=2022-03-16、max=<b>4025-07-11</b>——
+                        // 那一行超出上界，直接插会让整块 5 万行一起失败（见下方隔离规则）
                         col("diag_time", "diag_time"),
                         col("is_auto", "is_auto"),
                         col("diag_type", "diag_type"),
@@ -848,7 +852,33 @@ public final class StgMappings {
                 // 只排除逻辑删除，不做任何时间窗裁剪——
                 // STG 如实镜像；停留窗是错的裁法（只剩 619 个停留 9.3%），
                 // 住院窗留给事实层（1,941 个停留 29.3%，见第 4 条与 026）
-                NOT_DELETED);
+                NOT_DELETED,
+                "",
+                // 【唯一的时间相关排除，且它不是为了筛选，是为了让插入能成功】
+                //
+                // 全量抽取实测报错：1292-22007 Incorrect datetime value
+                // '4025-07-11 16:14:00' for column diag_time at row 10577。
+                // 源 69,974 行里有 1 行年份写成了 4025（疑似 2025 误录），
+                // 而 TIMESTAMP 上界是 2038-01-19——这一行会让<b>整块 5 万行</b>一起回滚，
+                // 抽取任务直接失败。不是「少了一条诊断」，是「这张表一条都装不进来」。
+                //
+                // 声明成 quarantined 而不是 filtered：年份错到 4025 属源数据缺陷，
+                // 要人工去 HIS 改，不是我们主动决定不要它（理由与 adviceDrug 那条一致）。
+                // 规则一旦 quarantined，StgMapping.insertExclusion() 会把它
+                // 拼成 NOT(...) 加进 INSERT 的 WHERE，行才真的不会被读到——
+                // 只声明不排除的话规则是白写的（这个坑实测踩过）。
+                //
+                // 【NULL 必须显式折成「非越界」】COALESCE(diag_time,'1970-01-02')：
+                // 直接写 diag_time > 上界 时，NULL 行使整个表达式为 UNKNOWN，
+                // NOT(UNKNOWN) 仍是 UNKNOWN，这些行会<b>既不插入也不被归因</b>，
+                // 对账变成「N 行去向不明」——adviceDrug 那次实测白丢了 2,511 行。
+                List.of(new StgMapping.Unmatched(
+                        "诊断时间越界（超出 TIMESTAMP 可表示范围 1970-01-01~2038-01-19），"
+                                + "实测 1 行为 4025-07-11，疑似将 2025 误录为 4025；"
+                                + "该行会使整批插入失败，故隔离待人工修正",
+                        "(COALESCE(diag_time, '1970-01-02') > '2038-01-19 03:14:07'"
+                                + " OR COALESCE(diag_time, '1970-01-02') < '1970-01-01 00:00:01')",
+                        true)));
     }
 
     /** 批次占位符：由 StgExtractor 在执行前替换为实际 load_batch */
