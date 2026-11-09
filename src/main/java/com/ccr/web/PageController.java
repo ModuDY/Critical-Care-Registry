@@ -45,10 +45,14 @@ public class PageController {
     }
 
     /**
-     * 课题工作台。
-     *
-     * <p>{@code 6deb1e3} 提交了页面文件却没提交这条路由，
-     * 于是 workspace.html 在库里、界面上的入口点进去是 404。
+     * 课题工作台：一个课题的五步研究流程。
+     * <p>
+     * 单独成页而不扩进课题列表：列表回答「有哪些课题、各自到哪了」，
+     * 这一页回答「这个课题下一步该做什么」。此前平台只有前者——
+     * 新建课题保存后回到列表就没有下一步，等于把「科研该怎么做」
+     * 全部留给用户自己判断，而七个功能页与课题之间没有任何关联字段。
+     * <p>
+     * 课题编码由前端从 {@code ?code=} 取，页面本身不含服务端渲染。
      */
     @GetMapping("/app/workspace")
     public String workspace() {
@@ -99,6 +103,41 @@ public class PageController {
     @GetMapping("/app/settings")
     public String settings() {
         return "forward:/app/settings.html";
+    }
+
+    /**
+     * 科研主题：树、标签、跨项目成果。
+     *
+     * <p>独立成页而不并入课题列表：课题列表回答「有哪些课题、各到哪一步」，
+     * 这一页回答「我们科在做什么方向、这些方向产出了什么」。主题是课题
+     * 上面的一层，两者不是同一个问题的两个视图。
+     */
+    @GetMapping("/app/topics")
+    public String topics() {
+        return "forward:/app/topics.html";
+    }
+
+    /**
+     * 通知与提醒：收件箱、提醒规则、通知通道。
+     *
+     * <p>三个页签放在一页而不是三页：它们的改动往往连着做 ——
+     * 改了规则就想立刻看通道配没配，配了通道就想发一条试试。
+     * 分成三个左侧入口会让这条路径变成三次页面跳转。
+     */
+    @GetMapping("/app/notify")
+    public String notifyPage() {
+        return "forward:/app/notify.html";
+    }
+
+    /**
+     * 用户与权限：账号、课题成员、数据集授权、操作审计。
+     *
+     * <p>页面本身不判角色（与其余页面一致），由 {@code /api/users} 等端点
+     * 统一返回 403。侧栏入口对非管理员隐藏，但那只是体验，不是安全边界。
+     */
+    @GetMapping("/app/admin")
+    public String admin() {
+        return "forward:/app/admin.html";
     }
 
     /**

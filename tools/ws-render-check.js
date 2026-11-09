@@ -7,6 +7,10 @@ const html = fs.readFileSync('src/main/resources/static/app/workspace.html', 'ut
 const m = html.match(/<script>([\s\S]*?)<\/script>/);
 if (!m) throw new Error('取不到内联脚本');
 const script = m[1];
+// 判据现在只有一份实现，在 js/app.js 里（CCR.stepProgress / CCR.picoFromDescription）。
+// 桩里再抄一份就等于在测试里复制判据：产品代码改了一边，测试仍然绿——
+// 而「列表说 2/5、工作台说 3/5」正是这样漏出去的。所以真跑 app.js，只桩掉它的 DOM/网络入口。
+const appjs = fs.readFileSync('src/main/resources/static/js/app.js', 'utf8');
 
 function run(project, search, steps) {
   const els = {};
@@ -42,26 +46,31 @@ function run(project, search, steps) {
         return mm ? decodeURIComponent(mm[1]) : null;
       }
     },
-    CCR: {
-      escape: (s) => String(s == null ? '' : s),
-      n: (x) => Number(x).toLocaleString('en-US'),
-      api: async (path) => {
-        calls.push(path);
-        if (/\/steps$/.test(path)) {
-          if (steps === 'degraded') {
-            return { projectCode: 'PRJ-TEST', rows: [], degraded: true, note: '步骤证据表尚未创建' };
-          }
-          return { projectCode: 'PRJ-TEST', rows: steps || [] };
-        }
-        return { rows: [project] };
-      },
-      shell: async () => ({}),
-      notice: (kind, label, text) => ({ textContent: label + text, kind }),
-      errorNotice: (text) => ({ textContent: text }),
-    },
     setTimeout,
   };
+  // app.js 结尾是 window.CCR = CCR，vm 里没有 window，先把上下文自身挂上去
+  sandbox.window = sandbox;
   vm.createContext(sandbox);
+  // 顺序不能反：先跑 app.js 建出真的 CCR（含 stepProgress），再用桩覆盖
+  // 会碰 DOM / 网络的入口。内联脚本一执行就要调 stepProgress，必须已存在。
+  vm.runInContext(appjs, sandbox);
+  Object.assign(sandbox.CCR, {
+    escape: (s) => String(s == null ? '' : s),
+    n: (x) => Number(x).toLocaleString('en-US'),
+    api: async (path) => {
+      calls.push(path);
+      if (/\/steps$/.test(path)) {
+        if (steps === 'degraded') {
+          return { projectCode: 'PRJ-TEST', rows: [], degraded: true, note: '步骤证据表尚未创建' };
+        }
+        return { projectCode: 'PRJ-TEST', rows: steps || [] };
+      }
+      return { rows: [project] };
+    },
+    shell: async () => ({}),
+    notice: (kind, label, text) => ({ textContent: label + text, kind }),
+    errorNotice: (text) => ({ textContent: text }),
+  });
   vm.runInContext(script, sandbox);
   return new Promise((res) => setTimeout(() => res({ els, calls, tpl }), 30));
 }

@@ -3,6 +3,7 @@ package com.ccr.web.stats.export;
 import com.ccr.config.DataSourceProperties;
 import com.ccr.db.DataSourceRegistry;
 import com.ccr.web.AuthService;
+import com.ccr.web.auth.RolePolicy;
 import com.ccr.web.cohort.CohortFilter;
 import com.ccr.web.cohort.CohortFilterParser;
 import org.slf4j.Logger;
@@ -228,12 +229,12 @@ public class ChartExportController {
         resp.getOutputStream().flush();
     }
 
-    /** 限 ADMIN / RESEARCHER：导出是数据外发，VIEWER 不该能把数据带走 */
+    /** 限能导出的角色：导出是数据外发，VIEWER 不该能把数据带走 */
     private void requireWriter(HttpServletRequest req) {
         AuthService.Session s = session(req);
-        if (!"ADMIN".equals(s.role()) && !"RESEARCHER".equals(s.role())) {
+        if (!RolePolicy.can(s.role(), RolePolicy.Capability.EXPORT)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN,
-                    "导出限管理员或研究者角色，当前角色：" + s.role()
+                    "导出限研究员、分析师或管理员角色，当前角色：" + RolePolicy.label(s.role())
                             + "。只读账号不能把数据带走。");
         }
     }

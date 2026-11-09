@@ -1,0 +1,524 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>用户与权限 · 重症科研数据平台</title>
+    <link rel="stylesheet" href="/css/app.css?v=4.6">
+</head>
+<body>
+
+<div class="shell">
+    <main class="main">
+        <div class="page-head">
+            <div>
+                <div class="eyebrow">平台管理</div>
+                <h1 class="page-title">用户与权限</h1>
+                <p class="page-desc">
+                    账号决定「能做什么操作」，课题成员决定「能看哪个课题」，数据集授权决定
+                    「能对哪份数据读到什么程度」。三层依次收窄，窄的那层优先。
+                </p>
+            </div>
+        </div>
+
+        <div id="noticeSlot"></div>
+
+        <div class="page-actions" style="margin-bottom:24px">
+            <button class="btn" data-tab="users" type="button">账号</button>
+            <button class="btn" data-tab="members" type="button">课题成员</button>
+            <button class="btn" data-tab="acl" type="button">数据集授权</button>
+            <button class="btn" data-tab="audit" type="button">操作审计</button>
+        </div>
+
+        <!-- 账号 -->
+        <section data-panel="users">
+            <div class="card">
+                <h2 class="card-title">新建账号 <span class="count">口令至少 8 位，只存摘要</span></h2>
+                <form id="userForm" class="pf-grid">
+                    <div class="field">
+                        <label for="uName">登录名 <span class="req">*</span></label>
+                        <input id="uName" type="text" maxlength="32" placeholder="如 li.ws">
+                    </div>
+                    <div class="field">
+                        <label for="uDisplay">显示名</label>
+                        <input id="uDisplay" type="text" maxlength="64" placeholder="如 李文思">
+                    </div>
+                    <div class="field">
+                        <label for="uRole">角色</label>
+                        <select id="uRole">
+                            <option value="RA">研究助理</option>
+                            <option value="PI">首席研究员</option>
+                            <option value="ANALYST">数据分析师</option>
+                            <option value="VIEWER">只读</option>
+                            <option value="ADMIN">管理员</option>
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label for="uPwd">初始口令 <span class="req">*</span></label>
+                        <input id="uPwd" type="password" maxlength="64" autocomplete="new-password">
+                    </div>
+                    <div class="field">
+                        <label>&nbsp;</label>
+                        <button class="btn btn-primary" id="uCreate" type="submit">创建账号</button>
+                    </div>
+                </form>
+            </div>
+
+            <div class="card">
+                <h2 class="card-title">账号清单</h2>
+                <div class="table-wrap" id="userTable"></div>
+            </div>
+        </section>
+
+        <!-- 课题成员 -->
+        <section data-panel="members" hidden>
+            <div class="card">
+                <h2 class="card-title">课题成员 <span class="count">未配置成员的课题对全员可见</span></h2>
+                <div class="pf-grid">
+                    <div class="field">
+                        <label for="mProject">课题编码</label>
+                        <input id="mProject" type="text" maxlength="64" placeholder="如 PRJ-20261109-001">
+                    </div>
+                    <div class="field">
+                        <label>&nbsp;</label>
+                        <button class="btn" id="mLoad" type="button">载入成员</button>
+                    </div>
+                </div>
+            </div>
+
+            <div class="card" id="mAddCard" hidden>
+                <h2 class="card-title">添加成员</h2>
+                <form id="mForm" class="pf-grid">
+                    <div class="field">
+                        <label for="mUser">登录名 <span class="req">*</span></label>
+                        <input id="mUser" type="text" maxlength="64" placeholder="必须是已建账号">
+                    </div>
+                    <div class="field">
+                        <label for="mRole">项目角色</label>
+                        <select id="mRole">
+                            <option value="RA">研究助理</option>
+                            <option value="PI">负责人</option>
+                            <option value="CO_PI">共同负责人</option>
+                            <option value="ANALYST">分析师</option>
+                            <option value="VIEWER">只读</option>
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label>&nbsp;</label>
+                        <button class="btn btn-primary" type="submit">添加</button>
+                    </div>
+                </form>
+            </div>
+
+            <div class="card">
+                <div class="table-wrap" id="memberTable"></div>
+            </div>
+        </section>
+
+        <!-- 数据集授权 -->
+        <section data-panel="acl" hidden>
+            <div class="card">
+                <h2 class="card-title">数据集授权 <span class="count">READ &lt; EXPORT &lt; EDIT</span></h2>
+                <div class="pf-grid">
+                    <div class="field">
+                        <label for="aDataset">数据集编码</label>
+                        <input id="aDataset" type="text" maxlength="64" placeholder="如 DS-20261109-001">
+                    </div>
+                    <div class="field">
+                        <label>&nbsp;</label>
+                        <button class="btn" id="aLoad" type="button">载入授权</button>
+                    </div>
+                </div>
+            </div>
+
+            <div class="card" id="aAddCard" hidden>
+                <h2 class="card-title">新增授权</h2>
+                <form id="aForm" class="pf-grid">
+                    <div class="field">
+                        <label for="aType">对象类型</label>
+                        <select id="aType">
+                            <option value="USER">账号</option>
+                            <option value="ROLE">角色</option>
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label for="aGrantee">对象 <span class="req">*</span></label>
+                        <input id="aGrantee" type="text" maxlength="64" placeholder="登录名或角色码">
+                    </div>
+                    <div class="field">
+                        <label for="aLevel">访问级别</label>
+                        <select id="aLevel">
+                            <option value="READ">READ 可预览</option>
+                            <option value="EXPORT">EXPORT 可导出</option>
+                            <option value="EDIT">EDIT 可重建删除</option>
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label>&nbsp;</label>
+                        <button class="btn btn-primary" type="submit">授权</button>
+                    </div>
+                </form>
+            </div>
+
+            <div class="card">
+                <div class="table-wrap" id="aclTable"></div>
+            </div>
+        </section>
+
+        <!-- 审计 -->
+        <section data-panel="audit" hidden>
+            <div class="card">
+                <h2 class="card-title">操作审计 <span class="count">按 id 倒序，同秒内的先后也可辨</span></h2>
+                <form id="logForm" class="pf-grid">
+                    <div class="field">
+                        <label for="lActor">操作人</label>
+                        <input id="lActor" type="text" maxlength="64" placeholder="登录名，留空为全部">
+                    </div>
+                    <div class="field">
+                        <label for="lAction">动作</label>
+                        <select id="lAction"><option value="">全部</option></select>
+                    </div>
+                    <div class="field">
+                        <label for="lResult">结果</label>
+                        <select id="lResult">
+                            <option value="">全部</option>
+                            <option value="SUCCESS">成功</option>
+                            <option value="DENIED">权限不足</option>
+                            <option value="FAILED">失败</option>
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label>&nbsp;</label>
+                        <button class="btn" type="submit">查询</button>
+                    </div>
+                </form>
+            </div>
+            <div class="card">
+                <div class="table-wrap" id="logTable"></div>
+            </div>
+        </section>
+    </main>
+</div>
+
+<script src="/js/app.js?v=4.6"></script>
+<script>
+    (async function () {
+        await CCR.shell('admin');
+
+        var currentProject = '';
+        var currentDataset = '';
+
+        function notice(text, bad) {
+            var slot = document.getElementById('noticeSlot');
+            slot.innerHTML = '';
+            if (!text) return;
+            var el = document.createElement('div');
+            el.className = 'notice' + (bad ? ' bad' : '');
+            el.innerHTML = '<div class="notice-body"><p>' + CCR.escape(text) + '</p></div>';
+            slot.appendChild(el);
+        }
+
+        function table(host, headers, rows, renderRow) {
+            var el = document.getElementById(host);
+            if (!rows.length) {
+                el.innerHTML = '<p class="muted" style="padding:16px 0">暂无记录</p>';
+                return;
+            }
+            var html = '<table><thead><tr>';
+            headers.forEach(function (h) { html += '<th>' + CCR.escape(h) + '</th>'; });
+            html += '</tr></thead><tbody>';
+            rows.forEach(function (r) { html += renderRow(r); });
+            html += '</tbody></table>';
+            el.innerHTML = html;
+        }
+
+        // ---------------- 页签 ----------------
+        var tabs = document.querySelectorAll('[data-tab]');
+        var panels = document.querySelectorAll('[data-panel]');
+        function activate(key) {
+            panels.forEach(function (p) { p.hidden = p.getAttribute('data-panel') !== key; });
+            tabs.forEach(function (t) {
+                t.classList.toggle('btn-primary', t.getAttribute('data-tab') === key);
+            });
+        }
+        tabs.forEach(function (t) {
+            t.addEventListener('click', function () {
+                activate(t.getAttribute('data-tab'));
+                notice('');
+            });
+        });
+        activate('users');
+
+        // ---------------- 账号 ----------------
+        async function loadUsers() {
+            try {
+                var d = await CCR.api('/api/users');
+                if (d.degraded) {
+                    notice(d.note || '账号表不可读', true);
+                }
+                table('userTable',
+                    ['登录名', '显示名', '角色', '状态', '创建时间', '操作'],
+                    d.rows || [], function (r) {
+                        var disabled = r.status !== 'ACTIVE';
+                        return '<tr>' +
+                            '<td>' + CCR.escape(r.username) + '</td>' +
+                            '<td>' + CCR.escape(r.displayName || '—') + '</td>' +
+                            '<td>' + CCR.escape(r.roleLabel || r.role) + '</td>' +
+                            '<td>' + CCR.tag(disabled ? '已停用' : '启用', disabled ? 'gray' : 'green') + '</td>' +
+                            '<td>' + CCR.time(r.createTime) + '</td>' +
+                            '<td>' +
+                            '<button class="btn" data-toggle="' + CCR.escape(r.username) + '" ' +
+                            'data-status="' + (disabled ? 'ACTIVE' : 'DISABLED') + '" type="button">' +
+                            (disabled ? '启用' : '停用') + '</button> ' +
+                            '<button class="btn" data-pwd="' + CCR.escape(r.username) + '" type="button">重置口令</button>' +
+                            '</td></tr>';
+                    });
+            } catch (e) {
+                notice(e.detail || e.message, true);
+            }
+        }
+
+        document.getElementById('userForm').addEventListener('submit', async function (ev) {
+            ev.preventDefault();
+            var body = {
+                username: document.getElementById('uName').value.trim(),
+                displayName: document.getElementById('uDisplay').value.trim(),
+                role: document.getElementById('uRole').value,
+                password: document.getElementById('uPwd').value
+            };
+            try {
+                var r = await CCR.api('/api/users', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(body)
+                });
+                if (!r.ok) { notice(r.message, true); return; }
+                notice(r.message);
+                this.reset();
+                await loadUsers();
+            } catch (e) {
+                notice(e.detail || e.message, true);
+            }
+        });
+
+        document.getElementById('userTable').addEventListener('click', async function (ev) {
+            var t = ev.target.closest('button');
+            if (!t) return;
+            var name = t.getAttribute('data-toggle');
+            if (name) {
+                var status = t.getAttribute('data-status');
+                try {
+                    var r = await CCR.api('/api/users/' + encodeURIComponent(name), {
+                        method: 'PUT',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ status: status })
+                    });
+                    notice(r.ok ? r.message : r.message, !r.ok);
+                    if (r.ok) await loadUsers();
+                } catch (e) {
+                    notice(e.detail || e.message, true);
+                }
+                return;
+            }
+            var pwdUser = t.getAttribute('data-pwd');
+            if (pwdUser) {
+                var pwd = window.prompt('为 ' + pwdUser + ' 设置新口令（至少 8 位）');
+                if (!pwd) return;
+                try {
+                    var r2 = await CCR.api('/api/users/' + encodeURIComponent(pwdUser) + '/password', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ password: pwd })
+                    });
+                    notice(r2.ok ? r2.message : r2.message, !r2.ok);
+                } catch (e) {
+                    notice(e.detail || e.message, true);
+                }
+            }
+        });
+
+        // ---------------- 课题成员 ----------------
+        async function loadMembers() {
+            if (!currentProject) return;
+            try {
+                var d = await CCR.api('/api/projects/' + encodeURIComponent(currentProject) + '/members');
+                document.getElementById('mAddCard').hidden = false;
+                if (!d.configured) {
+                    notice('该课题尚未配置成员，按现有规则对所有登录用户可见。添加第一条成员后即切换为「仅成员可见」。');
+                }
+                table('memberTable', ['登录名', '显示名', '项目角色', '加入时间', '操作'],
+                    d.rows || [], function (r) {
+                        return '<tr>' +
+                            '<td>' + CCR.escape(r.username) + '</td>' +
+                            '<td>' + CCR.escape(r.displayName || '—') + '</td>' +
+                            '<td>' + CCR.escape(r.memberRole) + '</td>' +
+                            '<td>' + CCR.time(r.createTime) + '</td>' +
+                            '<td><button class="btn" data-rm="' + CCR.escape(r.username) + '" type="button">移除</button></td>' +
+                            '</tr>';
+                    });
+            } catch (e) {
+                notice(e.detail || e.message, true);
+            }
+        }
+
+        document.getElementById('mLoad').addEventListener('click', function () {
+            currentProject = document.getElementById('mProject').value.trim();
+            if (!currentProject) { notice('请先填课题编码', true); return; }
+            loadMembers();
+        });
+
+        document.getElementById('mForm').addEventListener('submit', async function (ev) {
+            ev.preventDefault();
+            try {
+                var r = await CCR.api('/api/projects/' + encodeURIComponent(currentProject) + '/members', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        username: document.getElementById('mUser').value.trim(),
+                        memberRole: document.getElementById('mRole').value
+                    })
+                });
+                notice(r.ok ? r.message : r.message, !r.ok);
+                if (r.ok) {
+                    document.getElementById('mUser').value = '';
+                    await loadMembers();
+                }
+            } catch (e) {
+                notice(e.detail || e.message, true);
+            }
+        });
+
+        document.getElementById('memberTable').addEventListener('click', async function (ev) {
+            var t = ev.target.closest('button');
+            if (!t || !t.getAttribute('data-rm')) return;
+            var who = t.getAttribute('data-rm');
+            try {
+                var r = await CCR.api('/api/projects/' + encodeURIComponent(currentProject) +
+                    '/members/' + encodeURIComponent(who), { method: 'DELETE' });
+                notice(r.ok ? r.message : r.message, !r.ok);
+                if (r.ok) await loadMembers();
+            } catch (e) {
+                notice(e.detail || e.message, true);
+            }
+        });
+
+        // ---------------- 数据集授权 ----------------
+        async function loadAcl() {
+            if (!currentDataset) return;
+            try {
+                var d = await CCR.api('/api/datasets/' + encodeURIComponent(currentDataset) + '/acl');
+                document.getElementById('aAddCard').hidden = false;
+                if (d.degraded) notice(d.note || '授权表不可读', true);
+                table('aclTable', ['对象类型', '对象', '级别', '授权人', '授权时间', '操作'],
+                    d.rows || [], function (r) {
+                        return '<tr>' +
+                            '<td>' + CCR.escape(r.granteeType) + '</td>' +
+                            '<td>' + CCR.escape(r.grantee) + '</td>' +
+                            '<td>' + CCR.tag(r.accessLevel, r.accessLevel === 'EDIT' ? 'amber' : 'blue') + '</td>' +
+                            '<td>' + CCR.escape(r.grantedBy || '—') + '</td>' +
+                            '<td>' + CCR.time(r.grantedTime) + '</td>' +
+                            '<td><button class="btn" data-revoke="1" data-type="' + CCR.escape(r.granteeType) +
+                            '" data-who="' + CCR.escape(r.grantee) + '" type="button">撤销</button></td>' +
+                            '</tr>';
+                    });
+            } catch (e) {
+                notice(e.detail || e.message, true);
+            }
+        }
+
+        document.getElementById('aLoad').addEventListener('click', function () {
+            currentDataset = document.getElementById('aDataset').value.trim();
+            if (!currentDataset) { notice('请先填数据集编码', true); return; }
+            loadAcl();
+        });
+
+        document.getElementById('aForm').addEventListener('submit', async function (ev) {
+            ev.preventDefault();
+            try {
+                var r = await CCR.api('/api/datasets/' + encodeURIComponent(currentDataset) + '/acl', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        granteeType: document.getElementById('aType').value,
+                        grantee: document.getElementById('aGrantee').value.trim(),
+                        accessLevel: document.getElementById('aLevel').value
+                    })
+                });
+                notice(r.ok ? r.message : r.message, !r.ok);
+                if (r.ok) {
+                    document.getElementById('aGrantee').value = '';
+                    await loadAcl();
+                }
+            } catch (e) {
+                notice(e.detail || e.message, true);
+            }
+        });
+
+        document.getElementById('aclTable').addEventListener('click', async function (ev) {
+            var t = ev.target.closest('button');
+            if (!t || !t.getAttribute('data-revoke')) return;
+            try {
+                var r = await CCR.api('/api/datasets/' + encodeURIComponent(currentDataset) +
+                    '/acl?granteeType=' + encodeURIComponent(t.getAttribute('data-type')) +
+                    '&grantee=' + encodeURIComponent(t.getAttribute('data-who')),
+                    { method: 'DELETE' });
+                notice(r.ok ? r.message : r.message, !r.ok);
+                if (r.ok) await loadAcl();
+            } catch (e) {
+                notice(e.detail || e.message, true);
+            }
+        });
+
+        // ---------------- 审计 ----------------
+        async function loadLogs() {
+            var q = [];
+            var actor = document.getElementById('lActor').value.trim();
+            var action = document.getElementById('lAction').value;
+            var result = document.getElementById('lResult').value;
+            if (actor) q.push('actor=' + encodeURIComponent(actor));
+            if (action) q.push('action=' + encodeURIComponent(action));
+            if (result) q.push('result=' + encodeURIComponent(result));
+            try {
+                var d = await CCR.api('/api/audit-logs' + (q.length ? '?' + q.join('&') : ''));
+                if (d.actions) {
+                    var sel = document.getElementById('lAction');
+                    if (sel.options.length <= 1) {
+                        d.actions.forEach(function (a) {
+                            var o = document.createElement('option');
+                            o.value = a;
+                            o.textContent = a;
+                            sel.appendChild(o);
+                        });
+                    }
+                }
+                if (d.degraded) notice(d.note || '审计表不可读', true);
+                table('logTable', ['时间', '操作人', '角色', '动作', '对象', '结果', 'IP', '明细'],
+                    d.rows || [], function (r) {
+                        var color = r.result === 'SUCCESS' ? 'green'
+                            : (r.result === 'DENIED' ? 'amber' : 'gray');
+                        return '<tr>' +
+                            '<td>' + CCR.time(r.createTime) + '</td>' +
+                            '<td>' + CCR.escape(r.actor) + '</td>' +
+                            '<td>' + CCR.escape(CCR.roleName(r.actorRole) || '—') + '</td>' +
+                            '<td>' + CCR.escape(r.action) + '</td>' +
+                            '<td>' + CCR.escape((r.targetType || '') + ' ' + (r.targetCode || '')) + '</td>' +
+                            '<td>' + CCR.tag(r.result, color) + '</td>' +
+                            '<td>' + CCR.escape(r.clientIp || '—') + '</td>' +
+                            '<td>' + CCR.escape(r.detail || '—') + '</td>' +
+                            '</tr>';
+                    });
+            } catch (e) {
+                notice(e.detail || e.message, true);
+            }
+        }
+
+        document.getElementById('logForm').addEventListener('submit', function (ev) {
+            ev.preventDefault();
+            loadLogs();
+        });
+
+        await loadUsers();
+    })();
+</script>
+</body>
+</html>

@@ -83,7 +83,16 @@
         // 系统设置：两条轨道 + 两个定位滑块（实心小块，不是空心圆）。
         // 空心圆在 16px 下只剩 3px 直径，与线混作一团；实心块有明确边界。
         settings: '<path d="M3.5 7.5h17M3.5 16.5h17"/>' +
-            '<path d="M8 4.8v5.4M16 14.4v5.4" stroke-width="3"/>'
+            '<path d="M8 4.8v5.4M16 14.4v5.4" stroke-width="3"/>',
+        admin: '<circle cx="12" cy="8" r="3.2"/>' +
+            '<path d="M5.5 20c0-3.6 2.9-6.5 6.5-6.5s6.5 2.9 6.5 6.5"/>',
+        // 科研主题：一条主干 + 两个分支方块，读作"组织架构"。
+        // 曾拟用三个小圆点做节点，16px 下只剩 3px 直径，与连线混作一团。
+        topics: '<path d="M6.5 3.5v17"/><path d="M6.5 8.5h4M6.5 15.5h4"/>' +
+            '<rect x="10.5" y="6" width="9.5" height="5"/><rect x="10.5" y="13" width="9.5" height="5"/>',
+        // 通知与提醒：旗标。铃铛是 App 图标语言（规范 §10 明确排除），
+        // 而文书系统里"标记待办"的图形就是旗；轮廓单一，缩到 16px 仍认得出。
+        notify: '<path d="M6 21V3.5"/><path d="M6 4.5h12l-3 4 3 4H6"/>'
     };
 
     /** 取图标片段。页面 key 即图标 key。 */
@@ -116,11 +125,18 @@
         {
             group: '研究',
             items: [
+                // 主题排在课题之前：主题是课题上面的一层，顺序与「先看学科方向、
+                // 再进自己那个课题」的实际路径一致。此前「我的课题」排第一，
+                // 是因为当时还没有主题层。
+                ['topics', '科研主题', '主题树、标签与跨项目成果'],
+                // 排在最前而不是末尾：它不是「又一项工具」，是「从哪开始」。
+                // 此前十二个入口按功能并列，用户打开后没有任何一处告诉他
+                // 「先建课题，然后走五步」——这是「打开一脸懵」的直接来源。
+                // 原先有一条注释主张放在组末（避免他人肌肉记忆失效），
+                // 但记错位置只是多点一次，找不到起点是走不下去，两者不对等。
+                ['projects', '我的课题', '新建课题 → 五步研究流程'],
                 ['baseline', '基线表 Table 1', '按分组描述队列基线特征'],
                 ['charts', '科研图表', '时长分布、结局构成与评分分项'],
-                ['projects', '科研课题', '课题进度与伦理批件'],
-                // 放在研究组末尾：插在中间会让既有三项的位置全都下移一格，
-                // 靠顺序记位置的人会找不到原来的入口
                 ['pack', '研究包', '出包任务与历史包']
             ]
         },
@@ -129,15 +145,29 @@
             items: [
                 ['etl', 'ETL 任务', '抽取通道执行与补跑'],
                 ['quality', '数据质量', 'DQ 规则执行结果'],
-                ['settings', '系统设置', '运行态与部署约束']
+                // 通知放在「平台」而不是「研究」：它跨全部模块（出包、抽取、
+                // 质量、数据集都会触发），归到任何一个研究方向都是错的。
+                ['notify', '通知与提醒', '站内消息、提醒规则与短信通道'],
+                ['admin', '用户与权限', '账号、成员、授权与审计'],
+                ['settings', '系统设置', '运行态、部署约束与数据源']
             ]
         }
     ];
 
-    /** 渲染左侧导航 + 用户区，返回当前会话 */
+    /**
+     * 渲染左侧导航 + 用户区，返回当前会话。
+     *
+     * 构建与挂载都在 await 之前：品牌、分组、九个入口全部来自本地常量
+     * （CCR.NAV / CCR.ICONS），没有任何一项需要等后端；真正依赖
+     * /api/auth/status 的只有用户名与角色。早先整块 DOM 都排在 await 之后，
+     * 侧栏出现时刻就被绑在一次网络往返上——换页时读者先看到一屏没有菜单的
+     * 内容，再看到菜单"补上来"。现在先挂结构再补文字。
+     *
+     * 用户区占位用 &nbsp; 而不是空串：空的内联元素高度为 0，真实姓名填进来
+     * 时用户区会从一行变成两行、往上顶 30 多像素。占位字符顶住行高，
+     * 文字到位前后高度一致，侧栏内部也不跳。
+     */
     CCR.shell = async function (activeKey) {
-        const session = await CCR.api('/api/auth/status');
-
         const side = document.createElement('aside');
         side.className = 'side';
 
@@ -159,8 +189,6 @@
             });
         });
 
-        const initial = (session.displayName || '?').slice(0, 1);
-
         side.innerHTML =
             '<div class="side-brand">' +
             '<span class="mark">症</span>' +
@@ -168,16 +196,16 @@
             '</div>' +
             '<nav class="side-nav">' + navHtml + '</nav>' +
             '<div class="side-user">' +
-            '<span class="avatar">' + CCR.escape(initial) + '</span>' +
+            '<span class="avatar" id="sideAvatar">&nbsp;</span>' +
             '<span class="who">' +
-            '<span class="nm">' + CCR.escape(session.displayName) + '</span>' +
-            '<span class="rl">' + CCR.escape(CCR.roleName(session.role)) + '</span>' +
+            '<span class="nm" id="sideName">&nbsp;</span>' +
+            '<span class="rl" id="sideRole">&nbsp;</span>' +
             '</span>' +
             '<button class="link-btn" id="logout">退出登录</button>' +
             '</div>';
 
         // 必须插入 .shell 容器内部，而不是 body.firstChild：
-        // 页面的 flex 横向布局由 .shell 承担，插到 .shell 外面会让侧栏与内容上下堆叠。
+        // 页面的两列横向布局由 .shell 承担，插到 .shell 外面会让侧栏与内容上下堆叠。
         const shell = document.querySelector('.shell');
         if (!shell) {
             // 页面缺 .shell 属实现错误，直接报出来而不是悄悄降级成错布局
@@ -190,11 +218,34 @@
             location.href = '/login.html';
         });
 
+        // 侧栏已经成形，再去取身份。慢的是这一步，但它不再影响宽度与位置。
+        const session = await CCR.api('/api/auth/status');
+        const initial = (session.displayName || '?').slice(0, 1);
+        side.querySelector('#sideAvatar').textContent = initial;
+        side.querySelector('#sideName').textContent = session.displayName || '';
+        side.querySelector('#sideRole').textContent = CCR.roleName(session.role);
+
+        // 「用户与权限」只对管理员出现。隐藏不是鉴权（接口仍逐个校验），
+        // 但不隐藏的代价是每个研究助理点进去吃一次 403 —— 那看起来像坏了。
+        // 放在身份返回之后裁剪，是因为导航结构必须在 await 之前挂上，
+        // 否则换页时会先出现一屏没有菜单的内容。
+        if ((session.role || '') !== 'ADMIN') {
+            const adminLink = side.querySelector('a[href="/app/admin"]');
+            if (adminLink) {
+                adminLink.remove();
+            }
+        }
+
         return session;
     };
 
     CCR.roleName = function (role) {
-        return { ADMIN: '管理员', RESEARCHER: '科研人员', VIEWER: '只读' }[role] || role;
+        return {
+            ADMIN: '管理员', PI: '首席研究员', RA: '研究助理',
+            ANALYST: '数据分析师', VIEWER: '只读',
+            // 旧值：升级前只有三种角色，历史会话/旧数据仍可能带它
+            RESEARCHER: '科研人员'
+        }[role] || role;
     };
 
     /**
@@ -407,6 +458,79 @@
     /** 状态标记：点 + 深色文字。颜色只作辅助，语义由文字承担 */
     CCR.tag = function (label, tone) {
         return '<span class="tag tag-' + (tone || 'gray') + '">' + CCR.escape(label) + '</span>';
+    };
+
+    /**
+     * 从课题说明里只读解析立题三项。
+     *
+     * <p>旧路径把三项拼成「【主终点】X　【证据层级】Y　【不做】Z」写进
+     * description。解析它只是为了让升级前就推过说明的课题不至于显示成未完成；
+     * 解析结果<b>不回写、不作为落库依据</b>——它是一句概括，缺项时无法区分
+     * 「没做」和「做了但没写」，真正确认必须写 research_project_step。
+     *
+     * <p>缺任一项返回 null：三项是一组判据，凑不齐就不算完成，也不能拿
+     * 半句话去回填三个输入框。
+     *
+     * <p>放在 app.js 而不是工作台：列表页也要用同一条判据。
+     * 两处各复制一份，改了一边忘了另一边，就会出现「列表说 3/5、工作台说 2/5」。
+     */
+    CCR.picoFromDescription = function (desc) {
+        if (!desc) return null;
+        // 分隔符是全角空格 U+3000，但 JS 的 \s 已含它；这里不写死分隔符，
+        // 半角空格/换行也能解析，避免手工改过描述的课题解析不出来。
+        const m = /【主终点】([\s\S]*?)【证据层级】([\s\S]*?)【不做】([\s\S]*)/.exec(String(desc));
+        if (!m) return null;
+        const outcome = m[1].trim();
+        const level = m[2].trim();
+        const avoid = m[3].trim();
+        if (!outcome || !level || !avoid) return null;
+        return { outcome: outcome, level: level, avoid: avoid };
+    };
+
+    /** 五步流程的固定顺序。判据只认这五个键，分母恒为 5。 */
+    CCR.STEP_ORDER = ['pico', 'cohort', 'vars', 'table', 'pack'];
+
+    /**
+     * 五步完成度的<b>唯一实现</b>。工作台与课题列表页都调它。
+     *
+     * <p><b>为什么不放后端算：</b>五步的判据不是「有没有行」这么简单——
+     * pico 要三项内容齐、cohort 要看队列快照人数，SQL 的 COUNT(*) 数不出来。
+     * 后端若再数一遍，就是两套判据，迟早出现列表 2/5、工作台 3/5。
+     * 所以后端只给原始信号 {@code stepKeys}，判定留在这里。
+     *
+     * <p>逐条与工作台原有行为保持一致：
+     * <ul>
+     *   <li>pico：有证据行 → 完成；否则看说明里的旧串（只读兼容）；否则看本机标记</li>
+     *   <li>cohort：有队列快照就以 {@code cohortSize > 0} 为准（0 例不算开得了课题），
+     *       没快照才回落本机标记</li>
+     *   <li>vars / table / pack：有证据行 → 完成；否则回落本机标记（老用户进度不凭空清零）</li>
+     * </ul>
+     *
+     * @param proj     课题行（至少含 description / cohortSize，可为空对象）
+     * @param stepKeys 服务端已有的步骤键数组；degraded 时传空数组
+     * @param state    本机草稿 {done:{...}}；列表页没有草稿，传 null
+     * @return {done: 已完成数, total: 5, keys: 已完成的键（按流程顺序）}
+     */
+    CCR.stepProgress = function (proj, stepKeys, state) {
+        const p = proj || {};
+        const keys = Array.isArray(stepKeys) ? stepKeys : [];
+        const done = (state && state.done) || {};
+        const has = function (k) { return keys.indexOf(k) > -1; };
+
+        const out = [];
+        if (has('pico') || CCR.picoFromDescription(p.description) || done.pico === true) {
+            out.push('pico');
+        }
+        // cohort 不与本机标记做「或」：队列快照存在时它就是唯一判据，
+        // 否则「已存 0 例」会被一次人工勾选翻成完成——那是个结论，不是可开工的队列。
+        const cohort = typeof p.cohortSize === 'number'
+            ? p.cohortSize > 0
+            : done.cohort === true;
+        if (cohort) out.push('cohort');
+        ['vars', 'table', 'pack'].forEach(function (k) {
+            if (has(k) || done[k] === true) out.push(k);
+        });
+        return { done: out.length, total: CCR.STEP_ORDER.length, keys: out };
     };
 
     window.CCR = CCR;

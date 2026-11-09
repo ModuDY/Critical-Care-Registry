@@ -1,0 +1,819 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>通知与提醒 · 重症科研数据平台</title>
+    <link rel="stylesheet" href="/css/app.css?v=4.6">
+</head>
+<body>
+
+<div class="shell">
+    <main class="main">
+        <div class="page-head">
+            <div>
+                <div class="eyebrow">平台运维</div>
+                <h1 class="page-title">通知与提醒</h1>
+                <p class="page-desc">
+                    左边是「已经发生了什么」，中间是「什么情况该通知谁」，右边是「用哪个通道发出去」。
+                    三件事的变更频率完全不同，所以分成三页而不是挤在一张表单里。
+                </p>
+            </div>
+            <div class="page-actions">
+                <span class="chip chip-navy" id="unreadChip">未读 0</span>
+            </div>
+        </div>
+
+        <div id="noticeSlot"></div>
+
+        <div class="page-actions" style="margin-bottom:24px">
+            <button class="btn" data-tab="inbox" type="button">我的通知</button>
+            <button class="btn" data-tab="rules" type="button">提醒规则</button>
+            <button class="btn" data-tab="channels" type="button">通知通道</button>
+        </div>
+
+        <!-- ============ 我的通知 ============ -->
+        <section data-panel="inbox">
+            <div class="card">
+                <h2 class="card-title">
+                    收件箱
+                    <span class="count">只显示发给当前账号的通知</span>
+                </h2>
+                <div class="nt-filter">
+                    <input id="qKeyword" type="search" placeholder="搜标题、正文或对象编码">
+                    <label class="chk"><input id="qUnread" type="checkbox"> 只看未读</label>
+                    <button class="btn btn-sm" id="btnSearch" type="button">查询</button>
+                    <button class="btn btn-sm" id="btnReadAll" type="button">全部标记已读</button>
+                </div>
+                <div id="msgList" class="nt-list"></div>
+            </div>
+
+            <div class="card" id="sendCard" hidden>
+                <h2 class="card-title">
+                    手工发一条站内通知
+                    <span class="count">只走站内：手工绕过规则直发短信等于把演练开关架空</span>
+                </h2>
+                <form id="sendForm" class="nt-form">
+                    <div class="field">
+                        <label for="sReceiver">收件人登录名 <span class="req">*</span></label>
+                        <input id="sReceiver" type="text" maxlength="64" placeholder="如 li.ws">
+                    </div>
+                    <div class="field">
+                        <label for="sLevel">级别</label>
+                        <select id="sLevel">
+                            <option value="INFO">提示</option>
+                            <option value="WARN">需关注</option>
+                            <option value="URGENT">需立即处理</option>
+                        </select>
+                    </div>
+                    <div class="field nt-span3">
+                        <label for="sTitle">标题 <span class="req">*</span></label>
+                        <input id="sTitle" type="text" maxlength="200" placeholder="一句话说清发生了什么">
+                    </div>
+                    <div class="field nt-span3">
+                        <label for="sContent">正文</label>
+                        <textarea id="sContent" rows="3" maxlength="2000"
+                                  placeholder="带上下文：哪个课题、哪个任务、下一步该做什么"></textarea>
+                    </div>
+                    <div class="field">
+                        <label for="sBiz">业务对象编码</label>
+                        <input id="sBiz" type="text" maxlength="128" placeholder="课题/数据集/任务编码，可选">
+                    </div>
+                    <div class="field nt-span2">
+                        <label>&nbsp;</label>
+                        <button class="btn btn-primary btn-sm" type="submit">发送</button>
+                    </div>
+                </form>
+            </div>
+        </section>
+
+        <!-- ============ 提醒规则 ============ -->
+        <section data-panel="rules" hidden>
+            <div class="card">
+                <h2 class="card-title">
+                    规则清单
+                    <span class="count">停用后规则保留但不触发</span>
+                </h2>
+                <div class="table-wrap" id="ruleTable"></div>
+            </div>
+
+            <div class="card">
+                <h2 class="card-title" id="ruleFormTitle">新增规则</h2>
+                <form id="ruleForm" class="nt-form">
+                    <div class="field">
+                        <label for="rName">规则名称 <span class="req">*</span></label>
+                        <input id="rName" type="text" maxlength="128" placeholder="如「出包完成通知课题负责人」">
+                    </div>
+                    <div class="field">
+                        <label for="rEvent">触发事件 <span class="req">*</span></label>
+                        <select id="rEvent"></select>
+                    </div>
+                    <div class="field">
+                        <label for="rLevel">级别</label>
+                        <select id="rLevel">
+                            <option value="INFO">提示</option>
+                            <option value="WARN">需关注</option>
+                            <option value="URGENT">需立即处理</option>
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label for="rChannels">渠道 <span class="req">*</span></label>
+                        <select id="rChannels" multiple size="3">
+                            <option value="SITE">站内</option>
+                            <option value="SMS">短信</option>
+                            <option value="EMAIL">邮件</option>
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label for="rReceivers">接收人</label>
+                        <input id="rReceivers" type="text" maxlength="500"
+                               placeholder="@owner / @members / @admins / 登录名或手机号，逗号分隔">
+                    </div>
+                    <div class="field">
+                        <label for="rDedup">去重窗口（分钟）</label>
+                        <input id="rDedup" type="number" min="0" max="10080" value="0">
+                    </div>
+                    <div class="field nt-span3">
+                        <label for="rTitle">标题模板</label>
+                        <input id="rTitle" type="text" maxlength="200" placeholder="出包完成：#projectName#">
+                    </div>
+                    <div class="field nt-span3">
+                        <label for="rContent">正文模板</label>
+                        <textarea id="rContent" rows="3" maxlength="2000"
+                                  placeholder="课题 #projectCode# 的研究包已生成（#packCode#），共 #fileCount# 个文件。#time#"></textarea>
+                    </div>
+                    <div class="field nt-span3">
+                        <label for="rRemark">备注</label>
+                        <input id="rRemark" type="text" maxlength="500" placeholder="这条规则为什么这样配">
+                    </div>
+                    <div class="field nt-span3 nt-actions">
+                        <label class="chk"><input id="rEnabled" type="checkbox" checked> 启用</label>
+                        <button class="btn btn-primary btn-sm" type="submit">保存规则</button>
+                        <button class="btn btn-sm" id="rReset" type="button">清空</button>
+                        <span class="nt-hint">占位符用 #变量名#；未定义的占位符会原样保留，便于发现拼错</span>
+                    </div>
+                </form>
+            </div>
+        </section>
+
+        <!-- ============ 通知通道 ============ -->
+        <section data-panel="channels" hidden>
+            <div class="card">
+                <h2 class="card-title">
+                    通道
+                    <span class="count">短信默认演练：只渲染报文，不向外发</span>
+                </h2>
+                <div class="nt-channels" id="channelTabs"></div>
+            </div>
+
+            <div class="card" id="channelCard" hidden>
+                <h2 class="card-title">
+                    <span id="chTitle">通道</span>
+                    <span class="count" id="chCode"></span>
+                </h2>
+
+                <div id="chWarnSlot"></div>
+
+                <form id="chForm" class="nt-form">
+                    <div class="field">
+                        <label for="cName">通道名称 <span class="req">*</span></label>
+                        <input id="cName" type="text" maxlength="128">
+                    </div>
+                    <div class="field">
+                        <label for="cProvider">接入方式</label>
+                        <select id="cProvider">
+                            <option value="INTEGRATION">医院集成平台</option>
+                            <option value="HTTP">通用 HTTP 网关</option>
+                            <option value="SMTP">SMTP 邮件服务器</option>
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label for="cTimeout">超时（毫秒）</label>
+                        <input id="cTimeout" type="number" min="500" max="60000" step="500">
+                    </div>
+
+                    <div class="field nt-span2">
+                        <label for="cEndpoint">接口地址</label>
+                        <input id="cEndpoint" type="text" maxlength="500"
+                               placeholder="http://10.x.x.x:8080/webservice 或 smtp.hospital.local:25">
+                    </div>
+                    <div class="field">
+                        <label for="cMethod">方法</label>
+                        <select id="cMethod">
+                            <option value="POST">POST</option>
+                            <option value="GET">GET</option>
+                        </select>
+                    </div>
+
+                    <div class="field nt-span2">
+                        <label for="cContentType">Content-Type</label>
+                        <input id="cContentType" type="text" maxlength="128"
+                               placeholder="application/soap+xml;charset=utf-8">
+                    </div>
+                    <div class="field">
+                        <label for="cSuccess">成功标识</label>
+                        <input id="cSuccess" type="text" maxlength="128" placeholder="返回体含该串即判成功，如 0000">
+                    </div>
+
+                    <div class="field nt-span3">
+                        <label for="cHeader">msgHeader 模板</label>
+                        <textarea id="cHeader" rows="6" spellcheck="false"
+                                  placeholder="平台路由与凭证所在；支持 #变量#"></textarea>
+                    </div>
+                    <div class="field nt-span3">
+                        <label for="cBody">msgBody 模板</label>
+                        <textarea id="cBody" rows="5" spellcheck="false"
+                                  placeholder="手机号与正文所在；支持 #变量#"></textarea>
+                    </div>
+                    <div class="field nt-span3">
+                        <label for="cEnvelope">信封模板</label>
+                        <textarea id="cEnvelope" rows="8" spellcheck="false"
+                                  placeholder="把两段包成最终报文，用 #msgHeader# / #msgBody# 占位"></textarea>
+                    </div>
+
+                    <div class="field">
+                        <label for="cCredential">凭证（只存掩码）</label>
+                        <input id="cCredential" type="text" maxlength="200" placeholder="如 hip****9f2a">
+                    </div>
+                    <div class="field">
+                        <label for="cRemark">备注</label>
+                        <input id="cRemark" type="text" maxlength="1000" placeholder="现场联系人、平台版本">
+                    </div>
+                    <div class="field nt-actions">
+                        <label class="chk"><input id="cDryRun" type="checkbox"> 演练模式（不真发）</label>
+                        <label class="chk"><input id="cEnabled" type="checkbox"> 启用</label>
+                    </div>
+
+                    <div class="field nt-span3 nt-actions">
+                        <button class="btn btn-primary btn-sm" type="submit">保存通道</button>
+                        <button class="btn btn-sm" id="btnPreview" type="button">渲染报文预览</button>
+                        <span class="nt-hint">预览只在本页显示报文，不向医院平台发出</span>
+                    </div>
+                </form>
+            </div>
+
+            <div class="card" id="previewCard" hidden>
+                <h2 class="card-title">
+                    报文预览
+                    <span class="count" id="previewMeta"></span>
+                </h2>
+                <div class="nt-prev-grid">
+                    <div>
+                        <div class="nt-prev-h">msgHeader</div>
+                        <pre class="nt-pre" id="prevHeader"></pre>
+                    </div>
+                    <div>
+                        <div class="nt-prev-h">msgBody</div>
+                        <pre class="nt-pre" id="prevBody"></pre>
+                    </div>
+                </div>
+                <div class="nt-prev-h" style="margin-top:16px">最终报文（信封 + 两段）</div>
+                <pre class="nt-pre nt-pre-full" id="prevMessage"></pre>
+                <p class="caption" id="prevNote"></p>
+            </div>
+        </section>
+    </main>
+</div>
+
+<style>
+    .nt-filter {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        flex-wrap: wrap;
+        margin-bottom: 16px;
+    }
+    .nt-filter input[type="search"] {
+        flex: 1;
+        min-width: 240px;
+        height: 36px;
+        padding: 0 10px;
+        border: 1px solid var(--line);
+        border-radius: var(--r-sm);
+        font: inherit;
+        font-size: 13.5px;
+    }
+
+    /* 通知列表：一条一行，左侧色条表达级别。
+       不做卡片气泡（那是聊天语言），通知书是文书。 */
+    .nt-list { display: flex; flex-direction: column; }
+
+    .nt-item {
+        display: grid;
+        grid-template-columns: 4px minmax(0, 1fr) auto;
+        gap: 14px;
+        padding: 14px 0;
+        border-bottom: 1px solid var(--line-2);
+    }
+    .nt-item:last-child { border-bottom: 0; }
+    .nt-item.unread { background: linear-gradient(90deg, rgba(27,58,92,.04), transparent 60%); }
+
+    .nt-bar { background: var(--line); border-radius: 2px; }
+    .nt-item[data-level="WARN"] .nt-bar { background: var(--warn); }
+    .nt-item[data-level="URGENT"] .nt-bar { background: var(--bad); }
+    .nt-item[data-level="INFO"] .nt-bar { background: var(--navy-line); }
+
+    .nt-title { font-size: 14px; color: var(--ink); margin-bottom: 4px; }
+    .nt-item.unread .nt-title { font-weight: 600; }
+    .nt-text { font-size: 13px; color: var(--text-2); line-height: 1.7; }
+    .nt-meta {
+        margin-top: 6px;
+        font-size: var(--fs-micro);
+        color: var(--muted);
+        display: flex;
+        gap: 12px;
+        flex-wrap: wrap;
+    }
+    .nt-ops { display: flex; flex-direction: column; gap: 6px; align-items: flex-end; }
+
+    .nt-form {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 14px 16px;
+    }
+    .nt-span2 { grid-column: span 2; }
+    .nt-span3 { grid-column: span 3; }
+    .nt-actions { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+    .nt-hint { font-size: var(--fs-note); color: var(--sub); }
+    .nt-form textarea {
+        width: 100%;
+        padding: 8px 10px;
+        border: 1px solid var(--line);
+        border-radius: var(--r-sm);
+        font: inherit;
+        font-size: 13px;
+        color: var(--text);
+        resize: vertical;
+    }
+
+    /* 模板编辑框用等宽字：XML 的缩进是给人看的，比例字会让它错位 */
+    #chHeader, #chBody, #chEnvelope {
+        font-family: var(--mono);
+        font-size: 12px;
+        line-height: 1.6;
+        background: #FBFCFD;
+    }
+
+    .nt-channels { display: flex; gap: 10px; flex-wrap: wrap; }
+    .nt-ch-tab {
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+        padding: 12px 16px;
+        border: 1px solid var(--line);
+        border-radius: var(--r);
+        background: var(--paper);
+        cursor: pointer;
+        font: inherit;
+        text-align: left;
+        min-width: 180px;
+    }
+    .nt-ch-tab:hover { border-color: var(--navy-line); }
+    .nt-ch-tab.on { border-color: var(--navy); box-shadow: inset 0 -2px 0 var(--navy); }
+    .nt-ch-tab .nm { font-size: 13.5px; color: var(--ink); }
+    .nt-ch-tab .sb { font-size: var(--fs-micro); color: var(--sub); }
+
+    .nt-prev-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+    .nt-prev-h { font-size: var(--fs-micro); color: var(--sub); margin-bottom: 6px; }
+    .nt-pre {
+        margin: 0;
+        padding: 12px;
+        background: #F7F9FB;
+        border: 1px solid var(--line-2);
+        border-radius: var(--r-sm);
+        font-family: var(--mono);
+        font-size: 11.5px;
+        line-height: 1.65;
+        color: var(--text);
+        overflow: auto;
+        max-height: 260px;
+        white-space: pre;
+    }
+    .nt-pre-full { max-height: 420px; }
+
+    .nt-grid-note { font-size: var(--fs-note); color: var(--sub); margin: 0 0 12px; }
+
+    @media (max-width: 1100px) {
+        .nt-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        .nt-span3 { grid-column: span 2; }
+        .nt-prev-grid { grid-template-columns: 1fr; }
+    }
+</style>
+
+<script src="/js/app.js?v=4.6"></script>
+<script>
+    (async function () {
+        var session = await CCR.shell('notify');
+
+        var $ = function (id) { return document.getElementById(id); };
+        var RULES = [], CHANNELS = [], EVENTS = {}, CUR_CH = null;
+        var IS_ADMIN = (session.role || '') === 'ADMIN';
+        var CAN_SEND = IS_ADMIN || session.role === 'PI';
+
+        function notice(text, bad) {
+            var slot = $('noticeSlot');
+            slot.innerHTML = '';
+            if (!text) return;
+            var el = document.createElement('div');
+            el.className = 'notice' + (bad ? ' n-bad' : '');
+            el.innerHTML = '<div class="notice-body"><p>' + CCR.escape(text) + '</p></div>';
+            slot.appendChild(el);
+        }
+
+        function warn(html, kind) {
+            var d = document.createElement('div');
+            d.className = 'notice n-' + (kind || 'warn');
+            d.innerHTML = html;
+            return d;
+        }
+
+        // ---------------- 页签 ----------------
+        var tabs = document.querySelectorAll('[data-tab]');
+        var panels = document.querySelectorAll('[data-panel]');
+        function activate(key) {
+            panels.forEach(function (p) { p.hidden = p.getAttribute('data-panel') !== key; });
+            tabs.forEach(function (t) {
+                t.classList.toggle('btn-primary', t.getAttribute('data-tab') === key);
+            });
+            if (key === 'rules') loadRules();
+            if (key === 'channels') loadChannels();
+        }
+        tabs.forEach(function (t) {
+            t.addEventListener('click', function () { activate(t.getAttribute('data-tab')); notice(''); });
+        });
+
+        // ---------------- 我的通知 ----------------
+        async function loadMessages() {
+            var q = [];
+            if ($('qUnread').checked) q.push('unread=1');
+            var kw = $('qKeyword').value.trim();
+            if (kw) q.push('keyword=' + encodeURIComponent(kw));
+            try {
+                var d = await CCR.api('/api/notify/messages' + (q.length ? '?' + q.join('&') : ''));
+                if (d.degraded) notice(d.note || '通知表不可读', true);
+                $('unreadChip').textContent = '未读 ' + (d.unread || 0);
+                renderMessages(d.rows || [], d.total || 0, d.truncated);
+            } catch (e) {
+                notice(e.detail || e.message, true);
+            }
+        }
+
+        function renderMessages(rows, total, truncated) {
+            if (!rows.length) {
+                $('msgList').innerHTML = '<p class="empty" style="padding:32px 0">' +
+                    '没有通知。研究包完成、抽取失败、质量告警与数据集就绪会在这里出现。</p>';
+                return;
+            }
+            var html = rows.map(function (m) {
+                var level = m.level || 'INFO';
+                var levelLabel = { INFO: '提示', WARN: '需关注', URGENT: '需立即处理' }[level] || level;
+                var unread = m.readFlag !== '1';
+                return '<div class="nt-item' + (unread ? ' unread' : '') + '" data-level="' + CCR.escape(level) + '">' +
+                    '<i class="nt-bar"></i>' +
+                    '<div>' +
+                    '<div class="nt-title">' + CCR.escape(m.title) + '</div>' +
+                    (m.content ? '<div class="nt-text">' + CCR.escape(m.content) + '</div>' : '') +
+                    '<div class="nt-meta">' +
+                    '<span>' + CCR.escape(levelLabel) + '</span>' +
+                    '<span>' + CCR.escape(m.channel) + '　' + CCR.escape(m.sendStatus || '') + '</span>' +
+                    (m.bizCode ? '<span>' + CCR.escape(m.bizType || '') + '　' + CCR.escape(m.bizCode) + '</span>' : '') +
+                    '<span>' + CCR.time(m.createTime) + '</span>' +
+                    '<span>' + CCR.escape(m.msgCode || '') + '</span>' +
+                    '</div></div>' +
+                    '<div class="nt-ops">' +
+                    (unread
+                        ? '<button class="btn btn-xs" data-read="' + m.id + '" data-to="1" type="button">标为已读</button>'
+                        : '<button class="btn btn-xs" data-read="' + m.id + '" data-to="0" type="button">标为未读</button>') +
+                    '<button class="btn btn-xs" data-del="' + m.id + '" type="button">删除</button>' +
+                    '</div></div>';
+            }).join('');
+            if (truncated) {
+                html += '<p class="caption" style="padding-top:12px">共 ' + CCR.n(total) +
+                    ' 条，只显示最近 200 条。用关键词收窄范围。</p>';
+            }
+            $('msgList').innerHTML = html;
+        }
+
+        $('btnSearch').addEventListener('click', loadMessages);
+        $('qKeyword').addEventListener('keydown', function (e) { if (e.key === 'Enter') loadMessages(); });
+        $('qUnread').addEventListener('change', loadMessages);
+
+        $('btnReadAll').addEventListener('click', async function () {
+            try {
+                var r = await CCR.api('/api/notify/messages/read-all', { method: 'POST' });
+                notice(r.message, !r.ok);
+                await loadMessages();
+            } catch (e) { notice(e.detail || e.message, true); }
+        });
+
+        $('msgList').addEventListener('click', async function (ev) {
+            var b = ev.target.closest('button');
+            if (!b) return;
+            try {
+                if (b.getAttribute('data-read')) {
+                    var r = await CCR.api('/api/notify/messages/' + b.getAttribute('data-read') +
+                        '/read?read=' + b.getAttribute('data-to'), { method: 'PUT' });
+                    if (!r.ok) notice(r.message, true);
+                    await loadMessages();
+                } else if (b.getAttribute('data-del')) {
+                    if (!window.confirm('删除这条通知？仅从你的收件箱移除。')) return;
+                    var r2 = await CCR.api('/api/notify/messages/' + b.getAttribute('data-del'),
+                        { method: 'DELETE' });
+                    notice(r2.message, !r2.ok);
+                    await loadMessages();
+                }
+            } catch (e) { notice(e.detail || e.message, true); }
+        });
+
+        if (CAN_SEND) {
+            $('sendCard').hidden = false;
+            $('sendForm').addEventListener('submit', async function (ev) {
+                ev.preventDefault();
+                var body = {
+                    receiver: $('sReceiver').value.trim(),
+                    title: $('sTitle').value.trim(),
+                    content: $('sContent').value.trim(),
+                    level: $('sLevel').value,
+                    bizCode: $('sBiz').value.trim()
+                };
+                try {
+                    var r = await CCR.api('/api/notify/messages', {
+                        method: 'POST', headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(body)
+                    });
+                    notice(r.message, !r.ok);
+                    if (r.ok) {
+                        $('sTitle').value = ''; $('sContent').value = ''; $('sBiz').value = '';
+                        await loadMessages();
+                    }
+                } catch (e) { notice(e.detail || e.message, true); }
+            });
+        }
+
+        // ---------------- 规则 ----------------
+        async function loadRules() {
+            if (!IS_ADMIN) {
+                $('ruleTable').innerHTML = '<p class="empty" style="padding:24px 0">' +
+                    '提醒规则限管理员查看与修改。</p>';
+                return;
+            }
+            try {
+                var d = await CCR.api('/api/notify/rules');
+                if (d.degraded) notice(d.note || '规则表不可读', true);
+                RULES = d.rows || [];
+                EVENTS = d.eventTypes || {};
+                renderRules();
+                fillEventSelect();
+            } catch (e) { notice(e.detail || e.message, true); }
+        }
+
+        function fillEventSelect() {
+            $('rEvent').innerHTML = Object.keys(EVENTS).map(function (k) {
+                return '<option value="' + CCR.escape(k) + '">' + CCR.escape(EVENTS[k]) + '（' + k + '）</option>';
+            }).join('');
+        }
+
+        function renderRules() {
+            if (!RULES.length) {
+                $('ruleTable').innerHTML = '<p class="empty" style="padding:24px 0">还没有规则。</p>';
+                return;
+            }
+            var html = '<table><thead><tr><th>规则</th><th>触发事件</th><th>渠道</th><th>接收人</th>' +
+                '<th>级别</th><th>去重</th><th>状态</th><th>操作</th></tr></thead><tbody>';
+            RULES.forEach(function (r) {
+                var on = r.enabled === '1';
+                html += '<tr>' +
+                    '<td><div>' + CCR.escape(r.ruleName) + '</div>' +
+                    '<div class="cell-code">' + CCR.escape(r.ruleCode) + '</div></td>' +
+                    '<td>' + CCR.escape(r.eventLabel || r.eventType) + '</td>' +
+                    '<td>' + CCR.escape(r.channelCodes || '—') + '</td>' +
+                    '<td class="cell-code">' + CCR.escape(r.receivers || '—') + '</td>' +
+                    '<td>' + CCR.escape({ INFO: '提示', WARN: '需关注', URGENT: '紧急' }[r.level] || r.level) + '</td>' +
+                    '<td class="num">' + (r.dedupMinutes ? r.dedupMinutes + ' 分' : '—') + '</td>' +
+                    '<td>' + CCR.tag(on ? '启用' : '停用', on ? 'green' : 'gray') + '</td>' +
+                    '<td>' +
+                    '<button class="btn btn-xs" data-editrule="' + CCR.escape(r.ruleCode) + '" type="button">编辑</button> ' +
+                    '<button class="btn btn-xs" data-togglerule="' + CCR.escape(r.ruleCode) + '" ' +
+                    'data-on="' + (on ? '0' : '1') + '" type="button">' + (on ? '停用' : '启用') + '</button> ' +
+                    '<button class="btn btn-xs" data-delrule="' + CCR.escape(r.ruleCode) + '" type="button">删除</button>' +
+                    '</td></tr>';
+            });
+            $('ruleTable').innerHTML = html + '</tbody></table>';
+        }
+
+        function fillRuleForm(r) {
+            $('ruleFormTitle').textContent = r ? '编辑规则 · ' + r.ruleCode : '新增规则';
+            $('ruleForm').setAttribute('data-code', r ? r.ruleCode : '');
+            $('rName').value = r ? (r.ruleName || '') : '';
+            $('rEvent').value = r ? r.eventType : (Object.keys(EVENTS)[0] || '');
+            $('rLevel').value = r ? (r.level || 'INFO') : 'INFO';
+            var chs = r ? String(r.channelCodes || 'SITE').split(',') : ['SITE'];
+            Array.prototype.forEach.call($('rChannels').options, function (o) {
+                o.selected = chs.indexOf(o.value) >= 0;
+            });
+            $('rReceivers').value = r ? (r.receivers || '') : '@owner';
+            $('rDedup').value = r ? (r.dedupMinutes || 0) : 0;
+            $('rTitle').value = r ? (r.titleTemplate || '') : '';
+            $('rContent').value = r ? (r.contentTemplate || '') : '';
+            $('rRemark').value = r ? (r.remark || '') : '';
+            $('rEnabled').checked = r ? r.enabled === '1' : true;
+        }
+
+        $('ruleTable').addEventListener('click', async function (ev) {
+            var b = ev.target.closest('button');
+            if (!b) return;
+            try {
+                if (b.getAttribute('data-editrule')) {
+                    var code = b.getAttribute('data-editrule');
+                    var r = RULES.filter(function (x) { return x.ruleCode === code; })[0];
+                    fillRuleForm(r);
+                    $('rName').focus();
+                } else if (b.getAttribute('data-togglerule')) {
+                    var code2 = b.getAttribute('data-togglerule');
+                    var on = b.getAttribute('data-on');
+                    var res = await CCR.api('/api/notify/rules/' + encodeURIComponent(code2) +
+                        '/enabled?enabled=' + on, { method: 'PUT' });
+                    notice(res.message, !res.ok);
+                    await loadRules();
+                } else if (b.getAttribute('data-delrule')) {
+                    if (!window.confirm('删除规则？已发出的历史通知不受影响。')) return;
+                    var res2 = await CCR.api('/api/notify/rules/' +
+                        encodeURIComponent(b.getAttribute('data-delrule')), { method: 'DELETE' });
+                    notice(res2.message, !res2.ok);
+                    await loadRules();
+                }
+            } catch (e) { notice(e.detail || e.message, true); }
+        });
+
+        $('rReset').addEventListener('click', function () { fillRuleForm(null); });
+
+        $('ruleForm').addEventListener('submit', async function (ev) {
+            ev.preventDefault();
+            var chs = Array.prototype.filter.call($('rChannels').options, function (o) { return o.selected; })
+                .map(function (o) { return o.value; });
+            if (!chs.length) { notice('至少选择一个渠道', true); return; }
+            var body = {
+                ruleCode: $('ruleForm').getAttribute('data-code') || '',
+                ruleName: $('rName').value.trim(),
+                eventType: $('rEvent').value,
+                channelCodes: chs.join(','),
+                receivers: $('rReceivers').value.trim(),
+                level: $('rLevel').value,
+                dedupMinutes: $('rDedup').value || 0,
+                titleTemplate: $('rTitle').value.trim(),
+                contentTemplate: $('rContent').value.trim(),
+                remark: $('rRemark').value.trim(),
+                enabled: $('rEnabled').checked
+            };
+            try {
+                var r = await CCR.api('/api/notify/rules', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(body)
+                });
+                notice(r.message, !r.ok);
+                if (r.ok) { await loadRules(); fillRuleForm(null); }
+            } catch (e) { notice(e.detail || e.message, true); }
+        });
+
+        // ---------------- 通道 ----------------
+        async function loadChannels() {
+            if (!IS_ADMIN) {
+                $('channelTabs').innerHTML = '<p class="empty" style="padding:24px 0">' +
+                    '通道配置限管理员。短信通道含网关地址与凭证，不对其他角色开放。</p>';
+                return;
+            }
+            try {
+                var d = await CCR.api('/api/notify/channels');
+                if (d.degraded) notice(d.note || '通道表不可读', true);
+                CHANNELS = d.rows || [];
+                renderChannelTabs();
+                if (CUR_CH) {
+                    var still = CHANNELS.filter(function (c) { return c.channelCode === CUR_CH; })[0];
+                    if (still) fillChannel(still);
+                }
+            } catch (e) { notice(e.detail || e.message, true); }
+        }
+
+        function renderChannelTabs() {
+            $('channelTabs').innerHTML = CHANNELS.map(function (c) {
+                var typeLabel = { SITE: '站内', SMS: '短信', EMAIL: '邮件' }[c.channelType] || c.channelType;
+                var state = (c.enabled === '1' ? '启用' : '停用') +
+                    (c.channelType === 'SMS' ? (c.dryRun === '1' ? ' · 演练' : ' · 真发') : '');
+                return '<button class="nt-ch-tab' + (c.channelCode === CUR_CH ? ' on' : '') +
+                    '" data-ch="' + CCR.escape(c.channelCode) + '" type="button">' +
+                    '<span class="nm">' + CCR.escape(c.channelName) + '</span>' +
+                    '<span class="sb">' + CCR.escape(typeLabel + '　' + state) + '</span>' +
+                    '</button>';
+            }).join('');
+        }
+
+        $('channelTabs').addEventListener('click', function (ev) {
+            var b = ev.target.closest('[data-ch]');
+            if (!b) return;
+            CUR_CH = b.getAttribute('data-ch');
+            renderChannelTabs();
+            var c = CHANNELS.filter(function (x) { return x.channelCode === CUR_CH; })[0];
+            if (c) fillChannel(c);
+        });
+
+        function fillChannel(c) {
+            $('channelCard').hidden = false;
+            $('chTitle').textContent = c.channelName;
+            $('chCode').textContent = c.channelCode + '　' + c.channelType;
+            $('chWarnSlot').innerHTML = '';
+
+            $('cName').value = c.channelName || '';
+            $('cProvider').value = c.provider || 'HTTP';
+            $('cTimeout').value = c.timeoutMs || 5000;
+            $('cEndpoint').value = c.endpoint || '';
+            $('cMethod').value = c.httpMethod || 'POST';
+            $('cContentType').value = c.contentType || '';
+            $('cSuccess').value = c.successKey || '';
+            $('cHeader').value = c.headerTemplate || '';
+            $('cBody').value = c.bodyTemplate || '';
+            $('cEnvelope').value = c.envelopeTemplate || '';
+            $('cCredential').value = c.credential || '';
+            $('cRemark').value = c.remark || '';
+            $('cDryRun').checked = c.dryRun === '1';
+            $('cEnabled').checked = c.enabled === '1';
+
+            var isSms = c.channelType === 'SMS';
+            if (isSms && c.dryRun === '1') {
+                $('chWarnSlot').appendChild(warn(
+                    '<span class="k">演练</span><span class="b">' +
+                    '当前通道处于<b>演练模式</b>：报文只渲染、只在本页显示，不会向医院短信平台发出，也不产生短信费用。' +
+                    '确认号码与模板后用下方「保存通道」关闭演练。</span>', 'warn'));
+            } else if (isSms && c.dryRun === '0') {
+                $('chWarnSlot').appendChild(warn(
+                    '<span class="k">真发</span><span class="b">' +
+                    '当前通道处于<b>真发模式</b>：一旦有规则命中并执行，短信会真实发出并按条计费。' +
+                    '确认网关地址、凭证与接收号码范围后再保持此状态。</span>', 'bad'));
+            }
+        }
+
+        $('chForm').addEventListener('submit', async function (ev) {
+            ev.preventDefault();
+            var body = {
+                channelName: $('cName').value.trim(),
+                provider: $('cProvider').value,
+                timeoutMs: $('cTimeout').value || 5000,
+                endpoint: $('cEndpoint').value.trim(),
+                httpMethod: $('cMethod').value,
+                contentType: $('cContentType').value.trim(),
+                successKey: $('cSuccess').value.trim(),
+                headerTemplate: $('cHeader').value,
+                bodyTemplate: $('cBody').value,
+                envelopeTemplate: $('cEnvelope').value,
+                credential: $('cCredential').value.trim(),
+                remark: $('cRemark').value.trim(),
+                dryRun: $('cDryRun').checked,
+                enabled: $('cEnabled').checked
+            };
+            try {
+                var r = await CCR.api('/api/notify/channels/' + encodeURIComponent(CUR_CH), {
+                    method: 'PUT', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(body)
+                });
+                notice(r.message, !r.ok);
+                if (r.ok) await loadChannels();
+            } catch (e) { notice(e.detail || e.message, true); }
+        });
+
+        $('btnPreview').addEventListener('click', async function () {
+            if (!CUR_CH) { notice('先选一个通道', true); return; }
+            // 先保存再预览？不。预览用的是当前表单值吗？
+            // 不：预览按「库里的配置」渲染，因为真发时用的就是库里的值。
+            // 表单改了没保存却预览，会得到一份与实际投递不一致的报文 —— 那比不预览更危险。
+            try {
+                var r = await CCR.api('/api/notify/channels/' + encodeURIComponent(CUR_CH) + '/preview', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}'
+                });
+                if (!r.ok) { notice(r.message, true); return; }
+                $('previewCard').hidden = false;
+                $('prevHeader').textContent = r.header || '（空）';
+                $('prevBody').textContent = r.body || '（空）';
+                $('prevMessage').textContent = r.message || '（空）';
+                $('previewMeta').textContent = (r.dryRun ? '演练 · ' : '真发模式 · ') +
+                    r.sizeBytes + ' 字节';
+                $('prevNote').textContent = (r.note || '') +
+                    '　渲染输入：' + Object.keys(r.vars || {}).map(function (k) {
+                        return '#' + k + '#=' + r.vars[k];
+                    }).join('　');
+                $('previewCard').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+            } catch (e) { notice(e.detail || e.message, true); }
+        });
+
+        // ---------------- 启动 ----------------
+        if (!IS_ADMIN) {
+            // 非管理员没有规则与通道入口，隐藏比点进去吃 403 好
+            var ruleTab = document.querySelector('[data-tab="rules"]');
+            var chTab = document.querySelector('[data-tab="channels"]');
+            if (ruleTab) ruleTab.hidden = true;
+            if (chTab) chTab.hidden = true;
+        }
+        activate('inbox');
+        await loadMessages();
+    })();
+</script>
+</body>
+</html>

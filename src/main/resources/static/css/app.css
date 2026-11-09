@@ -83,6 +83,7 @@
     --r-sm: 2px;
 
     /* 侧栏（深墨蓝，与主色同族，比主色更深两档） */
+    --side-w: 256px;
     --side-bg: #14283D;
     --side-line: #2A4058;
     --side-text: #C3CFDB;
@@ -136,8 +137,22 @@ a:hover { color: var(--navy-hover); }
    2. 应用骨架
    ============================================================ */
 .shell {
-    display: flex;
+    /* 两列（fixed + 1fr）而不是 flex。
+       侧栏是 JS 注入的：要等 /api/auth/status 回来才知道用户名。首帧到注入
+       之间 .shell 里只有 .main，用 flex 时 .main 的 flex:1 会在这段空窗期
+       撑满整宽，侧栏一插入又把内容压回 256px —— 每点一次菜单换页都闪一下
+       「右侧内容全展开、左侧菜单消失」，接口慢时能持续一秒以上。
+       grid 把第一列宽度在 HTML 解析那一刻就固定下来，侧栏插入前后主内容的
+       位置与宽度完全一致，抖动从结构上消失。 */
+    display: grid;
+    grid-template-columns: var(--side-w) minmax(0, 1fr);
     min-height: 100vh;
+    /* 第 1 列在侧栏注入前是空的，铺上侧栏底色：首帧就是「深栏 + 内容」的
+       正确形态，菜单项随后填进去，只有文字由无到有，横向不动。
+       不用伪元素占位——伪元素在 grid 里会占掉一个真实单元格。 */
+    background: linear-gradient(to right,
+        var(--side-bg) 0 var(--side-w),
+        var(--paper) var(--side-w) 100%);
     /* 侧栏改为 sticky + 100vh 后，必须让子项靠上而不是默认 stretch：
        否则 .side 仍会被拉成"整页高度"，用户区被推到长页面的最底部，
        滚到 1 万像素之外才看得见 —— 实测概览页高 1248px、用户区在 1164px，
@@ -148,10 +163,13 @@ a:hover { color: var(--navy-hover); }
 /* 侧栏：贴在视口上，自身高度恒等于视口高，导航区内部滚动。
    这样品牌区与用户区始终在首屏，页面再长也不影响导航可达性。 */
 .side {
-    width: 256px;
-    /* 侧栏绝不被内容挤压：只写 width 会被 .main 的 flex:1 压缩 */
-    flex: 0 0 256px;
-    min-width: 256px;
+    /* 钉在第 1 列。侧栏是 insertBefore 插入的第一个子项，默认也会落在
+       这里，但显式写死可避免将来调整插入顺序时它跑到内容列去。 */
+    grid-column: 1;
+    /* 宽度由 .shell 的第一列（var(--side-w)）决定，这里同值是为了
+       980px 断点降级成单列时仍能按同一尺寸对齐。 */
+    width: var(--side-w);
+    min-width: var(--side-w);
     position: sticky;
     top: 0;
     height: 100vh;
@@ -382,7 +400,13 @@ a:hover { color: var(--navy-hover); }
 /* 主区：整片白纸。min-width:0 防止 flex 子项被内容撑破而挤叠兄弟节点。
    内容栏限宽后左对齐，右侧留白随视口增大——书页不会因为屏幕宽就拉长行宽。 */
 .main {
-    flex: 1 1 0%;
+    /* 必须显式指定第 2 列。grid 的自动放置只看"当前有哪些子项"：
+       侧栏还没注入时 .main 就是第一个子项，会被放进第 1 列——那 256px 宽的
+       内容列比改动前更糟（实测主内容被压到 256px）。钉死 grid-column 之后，
+       侧栏在与不在，主内容都在第 2 列、宽度相同。 */
+    grid-column: 2;
+    /* 宽度由第二列（minmax(0, 1fr)）决定；min-width:0 不能去掉，
+       否则长表格的 min-content 会把列撑破。 */
     min-width: 0;
     padding: 40px 52px 96px;
     max-width: 1480px;
@@ -1455,10 +1479,17 @@ td.num, th.num { text-align: right; }
 }
 
 @media (max-width: 980px) {
-    .shell { flex-direction: column; }
+    .shell {
+        grid-template-columns: minmax(0, 1fr);
+        /* 单列后不存在"第 1 列"，那条侧栏底色必须清掉，
+           否则页面顶部会留一条贯穿全高的深色带 */
+        background: var(--paper);
+    }
+    /* 单列后主内容回到第 1 列；不重置就会凭空多出一条隐式列，页面右半留白 */
+    .main { grid-column: 1; }
     .side {
+        grid-column: 1;
         width: 100%;
-        flex: none;
         min-width: 0;
         flex-direction: row;
         align-items: center;

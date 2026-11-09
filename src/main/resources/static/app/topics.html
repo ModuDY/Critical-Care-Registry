@@ -1,0 +1,803 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>科研主题 · 重症科研数据平台</title>
+    <link rel="stylesheet" href="/css/app.css?v=4.6">
+</head>
+<body>
+
+<div class="shell">
+    <main class="main">
+        <div class="page-head">
+            <div>
+                <div class="eyebrow">研究组织</div>
+                <h1 class="page-title">科研主题</h1>
+                <p class="page-desc">
+                    主题是课题上面的一层：一个方向下面挂多个课题、多篇论文。
+                    课题回答「这一份数据怎么用」，主题回答「我们科在做什么研究」。
+                </p>
+            </div>
+            <div class="page-actions">
+                <button class="btn btn-primary" id="btnNew" type="button">新建主题</button>
+            </div>
+        </div>
+
+        <div id="noticeSlot"></div>
+
+        <div class="kpis k5" id="kpis"></div>
+
+        <div class="tp-grid">
+            <!-- 左：树 + 标签字典 -->
+            <div>
+                <section class="card">
+                    <h2 class="card-title">
+                        主题树
+                        <span class="count">三级以内；点选查看详情</span>
+                    </h2>
+                    <div class="tp-tree" id="tree"></div>
+                </section>
+
+                <section class="card">
+                    <h2 class="card-title">
+                        标签字典
+                        <span class="count">标签名唯一，避免同义各建一个</span>
+                    </h2>
+                    <div class="tp-tags" id="tagList"></div>
+                    <form id="tagForm" class="tp-tag-form">
+                        <input id="tagName" type="text" maxlength="24" placeholder="新标签名，如「队列研究」">
+                        <select id="tagColor">
+                            <option value="gray">灰</option>
+                            <option value="blue">蓝</option>
+                            <option value="teal">青</option>
+                            <option value="green">绿</option>
+                            <option value="amber">琥珀</option>
+                            <option value="red">红</option>
+                        </select>
+                        <button class="btn btn-sm" type="submit">添加</button>
+                    </form>
+                </section>
+            </div>
+
+            <!-- 右：详情 / 编辑器 -->
+            <div>
+                <section class="card" id="editorCard" hidden>
+                    <h2 class="card-title" id="editorTitle">新建主题</h2>
+                    <form id="topicForm" class="tp-form">
+                        <div class="field">
+                            <label for="fName">主题名称 <span class="req">*</span></label>
+                            <input id="fName" type="text" maxlength="128" placeholder="如「脓毒症早期识别」">
+                        </div>
+                        <div class="field">
+                            <label for="fParent">上级主题</label>
+                            <select id="fParent"></select>
+                        </div>
+                        <div class="field">
+                            <label for="fField">研究方向</label>
+                            <input id="fField" type="text" maxlength="64" list="fieldList" placeholder="脓毒症 / ARDS / AKI">
+                            <datalist id="fieldList">
+                                <option value="脓毒症"><option value="ARDS"><option value="AKI">
+                                <option value="ECMO"><option value="机械通气"><option value="营养支持">
+                                <option value="器官功能"><option value="院感">
+                            </datalist>
+                        </div>
+                        <div class="field">
+                            <label for="fOwner">负责人登录名</label>
+                            <input id="fOwner" type="text" maxlength="64" placeholder="如 admin">
+                        </div>
+                        <div class="field">
+                            <label for="fYear">起始年份</label>
+                            <input id="fYear" type="number" min="2000" max="2100" placeholder="2026">
+                        </div>
+                        <div class="field">
+                            <label for="fStatus">状态</label>
+                            <select id="fStatus">
+                                <option value="ACTIVE">在研</option>
+                                <option value="ARCHIVED">已归档</option>
+                            </select>
+                        </div>
+                        <div class="field tp-span2">
+                            <label for="fDesc">主题说明</label>
+                            <textarea id="fDesc" rows="3" maxlength="1000"
+                                      placeholder="研究问题是什么、边界在哪、和别的主题怎么区分"></textarea>
+                        </div>
+                        <div class="field tp-span2 tp-form-actions">
+                            <button class="btn btn-primary" type="submit" id="btnSave">保存</button>
+                            <button class="btn" type="button" id="btnCancel">取消</button>
+                            <span class="tp-hint" id="editHint"></span>
+                        </div>
+                    </form>
+                </section>
+
+                <section class="card" id="emptyCard">
+                    <p class="empty">
+                        左侧选一个主题查看详情。<br>
+                        没有主题时先「新建主题」——主题是组织课题与成果的骨架，
+                        没有它，论文与专利只能散落在各处。
+                    </p>
+                </section>
+
+                <div id="detailPane" hidden>
+                    <section class="card">
+                        <h2 class="card-title">
+                            <span id="dName">主题</span>
+                            <span class="count" id="dCode"></span>
+                        </h2>
+                        <div class="tp-meta-grid" id="dMeta"></div>
+                        <p class="tp-desc" id="dDesc"></p>
+                        <div class="tp-tagrow">
+                            <span class="tp-label">标签</span>
+                            <span id="dTags"></span>
+                            <select id="tagPick" class="tp-tagpick"></select>
+                            <button class="btn btn-xs" id="btnAddTag" type="button">打标</button>
+                        </div>
+                        <div class="page-actions" style="margin-top:18px">
+                            <button class="btn btn-sm" id="btnEdit" type="button">编辑</button>
+                            <button class="btn btn-sm" id="btnNewChild" type="button">新建子主题</button>
+                            <button class="btn btn-sm" id="btnDel" type="button">删除</button>
+                        </div>
+                    </section>
+
+                    <section class="card">
+                        <h2 class="card-title">
+                            关联课题
+                            <span class="count">跨项目聚合的唯一依据</span>
+                        </h2>
+                        <form id="linkForm" class="tp-inline-form">
+                            <select id="projectPick"></select>
+                            <select id="relationPick">
+                                <option value="CORE">主课题</option>
+                                <option value="RELATED">相关课题</option>
+                                <option value="DERIVED">派生课题</option>
+                            </select>
+                            <button class="btn btn-sm" type="submit">关联</button>
+                        </form>
+                        <div class="table-wrap" id="projectTable"></div>
+                    </section>
+
+                    <section class="card">
+                        <h2 class="card-title">
+                            成果
+                            <span class="count">挂主题不挂课题：一篇论文常支撑多个课题</span>
+                        </h2>
+                        <form id="achForm" class="tp-form">
+                            <div class="field">
+                                <label for="aType">类型</label>
+                                <select id="aType">
+                                    <option value="PAPER">论文</option>
+                                    <option value="PATENT">专利</option>
+                                    <option value="AWARD">获奖</option>
+                                    <option value="DATASET">数据集</option>
+                                    <option value="REPORT">报告</option>
+                                    <option value="GUIDELINE">指南/共识</option>
+                                </select>
+                            </div>
+                            <div class="field tp-span2">
+                                <label for="aTitle">标题 <span class="req">*</span></label>
+                                <input id="aTitle" type="text" maxlength="300" placeholder="论文题名 / 专利名称 / 奖项名称">
+                            </div>
+                            <div class="field">
+                                <label for="aAuthors">作者</label>
+                                <input id="aAuthors" type="text" maxlength="500" placeholder="按署名顺序">
+                            </div>
+                            <div class="field">
+                                <label for="aJournal">期刊 / 授予单位</label>
+                                <input id="aJournal" type="text" maxlength="200">
+                            </div>
+                            <div class="field">
+                                <label for="aDate">发表日期</label>
+                                <input id="aDate" type="date">
+                            </div>
+                            <div class="field">
+                                <label for="aDoi">DOI / 专利号</label>
+                                <input id="aDoi" type="text" maxlength="200">
+                            </div>
+                            <div class="field">
+                                <label for="aIf">影响因子</label>
+                                <input id="aIf" type="number" step="0.001" min="0" placeholder="留空，不要填 0">
+                            </div>
+                            <div class="field">
+                                <label>&nbsp;</label>
+                                <button class="btn btn-primary btn-sm" type="submit">登记成果</button>
+                            </div>
+                        </form>
+                        <div class="table-wrap" id="achTable"></div>
+                    </section>
+                </div>
+            </div>
+        </div>
+    </main>
+</div>
+
+<style>
+    /* 两栏：左树右详情。左栏定宽 336px —— 树节点最多缩进两级，
+       再宽只是空着，再窄「脓毒症与感染性休克」就会被截断。 */
+    .tp-grid {
+        display: grid;
+        grid-template-columns: 336px minmax(0, 1fr);
+        gap: 32px;
+        align-items: start;
+    }
+
+    .tp-tree { display: flex; flex-direction: column; gap: 2px; }
+
+    .tp-node {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        width: 100%;
+        padding: 9px 8px;
+        border: 0;
+        border-radius: var(--r);
+        background: transparent;
+        font: inherit;
+        font-size: 13.5px;
+        color: var(--text-2);
+        text-align: left;
+        cursor: pointer;
+        transition: background .12s;
+    }
+
+    .tp-node:hover { background: var(--navy-tint); }
+
+    .tp-node.on {
+        background: var(--navy-tint);
+        color: var(--ink);
+        font-weight: 600;
+        box-shadow: inset 2px 0 0 var(--navy);
+    }
+
+    .tp-node .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .tp-node .mt { font-size: var(--fs-micro); color: var(--muted); font-variant-numeric: tabular-nums; }
+    .tp-node .dot {
+        width: 6px; height: 6px; border-radius: 50%;
+        background: var(--ok); flex: 0 0 auto;
+    }
+    .tp-node .dot.arch { background: var(--muted); }
+
+    .tp-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+
+    .tp-tag-form { display: flex; gap: 6px; }
+    .tp-tag-form input { flex: 1; min-width: 0; }
+    .tp-tag-form input,
+    .tp-tag-form select,
+    .tp-inline-form select,
+    .tp-tagpick {
+        height: 32px;
+        padding: 0 8px;
+        border: 1px solid var(--line);
+        border-radius: var(--r-sm);
+        background: var(--input-bg);
+        font: inherit;
+        font-size: 13px;
+        color: var(--text);
+    }
+
+    .tp-form {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 14px 16px;
+    }
+    .tp-form .tp-span2 { grid-column: span 2; }
+    .tp-form-actions { display: flex; align-items: center; gap: 10px; }
+    .tp-form textarea {
+        width: 100%; padding: 8px 10px; border: 1px solid var(--line);
+        border-radius: var(--r-sm); font: inherit; font-size: 13.5px; color: var(--text);
+        resize: vertical;
+    }
+    .tp-hint { font-size: var(--fs-note); color: var(--sub); }
+
+    .tp-meta-grid {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 14px 20px;
+        padding: 4px 0 16px;
+    }
+    .tp-meta-grid .k { display: block; font-size: var(--fs-micro); color: var(--sub); margin-bottom: 4px; }
+    .tp-meta-grid .v { font-size: 13.5px; color: var(--ink); }
+
+    .tp-desc {
+        font-size: 13.5px;
+        line-height: 1.75;
+        color: var(--text-2);
+        border-left: 2px solid var(--navy-line);
+        padding-left: 12px;
+        margin: 0 0 16px;
+    }
+
+    .tp-tagrow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .tp-label { font-size: var(--fs-micro); color: var(--sub); }
+    .tp-tagpick { height: 28px; font-size: 12.5px; }
+
+    .tp-inline-form { display: flex; gap: 8px; margin-bottom: 14px; flex-wrap: wrap; }
+    .tp-inline-form select { min-width: 220px; }
+
+    /* 表格里的操作按钮要小一号，否则一列按钮比内容还宽 */
+    .tp-grid table .btn { padding: 3px 8px; font-size: 12px; }
+
+    @media (max-width: 1100px) {
+        .tp-grid { grid-template-columns: 1fr; }
+        .tp-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        .tp-meta-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+</style>
+
+<script src="/js/app.js?v=4.6"></script>
+<script>
+    (async function () {
+        var session = await CCR.shell('topics');
+
+        var TOPICS = [], TAGS = [], PROJECTS = [], CUR = null, DETAIL = null;
+        var CAN_WRITE = false;
+
+        var $ = function (id) { return document.getElementById(id); };
+
+        function notice(text, bad) {
+            var slot = $('noticeSlot');
+            slot.innerHTML = '';
+            if (!text) return;
+            var el = document.createElement('div');
+            el.className = 'notice' + (bad ? ' n-bad' : '');
+            el.innerHTML = '<div class="notice-body"><p>' + CCR.escape(text) + '</p></div>';
+            slot.appendChild(el);
+        }
+
+        // ---------------- 权限：隐藏入口不等于鉴权，接口仍逐个校验 ----------------
+        try {
+            var perm = await CCR.api('/api/permissions');
+            CAN_WRITE = !!perm.PROJECT_WRITE;
+        } catch (e) {
+            CAN_WRITE = false;
+        }
+        if (!CAN_WRITE) {
+            $('btnNew').hidden = true;
+            note_text('当前角色为「' + CCR.roleName(session.role) + '」，主题维护（新建/编辑/删除）限管理员与首席研究员。你可以查看全部主题与成果。');
+        }
+
+        function note_text(t) {
+            var slot = $('noticeSlot');
+            var el = document.createElement('div');
+            el.className = 'notice n-warn';
+            el.innerHTML = '<span class="k">权限</span><span class="b">' + CCR.escape(t) + '</span>';
+            slot.appendChild(el);
+        }
+
+        // ---------------- 加载 ----------------
+        async function load() {
+            try {
+                var d = await CCR.api('/api/topics');
+                if (d.degraded) notice(d.note || '主题表不可读', true);
+                TOPICS = d.topics || [];
+                TAGS = d.tags || [];
+                renderKpi(d.stats || {});
+                renderTree();
+                renderTagDict();
+                fillParentSelect();
+                if (CUR) select(CUR, true);
+            } catch (e) {
+                notice(e.detail || e.message, true);
+            }
+        }
+
+        async function loadProjects() {
+            try {
+                var d = await CCR.api('/api/projects');
+                PROJECTS = d.rows || d.projects || [];
+            } catch (e) {
+                PROJECTS = [];
+            }
+            var sel = $('projectPick');
+            sel.innerHTML = '<option value="">选择课题…</option>' + PROJECTS.map(function (p) {
+                return '<option value="' + CCR.escape(p.projectCode || p.code) + '">' +
+                    CCR.escape((p.projectCode || p.code) + '　' + (p.projectName || p.name || '')) +
+                    '</option>';
+            }).join('');
+        }
+
+        // ---------------- 指标 ----------------
+        function renderKpi(s) {
+            CCR.renderKpiBand($('kpis'), [
+                { label: '主题总数', value: CCR.n(s.total || 0), note: '含各级子主题' },
+                { label: '一级方向', value: CCR.n(s.roots || 0), note: '树根节点数' },
+                { label: '在研', value: CCR.n(s.active || 0), note: '状态为 ACTIVE' },
+                { label: '关联课题', value: CCR.n(s.projectLinks || 0), note: '主题—课题关联条数' },
+                { label: '成果', value: CCR.n(s.achievements || 0), note: '论文/专利/获奖等' }
+            ]);
+        }
+
+        // ---------------- 树 ----------------
+        function renderTree() {
+            var byParent = {};
+            TOPICS.forEach(function (t) {
+                var p = t.parentCode || '';
+                (byParent[p] = byParent[p] || []).push(t);
+            });
+            var html = '';
+            (function walk(parent, depth) {
+                (byParent[parent] || []).forEach(function (t) {
+                    var cls = 'tp-node' + (t.topicCode === CUR ? ' on' : '');
+                    var meta = [];
+                    if (t.childCount) meta.push(t.childCount + ' 子');
+                    if (t.projectCount) meta.push(t.projectCount + ' 课题');
+                    if (t.achievementCount) meta.push(t.achievementCount + ' 成果');
+                    html += '<button class="' + cls + '" data-code="' + CCR.escape(t.topicCode) + '"' +
+                        ' style="padding-left:' + (8 + depth * 16) + 'px" type="button">' +
+                        '<span class="dot' + (t.status === 'ACTIVE' ? '' : ' arch') + '"></span>' +
+                        '<span class="nm">' + CCR.escape(t.topicName) + '</span>' +
+                        '<span class="mt">' + CCR.escape(meta.join(' · ')) + '</span>' +
+                        '</button>';
+                    walk(t.topicCode, depth + 1);
+                });
+            })('', 0);
+
+            if (!html) {
+                $('tree').innerHTML = '<p class="empty" style="padding:24px 0">还没有主题。<br>' +
+                    '先建一个一级方向，例如「脓毒症与感染性休克」。</p>';
+            } else {
+                $('tree').innerHTML = html;
+            }
+        }
+
+        $('tree').addEventListener('click', function (ev) {
+            var b = ev.target.closest('.tp-node');
+            if (b) select(b.getAttribute('data-code'));
+        });
+
+        // ---------------- 标签字典 ----------------
+        function renderTagDict() {
+            if (!TAGS.length) {
+                $('tagList').innerHTML = '<span class="tp-hint">还没有标签</span>';
+                return;
+            }
+            $('tagList').innerHTML = TAGS.map(function (t) {
+                return CCR.tag(t.tagName, t.tagColor) +
+                    (CAN_WRITE ? ' <button class="link-btn" data-deltag="' + CCR.escape(t.tagCode) +
+                        '" title="删除标签" type="button" style="color:var(--muted)">×</button>' : '');
+            }).join(' ');
+        }
+
+        $('tagList').addEventListener('click', async function (ev) {
+            var b = ev.target.closest('[data-deltag]');
+            if (!b) return;
+            if (!window.confirm('删除标签「' + b.parentNode.textContent.trim().replace('×', '') + '」？被主题使用的标签不能删。')) return;
+            try {
+                var r = await CCR.api('/api/topic-tags/' + encodeURIComponent(b.getAttribute('data-deltag')),
+                    { method: 'DELETE' });
+                notice(r.ok ? r.message : r.message, !r.ok);
+                if (r.ok) await load();
+            } catch (e) {
+                notice(e.detail || e.message, true);
+            }
+        });
+
+        $('tagForm').addEventListener('submit', async function (ev) {
+            ev.preventDefault();
+            var name = $('tagName').value.trim();
+            if (!name) return;
+            try {
+                var r = await CCR.api('/api/topic-tags', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ tagName: name, tagColor: $('tagColor').value })
+                });
+                notice(r.ok ? r.message : r.message, !r.ok);
+                if (r.ok) { $('tagName').value = ''; await load(); }
+            } catch (e) {
+                notice(e.detail || e.message, true);
+            }
+        });
+
+        // ---------------- 详情 ----------------
+        async function select(code, silent) {
+            CUR = code;
+            renderTree();
+            try {
+                var d = await CCR.api('/api/topics/' + encodeURIComponent(code));
+                if (!d.found) {
+                    notice('主题不存在：' + code, true);
+                    return;
+                }
+                DETAIL = d;
+                if (!silent) notice('');
+                renderDetail();
+            } catch (e) {
+                notice(e.detail || e.message, true);
+            }
+        }
+
+        function renderDetail() {
+            $('emptyCard').hidden = true;
+            $('detailPane').hidden = false;
+            var t = DETAIL.topic;
+            var node = TOPICS.filter(function (x) { return x.topicCode === t.topicCode; })[0] || {};
+
+            $('dName').textContent = t.topicName;
+            $('dCode').textContent = t.topicCode + '　' + (node.topicPath || '');
+            $('dMeta').innerHTML =
+                meta('层级', '第 ' + t.topicLevel + ' 级') +
+                meta('研究方向', t.researchField || '—') +
+                meta('负责人', t.ownerUsername || '—') +
+                meta('起始年份', t.startYear || '—') +
+                meta('状态', t.status === 'ACTIVE' ? '在研' : '已归档') +
+                meta('关联课题', (DETAIL.projects || []).length + ' 个') +
+                meta('成果', (DETAIL.achievements || []).length + ' 项') +
+                meta('创建时间', CCR.time(node.createTime));
+            $('dDesc').textContent = t.topicDesc || '（未填写主题说明）';
+
+            $('dTags').innerHTML = (node.tags || []).length
+                ? node.tags.map(function (g) {
+                    return '<span class="tag tag-' + CCR.escape(g.tagColor) + '">' +
+                        CCR.escape(g.tagName) +
+                        (CAN_WRITE ? ' <a href="javascript:void 0" data-untag="' + CCR.escape(g.tagCode) +
+                            '" style="text-decoration:none;color:inherit">×</a>' : '') + '</span>';
+                }).join(' ')
+                : '<span class="tp-hint">未打标</span>';
+
+            var used = (node.tags || []).map(function (g) { return g.tagCode; });
+            $('tagPick').innerHTML = '<option value="">选择标签…</option>' + TAGS.filter(function (g) {
+                return used.indexOf(g.tagCode) < 0;
+            }).map(function (g) {
+                return '<option value="' + CCR.escape(g.tagCode) + '">' + CCR.escape(g.tagName) + '</option>';
+            }).join('');
+
+            // 关联课题
+            $('projectTable').innerHTML = (DETAIL.projects || []).length ? (function () {
+                var h = '<table><thead><tr><th>课题编码</th><th>课题名称</th><th>关系</th><th>阶段</th><th>负责人</th>' +
+                    (CAN_WRITE ? '<th></th>' : '') + '</tr></thead><tbody>';
+                DETAIL.projects.forEach(function (p) {
+                    h += '<tr><td class="cell-code">' + CCR.escape(p.projectCode) + '</td>' +
+                        '<td>' + CCR.escape(p.projectName || '—') + '</td>' +
+                        '<td>' + CCR.escape(relLabel(p.relationType)) + '</td>' +
+                        '<td>' + CCR.escape(p.stage || '—') + '</td>' +
+                        '<td>' + CCR.escape(p.ownerUsername || '—') + '</td>' +
+                        (CAN_WRITE ? '<td><button class="btn" data-unlink="' + CCR.escape(p.projectCode) +
+                            '" type="button">解除</button></td>' : '') + '</tr>';
+                });
+                return h + '</tbody></table>';
+            })() : '<p class="empty" style="padding:18px 0">尚未关联课题。关联后，主题才能聚合多个项目的数据与成果。</p>';
+
+            // 成果
+            $('achTable').innerHTML = (DETAIL.achievements || []).length ? (function () {
+                var h = '<table><thead><tr><th>类型</th><th>标题</th><th>作者</th><th>期刊/单位</th>' +
+                    '<th>日期</th><th>DOI/编号</th><th>IF</th>' + (CAN_WRITE ? '<th></th>' : '') +
+                    '</tr></thead><tbody>';
+                DETAIL.achievements.forEach(function (a) {
+                    h += '<tr><td>' + CCR.escape(achLabel(a.achieveType)) + '</td>' +
+                        '<td>' + CCR.escape(a.title) + '</td>' +
+                        '<td>' + CCR.escape(a.authors || '—') + '</td>' +
+                        '<td>' + CCR.escape(a.journal || '—') + '</td>' +
+                        '<td>' + CCR.escape(a.publishDate || '—') + '</td>' +
+                        '<td class="cell-code">' + CCR.escape(a.doi || '—') + '</td>' +
+                        '<td class="num">' + (a.impactFactor == null ? CCR.dash : CCR.escape(a.impactFactor)) + '</td>' +
+                        (CAN_WRITE ? '<td><button class="btn" data-delach="' + CCR.escape(a.achieveCode) +
+                            '" type="button">删除</button></td>' : '') + '</tr>';
+                });
+                return h + '</tbody></table>';
+            })() : '<p class="empty" style="padding:18px 0">尚未登记成果。</p>';
+
+            $('btnEdit').hidden = !CAN_WRITE;
+            $('btnNewChild').hidden = !CAN_WRITE;
+            $('btnDel').hidden = !CAN_WRITE;
+            $('linkForm').hidden = !CAN_WRITE;
+            $('achForm').hidden = !CAN_WRITE;
+            $('btnAddTag').hidden = !CAN_WRITE;
+        }
+
+        function meta(k, v) {
+            return '<div><span class="k">' + CCR.escape(k) + '</span><span class="v">' +
+                CCR.escape(String(v)) + '</span></div>';
+        }
+
+        function relLabel(r) {
+            return { CORE: '主课题', RELATED: '相关', DERIVED: '派生' }[r] || r;
+        }
+
+        function achLabel(t) {
+            return { PAPER: '论文', PATENT: '专利', AWARD: '获奖', DATASET: '数据集',
+                REPORT: '报告', GUIDELINE: '指南/共识' }[t] || t;
+        }
+
+        // ---------------- 编辑器 ----------------
+        function fillParentSelect() {
+            var html = '<option value="">（无，作为一级方向）</option>';
+            TOPICS.forEach(function (t) {
+                if (t.topicLevel >= 3) return;   // 三级节点不能再挂子节点
+                html += '<option value="' + CCR.escape(t.topicCode) + '">' +
+                    '　'.repeat(t.topicLevel - 1) + CCR.escape(t.topicName) + '</option>';
+            });
+            $('fParent').innerHTML = html;
+        }
+
+        function openEditor(topic, parentCode) {
+            $('editorCard').hidden = false;
+            $('emptyCard').hidden = true;
+            $('detailPane').hidden = true;
+            fillParentSelect();
+            if (topic) {
+                $('editorTitle').textContent = '编辑主题 · ' + topic.topicCode;
+                $('fName').value = topic.topicName || '';
+                $('fParent').value = topic.parentCode || '';
+                $('fField').value = topic.researchField || '';
+                $('fOwner').value = topic.ownerUsername || '';
+                $('fYear').value = topic.startYear || '';
+                $('fStatus').value = topic.status || 'ACTIVE';
+                $('fDesc').value = topic.topicDesc || '';
+                $('editHint').textContent = '编码不可改：' + topic.topicCode;
+                $('topicForm').setAttribute('data-code', topic.topicCode);
+            } else {
+                $('editorTitle').textContent = '新建主题';
+                $('topicForm').reset();
+                $('fStatus').value = 'ACTIVE';
+                $('fParent').value = parentCode || '';
+                $('editHint').textContent = '编码按 T-日期-序号 自动生成';
+                $('topicForm').removeAttribute('data-code');
+            }
+            $('fName').focus();
+            $('editorCard').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        }
+
+        function closeEditor() {
+            $('editorCard').hidden = true;
+            if (CUR) { $('detailPane').hidden = false; } else { $('emptyCard').hidden = false; }
+        }
+
+        $('btnNew').addEventListener('click', function () { openEditor(null, ''); });
+        $('btnNewChild').addEventListener('click', function () {
+            if (DETAIL) openEditor(null, DETAIL.topic.topicCode);
+        });
+        $('btnEdit').addEventListener('click', function () {
+            if (DETAIL) openEditor(DETAIL.topic, null);
+        });
+        $('btnCancel').addEventListener('click', closeEditor);
+
+        $('topicForm').addEventListener('submit', async function (ev) {
+            ev.preventDefault();
+            var code = this.getAttribute('data-code');
+            var body = {
+                topicName: $('fName').value.trim(),
+                parentCode: $('fParent').value,
+                researchField: $('fField').value.trim(),
+                ownerUsername: $('fOwner').value.trim(),
+                startYear: $('fYear').value || null,
+                status: $('fStatus').value,
+                topicDesc: $('fDesc').value.trim()
+            };
+            try {
+                var r = code
+                    ? await CCR.api('/api/topics/' + encodeURIComponent(code), {
+                        method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+                    : await CCR.api('/api/topics', {
+                        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+                if (!r.ok) { notice(r.message, true); return; }
+                notice(r.message);
+                closeEditor();
+                if (r.topicCode) CUR = r.topicCode;
+                await load();
+                if (CUR) select(CUR);
+            } catch (e) {
+                notice(e.detail || e.message, true);
+            }
+        });
+
+        $('btnDel').addEventListener('click', async function () {
+            if (!DETAIL) return;
+            if (!window.confirm('删除主题「' + DETAIL.topic.topicName + '」？\n\n有子主题时不允许删除；' +
+                '成果不会被删，只解除归属。')) return;
+            try {
+                var r = await CCR.api('/api/topics/' + encodeURIComponent(CUR), { method: 'DELETE' });
+                notice(r.ok ? r.message : r.message, !r.ok);
+                if (r.ok) {
+                    CUR = null; DETAIL = null;
+                    $('detailPane').hidden = true;
+                    $('emptyCard').hidden = false;
+                    await load();
+                }
+            } catch (e) {
+                notice(e.detail || e.message, true);
+            }
+        });
+
+        // ---------------- 标签操作 ----------------
+        $('btnAddTag').addEventListener('click', async function () {
+            var tagCode = $('tagPick').value;
+            if (!tagCode) { notice('先选一个标签', true); return; }
+            try {
+                var r = await CCR.api('/api/topics/' + encodeURIComponent(CUR) + '/tags', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ tagCode: tagCode })
+                });
+                notice(r.message, !r.ok);
+                if (r.ok) await load();
+            } catch (e) {
+                notice(e.detail || e.message, true);
+            }
+        });
+
+        $('detailPane').addEventListener('click', async function (ev) {
+            var un = ev.target.closest('[data-untag]');
+            if (un) {
+                try {
+                    var r = await CCR.api('/api/topics/' + encodeURIComponent(CUR) + '/tags/' +
+                        encodeURIComponent(un.getAttribute('data-untag')), { method: 'DELETE' });
+                    notice(r.message, !r.ok);
+                    if (r.ok) await load();
+                } catch (e) { notice(e.detail || e.message, true); }
+                return;
+            }
+            var ul = ev.target.closest('[data-unlink]');
+            if (ul) {
+                try {
+                    var r2 = await CCR.api('/api/topics/' + encodeURIComponent(CUR) + '/projects/' +
+                        encodeURIComponent(ul.getAttribute('data-unlink')), { method: 'DELETE' });
+                    notice(r2.message, !r2.ok);
+                    if (r2.ok) await load();
+                } catch (e) { notice(e.detail || e.message, true); }
+                return;
+            }
+            var da = ev.target.closest('[data-delach]');
+            if (da) {
+                if (!window.confirm('删除这条成果记录？论文本身不会消失，只是从本主题的成果清单里移除。')) return;
+                try {
+                    var r3 = await CCR.api('/api/topic-achievements/' +
+                        encodeURIComponent(da.getAttribute('data-delach')), { method: 'DELETE' });
+                    notice(r3.message, !r3.ok);
+                    if (r3.ok) await load();
+                } catch (e) { notice(e.detail || e.message, true); }
+            }
+        });
+
+        // ---------------- 关联课题 ----------------
+        $('linkForm').addEventListener('submit', async function (ev) {
+            ev.preventDefault();
+            var p = $('projectPick').value;
+            if (!p) { notice('先选一个课题', true); return; }
+            try {
+                var r = await CCR.api('/api/topics/' + encodeURIComponent(CUR) + '/projects', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ projectCode: p, relationType: $('relationPick').value })
+                });
+                notice(r.message, !r.ok);
+                if (r.ok) await load();
+            } catch (e) {
+                notice(e.detail || e.message, true);
+            }
+        });
+
+        // ---------------- 成果 ----------------
+        $('achForm').addEventListener('submit', async function (ev) {
+            ev.preventDefault();
+            var title = $('aTitle').value.trim();
+            if (!title) { notice('成果标题不能为空', true); return; }
+            try {
+                var r = await CCR.api('/api/topics/' + encodeURIComponent(CUR) + '/achievements', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        achieveType: $('aType').value,
+                        title: title,
+                        authors: $('aAuthors').value.trim(),
+                        journal: $('aJournal').value.trim(),
+                        publishDate: $('aDate').value,
+                        doi: $('aDoi').value.trim(),
+                        impactFactor: $('aIf').value || null
+                    })
+                });
+                notice(r.message, !r.ok);
+                if (r.ok) {
+                    $('aTitle').value = ''; $('aAuthors').value = '';
+                    $('aJournal').value = ''; $('aDate').value = '';
+                    $('aDoi').value = ''; $('aIf').value = '';
+                    await load();
+                }
+            } catch (e) {
+                notice(e.detail || e.message, true);
+            }
+        });
+
+        // ---------------- 启动 ----------------
+        await load();
+        await loadProjects();
+    })();
+</script>
+</body>
+</html>

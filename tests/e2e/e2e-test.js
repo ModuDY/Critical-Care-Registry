@@ -311,6 +311,16 @@ function section(t) { console.log('\n' + t); }
         pr && pr.byStatus
             ? (JSON.stringify(pr.byStatus) + ' vs total=' + pr.total) : '');
 
+    // 每行带 stepKeys：列表页据此显示「已确认 n/5 步」。
+    // 只断类型不断数量——行数随使用情况变化，断数量等于把测试绑在真库的当前进度上。
+    // 但「必须是数组」要守：缺字段会让前端拿到 undefined，页面显示 0/5 却看不出是缺数据，
+    // 与「真的零步」混在一起——这正是这条断言存在的意义。
+    ok('每个课题行都带 stepKeys 数组',
+        pr && Array.isArray(pr.rows) && pr.rows.every(p => Array.isArray(p.stepKeys)),
+        pr && Array.isArray(pr.rows)
+            ? '异常行: ' + JSON.stringify(pr.rows.filter(p => !Array.isArray(p.stepKeys)).slice(0, 2))
+            : '');
+
     // ---- 课题步骤证据（029）：三步闭环的服务器侧落点 ----
     // 只断「结构 + 幂等 + 软删」这三件代码里承诺过的事，不断言具体有几个步骤——
     // 步骤表本来就是「确认过才有行」，行数随使用情况变化。

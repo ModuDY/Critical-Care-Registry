@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>科研课题 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=4.2">
+    <link rel="stylesheet" href="/css/app.css?v=4.6">
 </head>
 <body>
 
@@ -130,7 +130,7 @@
     .p-title { color: var(--text); font-weight: 500; }
 </style>
 
-<script src="/js/app.js?v=4.2"></script>
+<script src="/js/app.js?v=4.6"></script>
 <script>
     (function () {
         'use strict';
@@ -261,7 +261,7 @@
                 '<th style="width:88px" class="num">队列规模</th>' +
                 '<th style="width:124px">伦理批件</th>' +
                 '<th style="width:128px" class="num">登记时间</th>' +
-                '<th style="width:64px">操作</th>' +
+                '<th style="width:112px">操作</th>' +
                 '</tr></thead><tbody>';
 
             rows.forEach(function (p) {
@@ -276,6 +276,11 @@
                             STAGE_LABEL[k][0] + '</option>';
                     }).join('') + '</select>';
 
+                // 自报百分比保留（是否让它退居次要位置是产品决策），下面再补一行
+                // 客观进度：五步是「确认过才有行」的证据，不随用户拖动而变。
+                // 用 CCR.stepProgress 而不是在这里再数一遍：判据只有一处实现，
+                // 否则这一行与工作台的「已完成 n/5」迟早对不上。
+                var sp = CCR.stepProgress(p, p.stepKeys || [], null);
                 html += '<tr' + (closed ? ' class="is-closed"' : '') + '>' +
                     '<td><span class="p-title">' + CCR.escape(p.projectName) + '</span>' +
                     (p.description
@@ -285,7 +290,8 @@
                     '<td>' + (p.ownerName ? CCR.escape(p.ownerName) : CCR.dash) + '</td>' +
                     '<td>' + sel + '</td>' +
                     '<td><div class="prog">' + CCR.bar(p.progress || 0, true) +
-                    '<span class="pct num">' + (p.progress || 0) + '%</span></div></td>' +
+                    '<span class="pct num">' + (p.progress || 0) + '%</span></div>' +
+                    '<div class="cell-sub muted">已确认 ' + sp.done + '/' + sp.total + ' 步</div></td>' +
                     '<td>' + tagOf(STATUS_LABEL, p.projectStatus) + '</td>' +
                     '<td class="num">' + (p.cohortSize != null
                         ? '<span class="num">' + Number(p.cohortSize).toLocaleString('zh-CN') + '</span>'
@@ -297,7 +303,9 @@
                         ? '<span class="num" style="font-size:12px">'
                             + CCR.escape(CCR.time(p.createTime)) + '</span>'
                         : CCR.dash) + '</td>' +
-                    '<td><button class="link-btn" data-del="' + CCR.escape(code) + '">删除</button></td>' +
+                    '<td><a class="btn btn-xs btn-primary" href="/app/workspace?code='
+                        + encodeURIComponent(code) + '">工作台</a>'
+                        + ' <button class="link-btn" data-del="' + CCR.escape(code) + '">删除</button></td>' +
                     '</tr>';
             });
             html += '</tbody></table>';
@@ -379,6 +387,13 @@
                         throw new Error(r.error);
                     }
                     closeForm();
+                    // 新建完直接进工作台。停在列表里等于让人对着一行空记录
+                    // 自己想「接下来干什么」——而平台里七个功能页与课题之间
+                    // 没有任何关联，用户无从得知该先开哪一页。
+                    if (r.projectCode) {
+                        location.href = '/app/workspace?code=' + encodeURIComponent(r.projectCode);
+                        return;
+                    }
                     await load();
                 } catch (err) {
                     showError('保存失败：' + (err.detail || err.message));

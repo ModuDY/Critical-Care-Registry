@@ -16,6 +16,7 @@ import java.sql.Statement;
 import java.sql.Timestamp;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -97,6 +98,16 @@ public class ProjectService {
                     rows.add(r);
                 }
             }
+
+            // 步骤键：列表页要显示「已确认几步」，但它只拿原始信号，数几步由前端算。
+            // 若这里直接给一个「已完成 3/5」的字段，判据就会在服务端和前端各有一份：
+            // pico 靠三项内容、cohort 靠队列快照，SQL 的 COUNT(*) 数不出来，
+            // 两边迟早对不上（列表说 2/5、工作台说 3/5）。
+            Map<String, List<String>> stepKeys = loadStepKeys(c);
+            for (Map<String, Object> r : rows) {
+                r.put("stepKeys", stepKeys.getOrDefault(
+                        String.valueOf(r.get("projectCode")), List.of()));
+            }
             m.put("rows", rows);
             m.put("total", rows.size());
 
@@ -124,6 +135,77 @@ public class ProjectService {
             }
         }
         return m;
+    }
+
+    /**
+     * 全部课题的步骤键，按课题编码分组。
+     *
+     * <p><b>为什么可以全量取而不按课题逐个查：</b>这张表一行代表「某课题的某一步
+     * 被确认过」，受唯一键 {@code uq_research_project_step} 约束，一个课题最多 5 行，
+     * 全站行数上限就是课题数 × 5——与课题表同一个量级。反过来说，按行查是
+     * N+1：课题列表一页几十行，就会多出几十次往返，而每次只取回几条短字符串。
+     * 全量取回后在内存里分组，既少往返，读的也只是一张自己维护的小表。
+     *
+     * <p><b>失败一律退化成空：</b>步骤表是 029 才建的，升级后先看列表页是很自然的
+     * 顺序。这里抛出去会让 {@code /api/projects} 整个 500，列表打不开——
+     * 而这只是「哪几步确认过」这一条附属信息，与 {@link #steps(String)} 的降级口径一致。
+     */
+    private Map<String, List<String>> loadStepKeys(Connection c) {
+        String sql = "SELECT project_code, step_key FROM " + db + ".research_project_step "
+                + "WHERE del_flag = '0'";
+        List<String[]> pairs = new ArrayList<>();
+        try (Statement st = c.createStatement();
+             ResultSet rs = st.executeQuery(sql)) {
+            while (rs.next()) {
+                pairs.add(new String[]{rs.getString("project_code"), rs.getString("step_key")});
+            }
+        } catch (SQLException e) {
+            if (isMissingTable(e)) {
+                log.debug("步骤证据表尚未创建，列表页的步骤进度一律按未确认显示");
+            } else {
+                log.warn("读取课题步骤键失败，列表页的步骤进度将按未确认显示", e);
+            }
+            return Map.of();
+        }
+        return groupStepKeys(pairs);
+    }
+
+    /**
+     * 把 (课题编码, 步骤键) 二元组按课题分组，组内按五步流程排序。
+     *
+     * <p>抽成 {@code static} 是为了能单测：这里出错的后果很隐蔽——某个课题的
+     * {@code stepKeys} 少了或多了一项，列表页就显示 3/5 而工作台显示 4/5，
+     * 两个页面各自看都「有依据」，只有并排比对才发现矛盾。
+     *
+     * <p>只收 {@link #STEP_KEYS} 里的键：五步是唯一的分母，一个历史遗留或拼错的
+     * step_key（例如 {@code var}）若混进数组，前端会把它当成一步「未定义的完成」。
+     * 组内去重并按流程排序，让同一个课题无论行序如何都得到同一个数组——
+     * 否则列表页的「已确认 n/5」会随数据库返回顺序抖动。
+     */
+    static Map<String, List<String>> groupStepKeys(List<String[]> pairs) {
+        Map<String, List<String>> out = new LinkedHashMap<>();
+        if (pairs == null) {
+            return out;
+        }
+        for (String[] p : pairs) {
+            if (p == null || p.length < 2) {
+                continue;
+            }
+            String code = p[0] == null ? null : p[0].trim();
+            String key = p[1] == null ? null : p[1].trim();
+            if (code == null || code.isEmpty() || key == null
+                    || !STEP_KEYS.contains(key)) {
+                continue;
+            }
+            List<String> keys = out.computeIfAbsent(code, k -> new ArrayList<>());
+            if (!keys.contains(key)) {
+                keys.add(key);
+            }
+        }
+        for (List<String> keys : out.values()) {
+            keys.sort(Comparator.comparingInt(STEP_KEYS::indexOf));
+        }
+        return out;
     }
 
     /** 新建课题。返回新课题的编码，供前端跳转或提示。 */

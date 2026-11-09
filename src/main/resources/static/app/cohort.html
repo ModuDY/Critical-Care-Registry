@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>队列检索 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=4.4">
+    <link rel="stylesheet" href="/css/app.css?v=4.6">
 </head>
 <body>
 
@@ -17,9 +17,15 @@
             <p class="page-desc">按条件筛选 ICU 停留记录，构建研究队列。条件会保留在导出物中，可复现同一批患者。</p>
         </div>
         <div class="page-actions">
+            <button class="btn btn-primary" id="bindCohort" type="button" hidden>存为本课题队列</button>
             <a class="btn" href="/app/datasets">保存为数据集</a>
         </div>
     </div>
+
+    <!-- 从课题工作台进来时，页面上必须看得见「我在给哪个课题框队列」。
+         否则这一页与三个入口（主导航 / 工作台 / 数据集页）长得一模一样，
+         研究者无法确认自己框的队会落到哪个课题上。 -->
+    <div id="boundBar" hidden></div>
 
     <div id="noticeSlot"></div>
 
@@ -328,9 +334,26 @@
     }
 </style>
 
-<script src="/js/app.js?v=4.4"></script>
+<script src="/js/app.js?v=4.6"></script>
 <script>
     (function () {
+        /**
+         * 绑定的课题编码（来自 ?code=）。
+         *
+         * <b>为什么需要这个绑定</b>：队列页原本是一个与课题零关联的独立工具。
+         * 研究者从课题工作台第 2 步点「去筛队列」进来、筛完一批人、退回工作台，
+         * 工作台完全不知道他筛过——这一步永远停在「未完成」，而唯一能标记完成的
+         * 办法是自己点一下「标记为完成」。那样得到的只是自报进度。
+         *
+         * 绑定之后，「用这组条件框住了多少人」会写回
+         * research_project.cohort_filter / cohort_size，
+         * 那是一条能追回当时那批患者的快照，而不是一个随源数据漂移的人数。
+         */
+        var boundCode = '';
+        /** 最近一次成功查询的条件对象与人数；保存时原样写回，不重新取数 */
+        var lastFilter = null;
+        var lastTotal = null;
+
         var num = function (id) {
             var v = document.getElementById(id).value.trim();
             return v === '' ? null : Number(v);
@@ -657,6 +680,69 @@
         }
 
         /**
+         * 保存按钮的可用状态。
+         *
+         * 只在「已绑定课题」且「本次查询成功过」时可点。
+         * 没有人数就不给存：cohort_size 是这条快照的另一半，
+         * 少了它就是一条追不回去的记录——而它看起来是完整的。
+         */
+        function refreshBindBtn() {
+            var btn = document.getElementById('bindCohort');
+            if (!btn) return;
+            if (!boundCode) { btn.hidden = true; return; }
+            btn.hidden = false;
+            var ready = lastTotal !== null;
+            btn.disabled = !ready;
+            btn.textContent = ready
+                ? '存为本课题队列（' + CCR.n(lastTotal) + ' 条停留）'
+                : '先查询，再存队列';
+        }
+
+        /**
+         * 把「当前条件 + 当前人数」写回课题。
+         *
+         * 用最近一次成功查询的 lastFilter，而不是重新 collect()：
+         * 用户可能在查询之后又改了表单但没提交，重新 collect() 会把
+         * 「没查过的条件」和「查出来的人数」拼在一起——两个数各自都对，
+         * 拼起来是一条假快照。
+         */
+        async function bindCohort() {
+            var btn = document.getElementById('bindCohort');
+            var slot = document.getElementById('noticeSlot');
+            if (!boundCode || lastTotal === null) return;
+            btn.disabled = true;
+            var old = btn.textContent;
+            btn.textContent = '保存中…';
+            try {
+                var r = await CCR.api('/api/projects/' + encodeURIComponent(boundCode), {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        cohortFilter: JSON.stringify(lastFilter || {}),
+                        cohortSize: lastTotal
+                    })
+                });
+                if (r && r.error) { throw new Error(r.error); }
+                slot.innerHTML = '';
+                var n = CCR.notice('info', '已存为本课题队列',
+                    '课题 ' + boundCode + ' 记下了这组条件与 ' + CCR.n(lastTotal)
+                    + ' 条停留——之后源数据再变，这个条数也不会跟着变。');
+                // CCR.notice 只造元素、不负责挂载，必须自己 append。
+                slot.appendChild(n);
+                var back = document.createElement('a');
+                back.className = 'btn btn-sm';
+                back.href = '/app/workspace?code=' + encodeURIComponent(boundCode);
+                back.textContent = '回工作台，继续第 3 步';
+                slot.appendChild(back);
+            } catch (e) {
+                slot.innerHTML = '';
+                slot.appendChild(CCR.errorNotice('保存失败：' + (e.detail || e.message)));
+                btn.disabled = false;
+                btn.textContent = old;
+            }
+        }
+
+        /**
          * 结果标题旁的两个计数：「1,306 条停留 · 1,183 例患者」。
          *
          * <p><b>为什么两个数都要说：</b>一次住院可能有多条 ICU 停留，所以
@@ -719,6 +805,12 @@
 
             renderEcho(data.filter, data.filterEmpty);
             document.getElementById('total').textContent = countText(data);
+            // 记下这一次成功查询的条件与人数，供「存为本课题队列」原样写回。
+            // 0 例也要记：0 是「按这组条件一个都没有」，是一个结论，
+            // 与「还没查过」（null）不是一回事。
+            lastFilter = f;
+            lastTotal = (typeof data.total === 'number') ? data.total : null;
+            refreshBindBtn();
             document.getElementById('resultNote').innerHTML =
                 data.note ? CCR.caption(CCR.escape(data.note)) : '';
 
@@ -762,6 +854,7 @@
             // 列序按阅读习惯排：入 ICU → 出 ICU → 停留 → 诊断 → 结局。
             // 诊断紧跟停留，因为「住了多久、因为什么病住」是同一次停留的两个面；
             // 结局在最后，它是整个停留的结果，不属于停留本身的描述。
+            //
             // 第 5 个元素是表头 tooltip，这里挂两条规则，都回答「这一列的数怎么来的」：
             //
             // 1) 它是**住院级**的值：同一次住院有两次 ICU 停留时，两行会显示同一个诊断
@@ -871,6 +964,19 @@
                 toggle.textContent = willOpen ? '收起' : '展开';
                 sessionStorage.setItem('ccr.cohort.filterOpen', willOpen ? '1' : '0');
             });
+
+            // 从课题工作台进来时带 ?code=；直接点主导航进来则没有。
+            // 没有 code 时这一页仍然是原来的独立筛选工具，行为不变——
+            // 强行要求先建课题才能筛队列，会把「先看看这批数据长什么样」
+            // 这个完全正当的用途也堵掉。
+            boundCode = new URLSearchParams(location.search).get('code') || '';
+            if (boundCode) {
+                var bar = document.getElementById('boundBar');
+                bar.hidden = false;
+                bar.innerHTML = '<div class="chip">正在为课题 <b class="mono">'
+                    + CCR.escape(boundCode) + '</b> 框队列</div>';
+                document.getElementById('bindCohort').addEventListener('click', bindCohort);
+            }
 
             await render();
 

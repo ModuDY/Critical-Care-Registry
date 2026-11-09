@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>重症科研数据平台 · 医生使用教程</title>
+<style>
+:root{--ink:#1a1d21;--sub:#5a6270;--line:#d9dee5;--soft:#f5f7f9;--accent:#1f3a5f}
+*{box-sizing:border-box}
+body{margin:0;background:#eef1f4;color:var(--ink);
+ font-family:"Source Han Serif SC","Noto Serif CJK SC","Songti SC",Georgia,"Microsoft YaHei",serif;
+ font-size:15px;line-height:1.85;-webkit-font-smoothing:antialiased}
+.page{max-width:820px;margin:28px auto;background:#fff;padding:56px 64px 72px;
+ box-shadow:0 1px 3px rgba(20,30,50,.08)}
+h1{font-size:27px;line-height:1.35;margin:0 0 6px;letter-spacing:-.2px;font-weight:700}
+h1::after{content:"";display:block;width:52px;height:3px;background:var(--accent);margin:18px 0 30px}
+h2{font-size:20px;margin:44px 0 14px;padding-top:14px;border-top:1px solid var(--line);font-weight:700}
+h3{font-size:16.5px;margin:28px 0 10px;font-weight:700}
+h4{font-size:15px;margin:20px 0 8px}
+p{margin:12px 0}
+ul,ol{margin:12px 0;padding-left:26px}
+li{margin:6px 0}
+li>ul,li>ol{margin:6px 0}
+strong{font-weight:700}
+code{font-family:"JetBrains Mono",Consolas,"Courier New",monospace;font-size:.88em;
+ background:var(--soft);border:1px solid var(--line);border-radius:3px;padding:1px 5px;color:#243b53}
+pre{background:#f7f9fb;border:1px solid var(--line);border-radius:5px;padding:14px 16px;
+ overflow:auto;margin:14px 0}
+pre code{background:none;border:0;padding:0;font-size:13px;line-height:1.65;color:#22303f}
+blockquote{margin:16px 0;padding:12px 18px;background:var(--soft);border-left:3px solid var(--accent);
+ color:#33404f;font-size:14.5px}
+blockquote p{margin:6px 0}
+table{border-collapse:collapse;width:100%;margin:16px 0;font-size:13.5px;
+ font-family:"Microsoft YaHei","PingFang SC",sans-serif}
+th,td{border:1px solid var(--line);padding:8px 11px;text-align:left;vertical-align:top}
+th{background:var(--soft);font-weight:600;white-space:nowrap}
+tbody tr:nth-child(even){background:#fbfcfd}
+hr{border:0;border-top:1px solid var(--line);margin:34px 0}
+blockquote,table,pre{page-break-inside:avoid}
+h2,h3{page-break-after:avoid}
+@media print{
+ body{background:#fff;font-size:11.5pt}
+ .page{box-shadow:none;margin:0;padding:0;max-width:none}
+ h1{font-size:20pt} h2{font-size:14pt} h3{font-size:12pt}
+ a{color:inherit;text-decoration:none}
+ @page{margin:18mm 16mm}
+}
+</style>
+</head>
+<body>
+<div class="page">
+<h1>重症科研数据平台 · 医生使用教程</h1>
+<blockquote><p>面向：ICU 临床医生、研究生、护理科研骨干。</p><p>前提：不需要会写代码，不需要会 SQL。会填筛选条件、会看 Table 1 即可。</p><p>本文只讲「怎么用」。<strong>口径与边界请务必读第 2.3 节「数据现在能支撑什么」</strong>——它决定你的选题能不能做，比熟悉界面重要。</p></blockquote>
+<hr>
+<h2>1. 先搞清楚：这套系统不是什么</h2>
+<p>它不是电子病历的替代品，也不是「点一下就出论文」的工具。</p>
+<p>它解决的是临床研究里最耗人、最容易出错、审稿人最爱问的那一段：</p>
+<blockquote><p>「你这个 6,000 多例是从哪来的？筛掉了谁？变量怎么定义的？换个人重跑会不会得到同一个数？」</p></blockquote>
+<p>系统的做法是把这条链路固定下来：<strong>定义队列 → 落成数据集 → 出基线表 → 出图 → 打成一个能说清来源的研究包</strong>。每一步都留下记录，半年后你或统计师能顺着记录查回去，而不是靠回忆。</p>
+<p>所以它的用法是「按流程走一遍」，不是「随便点点看」。</p>
+<hr>
+<h2>2. 上手前的三件事</h2>
+<h3>2.1 账号与权限</h3>
+<p>用科室分配的账号登录。系统有两类角色：</p>
+<table><thead><tr><th>角色</th><th>能做什么</th><th>不能做什么</th></tr></thead><tbody><tr><td>科研人员（RESEARCHER）</td><td>检索队列、建数据集、出 Table 1 与图、出研究包、登记课题</td><td>改 ETL、改系统设置</td></tr><tr><td>管理员（ADMIN）</td><td>以上全部，另可跑 ETL、看运行态</td><td>——</td></tr></tbody></table>
+<p>导出、出包这类「数据要离开系统」的动作，需要科研人员或管理员权限，且<strong>每次都会留审计记录</strong>（谁、何时、给谁、干什么）。这不是防你，是保护你——真出了数据外流问题，这份记录能证明数据是怎么出去的。</p>
+<h3>2.2 数据是哪一批</h3>
+<p>页面上的数字都来自某一次装载批次。批次不同，例数与缺失率会变。</p>
+<p><strong>任何要写进论文的数字，都要先确认它来自哪一批</strong>，并在方法学里写清楚。系统在数据集和研究包里都会记下快照批次（见 6.4、7.3），这是你日后回复审稿人的依据。</p>
+<p>如果隔了几周再打开，数字和上次不一样——先别怀疑系统，先看是不是换了批次。这是正常现象，不是 bug。</p>
+<h3>2.3 数据现在能支撑什么（最重要的一节）</h3>
+<p>这一段请务必读完，它决定你的选题能不能做。</p>
+<p><strong>可以直接用的变量</strong>（Table 1 里已在册）：</p>
+<table><thead><tr><th>类别</th><th>变量</th><th>说明</th></tr></thead><tbody><tr><td>人口学</td><td>年龄、性别</td><td>年龄 = 入科年份 − 出生年，是整数近似值，不是精确年龄</td></tr><tr><td>入科情况</td><td>入科病区、ICU 停留天数</td><td>停留天数优先用已结算值；未出科者按当前时刻推算</td></tr><tr><td>评分</td><td>SOFA 评分、SOFA 缺失项数、KDIGO 分期</td><td>见下方「SOFA 的适用边界」</td></tr><tr><td>结局</td><td>出科结局、住院死亡</td><td>两个字段来自不同层级，系统并排显示供你核对一致性</td></tr></tbody></table>
+<p><strong>当前明确不可用的变量</strong>（不是「暂时没做」，是数据本身撑不起来）：</p>
+<table><thead><tr><th>变量</th><th>为什么不能用</th><th>什么时候可能恢复</th></tr></thead><tbody><tr><td><strong>APACHE II</strong></td><td>14 项里最高完整度只有 8/14（217 例），14 项齐全 <strong>0 例</strong>；缺 13 项的那 3,000 多例，实测总分均值 4.41、最大 6，正好落在「年龄分」区间——它其实只是年龄分，不是病情评分</td><td>需要补观测事实层的生理项（体温、心率、呼吸、血压、pH、钠、钾等）</td></tr><tr><td><strong>72h 液体净平衡</strong></td><td>入量侧<strong>没有静脉输液</strong>：生理盐水、葡萄糖、氯化钠、林格、血浆、红细胞在源数据里一条都没有，入量只剩口服、鼻饲、冲洗这些几十毫升的记录，而出量侧是完整的。算出的「净平衡」全是负数，那是采集缺陷，不是病情</td><td>需要入量侧补输液项，或改从医嘱执行侧取输液量</td></tr><tr><td><strong>入科来源</strong></td><td>源表该列全为空</td><td>需要源系统补录</td></tr><tr><td><strong>计划入科 / 48h 再入</strong></td><td>这两列数据库里存的是建表默认值，不是真实记录（系统已纠正为「未知」并停止展示）</td><td>需要装载程序真正写入这两列</td></tr></tbody></table>
+<p><strong>SOFA 的适用边界</strong>（这条最容易踩坑，务必理解）：</p>
+<p>SOFA 由六项组成（呼吸、凝血、肝、循环、神经、肾）。系统的总分是「<strong>已知项之和</strong>」——缺的项不计入、也不当 0 分算。</p>
+<p>问题在于：<strong>缺 2 项的人和缺 5 项的人，总分不可比</strong>。前者是「四项之和」，后者是「一项之和」，把它们放进同一个均值，等于把几个不同的量取平均。看起来能算出一个数和 p 值，但那个数没有临床含义。</p>
+<p>所以系统只把「缺项 ≤ 1」的病例计入 SOFA 评分，其余留空。这是方案里既定的「完整度 ≥ 5/6」口径，不是系统自作主张。</p>
+<p>后果是 <strong>SOFA 的可用例数会明显少于队列总例数</strong>，缺失率看起来很高。这不是数据坏了，是「循环和实验室四项原本没有装载」。请在做样本量估算时就把这一点算进去。</p>
+<p>在表里你会看到两行：</p>
+<ul><li><strong>SOFA 评分</strong>：只在缺项 ≤1 的病例上计算，供组间比较；</li><li><strong>SOFA 缺失项数</strong>：六项里缺几项。它是<strong>数据质量指标，不做组间检验</strong>——它衡量的是「两组测得全不全」，不是「两组病情轻重」。</li></ul>
+<blockquote><p><strong>为什么</strong>：早期版本把全部病例混算，得到「死亡组显著更重」的漂亮结果，其中相当部分是「死亡组恰好测得更多」造成的选择效应。这类数字投出去会被审稿人一眼看出，且无法辩护。</p></blockquote>
+<hr>
+<h2>3. 一次完整研究的六个步骤</h2>
+<pre><code>① 登记课题  →  ② 定义队列  →  ③ 落成数据集  →  ④ 出基线表  →  ⑤ 出图  →  ⑥ 出研究包
+   （留痕）        （筛人）         （固定口径）        （Table 1）      （图）      （证据链交付）</code></pre>
+<p>顺序不能乱。特别是 ③ 必须在 ④⑤⑥ 之前——基线表、图、研究包都建立在「数据集」这个已固定的分析口径上，没有数据集，后面每一步都会跟着当前库里的数据漂移。</p>
+<hr>
+<h2>4. 第 1 步：登记课题（科研课题页）</h2>
+<p><strong>目的</strong>：让这次研究在系统里有个「壳」，后续的数据集、研究包都挂在它下面，年底统计产出、应付伦理检查时有据可查。</p>
+<p><strong>操作</strong>：</p>
+<ol><li>进入「科研课题」页 → 点「新建课题」。</li><li>填写六项：<ol><li><strong>课题名称</strong>：如「脓毒症早期乳酸清除率与预后」。</li><li><strong>负责人（PI）姓名</strong>。</li><li><strong>当前阶段</strong>：方案设计 / 数据准备 / 统计分析 / 论文撰写 / 已结题。选错了不要紧，列表里能原地改。</li><li><strong>进度（%）</strong>：自评完成度，只是个进度条，不影响任何数据。</li><li><strong>伦理批件号</strong>：医院伦理办核发的编号。</li><li><strong>研究目的与入排标准要点</strong>：把「要回答什么问题、收什么人、排除什么人」写清楚。</li></ol></li><li>点「保存」。</li></ol>
+<p>保存后系统会自动生成一个<strong>课题编码</strong>，形如 <code>PRJ-20261109-001</code>（<code>PRJ-</code> + 创建日期 + 当日序号）。<strong>请记下它</strong>——第 3 步建数据集时，要用这个编码把数据集挂到课题下。</p>
+<p><strong>要注意的</strong>：</p>
+<ul><li>伦理批件号请<strong>如实填写</strong>。很多医院的信息科在导出数据前会核对这一项；系统里这一栏是给合规检查看的，不是形式。</li><li>「研究目的与入排标准」建议写具体。三个月后你会感谢现在的自己——写论文的方法学部分时，这段可以直接改写成文字。</li></ul>
+<hr>
+<h2>5. 第 2 步：定义队列（队列检索页）</h2>
+<p>这是整个系统用得最多的一页。</p>
+<h3>5.1 能筛什么</h3>
+<p>筛选区<strong>默认是收起的</strong>（11 个字段全铺开会很长），先点右上角的「展开」。</p>
+<table><thead><tr><th>筛选项</th><th>填法</th><th>用途</th></tr></thead><tbody><tr><td>患者号 / 住院次</td><td>直接输入</td><td>找回某个具体病例，核对数据</td></tr><tr><td>年龄</td><td>上下限（岁）</td><td>成人 / 老年亚组</td></tr><tr><td>性别</td><td>勾选男、女</td><td>亚组分析</td></tr><tr><td>入 ICU 日期</td><td>起止日期</td><td><strong>按时间窗锁定队列，写论文几乎必用</strong></td></tr><tr><td>SOFA</td><td>上下限（分）</td><td>按病情严重度分层</td></tr><tr><td>KDIGO</td><td>上下限（期，0–3）</td><td>按 AKI 分期</td></tr><tr><td>ICU 停留天数</td><td>上下限（天，可填 0.5）</td><td>短停留 / 长停留</td></tr><tr><td>只看死亡</td><td>勾选框</td><td>死亡亚组</td></tr></tbody></table>
+<p><strong>重要</strong>：SOFA 的筛选和 Table 1 用的是<strong>同一套可用性规则</strong>（缺项 ≤1 才计入）。所以「筛 SOFA ≥ 8」筛出来的人，一定是 SOFA 可判读的那批。如果你发现筛 SOFA 后人数骤减，原因就在这里，不是筛选条件写错了。</p>
+<p><strong>KDIGO 的 0 期是合法值</strong>，意思是「未达 AKI」，不是「未检测」。别把 0 期当缺失处理。</p>
+<h3>5.2 看结果时的三个习惯</h3>
+<ol><li><strong>先看总数，再看明细</strong>。右上角的命中例数决定你这个选题的样本量够不够。</li><li><strong>看纳排漏斗</strong>。结果下方有独立的「纳排漏斗」区块，查询后自动加载，逐步显示「每一步剩余多少、排除多少、累计排除比例」。写论文的病例筛选流程图时，这就是数据来源，不用手工数——而且研究包里会直接生成对应的 STROBE 纳排图（见 7.3）。</li><li><strong>抽 2–3 例核对原始病历</strong>。系统能保证「取数逻辑一致」，不能保证「源系统录入正确」。抽检是研究者的责任。</li></ol>
+<h3>5.3 排序</h3>
+<p>可按入 ICU 日期、停留天数、年龄、SOFA、APACHE II、KDIGO 分期排序，支持升降序。</p>
+<blockquote><p>注意：APACHE II 的排序项仍在，但<strong>该评分当前不可用</strong>（见 2.3）。排出来的顺序没有临床意义，不要用它挑病例。</p></blockquote>
+<hr>
+<h2>6. 第 3 步：落成数据集（数据集页）</h2>
+<p><strong>目的</strong>：把「某一次检索的筛选条件」固定成一个带编码的数据集。这是后面 Table 1、图、研究包共同的分析基准。</p>
+<h3>6.1 操作</h3>
+<ol><li>进入「数据集」页 → 点「构建数据集」。</li><li>填写四项：<ol><li><strong>名称</strong>：如「脓毒症 SOFA≥8 队列」。</li><li><strong>所属课题编码</strong>：填第 1 步生成的那个编码（形如 <code>PRJ-20261109-001</code>），不是课题名称。留空则成为独立数据集。</li><li><strong>纳入/排除要点</strong>：文字说明，会随数据集一起留存。</li><li><strong>筛选条件（JSON）</strong>：见 6.2，这是唯一需要「照着抄」的地方。</li></ol></li><li>点「构建」。</li></ol>
+<p>构建成功后会提示行数。<strong>行数为 0 也算构建成功</strong>，只是没有匹配病例——系统会把这两种情况分开说，别把 0 行当成报错。</p>
+<h3>6.2 筛选条件怎么写</h3>
+<p>这一栏要求填 JSON，格式是 <code>{"键": 值, "键": 值}</code>。页面输入框里已有示例 <code>{"ageMin":18,"sofaMin":8}</code>，可以直接改。</p>
+<p><strong>常用键名</strong>：</p>
+<table><thead><tr><th>键</th><th>类型</th><th>含义</th><th>示例值</th></tr></thead><tbody><tr><td><code>keyword</code></td><td>字符串</td><td>患者号 / 住院次</td><td><code>"P00123"</code></td></tr><tr><td><code>ageMin</code> / <code>ageMax</code></td><td>整数</td><td>年龄区间（岁）</td><td><code>18</code> / <code>90</code></td></tr><tr><td><code>genders</code></td><td>字符串数组</td><td>性别，取值"男""女"</td><td><code>["男"]</code></td></tr><tr><td><code>sofaMin</code> / <code>sofaMax</code></td><td>数字</td><td>SOFA 区间</td><td><code>8</code></td></tr><tr><td><code>kdigoMin</code> / <code>kdigoMax</code></td><td>整数</td><td>KDIGO 分期区间（0–3）</td><td><code>2</code></td></tr><tr><td><code>losDaysMin</code> / <code>losDaysMax</code></td><td>数字</td><td>ICU 停留天数区间，可填 0.5</td><td><code>3</code></td></tr><tr><td><code>inDepartFrom</code> / <code>inDepartTo</code></td><td>日期字符串</td><td>入科日期区间</td><td><code>"2025-01-01"</code></td></tr><tr><td><code>onlyDeceased</code></td><td>布尔</td><td>只看死亡</td><td><code>true</code></td></tr></tbody></table>
+<p><strong>四个可以直接抄的例子</strong>：</p>
+<pre><code class="lang-json">{"ageMin":18,"sofaMin":8}</code></pre>
+<p>成人、SOFA ≥ 8。</p>
+<pre><code class="lang-json">{"ageMin":18,"genders":["男"],"kdigoMin":2,"inDepartFrom":"2025-01-01","inDepartTo":"2025-12-31"}</code></pre>
+<p>2025 年入科的成年男性、AKI 2 期及以上。</p>
+<pre><code class="lang-json">{"losDaysMin":3,"sofaMax":7,"onlyDeceased":true}</code></pre>
+<p>停留 ≥ 3 天、SOFA &lt; 8 的死亡病例。</p>
+<pre><code class="lang-json">{}</code></pre>
+<p>不加条件（全队列）。空对象是合法的。</p>
+<p><strong>三条注意事项</strong>：</p>
+<ol><li><strong>键名写错会报错，不会静默忽略</strong>。系统对不认识的键直接返回「筛选条件不合法」。这是有意的——静默忽略会让你以为筛了，其实没筛。</li><li><strong>建议先在「队列检索」页把条件试好</strong>，看命中人数是否合理，再把条件抄成 JSON。数据集页右上角就有「去队列检索试条件」的链接。</li><li><strong>SOFA 条件同样受「缺项 ≤1」限制</strong>（见 2.3）。SOFA ≥ 8 筛出来的是一小批人，不是全队列里 SOFA 高的那些人。</li></ol>
+<h3>6.3 构建完之后</h3>
+<ul><li><strong>预览</strong>：先看前若干行，确认列和值对不对。</li><li><strong>导出</strong>：CSV 或 XLSX。导出会留审计记录，患者号已脱敏。</li><li><strong>删除</strong>：删错了可以重来，但<strong>已经导出的文件收不回来</strong>。</li></ul>
+<h3>6.4 为什么必须建数据集</h3>
+<p>检索结果是「此刻数据库里的样子」。数据库每天在装载、批次在变。半年后你想复现，库里已经是另一批数据。</p>
+<p>数据集会把<strong>当时用的快照批次</strong>一起记下来（<code>snapshot_batch</code>）。这份记录会随研究包一起出去，回答「这是哪一版分析」。</p>
+<p>需要留意一点：研究包里的 Table 1 与图，是<strong>出包那一刻</strong>在活表上按同一筛选条件重新算的，不是这份冻结宽表的副本（原因与边界见 7.3）。所以「建数据集」定的是<strong>分析口径</strong>，不是「把数据复制一份冻起来」。</p>
+<blockquote><p><strong>提醒</strong>：早期建的数据集可能没有记录快照批次（那是功能上线前登记的）。要拿它写论文，建议重新构建一次。</p></blockquote>
+<hr>
+<h2>7. 第 4–6 步：出结果</h2>
+<h3>7.1 基线表 Table 1（基线表页）</h3>
+<p><strong>操作</strong>：</p>
+<ol><li>进入「基线表」页。</li><li>选<strong>分组变量</strong>：不分组（只出整体列），或按某个变量分组（最常用的是按「住院死亡」）。</li><li>点「生成 Table 1」。</li></ol>
+<p><strong>生成后怎么看</strong>：</p>
+<table><thead><tr><th>变量类型</th><th>显示方式</th><th>组间比较</th></tr></thead><tbody><tr><td>连续变量（年龄、SOFA、停留天数）</td><td>均值 ± 标准差</td><td>Welch t 检验 + SMD（标准化均数差）</td></tr><tr><td>分类变量（性别、病区、结局、KDIGO）</td><td>n（百分比）</td><td>SMD</td></tr></tbody></table>
+<p><strong>三条读表规则</strong>：</p>
+<ol><li><strong>样本量小的组不出 p 值</strong>。系统规定每组至少 10 例才做检验（<code>MIN_GROUP_N = 10</code>）。看到「例数不足」不是出错，是这个比较本来就不该做。</li><li><strong>SMD 比 p 值更值得看</strong>。p 值受样本量影响，6,000 例时任何微小差异都会「显著」。SMD 不受样本量影响，一般 |SMD| &lt; 0.1 认为两组均衡。审稿人现在更认 SMD。</li><li><strong>缺失率要写进论文</strong>。每一行的缺失情况在脚注里。缺失率超过 20% 的变量，建议在讨论部分说明，不要装作没看见。</li></ol>
+<p><strong>怎么把这张表带走</strong>：基线表页只提供查看，<strong>页面上没有导出按钮</strong>。要拿文件，请在「研究包」里出包——包里含 <code>table1/table1.csv</code>（UTF-8 BOM，可直接进 Excel 或统计软件）与 <code>table1/table1.md</code>（人读版，带单位与缺失说明）。</p>
+<p>这样做的好处是顺带解决了「这张表属于哪批数据」的溯源问题：单独导一张表，过几个月没人说得清它是什么时候算的；从包里出来的表，自带包指纹。</p>
+<p><strong>已知局限</strong>：</p>
+<ul><li>按「住院死亡」分组时，「出科结局」这一行会显示但<strong>不做检验</strong>。因为它和「住院死亡」是同义字段（一个停留级、一个患者级），拿一个结局去检验另一个结局，必然得到「高度显著」的假发现。两列并排显示是为了让你核对两个来源是否一致。</li><li>「SOFA 缺失项数」这一行也不做检验，理由同上（它是质量指标）。</li></ul>
+<h3>7.2 科研图表（科研图表页）</h3>
+<p>系统目前有 <strong>3 张可用图</strong>、<strong>4 张暂不可用图</strong>。页面上会明确标出哪张能做、哪张不能做，以及不能做的原因。</p>
+<table><thead><tr><th>图</th><th>状态</th><th>用途</th></tr></thead><tbody><tr><td>停留时长分布</td><td>✅ 可用</td><td>描述队列的 ICU 停留时长构成，6 档分档 + 超长停留单列</td></tr><tr><td>结局构成</td><td>✅ 可用</td><td>死亡 / 出院 / 转科 / 转院构成；死亡率分母为<strong>已结算</strong>例数</td></tr><tr><td>SOFA 子项对比</td><td>✅ 可用</td><td>六项均值 + 完整度分层，看哪一项拉高了评分</td></tr><tr><td>治疗区间泳道</td><td>❌ 不可用</td><td>用药事实的覆盖时间窗与队列不重叠，以极少数病人画全院用药区间不成立</td></tr><tr><td>72h 液体平衡分布</td><td>❌ 不可用</td><td>入量侧缺静脉输液（见 2.3）</td></tr><tr><td>APACHE II 分布</td><td>❌ 不可用</td><td>无一例构成完整评分（见 2.3）</td></tr><tr><td>SOFA 按结局分组对比</td><td>❌ 不可用</td><td>该图未单独实现；同一指标 Table 1 已给出 Welch t 与 SMD，不另立一套口径</td></tr></tbody></table>
+<p><strong>导出</strong>：每张图可导出 PNG（300 dpi，投稿用）、SVG（矢量，可后期编辑）、PDF、以及<strong>绘图数据</strong>（CSV）。</p>
+<blockquote><p><strong>一定要导「绘图数据」</strong>。审稿人常要求提供图背后的数字，有这个就不用回头重跑。</p></blockquote>
+<p><strong>「不可用」不是「忘了做」</strong>：每一项都写了原因。数据不足是「等装载」，实现缺失是「待开发」，两者性质不同，页面上是分开说的。</p>
+<h3>7.3 研究包（研究包页）</h3>
+<p><strong>目的</strong>：把一次分析完整打包，交给统计师、合作单位或留档。这是系统最有价值的一步——它交付的不只是数据，是「能说清来源的证据链」。</p>
+<p><strong>操作</strong>：</p>
+<ol><li>进入「研究包」页。</li><li>选择数据集、分组变量、接收方、用途。</li><li>点「预检」。预检会<strong>重算各处分母并逐项比对</strong>（数据集行数、Table 1 的分母、各图表的例数等），不通过就不让出包。它挡的是「包内数字彼此对不上」这种最难自查的问题。</li><li>预检通过后点「开始出包」，完成后点「下载压缩包」。</li></ol>
+<blockquote><p>预检结果与最终出包之间隔着你读差异表的几分钟，期间若有人重建了数据集或补了数据，系统会重新取数、而不是沿用预检那一份。所以看到「预检通过」后不要放很久再出包。</p></blockquote>
+<p><strong>包里有什么</strong>（20 余件，都是写论文直接要用的东西）：</p>
+<table><thead><tr><th>类别</th><th>文件</th><th>内容</th></tr></thead><tbody><tr><td>先看这个</td><td><code>INDEX.md</code></td><td>包的「身份证」：指纹、绑定声明、分母、逐文件对照、缺口声明</td></tr><tr><td>溯源</td><td><code>manifest.csv</code></td><td>数据集快照证据：用的是哪批数据、哪版算法</td></tr><tr><td>配置</td><td><code>analysis-config.json</code></td><td>筛选条件原文、编译后的 WHERE、绑定参数、统计口径与版本</td></tr><tr><td>自检</td><td><code>consistency-check.csv</code>、<code>SHA256SUMS.txt</code></td><td>包内一致性校验；逐文件摘要，可 <code>sha256sum -c</code></td></tr><tr><td>留痕</td><td><code>PACK-LOG.txt</code></td><td>出包时间、人、接收方、用途</td></tr><tr><td><strong>论文用</strong></td><td><code>strobe/strobe-flow.csv</code>、<code>.svg</code>、<code>.png</code></td><td><strong>STROBE 纳排数据 + 纳排流程图</strong>：期刊要求的那张「病例筛选流程图」，数据与图都给了</td></tr><tr><td><strong>论文用</strong></td><td><code>table1/table1.csv</code>、<code>table1/table1.md</code></td><td>Table 1 全量 / 人读版（带单位与缺失说明）</td></tr><tr><td><strong>论文用</strong></td><td><code>figures/los</code>、<code>outcome</code>、<code>score</code> × <code>.png/.svg/.pdf/-data.csv</code></td><td>3 张图，每张 4 件：300dpi 位图、可编辑矢量、印刷版 PDF、绘图数据</td></tr><tr><td>附</td><td><code>dictionary/variable-dictionary.csv</code></td><td>变量字典全量（逐模块摊平，证明没截断）</td></tr></tbody></table>
+<p><strong>这张「STROBE 纳排图」可能是包里最省事的东西</strong>：投稿时几乎每本期刊都要求一张病例筛选流程图，手工画要半天，还容易和正文数字对不上。包里给的是矢量图 + 背后的数据，图上的每一步排除数都能在 <code>strobe-flow.csv</code> 里查到。</p>
+<p><strong>必须理解包的「诚实边界」</strong>（<code>INDEX.md</code> 首段原话）：</p>
+<blockquote><p>本包的 Table 1、STROBE 纳排、三张图与绘图数据，均为<strong>出包时刻在科研库活表上按筛选条件实时计算</strong>，不是从数据集的冻结宽表读出。</p></blockquote>
+<p>也就是说，这个包能证明的是：</p>
+<ul><li>✅ 「这批数字是在这一版分析、用这套算法与字典、在<strong>这一刻</strong>算出来的，且包内数字彼此自洽」；</li><li>❌ 不能证明「从源库重跑一定得到同样的数」——因为源抽取水位会推进，派生算法也可能被重算。</li></ul>
+<p>重出同一个数据集会得到新的包指纹（<code>compute_fingerprint</code>）。<strong>这说明数据变了，不是包坏了。</strong></p>
+<p>写论文时请按这个边界表述，不要写成「数据完全可复现」。审稿人问起，<code>INDEX.md</code> 里那段就是标准答案。</p>
+<hr>
+<h2>8. 两个「辅助但别忽略」的页面</h2>
+<h3>8.1 变量字典（变量字典页）</h3>
+<p>按模块列出系统里有哪些变量、来自哪张表、在什么粒度上（每次检验 / 每个时点 / 每次停留）。</p>
+<p><strong>什么时候用</strong>：</p>
+<ul><li>选题前确认「我要的指标到底有没有」；</li><li>写论文「数据来源」部分时，查变量的原始定义；</li><li>发现某个数看起来不对时，回来查它是怎么算的。</li></ul>
+<p>按变量名或编码搜索即可。</p>
+<h3>8.2 数据质量（数据质量页）</h3>
+<p><strong>这一页决定「这份数据能不能支撑我的分析」，建议每次开新课题前看一遍。</strong></p>
+<p>目前有 7 类规则（其中「检验数值解析率」「出入量方向完整」「APACHE II 体征完整度」在对应数据为空时不显示，属正常）：</p>
+<table><thead><tr><th>规则</th><th>通过的含义</th><th>不通过说明什么</th></tr></thead><tbody><tr><td>评分解析成功率</td><td>源系统的评分文本能被正确解析</td><td>有无法识别的取值，需要人工看原文</td></tr><tr><td>SOFA 完整性</td><td>六项齐全</td><td>缺口集中在循环与实验室项（事实层未装载）</td></tr><tr><td>PaO2/FiO2 配对率</td><td>同一时点两项都有，算得出氧合指数</td><td>血气记录不成对，氧合指数不可用</td></tr><tr><td>停留归属唯一性</td><td>停留与患者的关系正常</td><td>比值异常说明维表有问题</td></tr><tr><td>检验数值解析率</td><td>检验原始值能转成数字</td><td>大量「阴性」「&lt;0.5」这类文本，影响 KDIGO</td></tr><tr><td>出入量方向完整</td><td>每条出入量记录都有明确方向（入/出）</td><td>字典里混进了描述项，那些项不会产生事实</td></tr><tr><td>APACHE II 体征完整度</td><td>四项核心体征都取到</td><td>观测事实层装得不够</td></tr></tbody></table>
+<p><strong>怎么读</strong>：不要看「通过率 100%」就放心，也不要看「通过率很低」就慌。<strong>看原因</strong>：低通过率如果是因为「某项事实层还没装载」，那是全队列的系统性问题，你能做的是在论文里如实说明；如果是「源系统录入质量差」，那是可以推动临床改进的。</p>
+<h3>8.3 剩下三个页面是做什么的</h3>
+<p>登录后左侧共 11 个菜单，上面讲的是你常用的 8 个。另外三个主要面向平台维护，医生了解即可：</p>
+<table><thead><tr><th>页面</th><th>用途</th><th>你需要看吗</th></tr></thead><tbody><tr><td>数据概览</td><td>全队列规模、按月入科趋势</td><td>第一次登录时看一眼，知道库里有多少数据</td></tr><tr><td>ETL 任务</td><td>数据装载任务的运行状态</td><td>只在「数字怎么没更新」时看一眼</td></tr><tr><td>系统设置</td><td>部署形态、方言、会话数</td><td>一般不用</td></tr></tbody></table>
+<hr>
+<h2>9. 导出与合规：数据出系统要注意什么</h2>
+<ol><li><strong>患者号默认脱敏</strong>。源患者号会被 HMAC-SHA256 换成 64 位十六进制串，不含原始号。如果你要做病历回溯核对，需要在系统内查，不要指望导出文件。</li><li><strong>每次导出都有记录</strong>。谁导的、导给谁、用途、文件大小、脱敏说明，都进审计表。导出前请确认「接收方」和「用途」填的是真实的——这两栏是合规检查的重点。</li><li><strong>XLSX 带「数据说明」工作表，CSV 带注释头</strong>。里面写了数据来源、批次、脱敏方式、字段含义。别人拿到文件，不看你的邮件也知道这是什么。</li><li><strong>不要用个人网盘/微信传</strong>。系统里的导出是留痕的，出了系统之后怎么传是另一回事。按医院的数据安全规定走。</li><li><strong>伦理批件号要能对上</strong>。课题里登记的批件号，应该覆盖你导出的数据范围。超范围使用是常见问题。</li></ol>
+<hr>
+<h2>10. 常见问题</h2>
+<p><strong>Q1：为什么 Table 1 里没有 APACHE II？我论文要用。</strong> A：当前数据凑不出有效的 APACHE II——14 项里最高只有 8 项有值，且仅 217 例，没有一例齐全。缺 13 项的那批人，总分实际是「年龄分」，不是病情评分。硬做出来会得到一个无法向审稿人解释的数。建议用 SOFA + KDIGO 替代，或推动信息科补观测事实层。</p>
+<p><strong>Q2：为什么 SOFA 的例数比总例数少这么多？</strong> A：SOFA 只统计「缺项 ≤1」的病例。缺项多的不参与，因为不同完整度的总分不可比。这是有意的保守处理，不是数据丢失。做样本量估算时要按可用例数算，不是按队列总例数算。</p>
+<p><strong>Q3：为什么筛了条件以后人数骤减？</strong> A：最常见的原因是筛了 SOFA。SOFA 的筛选同样受「缺项 ≤1」限制，所以基数本来就小。其次是多个区间条件叠加（年龄 + SOFA + KDIGO + 停留天数），每加一个都会再缩一圈。看纳排漏斗能定位是哪一步排掉的。</p>
+<p><strong>Q4：为什么同一张表，今天和上周的数字不一样？</strong> A：装载批次变了。每次装载都可能改变例数与缺失率。要固定数字，请建数据集并记下快照批次，之后以那个快照为准。</p>
+<p><strong>Q5：为什么某种图是灰的/不能点？</strong> A：数据或实现还不足以支撑一张能辩护的图。页面上每一项都写了具体原因。数据不足的等装载，实现缺失的等开发，两者不一样。</p>
+<p><strong>Q6：Table 1 的 p 值和 SMD 为什么有时候没有？</strong> A：某一组例数少于 10。系统不做这种检验——样本太小时 p 值没有意义。这时看 SMD 或直接描述即可。</p>
+<p><strong>Q7：我想加一个新变量，怎么办？</strong> A：先看变量字典里有没有。没有的话，需要平台维护方在取数逻辑里登记，并说明它的来源表与计算口径。自己不要在导出文件里手工加——那样新变量就没有口径记录，也无法进入研究包。</p>
+<p><strong>Q8：研究包和直接导出 Excel 有什么区别？</strong> A：导出 Excel 只给数据本身；研究包还给「这是哪一版分析、按什么条件筛的、用什么口径算的、谁在什么时候给谁的」，外加 Table 1、STROBE 纳排图和绘图数据。前者能拿去做分析，后者能说明来源、应对审查。写论文投稿建议用研究包。</p>
+<hr>
+<h2>11. 一页速查</h2>
+<table><thead><tr><th>我要做的事</th><th>去哪一页</th><th>关键动作</th></tr></thead><tbody><tr><td>立一个研究项目</td><td>科研课题</td><td>新建课题，填伦理批件号</td></tr><tr><td>找出符合条件的人</td><td>队列检索</td><td>设条件 → 看漏斗 → 抽检</td></tr><tr><td>固定这批人供后续分析</td><td>数据集</td><td>构建数据集，命名 + 挂课题</td></tr><tr><td>出一张论文能用的基线表</td><td>基线表 Table 1</td><td>选分组 → 生成 → 到「研究包」取 <code>table1.csv</code></td></tr><tr><td>出投稿要的病例筛选流程图</td><td>研究包</td><td>出包后取 <code>strobe/strobe-flow.svg</code>，数据在同目录 csv</td></tr><tr><td>出一张能投稿的图</td><td>科研图表</td><td>3 张可用图 → 导 PNG/SVG + 绘图数据</td></tr><tr><td>把整份分析交给别人</td><td>研究包</td><td>预检 → 出包 → 下载</td></tr><tr><td>确认某个变量有没有</td><td>变量字典</td><td>按名称/编码搜索</td></tr><tr><td>判断数据能不能用</td><td>数据质量</td><td>看 7 条规则 + 原因</td></tr></tbody></table>
+<p><strong>开始前必读</strong>：第 2.3 节「数据现在能支撑什么」。它决定你的选题能不能做，比你熟悉界面更重要。</p>
+<hr>
+<p>*本文档随平台版本更新。口径部分以系统页面脚注与《打包与版本管理规范》为准；若页面脚注与本文不一致，以页面为准。*</p>
+</div>
+</body>
+</html>

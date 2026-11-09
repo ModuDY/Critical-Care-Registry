@@ -1,5 +1,6 @@
 package com.ccr.web;
 
+import com.ccr.web.auth.RolePolicy;
 import com.ccr.web.cohort.CohortFilter;
 import com.ccr.web.cohort.CohortFilterParser;
 import com.ccr.web.stats.pack.ConsistencyItem;
@@ -709,12 +710,13 @@ public class PackController {
         }
     }
 
-    /** 限 ADMIN / RESEARCHER：出包是数据外发，只读账号不该能把数据带走 */
+    /** 限能出包的角色：出包是数据外发，只读账号不该能把数据带走 */
     private void requireWriter(HttpServletRequest req) {
         AuthService.Session s = session(req);
-        if (!"ADMIN".equals(s.role()) && !"RESEARCHER".equals(s.role())) {
+        if (!RolePolicy.can(s.role(), RolePolicy.Capability.PACK_CREATE)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN,
-                    "出包限管理员或研究者角色，当前角色：" + s.role() + "。只读账号不能把数据带走。");
+                    "出包限研究员或管理员角色，当前角色：" + RolePolicy.label(s.role())
+                            + "。只读账号不能把数据带走。");
         }
     }
 

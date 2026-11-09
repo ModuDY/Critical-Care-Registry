@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>课题工作台 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=4.5">
+    <link rel="stylesheet" href="/css/app.css?v=4.6">
     <style>
         /* 五步流程：左侧序号轨 + 右侧内容。不用进度百分比——
            一个 0–100 的自评数没有可核的定义，会被读成真值。
@@ -105,7 +105,7 @@
     </main>
 </div>
 
-<script src="/js/app.js?v=4.5"></script>
+<script src="/js/app.js?v=4.6"></script>
 <script>
     (function () {
         'use strict';
@@ -373,30 +373,6 @@
             }
         }
 
-        /**
-         * 从课题说明里只读解析立题三项。
-         *
-         * <p>旧路径把三项拼成「【主终点】X　【证据层级】Y　【不做】Z」写进
-         * description。解析它只是为了让升级前就推过说明的课题不至于显示成未完成；
-         * 解析结果<b>不回写、不作为落库依据</b>——它是一句概括，缺项时无法区分
-         * 「没做」和「做了但没写」，真正确认必须写 research_project_step。
-         *
-         * <p>缺任一项返回 null：三项是一组判据，凑不齐就不算完成，也不能拿
-         * 半句话去回填三个输入框。
-         */
-        function picoFromDescription(desc) {
-            if (!desc) { return null; }
-            // 分隔符是全角空格 U+3000，但 JS 的 \s 已含它；这里不写死分隔符，
-            // 半角空格/换行也能解析，避免手工改过描述的课题解析不出来。
-            var m = /【主终点】([\s\S]*?)【证据层级】([\s\S]*?)【不做】([\s\S]*)/.exec(String(desc));
-            if (!m) { return null; }
-            var outcome = m[1].trim();
-            var level = m[2].trim();
-            var avoid = m[3].trim();
-            if (!outcome || !level || !avoid) { return null; }
-            return { outcome: outcome, level: level, avoid: avoid };
-        }
-
         /** 解析 pico 步的 evidence_json；缺项或不是 JSON 一律返回 null。 */
         function parsePicoEvidence(raw) {
             if (!raw) { return null; }
@@ -431,40 +407,23 @@
             if (state.outcome && state.level && state.avoid) {
                 return { outcome: state.outcome, level: state.level, avoid: state.avoid };
             }
-            var fromDesc = picoFromDescription(currentProj && currentProj.description);
+            var fromDesc = CCR.picoFromDescription(currentProj && currentProj.description);
             if (fromDesc) { return fromDesc; }
             return { outcome: '', level: '', avoid: '' };
         }
 
+        /**
+         * 某一步是否已完成。
+         *
+         * <p><b>判据只剩一处实现：</b>这里只把当前课题、服务端步骤键、本机草稿
+         * 交给 {@code CCR.stepProgress}。课题列表页调的是同一个函数——若两边各写一份，
+         * 「列表说 2/5、工作台说 3/5」是必然的，而且两边各自看都「有依据」。
+         * 工作台的本机草稿 {@code state.done} 只在服务端没有对应信号时兜底，
+         * 语义在 app.js 里统一说明。
+         */
         function stepDone(state, key) {
-            if (key === 'pico') {
-                // 立题完成 = 三项已作为结构化证据写进服务器。
-                // 服务器有行即视为三项齐：后端 markStep 对 pico 做了完整性校验，
-                // 缺项的提交进不来，故这里不必再解析一遍。
-                // 后两级是升级前的旧进度，只读兼容、不写库：
-                // 说明里的拼接串（推过「写入课题说明」的课题）、以及本机标记。
-                if (stepRows.pico) { return true; }
-                if (picoFromDescription(currentProj && currentProj.description)) { return true; }
-                return !!(state.done && state.done.pico === true);
-            }
-            // 「定队列」以服务器上的队列快照为准。
-            // 一旦存过队列，人数就是判据：>0 视为完成，0 例视为未完成
-            // （0 例是「按这组条件一个都没有」，是个结论，但据此开不了一个课题）。
-            // 没存过队列时退回人工标记——那是唯一可用的信号，但不能反过来
-            // 让「已存 0 例」被人工勾成完成。
-            if (key === 'cohort' && currentProj
-                    && typeof currentProj.cohortSize === 'number') {
-                return currentProj.cohortSize > 0;
-            }
-            // 定变量 / 出表 / 出包三步：服务器上有证据行才算完成。
-            // 没有行时才回落 localStorage——那是步骤表建起来之前记下的旧进度，
-            // 直接丢掉会让老用户的「已完成 4/5」一夜之间清零。
-            // 只认这三个键：pico 与 cohort 的判据各自在上面单独处理（结构化证据 /
-            // 队列快照），若让任意 step_key 都能让它们变「已完成」，就绕过了各自的客观信号。
-            if ((key === 'vars' || key === 'table' || key === 'pack') && stepRows[key]) {
-                return true;
-            }
-            return state.done && state.done[key] === true;
+            return CCR.stepProgress(currentProj, Object.keys(stepRows), state)
+                .keys.indexOf(key) > -1;
         }
 
         /** 是否已有服务器记录的队列快照。有则不再提供「标记完成」按钮。 */
