@@ -644,7 +644,8 @@ public class ResearchQueryService {
      * </ol>
      *
      * <p><b>诊断覆盖率偏低时要主动解释年份断层</b>（{@code diagCovered < total}）：
-     * 只给一个「覆盖 412/1,306 条停留（31.5%）」的数字，读者会以为是本平台在丢数据，
+     * 只给一个「覆盖 412/1,306 条停留（31.5%，按 ICU 停留计）」的数字，
+     * 读者会以为是本平台在丢数据，
      * 或者去查自己的筛选条件。真实原因是源系统 2025 年才上线诊断。
      * 而覆盖率低于 50% 时这句话尤其要紧：**按诊断筛选会把早年病人整段排除**，
      * 纳排流程里必须写明时间窗，否则这篇论文的队列定义无法被复现。
@@ -693,7 +694,12 @@ public class ResearchQueryService {
             double percent = Math.round(diagCovered * 1000.0 / total) / 10.0;
             // 单位写「条停留」而不是「例」：见方法注释——「例」在这里会被读成人数
             sb.append("本队列主要诊断覆盖 ").append(diagCovered).append("/").append(total)
-                    .append(" 条停留（").append(percent).append("% 按 ICU 停留计）。");
+                    // 【逐字对齐前端兜底行】src/main/resources/static/app/cohort.html 的
+                    // 覆盖率兜底行写的是「… 条停留（31.5%，按 ICU 停留计）」，连缩写词
+                    // 与全角逗号都一致。前端那道去重守卫判数字不判措辞，所以措辞一旦
+                    // 两边分叉，守卫照样能挡住重复；但分叉本身会让同一页出现两种说法，
+                    // 而这句话会进研究包——包里只有文字，没有这一行兜底可供对照。
+                    .append(" 条停留（").append(percent).append("%，按 ICU 停留计）。");
             if (percent < 50.0) {
                 sb.append("覆盖率偏低主要来自源系统的上线时间：按各年入 ICU 的全部停留计，")
                         .append("2020–2023 年几乎没有诊断，2024 年只有 13 条停留，")
