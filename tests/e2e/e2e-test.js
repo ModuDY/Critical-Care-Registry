@@ -311,6 +311,80 @@ function section(t) { console.log('\n' + t); }
         pr && pr.byStatus
             ? (JSON.stringify(pr.byStatus) + ' vs total=' + pr.total) : '');
 
+    // ---- 课题步骤证据（029）：三步闭环的服务器侧落点 ----
+    // 只断「结构 + 幂等 + 软删」这三件代码里承诺过的事，不断言具体有几个步骤——
+    // 步骤表本来就是「确认过才有行」，行数随使用情况变化。
+    const stepCode = pr && pr.rows && pr.rows.length ? pr.rows[0].projectCode : null;
+    if (!stepCode) {
+        ok('跳过步骤证据检查（库里还没有课题）', true);
+    } else {
+        r = await req('/api/projects/' + encodeURIComponent(stepCode) + '/steps');
+        ok('步骤接口 200', r.status === 200, 'status=' + r.status);
+        const sr = json(r.text);
+        ok('步骤返回 projectCode 与 rows 数组',
+            sr && sr.projectCode === stepCode && Array.isArray(sr.rows),
+            sr ? JSON.stringify(sr).slice(0, 120) : '非 JSON');
+        ok('步骤行都带 stepKey / doneBy / doneAt', !sr || !Array.isArray(sr.rows) || sr.rows.every(x =>
+            typeof x.stepKey === 'string' && x.doneBy && x.doneAt),
+            '异常行: ' + (sr && sr.rows ? JSON.stringify(sr.rows.filter(x =>
+                typeof x.stepKey !== 'string' || !x.doneBy || !x.doneAt).slice(0, 2)) : ''));
+
+        // 已有 vars 证据行时不写：e2e 连的是真库，改动真实进度比「少测一条」更糟。
+        const hadVars = !!(sr && Array.isArray(sr.rows) && sr.rows.some(x => x.stepKey === 'vars'));
+        if (hadVars) {
+            console.log('  SKIP  写入分支（该课题已有 vars 证据行，不覆盖真实进度）');
+        } else {
+            const stepUrl = '/api/projects/' + encodeURIComponent(stepCode) + '/steps/vars';
+            const payload = JSON.stringify({ evidence: '{"e2e":true}', note: 'e2e 写入' });
+            const post = (p) => req(p, {
+                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: payload,
+            });
+
+            r = await post(stepUrl);
+            let w = json(r.text);
+            ok('确认步骤成功（无 error 字段）', r.status === 200 && w && !w.error && w.done === true,
+                'status=' + r.status + ' body=' + r.text.slice(0, 100));
+            const firstAt = w && w.doneAt;
+
+            // 幂等：内容一字未变时不得刷新 done_time。
+            // 无条件 UPDATE 会让「这一步哪天确认的」退化成「最后一次点它的时间」，
+            // 而前端在刷新、轮询尾轮、任务恢复时都会重复提交同一份证据。
+            r = await post(stepUrl);
+            w = json(r.text);
+            ok('重复提交相同内容不刷新确认时间', w && w.unchanged === true && w.doneAt === firstAt,
+                'first=' + firstAt + ' second=' + (w && w.doneAt));
+
+            r = await req('/api/projects/' + encodeURIComponent(stepCode) + '/steps');
+            const after = json(r.text);
+            ok('回读能看到刚确认的步骤',
+                after && Array.isArray(after.rows) && after.rows.some(x => x.stepKey === 'vars'));
+
+            // 软删：撤销后行还在库里（带原说明），GET 不再返回——
+            // 直接 DELETE 会连带抹掉上一次的 note，而「撤销后重新确认」
+            // 恰恰是用户发现判据用错时的正常路径。
+            r = await req(stepUrl, { method: 'DELETE' });
+            w = json(r.text);
+            ok('撤销步骤成功', r.status === 200 && w && !w.error && w.cleared >= 1,
+                'status=' + r.status + ' body=' + r.text.slice(0, 100));
+            r = await req('/api/projects/' + encodeURIComponent(stepCode) + '/steps');
+            const cleared = json(r.text);
+            ok('撤销后不再返回该步骤',
+                cleared && Array.isArray(cleared.rows) && !cleared.rows.some(x => x.stepKey === 'vars'));
+
+            // 撤销后重新确认必须是「恢复那一行」，不是插入第二行——
+            // 若走 INSERT 会撞 uq_research_project_step，接口返回 error。
+            r = await post(stepUrl);
+            w = json(r.text);
+            ok('撤销后重新确认不撞唯一键（恢复同一行）',
+                r.status === 200 && w && !w.error && w.done === true,
+                'status=' + r.status + ' body=' + r.text.slice(0, 100));
+
+            // 还原：测试开始前没有这一行，结束时也不能留一行。
+            r = await req(stepUrl, { method: 'DELETE' });
+            ok('测试收尾已清除写入的证据行', r.status === 200 && (json(r.text) || {}).cleared >= 1);
+        }
+    }
+
     // ---- 质量：每条规则 passed/failed 为正数或零 ----
     r = await req('/api/quality');
     ok('质量接口 200', r.status === 200, 'status=' + r.status);

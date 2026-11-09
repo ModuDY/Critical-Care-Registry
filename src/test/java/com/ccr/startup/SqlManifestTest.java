@@ -47,7 +47,11 @@ class SqlManifestTest {
             "009_stg_advice_tube_patient.sql", "010_stg_score.sql",
             "011_etl_checkpoint.sql", "012_table_stat.sql", "013_sys_user.sql",
             "014_fact_revision.sql", "015_research_project.sql",
-            "016_research_export.sql", "019_etl_watermark.sql"));
+            "016_research_export.sql", "019_etl_watermark.sql",
+            // 029 是课题五步的证据表。缺表不会让页面报错——ProjectService 会降级
+            // 返回 degraded，工作台照常显示，只是「定变量/出表/出包」三步静默退回
+            // 浏览器本地存储。那种缺失最难发现：功能看起来在，跨设备一用就没了。
+            "029_project_step.sql"));
 
     /**
      * 刻意不自动执行的脚本，以及各自的原因。

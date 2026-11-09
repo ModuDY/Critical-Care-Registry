@@ -467,9 +467,9 @@ fi
 # 而这里每项都绑定了具体脚本，将来脚本变动只需同步这份清单。
 # ⚠️ 新增脚本时必须同时改三处：这里、下面的 SQL_FILES、以及 tools/pack.js 的 expected。
 #    只改其中一处会出现「脚本执行了但复核不查」或「打包时判定缺脚本」两种不一致。
-KEY_TABLES="map_patient,job_etl_task,dim_stay,fact_observation,derived_sofa,stg_observe_module_item_record,stg_patient_info_lis_item,stg_advice_execute,stg_doc_record_score,job_etl_checkpoint,job_table_stat,fact_medication,job_sys_user,fact_observation_revision,research_project,research_dataset,research_export,job_etl_watermark,derived_fluid,research_dataset_manifest,research_pack_task,research_project_member,research_dataset_acl,job_audit_log,stg_diagnosis,fact_diagnosis"
-KEY_TOTAL=26
-# 23 份建表脚本，按编号顺序执行（顺序 = 依赖顺序，不要随意调整）
+KEY_TABLES="map_patient,job_etl_task,dim_stay,fact_observation,derived_sofa,stg_observe_module_item_record,stg_patient_info_lis_item,stg_advice_execute,stg_doc_record_score,job_etl_checkpoint,job_table_stat,fact_medication,job_sys_user,fact_observation_revision,research_project,research_dataset,research_export,job_etl_watermark,derived_fluid,research_dataset_manifest,research_pack_task,research_project_member,research_dataset_acl,job_audit_log,stg_diagnosis,fact_diagnosis,research_project_step,research_topic,research_topic_tag,research_topic_tag_rel,research_topic_project,research_topic_achievement,job_notify_message,job_notify_rule,job_notify_channel,cfg_datasource"
+KEY_TOTAL=36
+# 27 份建表脚本，按编号顺序执行（顺序 = 依赖顺序，不要随意调整）
 # ⚠️ 这个数字由 SqlManifestTest 断言与数组实际长度一致——新增脚本时忘了改它就会红。
 #    写死数字而不是让它只存在于 ${#SQL_FILES[@]} 里，是因为现场断电中断后运维要靠
 #    「应该跑了 20 份」和日志里「已跑 12 份」对账；文档里搜不到的数字没法对账。
@@ -538,6 +538,31 @@ SQL_FILES=(
   # 确立的规矩登记在 OPTIONAL_SQL_FILES。清单内一律按编号升序——
   # 顺序即依赖顺序，一旦乱序，「按编号升序执行」这条约定就没人能靠阅读验证。
   "027_rbac.sql"
+  # 028 是科研主题的五张表：主题树、标签字典、主题↔标签、主题↔课题、成果。
+  # **必须自动建**：主题页在缺表时走 degraded 降级（不崩），但「降级」意味着
+  # 首次打开看到的是一句「表不可读」的提示，而不是「还没有主题」——
+  # 现场会先怀疑是功能坏了，再来查脚本，白跑一趟。
+  # 纯建表 + 种子数据（3 个一级方向、5 个常用标签），不碰任何既有表。
+  "028_topics.sql"
+  # 029 是课题五步的证据表（research_project_step）。
+  # **必须自动建**：课题工作台的「定变量 / 出表 / 出包」三步的完成状态
+  # 此前只存在浏览器 localStorage 里——换台机器就没了，两个研究者看到的
+  # 进度还不一样。缺表不会让页面报错（ProjectService 会降级返回 degraded），
+  # 而是让这三步静默退回自报，正是我们要消掉的那类「看起来有进度」。
+  # 纯建表、不重建既有表、不改数据，故没有任何理由延迟执行。
+  "029_project_step.sql"
+  # 030 是通知与提醒的三张表：站内通知、提醒规则、通知通道。
+  # **必须自动建**：站内通知在侧栏没有角标，缺表时页面显示空收件箱，
+  # 用户会以为「本来就没有通知」——那是静默失效，比报错难发现。
+  # 种子含站内/短信/邮件三条通道与四条常用规则；短信通道 dry_run=1（演练），
+  # 不配 endpoint 就不会有任何外发，所以默认建出来是安全的。
+  "030_notify.sql"
+  # 031 是多数据库连接配置的登记表（cfg_datasource）。
+  # **必须自动建**：设置页的「数据源配置」区块一进页面就查这张表。
+  # 缺表时该区块显示「配置表不可读」，而运行态与部署约束照常显示 ——
+  # 一条局部错误出现在一个看起来正常运行的页面上，最容易被当成小问题搁置。
+  # 纯建表 + 一行本实例的留存记录，不参与任何实际连接。
+  "031_datasource.sql"
 )
 # 可选脚本：**刻意不放进 SQL_FILES**，部署时绝不自动执行。
 #

@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>变量字典 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=4.2">
+    <link rel="stylesheet" href="/css/app.css?v=4.5">
 </head>
 <body>
 
@@ -16,7 +16,12 @@
                 <h1 class="page-title">变量字典</h1>
                 <p class="page-desc">可用研究变量与方法学定义，含类型、单位、参考区间。覆盖率需按模块单独计算，因为它要扫事实表。</p>
             </div>
+            <!-- 带 ?code= 进来时（从课题工作台第 3 步），这里补一个回工作台的出口。
+                 从主导航直接进来时它是空的，页面与升级前完全一致。 -->
+            <div class="page-actions" id="pageActions"></div>
         </div>
+
+        <p class="page-desc" id="projLine" hidden></p>
 
         <div id="noticeSlot"></div>
 
@@ -151,13 +156,43 @@
     .v-cov.none { color: var(--warn-text); }
 </style>
 
-<script src="/js/app.js?v=4.2"></script>
+<script src="/js/app.js?v=4.5"></script>
 <script>
     (function () {
         /** 全量数据。前端本地筛选，不再发请求 —— dim_item 只有几百到两千行 */
         var DATA = { groups: [] };
         /** 各模块统计结果缓存。覆盖率是按模块整体查的，切模块时才发请求 */
         var STATS = {};
+        /** 从 ?code= 带进来的课题编码；空串表示本页作为独立工具打开，不落库 */
+        var projectCode = '';
+
+        function readProjectCode() {
+            try {
+                return new URLSearchParams(location.search).get('code') || '';
+            } catch (e) {
+                return '';
+            }
+        }
+
+        /**
+         * 页头的课题上下文。
+         *
+         * <p>没有 ?code= 时什么都不做——本页仍可从左侧「变量字典」直接进入，
+         * 是独立工具；凭空显示一个空课题会让人以为页面坏了。
+         */
+        function renderProjectContext(code) {
+            projectCode = code;
+            var link = document.createElement('a');
+            link.className = 'btn';
+            link.href = '/app/workspace?code=' + encodeURIComponent(code);
+            link.textContent = '回工作台';
+            document.getElementById('pageActions').appendChild(link);
+
+            var line = document.getElementById('projLine');
+            line.hidden = false;
+            // 用 textContent 而不是拼 HTML：code 来自 URL，不能让它变成标记
+            line.textContent = '正在为课题 ' + code + ' 核对变量覆盖率';
+        }
 
         function esc(v) {
             return CCR.escape(v);
@@ -426,6 +461,70 @@
             });
         }
 
+        /**
+         * 覆盖率真的算出来之后，才提供「记下这一步」。
+         *
+         * <p>为什么挂在渲染之后而不是页面一进来就有：这一步的判据是「每个关键
+         * 变量都有实测覆盖率」。统计失败、或该模块没有对应事实表（unsupported）
+         * 时点一下就能「完成第 3 步」，等于把判据换成了「点没点过」。
+         * 故只有 items 非空、且不是 unsupported 时才出现这个按钮。
+         */
+        function offerMarkStep(module, data) {
+            if (!projectCode) {
+                return;                       // 独立工具模式（无 ?code=）不落库
+            }
+            if (data.unsupported || !data.items || !data.items.length) {
+                return;
+            }
+            var box = document.getElementById('stats-' + module);
+            if (!box || box.querySelector('[data-mark-step]')) {
+                return;
+            }
+            var btn = document.createElement('button');
+            btn.className = 'btn btn-sm';
+            btn.type = 'button';
+            btn.setAttribute('data-mark-step', module);
+            btn.textContent = '记下这一步';
+
+            btn.addEventListener('click', async function () {
+                btn.disabled = true;
+                btn.textContent = '记录中…';
+                try {
+                    var r = await CCR.api('/api/projects/' + encodeURIComponent(projectCode) + '/steps/vars', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        // evidence 是「确认当时页面上的实测事实」，不是结论：
+                        // 记下分母来自哪一批、核了几个变量，三个月后才答得出
+                        // 「当时是按什么说这步完成了」。
+                        body: JSON.stringify({
+                            evidence: JSON.stringify({
+                                module: module,
+                                baseCount: data.baseCount,
+                                items: data.items.length
+                            }),
+                            note: ''
+                        })
+                    });
+                    // 后端把「步骤表未建」这类失败放在 200 的 error 字段里，
+                    // CCR.api 不会抛；不查这一下，按钮会显示「已记下」而实际没记。
+                    if (r && r.error) {
+                        throw new Error(r.error);
+                    }
+                    btn.textContent = '已记下';
+                } catch (e) {
+                    btn.disabled = false;
+                    btn.textContent = '记下这一步';
+                    document.getElementById('noticeSlot').appendChild(
+                        CCR.errorNotice('课题进度未记下：' + (e.detail || e.message)));
+                }
+            });
+
+            var wrap = document.createElement('div');
+            wrap.className = 'v-stats';
+            wrap.appendChild(btn);
+            box.appendChild(wrap);
+        }
+
         function bindActions() {
             document.querySelectorAll('[data-stats]').forEach(function (el) {
                 el.addEventListener('click', function () {
@@ -454,6 +553,7 @@
                 STATS[module] = data;
                 if (box) {
                     renderStats(module, data);
+                    offerMarkStep(module, data);
                 }
             } catch (e) {
                 if (box) {
@@ -470,6 +570,12 @@
 
         (async function () {
             await CCR.shell('variables');
+            // ?code= 存在即视为从课题工作台进入：补回程链接与上下文一行。
+            // 不带参数时整段跳过，页面行为与独立工具模式一致。
+            var pcode = readProjectCode();
+            if (pcode) {
+                renderProjectContext(pcode);
+            }
             var slot = document.getElementById('noticeSlot');
 
             // 字典约两百行，真实库上要 1–2 秒

@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>基线表 Table 1 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=4.2">
+    <link rel="stylesheet" href="/css/app.css?v=4.5">
 </head>
 <body>
 
@@ -16,10 +16,13 @@
             <h1 class="page-title">基线表 Table 1</h1>
             <p class="page-desc">按分组描述队列的基线特征。每个数字标注本行的分母与缺失率，可直接用于论文表 1。</p>
         </div>
-        <div class="page-actions">
+        <div class="page-actions" id="pageActions">
             <a class="btn" href="/app/cohort">调整队列</a>
         </div>
     </div>
+
+    <!-- 带 ?code= 进来时显示课题上下文（从工作台第 4 步）；从主导航进入时保持隐藏 -->
+    <p class="page-desc" id="projLine" hidden></p>
 
     <div id="noticeSlot"></div>
 
@@ -62,6 +65,8 @@
         </h2>
         <div id="tableSlot"></div>
         <div id="tableNote"></div>
+        <!-- 「记下这一步」只在这张表真的出表之后出现 -->
+        <div id="markSlot"></div>
     </section>
 </main>
 </div>
@@ -270,7 +275,7 @@
     }
 </style>
 
-<script src="/js/app.js?v=4.2"></script>
+<script src="/js/app.js?v=4.5"></script>
 <script>
     (function () {
         // 当前生效的筛选条件。本页不自己拼条件，而是从 URL 的 filter 参数读取
@@ -278,6 +283,36 @@
         var currentFilter = '';
         var currentKeyword = '';
         var groupsLoaded = false;
+        /** 从 ?code= 带进来的课题编码；空串表示独立工具模式，不写课题进度 */
+        var projectCode = '';
+
+        function readProjectCode() {
+            try {
+                return new URLSearchParams(location.search).get('code') || '';
+            } catch (e) {
+                return '';
+            }
+        }
+
+        /**
+         * 页头的课题上下文。
+         *
+         * <p>没有 ?code= 时整段不执行：本页仍可从左侧「基线表」直接进入，
+         * 是独立工具；不该出现一个空课题的标识。
+         */
+        function renderProjectContext(code) {
+            projectCode = code;
+            var link = document.createElement('a');
+            link.className = 'btn';
+            link.href = '/app/workspace?code=' + encodeURIComponent(code);
+            link.textContent = '回工作台';
+            document.getElementById('pageActions').appendChild(link);
+
+            var line = document.getElementById('projLine');
+            line.hidden = false;
+            // textContent：code 来自 URL，不参与 HTML 拼接
+            line.textContent = '正在为课题 ' + code + ' 生成 Table 1';
+        }
 
         function readFilterFromUrl() {
             try {
@@ -566,6 +601,62 @@
             return n.toFixed(1) + '%';
         }
 
+        /**
+         * 「记下这一步」：把这一版表的口径与规模写进课题进度。
+         *
+         * <p>只在真的出表之后出现：出错或空表时也给按钮，等于把第 4 步的判据
+         * 从「Table 1 已出表」换成「点过按钮」，那正是五步工作台要避免的事。
+         *
+         * <p>这里不做幂等：每次点都是用户主动重记一次当时的口径，重记属于正常操作。
+         * 真正会无意识重复触发的是出包页的轮询，那边用 taskId 去重。
+         */
+        function renderMarkStep(d, groupBy) {
+            var slot = document.getElementById('markSlot');
+            slot.innerHTML = '';
+            if (!projectCode || !d || d.error) {
+                return;
+            }
+            var rows = d.rows || [];
+            if (!rows.length) {
+                return;
+            }
+            var btn = document.createElement('button');
+            btn.className = 'btn btn-sm';
+            btn.type = 'button';
+            btn.textContent = '记下这一步';
+            btn.addEventListener('click', async function () {
+                btn.disabled = true;
+                btn.textContent = '记录中…';
+                try {
+                    var r = await CCR.api('/api/projects/' + encodeURIComponent(projectCode) + '/steps/table', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        // 记分母与分组键，而不是「表做得好不好」：
+                        // 半年后被问「当时这张表是多少人、按什么切的」，答案在这里。
+                        body: JSON.stringify({
+                            evidence: JSON.stringify({
+                                total: d.total,
+                                groupBy: groupBy || ''
+                            }),
+                            note: ''
+                        })
+                    });
+                    // 200 里的 error 字段（步骤表未建等）不会让 CCR.api 抛，
+                    // 单独查一次，否则按钮会显示「已记下」而服务器上什么都没有。
+                    if (r && r.error) {
+                        throw new Error(r.error);
+                    }
+                    btn.textContent = '已记下';
+                } catch (e) {
+                    btn.disabled = false;
+                    btn.textContent = '记下这一步';
+                    document.getElementById('noticeSlot').appendChild(
+                        CCR.errorNotice('课题进度未记下：' + (e.detail || e.message)));
+                }
+            });
+            slot.appendChild(btn);
+        }
+
         var seq = 0;
         async function load() {
             var mySeq = ++seq;
@@ -582,6 +673,9 @@
             // 换成与结果表同构的骨架：数据到达时是显影，不是换了一屏东西。
             CCR.skeleton.table(document.getElementById('tableSlot'), 7,
                 [30, 12, 12, 12, 12]);
+            // 旧条件那一版表已经不在页上了，按钮也必须一起撤掉：
+            // 留着它，用户会在骨架屏上点「记下这一步」，记的是上一组条件的 total。
+            document.getElementById('markSlot').innerHTML = '';
 
             try {
                 var d = await CCR.api(url);
@@ -591,6 +685,10 @@
                 showError('');
                 renderEcho(d.filter, d.filterEmpty);
                 renderTable(d);
+                // 落库必须排在这个判断之后：gb 是发出请求时读到的分组键，
+                // 与 mySeq 一起构成「这份响应到底对应哪一组条件」。放在判断之前，
+                // 一个被丢弃的旧响应会带着旧 total/groupBy 把当前条件记成完成。
+                renderMarkStep(d, gb);
             } catch (e) {
                 if (mySeq !== seq) return;
                 document.getElementById('tableSlot').innerHTML = '';
@@ -601,6 +699,12 @@
 
         (async function () {
             await CCR.shell('baseline');
+
+            // 只有从课题工作台带 ?code= 进来时才建立课题上下文
+            var pcode = readProjectCode();
+            if (pcode) {
+                renderProjectContext(pcode);
+            }
 
             currentFilter = readFilterFromUrl();
 

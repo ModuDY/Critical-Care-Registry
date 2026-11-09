@@ -319,9 +319,19 @@ function inlineScripts(html) {
         : [];
     const noPage = navKeys.filter(k => !pageSlugs.includes(k));
     ok('每个导航项都有对应页面文件', noPage.length === 0, '无页面: ' + noPage.join(','));
-    // 反向也要守：有页面却没进导航，入口就成了隐藏页
-    const orphan = pageSlugs.filter(f => !navKeys.includes(f));
+    // 反向也要守：有页面却没进导航，入口就成了隐藏页。
+    // 但「详情页」是例外：workspace.html 必须带 ?code= 才有意义，
+    // 放进导航会得到一个没有课题的空页面。这类页面替换断言为
+    // 「至少被别的页面链接到」——否则确实是隐藏页。
+    // 这条与 PageRouteConsistencyTest.DETAIL_PAGES 同义，两处须一起改。
+    const DETAIL_PAGES = ['workspace'];
+    const orphan = pageSlugs.filter(f => !navKeys.includes(f) && !DETAIL_PAGES.includes(f));
     ok('每个页面都在导航中可达', orphan.length === 0, '未入导航: ' + orphan.join(','));
+    const detailPages = pageSlugs.filter(f => DETAIL_PAGES.includes(f));
+    const allPageHtml = pageSlugs.map(f => fs.readFileSync(path.join(appDir, f + '.html'), 'utf8')).join('\n');
+    const unreachableDetail = detailPages.filter(p => allPageHtml.indexOf('/app/' + p) < 0);
+    ok('详情页至少有一个页面链接到它', unreachableDetail.length === 0,
+        '无任何入口: ' + unreachableDetail.join(','));
 
     // 品牌下沿不得用渐变：1px 高度上的渐变读作"线断了"，不是"渐隐"
     const brandAfter = (cssCode.match(/\.side-brand::after\s*\{[^}]*\}/g) || []).join('\n');
@@ -406,6 +416,66 @@ function inlineScripts(html) {
         return !/app\.css\?v=/.test(h) || !/app\.js\?v=/.test(h);
     }).filter(f => f !== 'login.html');   // 登录页不引 app.js
     ok('静态资源引用带版本串', v43NoVer.length === 0, '缺版本串: ' + v43NoVer.join(','));
+
+
+    // ---------- v4.4：侧栏占位，消除换页时的整宽闪动 ----------
+    section('[5B] v4.4 新增（侧栏占位，主内容不随侧栏出现而位移）');
+
+    // 现象：点菜单换页时右侧内容先铺满整宽（x=0），侧栏注入后又缩回（x=256）。
+    // 根因是 .shell 用 flex，而侧栏由 JS 在 await /api/auth/status 之后才插入，
+    // 空窗期 .main 的 flex:1 独占整宽。改为固定两列 grid，并把两侧列号钉死：
+    // 光写 grid-template-columns 不够，侧栏缺席时 .main 会被自动放进第 1 列
+    // （实测被压到 256px），所以 grid-column 必须显式指定。
+    const v44Shell = (cssCode.match(/\.shell\s*\{[^}]*\}/) || [''])[0];
+    ok('.shell 改为两列 grid', /display:\s*grid/.test(v44Shell) &&
+        /grid-template-columns:\s*var\(--side-w\)\s+minmax\(0,\s*1fr\)/.test(v44Shell));
+    ok('.shell 第一列铺侧栏底色', /background:\s*linear-gradient/.test(v44Shell) &&
+        /var\(--side-bg\)/.test(v44Shell));
+    ok('定义侧栏宽度令牌', /--side-w:\s*256px/.test(cssCode));
+
+    const v44Main = (cssCode.match(/\n\.main\s*\{[^}]*\}/) || [''])[0];
+    ok('.main 钉在第 2 列', /grid-column:\s*2/.test(v44Main));
+    ok('.main 不再靠 flex 撑开', !/flex:\s*1\s+1\s+0%/.test(v44Main));
+
+    const v44Side = (cssCode.match(/\n\.side\s*\{[^}]*\}/) || [''])[0];
+    ok('.side 钉在第 1 列', /grid-column:\s*1/.test(v44Side));
+
+    // 980px 单列降级必须把 .main 的列号重置，否则会凭空多一条隐式列
+    const v44Narrow = cssCode.slice(cssCode.indexOf('@media (max-width: 980px)'));
+    ok('窄屏单列重置主内容列号', /\.main\s*\{\s*grid-column:\s*1;?\s*\}/.test(v44Narrow));
+
+    // 侧栏结构必须在 await 之前挂载：否则菜单出现时刻被绑在一次网络往返上
+    const v44ShellSrc = v43AppJs.slice(v43AppJs.indexOf('CCR.shell = async'));
+    const v44Fn = v44ShellSrc.slice(0, v44ShellSrc.indexOf('CCR.roleName'));
+    ok('侧栏先挂载再取会话',
+        v44Fn.indexOf('insertBefore(side') > -1 &&
+        v44Fn.indexOf('insertBefore(side') < v44Fn.indexOf("CCR.api('/api/auth/status')"));
+
+    // 版本串断言。原来写死 `?v=4.4`，结果并行线统一升到 4.5 后这条立刻变红——
+    // 而页面其实是对的。写死版本号等于让「升级」这个正常动作触发失败，
+    // 久了只会训练出「这条红了不用管」的习惯。真正要守的是三件事：
+    //   ① 每页都带版本串（缺了浏览器用启发式缓存，升级后看不到变化）；
+    //   ② 全站版本串一致（不一致会让某些页拿到旧 CSS 配新 HTML）；
+    //   ③ 不低于本轮基线 4.4（防止有人把版本倒退回去）。
+    const VERSION_BASELINE = 4.4;
+    const v44Pages = pageSlugs.map(f => 'app/' + f + '.html').concat('login.html');
+    const pageVers = {};
+    const v44NoVer = [];
+    for (const f of v44Pages) {
+        const h = fs.readFileSync(path.join(STATIC, f), 'utf8');
+        const m = h.match(/app\.(?:css|js)\?v=([0-9.]+)/);
+        if (!m) { v44NoVer.push(f); continue; }
+        pageVers[f] = m[1];
+        // 同页 CSS 与 JS 的版本串必须一致：只升其中一个时，旧脚本配新样式
+        // 会出现「布局按新规则、交互按旧逻辑」这种最难查的组合。
+        const all = (h.match(/app\.(?:css|js)\?v=([0-9.]+)/g) || []).map(s => s.split('=')[1]);
+        if (new Set(all).size > 1) v44NoVer.push(f + '(同页版本不一致:' + all.join('/') + ')');
+    }
+    ok('资源版本串升到 4.4', v44NoVer.length === 0, '仍是旧版本串: ' + v44NoVer.join(','));
+    const v44Set = Array.from(new Set(Object.values(pageVers)));
+    ok('全站资源版本串一致', v44Set.length === 1, '发现多套版本: ' + v44Set.join(','));
+    ok('资源版本串不低于 4.4', v44Set.every(v => parseFloat(v) >= VERSION_BASELINE),
+        '版本回退到 ' + v44Set.join(',') + '（基线 ' + VERSION_BASELINE + '）');
 
 
     // ---------- 6. 服务端静态资源可达（含实际渲染验证） ----------

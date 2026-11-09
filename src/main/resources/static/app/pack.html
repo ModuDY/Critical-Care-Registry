@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>研究包 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=4.2">
+    <link rel="stylesheet" href="/css/app.css?v=4.5">
 </head>
 <body>
 
@@ -20,10 +20,13 @@
                 一份数字之间对不上的包，比没有包更难收场。
             </p>
         </div>
-        <div class="page-actions">
+        <div class="page-actions" id="pageActions">
             <a class="btn" href="/app/datasets">看数据集</a>
         </div>
     </div>
+
+    <!-- 带 ?code= 进来时显示课题上下文（从工作台第 5 步）；直接进入时保持隐藏 -->
+    <p class="page-desc" id="projLine" hidden></p>
 
     <!-- 区 1：服务状态。放在最前，因为「能不能创建」由它决定，
          用户先读表单、填完再被告知服务没起，等于白填一遍。 -->
@@ -361,7 +364,7 @@
     .pk-cap { margin-top: 14px; }
 </style>
 
-<script src="/js/app.js?v=4.2"></script>
+<script src="/js/app.js?v=4.5"></script>
 <script>
     (function () {
         'use strict';
@@ -409,6 +412,47 @@
          * 自己决定是否刷新，比无声地空转诚实。
          */
         var POLL_MAX_FAILS = 5;
+
+        /** 从 ?code= 带进来的课题编码；空串表示独立工具模式，不写课题进度 */
+        var projectCode = '';
+
+        /**
+         * 已上报过「出包完成」的任务号。
+         *
+         * <p><b>为什么必须去重：</b>ready 分支会被反复进入——轮询的最后一轮、
+         * 409 复用已有任务后的重新接续、刷新页面后 resumeTask 接上的那一件。
+         * 每进一次追加一行，且 done_time 会刷新成不同时刻，于是「第 5 步是什么
+         * 时候确认的」变成一个随刷新而变的数。用 taskId 做键，同一件只报一次。
+         */
+        var packStepReported = new Set();
+
+        function readProjectCode() {
+            try {
+                return new URLSearchParams(location.search).get('code') || '';
+            } catch (e) {
+                return '';
+            }
+        }
+
+        /**
+         * 页头的课题上下文。
+         *
+         * <p>没有 ?code= 时整段不执行：本页仍可从左侧「研究包」直接进入，
+         * 是独立工具，不该凭空出现课题标识。
+         */
+        function renderProjectContext(code) {
+            projectCode = code;
+            var link = document.createElement('a');
+            link.className = 'btn';
+            link.href = '/app/workspace?code=' + encodeURIComponent(code);
+            link.textContent = '回工作台';
+            document.getElementById('pageActions').appendChild(link);
+
+            var line = document.getElementById('projLine');
+            line.hidden = false;
+            // textContent：code 来自 URL，不参与 HTML 拼接
+            line.textContent = '正在为课题 ' + code + ' 生成研究包';
+        }
 
         var state = {
             workerAlive: null,
@@ -1133,6 +1177,44 @@
             }, delay);
         }
 
+        /**
+         * 出包成功后把第 5 步记到课题上。
+         *
+         * <p>上报失败不阻断下载：包已经在磁盘上，步骤记录只是附属信息，
+         * 不该因为它取不到而让用户拿不到产物。失败时把 taskId 从已报集合
+         * 里移除，用户从「看那一件」重新进入同一件时还有一次重报的机会。
+         */
+        function reportPackStep(d) {
+            if (!projectCode || !d || !d.taskId) {
+                return;
+            }
+            if (packStepReported.has(d.taskId)) {
+                return;                    // 同一件只报一次，理由见 packStepReported 注释
+            }
+            packStepReported.add(d.taskId);
+            CCR.api('/api/projects/' + encodeURIComponent(projectCode) + '/steps/pack', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                // evidence 记的是包身份：packId 与 taskId 一起才能追回是这一次取数。
+                body: JSON.stringify({
+                    evidence: JSON.stringify({ packId: d.packId || '', taskId: d.taskId }),
+                    note: ''
+                })
+            }).then(function (r) {
+                // 后端把失败（步骤表未建等）放在 200 的 error 字段里，
+                // CCR.api 不会抛；不查这一下，这一步会被当成已记下而实际没有。
+                if (r && r.error) {
+                    throw new Error(r.error);
+                }
+            }).catch(function (e) {
+                packStepReported.delete(d.taskId);
+                var slot = el('noticeSlot');
+                if (slot) {
+                    slot.appendChild(CCR.errorNotice('课题进度未记下：' + (e.detail || e.message)));
+                }
+            });
+        }
+
         async function tick(seq) {
             if (seq !== state.pollSeq || !state.taskId) {
                 return;
@@ -1196,6 +1278,9 @@
                 loadAudits();
                 if (d.status === 'ready') {
                     showDownload(d);
+                    // 只有拿到 ready + packId 才算「出包完成」，故上报挂在这里；
+                    // 重复进入本分支由 reportPackStep 内部的 taskId 去重挡住。
+                    reportPackStep(d);
                 }
                 return;
             }
@@ -1619,6 +1704,14 @@
 
         (async function () {
             var session = await CCR.shell('pack');
+
+            // 只有从课题工作台带 ?code= 进来时才建立课题上下文。
+            // 放在 gateByRole 之前：只读角色看不到表单，但回工作台的路不该被一起藏掉。
+            var pcode = readProjectCode();
+            if (pcode) {
+                renderProjectContext(pcode);
+            }
+
             if (!gateByRole(session && session.role)) {
                 return;
             }

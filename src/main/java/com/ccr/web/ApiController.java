@@ -1,6 +1,7 @@
 package com.ccr.web;
 
 import com.ccr.config.DeploymentProperties;
+import com.ccr.web.auth.RolePolicy;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
@@ -37,6 +38,18 @@ public class ApiController {
     private final ExportService exporter;
     private final VariableService variables;
     private final EtlService etl;
+
+    /**
+     * 数据集访问判定。
+     *
+     * <p>按字段注入而不是加进构造器：构造器已 9 个位置参数，加第 10 个
+     * 要改三处测试的 {@code new ApiController(...)}，且位置错位不会报错
+     * （多个服务返回类型相同）。这里正是那段注释所说的「按需注入」路径。
+     * 单测不注入该字段时为 null，{@link #filterVisibleDatasets} 会跳过过滤，
+     * 不影响既有的接口测试。
+     */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.ccr.web.auth.UserService access;
 
     /**
      * <p><b>参数已到 9 个，这里记录一次取舍。</b>继续往构造器里加服务，
@@ -170,26 +183,129 @@ public class ApiController {
      * 现改为读 {@code research_project} 表。
      */
     @GetMapping("/projects")
-    public Map<String, Object> projects() {
-        return projects.list();
+    public Map<String, Object> projects(jakarta.servlet.http.HttpServletRequest req) {
+        Map<String, Object> m = projects.list();
+        filterVisibleProjects(m, session(req));
+        return m;
     }
 
-    /** 新建课题。body: projectName / ownerName / stage / progress / ethicNo / description */
+    /**
+     * 按课题成员过滤清单。
+     *
+     * <p>规则与 {@code UserService.datasetAccess} 第 4 条一致：<b>没配成员的课题
+     * 对全员可见</b>。不做这条，升级当天所有存量课题会对研究者消失；
+     * 做过头（一律按成员过滤），则新建的课题负责人自己也看不见。
+     *
+     * <p>{@code hiddenCount} 同样是给管理员的解释位：有人反馈「少了两个课题」时，
+     * 先看这个数，再去查成员配置，而不是从头怀疑权限。
+     */
+    private void filterVisibleProjects(Map<String, Object> overview, AuthService.Session s) {
+        if (access == null) {
+            return;
+        }
+        if ("ADMIN".equals(com.ccr.web.auth.RolePolicy.normalize(s.role()))) {
+            return;
+        }
+        java.util.Set<String> memberOf = access.visibleProjects(s.user(), s.role());
+        if (memberOf == null) {
+            return;
+        }
+        java.util.Set<String> configured = access.configuredProjects();
+        Object rowsObj = overview.get("rows");
+        if (!(rowsObj instanceof java.util.List<?> rows)) {
+            return;
+        }
+        java.util.List<Map<String, Object>> visible = new java.util.ArrayList<>();
+        int hidden = 0;
+        for (Object o : rows) {
+            if (!(o instanceof Map<?, ?> raw)) {
+                continue;
+            }
+            @SuppressWarnings("unchecked")
+            Map<String, Object> r = (Map<String, Object>) raw;
+            String code = String.valueOf(r.get("projectCode"));
+            if (memberOf.contains(code) || !configured.contains(code)) {
+                visible.add(r);
+            } else {
+                hidden++;
+            }
+        }
+        overview.put("rows", visible);
+        overview.put("hiddenCount", hidden);
+    }
+
+    /**
+     * 新建课题。body: projectName / ownerName / stage / progress / ethicNo / description
+     *
+     * <p>原先没有角色校验：任何登录用户（包括只读）都能建课题。
+     * 只读角色的存在意义就是「不产生数据资产」，能建课题就名不副实了。
+     */
     @PostMapping("/projects")
-    public Map<String, Object> createProject(@RequestBody Map<String, String> body) {
+    public Map<String, Object> createProject(@RequestBody Map<String, String> body,
+                                             jakarta.servlet.http.HttpServletRequest req) {
+        requireWriter(req);
         return projects.create(body);
     }
 
     /** 更新课题阶段与进度。body: stage / progress / projectStatus，只改给出的字段 */
     @PutMapping("/projects/{code}")
     public Map<String, Object> updateProject(@PathVariable String code,
-                                             @RequestBody Map<String, String> body) {
+                                             @RequestBody Map<String, String> body,
+                                             jakarta.servlet.http.HttpServletRequest req) {
+        requireWriter(req);
+        requireProjectMember(req, code);
         return projects.update(code, body);
+    }
+
+    /**
+     * 课题的五步证据：哪几步已确认、各自依据什么。
+     *
+     * <p>只读角色也能看——「这个课题做到哪了」属于项目概况，不是敏感数据；
+     * 拦掉只读角色会让评审人无法判断进度，而他能看到的临床数据本来就更多。
+     */
+    @GetMapping("/projects/{code}/steps")
+    public Map<String, Object> projectSteps(@PathVariable String code,
+                                            jakarta.servlet.http.HttpServletRequest req) {
+        requireProjectMember(req, code);
+        return projects.steps(code);
+    }
+
+    /**
+     * 确认某一步完成。body: {@code evidence}（页面当时的实测事实，JSON 字符串）
+     * 与 {@code note}（人工说明），两者都可空。
+     */
+    @PostMapping("/projects/{code}/steps/{key}")
+    public Map<String, Object> markProjectStep(@PathVariable String code,
+                                               @PathVariable String key,
+                                               @RequestBody(required = false) Map<String, String> body,
+                                               jakarta.servlet.http.HttpServletRequest req) {
+        requireWriter(req);
+        requireProjectMember(req, code);
+        return projects.markStep(code, key, body);
+    }
+
+    /** 撤销某一步的确认（软删，保留上一次的说明与时间） */
+    @DeleteMapping("/projects/{code}/steps/{key}")
+    public Map<String, Object> clearProjectStep(@PathVariable String code,
+                                                @PathVariable String key,
+                                                jakarta.servlet.http.HttpServletRequest req) {
+        requireWriter(req);
+        requireProjectMember(req, code);
+        return projects.clearStep(code, key);
     }
 
     /** 软删课题（del_flag=1），不物理删除以免破坏论文可复现性 */
     @DeleteMapping("/projects/{code}")
-    public Map<String, Object> deleteProject(@PathVariable String code) {
+    public Map<String, Object> deleteProject(@PathVariable String code,
+                                             jakarta.servlet.http.HttpServletRequest req) {
+        // 删课题连带其数据集与包的可追溯性，只留管理员
+        AuthService.Session s = session(req);
+        if (!com.ccr.web.auth.RolePolicy.can(s.role(),
+                com.ccr.web.auth.RolePolicy.Capability.PROJECT_DELETE)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN,
+                    "删除课题限管理员。当前角色："
+                            + com.ccr.web.auth.RolePolicy.label(s.role()));
+        }
         return projects.delete(code);
     }
 
@@ -199,8 +315,61 @@ public class ApiController {
      * 与实测（dim_stay 6,623 / fact_score 1,130,878）不符。
      */
     @GetMapping("/datasets")
-    public Map<String, Object> datasets() {
-        return datasets.overview();
+    public Map<String, Object> datasets(jakarta.servlet.http.HttpServletRequest req) {
+        Map<String, Object> m = datasets.overview();
+        filterVisibleDatasets(m, session(req));
+        return m;
+    }
+
+    /**
+     * 按访问级别过滤数据集清单。
+     *
+     * <p><b>为什么必须在服务端过滤，而不是前端藏：</b>清单里带着
+     * {@code tableName} 与行数，前端藏掉只是看不见，接口仍然把
+     * 「有哪些数据集、各多少行」告诉了每一个登录用户。数据集的名称本身
+     * 就是信息（例如「HIV 合并感染队列」）。
+     *
+     * <p>同时返回 {@code hiddenCount}：让管理员知道「有人看不到 N 个」，
+     * 否则「我这怎么少了两个」会被当成 bug 反复排查。
+     */
+    private void filterVisibleDatasets(Map<String, Object> overview, AuthService.Session s) {
+        if (access == null) {
+            // 单测直接 new ApiController(...) 时没有该依赖。
+            // 生产路径由 Spring 注入，不会为 null。
+            return;
+        }
+        Object slot = overview.get("datasets");
+        if (!(slot instanceof Map<?, ?> holder)) {
+            return;
+        }
+        Object rowsObj = holder.get("rows");
+        if (!(rowsObj instanceof java.util.List<?> rows)) {
+            return;
+        }
+        java.util.List<Map<String, Object>> visible = new java.util.ArrayList<>();
+        int hidden = 0;
+        for (Object o : rows) {
+            if (!(o instanceof Map<?, ?> raw)) {
+                continue;
+            }
+            @SuppressWarnings("unchecked")
+            Map<String, Object> r = (Map<String, Object>) raw;
+            Object code = r.get("datasetCode");
+            String level = code == null ? null
+                    : access.datasetAccess(String.valueOf(code), s.user(), s.role());
+            if (level == null) {
+                hidden++;
+            } else {
+                // 把判定结果一并给前端：按钮该不该置灰由它决定，
+                // 但真正的拦截仍在各端点
+                r.put("accessLevel", level);
+                visible.add(r);
+            }
+        }
+        @SuppressWarnings("unchecked")
+        Map<String, Object> writable = (Map<String, Object>) holder;
+        writable.put("rows", visible);
+        writable.put("hiddenCount", hidden);
     }
 
     /** 单表精确行数。大表上是全表扫描，仅供「点开某张表想看确切值」时使用 */
@@ -235,14 +404,65 @@ public class ApiController {
     /** 预览数据集前若干行，不必下载就能确认列与值是否正确 */
     @GetMapping("/datasets/{code}/preview")
     public Map<String, Object> previewDataset(@PathVariable String code,
-                                              @RequestParam(defaultValue = "20") int limit) {
+                                              @RequestParam(defaultValue = "20") int limit,
+                                              jakarta.servlet.http.HttpServletRequest req) {
+        requireDatasetLevel(req, code, "READ");
         return builder.preview(code, limit);
     }
 
     /** 导出前的元数据：列清单、脱敏说明。前端用它展示「将导出什么」 */
     @GetMapping("/datasets/{code}/export-info")
-    public Map<String, Object> exportInfo(@PathVariable String code) {
+    public Map<String, Object> exportInfo(@PathVariable String code,
+                                          jakarta.servlet.http.HttpServletRequest req) {
+        requireDatasetLevel(req, code, "READ");
         return exporter.exportOptions(code);
+    }
+
+    /**
+     * 课题级校验：ADMIN 或该课题成员。
+     *
+     * <p>「未配置成员的课题」不拦 —— 与列表过滤同一口径。若这里拦而列表放行，
+     * 用户会看到课题却改不动，且没有任何提示说明为什么。
+     */
+    private void requireProjectMember(jakarta.servlet.http.HttpServletRequest req, String code) {
+        if (access == null) {
+            return;
+        }
+        AuthService.Session s = session(req);
+        if ("ADMIN".equals(com.ccr.web.auth.RolePolicy.normalize(s.role()))) {
+            return;
+        }
+        java.util.Set<String> configured = access.configuredProjects();
+        if (!configured.contains(code)) {
+            return;
+        }
+        java.util.Set<String> memberOf = access.visibleProjects(s.user(), s.role());
+        if (memberOf == null || !memberOf.contains(code)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN,
+                    "该课题已限定成员，当前账号不是成员");
+        }
+    }
+
+    /**
+     * 数据集级别的访问校验。
+     *
+     * <p>与 {@code requireWriter}（角色级）并存：角色决定「能不能做这类动作」，
+     * 这里决定「能不能动这一份数据」。只判角色会让任意研究助理导出全院的数据集。
+     *
+     * <p>{@code access} 为 null（单测环境）时直接放行，保持既有测试不变。
+     */
+    private void requireDatasetLevel(jakarta.servlet.http.HttpServletRequest req,
+                                     String datasetCode, String required) {
+        if (access == null) {
+            return;
+        }
+        AuthService.Session s = session(req);
+        String level = access.datasetAccess(datasetCode, s.user(), s.role());
+        if (!com.ccr.web.auth.UserService.atLeast(level, required)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN,
+                    "无权访问该数据集（需要 " + required + " 级别，当前"
+                            + (level == null ? "无权限" : level) + "）");
+        }
     }
 
     /**
@@ -272,6 +492,7 @@ public class ApiController {
                               jakarta.servlet.http.HttpServletRequest req,
                               jakarta.servlet.http.HttpServletResponse resp) throws java.io.IOException {
         requireWriter(req);
+        requireDatasetLevel(req, code, "EXPORT");
 
         String fmt = format == null ? "csv" : format.trim().toLowerCase();
         if (!"csv".equals(fmt) && !"xlsx".equals(fmt)) {
@@ -397,6 +618,8 @@ public class ApiController {
     public Map<String, Object> deleteDataset(@PathVariable String code,
                                              jakarta.servlet.http.HttpServletRequest req) {
         requireWriter(req);
+        // 删除比导出更重：导出只是带走副本，删除是不可逆的物理 DROP
+        requireDatasetLevel(req, code, "EDIT");
         return builder.drop(code);
     }
 
@@ -441,9 +664,9 @@ public class ApiController {
      */
     private void requireAdmin(jakarta.servlet.http.HttpServletRequest req) {
         AuthService.Session s = session(req);
-        if (!"ADMIN".equals(s.role())) {
+        if (!RolePolicy.can(s.role(), RolePolicy.Capability.USER_MANAGE)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN,
-                    "该操作限管理员。当前角色：" + s.role());
+                    "该操作限管理员。当前角色：" + RolePolicy.label(s.role()));
         }
     }
 
@@ -457,9 +680,9 @@ public class ApiController {
      */
     private void requireWriter(jakarta.servlet.http.HttpServletRequest req) {
         AuthService.Session s = session(req);
-        if (!"ADMIN".equals(s.role()) && !"RESEARCHER".equals(s.role())) {
+        if (!RolePolicy.can(s.role(), RolePolicy.Capability.WRITE)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN,
-                    "该操作需要科研人员或管理员权限。当前角色：" + s.role());
+                    "该操作需要科研人员或管理员权限。当前角色：" + RolePolicy.label(s.role()));
         }
     }
 

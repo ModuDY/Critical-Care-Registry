@@ -1,0 +1,746 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>课题工作台 · 重症科研数据平台</title>
+    <link rel="stylesheet" href="/css/app.css?v=4.5">
+    <style>
+        /* 五步流程：左侧序号轨 + 右侧内容。不用进度百分比——
+           一个 0–100 的自评数没有可核的定义，会被读成真值。
+           这里只用「已完成 n/5 步」和「当前卡在第几步」。 */
+        .flow { display: flex; flex-direction: column; gap: 0; }
+
+        .step { display: grid; grid-template-columns: 64px 1fr; position: relative; }
+
+        /* 竖线：只在相邻两步之间画，首尾不画 */
+        .step:not(:last-child) .rail::after {
+            content: '';
+            position: absolute;
+            left: 31px;
+            top: 46px;
+            bottom: -8px;
+            width: 1px;
+            background: var(--line);
+        }
+        .step.is-done:not(:last-child) .rail::after { background: var(--ok); opacity: .45; }
+
+        .rail { position: relative; }
+        .dot {
+            width: 32px; height: 32px; border-radius: 50%;
+            display: flex; align-items: center; justify-content: center;
+            font: 600 13px/1 var(--mono, ui-monospace, monospace);
+            border: 1px solid var(--line);
+            background: #FFFFFF; color: var(--sub);
+            margin-top: 14px;
+        }
+        .step.is-done .dot { background: var(--ok); border-color: var(--ok); color: #FFFFFF; }
+        .step.is-now .dot { background: var(--navy); border-color: var(--navy); color: #FFFFFF; }
+
+        .step-body {
+            border: 1px solid var(--line);
+            border-radius: 10px;
+            background: #FFFFFF;
+            padding: 16px 18px;
+            margin-bottom: 14px;
+        }
+        .step.is-now .step-body { border-color: var(--navy-line); box-shadow: 0 1px 0 var(--navy-tint); }
+        .step.is-done .step-body { background: #FCFDFC; }
+
+        .step-h { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+        .step-n { font-size: 15px; font-weight: 600; color: var(--ink); }
+        .step-q { font-size: 13px; color: var(--sub); }
+
+        .crit { margin: 10px 0 0; padding: 0; list-style: none; }
+        .crit li {
+            font-size: 13px; color: var(--text-2); line-height: 1.7;
+            padding-left: 18px; position: relative;
+        }
+        .crit li::before {
+            content: ''; position: absolute; left: 2px; top: 9px;
+            width: 6px; height: 6px; border-radius: 50%;
+            border: 1px solid var(--sub); background: transparent;
+        }
+        .crit li.on::before { background: var(--ok); border-color: var(--ok); }
+
+        .step-act { margin-top: 12px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+
+        /* 方向模板卡：新建课题时从已验证方向起步，而不是从空白开始 */
+        .tpls { display: grid; grid-template-columns: repeat(auto-fill, minmax(258px, 1fr)); gap: 10px; }
+        .tpl {
+            border: 1px solid var(--line); border-radius: 10px;
+            padding: 12px 14px; background: #FFFFFF; cursor: pointer;
+            transition: border-color .14s, background-color .14s;
+        }
+        .tpl:hover { border-color: var(--navy-line); background: var(--navy-tint); }
+        .tpl.on { border-color: var(--navy); background: var(--navy-tint); }
+        .tpl-code { font: 600 12px/1 var(--mono, ui-monospace, monospace); color: var(--brass-text); }
+        .tpl-name { font-size: 13.5px; font-weight: 600; color: var(--ink); margin-top: 5px; line-height: 1.5; }
+        .tpl-claim { font-size: 12.5px; color: var(--text-2); margin-top: 6px; line-height: 1.6; }
+        .tpl-meta { font-size: 12px; color: var(--sub); margin-top: 7px; }
+
+        .ws-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+        .ws-meta { display: flex; gap: 18px; flex-wrap: wrap; margin-top: 10px; font-size: 13px; color: var(--sub); }
+        .ws-meta b { color: var(--text-2); font-weight: 500; }
+
+        .verdict {
+            border-left: 3px solid var(--warn);
+            background: var(--warn-bg);
+            padding: 12px 16px; border-radius: 0 8px 8px 0;
+            font-size: 13.5px; color: var(--warn-text); line-height: 1.75;
+        }
+        .verdict.ok { border-left-color: var(--ok); background: var(--ok-bg); color: var(--ok-text); }
+        .verdict b { font-weight: 600; }
+
+        .empty-ws { padding: 40px 0; text-align: center; color: var(--sub); font-size: 13.5px; }
+    </style>
+</head>
+<body>
+
+<div class="shell">
+    <main class="main">
+        <div id="wsHead"></div>
+        <div id="noticeSlot"></div>
+        <div id="bodySlot"></div>
+    </main>
+</div>
+
+<script src="/js/app.js?v=4.5"></script>
+<script>
+    (function () {
+        'use strict';
+
+        /**
+         * 五步工作流。
+         *
+         * 每一步都对应平台里一个真实页面，且判据都是二值的、当场可核的。
+         * 刻意不设「进度 %」：本项目自己有一条禁令——不得把质量做成一
+         * 个可排序的单一分数。百分比与它同型：0–100 这个数没有任何定义，
+         * 填 60 的人和填 80 的人指的是两件事，但报表上看起来可比。
+         * 所以这里只报「已完成 n/5 步」与「当前卡在第几步」。
+         */
+        var STEPS = [
+            {
+                key: 'pico',
+                name: '立题',
+                q: '这个课题要回答什么？主终点是什么？',
+                crit: [
+                    '主终点已写明，且不是死亡率（A 院 168 例死亡只容 16 个协变量，B 院 20 例只容 2 个）',
+                    '证据层级已定：E1 确定性可复算 / E2 结构描述 / E3 口径敏感性带',
+                    '至少写出一条「本课题不做」——没有这条，评审第一问就会把它撑破'
+                ],
+                href: null,
+                cta: '在下面填写'
+            },
+            {
+                key: 'cohort',
+                name: '定队列',
+                q: '哪些 ICU 停留进了队列？纳排每一步各掉了谁？',
+                crit: [
+                    '纳排漏斗四类自洽（剩余数不大于上一步、排除数等于相邻两步之差、末步等于最终例数）',
+                    '末步例数已记录——后面所有分母都以它为准',
+                    '入排标准里没有「事后才知道」的条件（比如按结局倒推入选）'
+                ],
+                href: '/app/cohort',
+                cta: '去筛队列'
+            },
+            {
+                key: 'vars',
+                name: '定变量',
+                q: '关键变量覆盖率够不够？缺的是哪一种缺？',
+                crit: [
+                    '每个关键变量都有实测覆盖率，不用「应该有」代替',
+                    '缺项已分类：源里没有（L，不可救）／装载口径未开（G，可换工时）／未测量',
+                    '没有把「源里有、目标库没搬」也算成「源里没有」——两者补齐代价差一个量级'
+                ],
+                href: '/app/variables',
+                cta: '去查变量'
+            },
+            {
+                key: 'table',
+                name: '出表',
+                q: '这批人长什么样？组间有没有差异？',
+                crit: [
+                    'Table 1 已出表，且分组变量与主终点一致',
+                    '小样本格显示「拒算」而不是静默给出 p 值（每组 < 10 例时不发布 p）',
+                    '同时给了 SMD——p 值随样本量变小，SMD 与样本量无关'
+                ],
+                href: '/app/baseline',
+                cta: '去出 Table 1'
+            },
+            {
+                key: 'pack',
+                name: '出包',
+                q: '这个结果，别人能不能复现？',
+                crit: [
+                    '研究包已生成，含数据批号（load_batch）与算法版本',
+                    '图是 300dpi 三后端导出，不是截图',
+                    '包里的数能追到具体某一次取数——否则半年后无法回答「这个数怎么来的」'
+                ],
+                href: '/app/pack',
+                cta: '去生成研究包'
+            }
+        ];
+
+        /**
+         * 七个已验证方向（出自《科研方向总纲 v5》§1）。
+         *
+         * 这是本页最重要的东西：平台里已经有七条「数据已验证可得、只等一次
+         * 干净重跑」的方向，但用户新建课题时完全看不到它们，只能从空白开始想。
+         * 把方向摆到第一步，等于把「做什么科研」这个问题从用户脑子里
+         * 搬回系统里。
+         */
+        var TEMPLATES = [
+            {
+                code: 'D10',
+                name: '跨院 AKI 分类差异的测量学归因',
+                claim: '同一套 KDIGO 算法在两院落地的差异，可分解为可复算的测量学环节之和。',
+                level: 'E1 + E3',
+                layers: '1 层',
+                outcome: '差异的可加分解量表（每环贡献多少个百分点），不报发生率',
+                avoid: '不得报「两院 AKI 发生率差异」'
+            },
+            {
+                code: 'D1',
+                name: 'SOFA 整项系统性缺失 + 边界算符 + 跨院同名不同义',
+                claim: '三类结构变异各把「疑似脓毒症」队列偏了多少例，并给出对手自陈给不出的那个数。',
+                level: 'E1 + E2 + E3',
+                layers: '1–2 层',
+                outcome: '三类结构变异各自的偏移例数与方向',
+                avoid: '须过 kappa 生死线；归因半段依赖 G1+G2+G3'
+            },
+            {
+                code: 'D5',
+                name: '平台代为派生体制下的失效可检测性分级',
+                claim: '报告规范盖住哪几类失效、漏掉哪几类、漏掉的是否可被任何工程拦截层发现。',
+                level: 'E1',
+                layers: '0 层',
+                outcome: '7 类失效 × 3 个拦截层的检出矩阵 + 可被他人套用的检查项',
+                avoid: '不得写「我们提出报告规范」——已被 JAMIA 2026 完整占位'
+            },
+            {
+                code: 'D1b',
+                name: '不同完整度的 SOFA 到底能不能比',
+                claim: '不同完整度的 SOFA 不可比，而不可比的程度可以量化（含一处逆序）。',
+                level: 'E2',
+                layers: '0 层',
+                outcome: '不可比程度的量化',
+                avoid: '不得单独投稿，唯一合法形态是 D1 的第二章'
+            },
+            {
+                code: 'D2',
+                name: '评估时间戳形态 × 每停留最长漏评估时长',
+                claim: '两院「评估节奏」是两种数据结构；主结果是每停留最长漏评估时长。',
+                level: 'E2',
+                layers: '1 层',
+                outcome: '每停留最长漏评估时长（同刻配对为条件主结果）',
+                avoid: '不设「冲一冲」档，只能作护理质控专项，不能当临床研究方向立项'
+            },
+            {
+                code: 'D7',
+                name: 'CRRT 处方强度与治疗连续性',
+                claim: 'BFR / QD / UFR 的分布形态与 2026 版中国指南区间的偏离计数（不是达标判定）。',
+                level: 'E2',
+                layers: '2 层',
+                outcome: '三个参数的偏离计数',
+                avoid: '不得做「是否达标」的判定，只报偏离计数'
+            },
+            {
+                code: 'D4',
+                name: '单院 KDIGO 三条标准的可评估性拆解',
+                claim: '三条标准各自能评估多少例，缺口可量化且有上界。',
+                level: 'E1 + E2',
+                layers: '1 层',
+                outcome: '三条标准各自可评估例数 + 缺口构成与上界',
+                avoid: '「本院 AKI 发生率」只作背景数字，不作卖点'
+            }
+        ];
+
+        var STATE_KEY = 'ccr.ws.';
+        var currentCode = null;
+        /**
+         * 当前课题在服务器上的记录。
+         *
+         * 用它是因为：五步里只有「定队列」这一步在服务器上有客观信号
+         * （cohort_size 由队列页写回，是当时实测的人数）。其余四步没有，
+         * 只能人工判断。有可核信号的地方却用自报，会让「已完成 n/5」
+         * 变成谁点谁对——那正是本项目禁止的「把质量做成一个数」。
+         */
+        var currentProj = null;
+
+        /**
+         * 服务器上的步骤证据，形如 {vars:{doneAt,evidence,note}, ...}。
+         *
+         * 与 currentProj 同理：它是「这一步被谁在什么状态下确认过」的服务器纪录，
+         * 换台机器、换个人打开看到的是同一份。localStorage 只作为表格未建时的
+         * 兜底，不能反过来压过服务器。
+         */
+        var stepRows = {};
+
+        /** 步骤证据表未建（后端 degraded）。此时进度只能留在本机，UI 要明说。 */
+        var stepDegraded = false;
+
+        function el(id) { return document.getElementById(id); }
+
+        function loadState(code) {
+            try {
+                return JSON.parse(localStorage.getItem(STATE_KEY + code) || '{}');
+            } catch (e) {
+                return {};
+            }
+        }
+
+        function saveState(code, s) {
+            try { localStorage.setItem(STATE_KEY + code, JSON.stringify(s)); } catch (e) { /* 隐私模式忽略 */ }
+        }
+
+        /**
+         * 拉取「哪几步已在服务器上确认」。
+         *
+         * <p><b>为什么失败与 degraded 都不中断整页：</b>工作台的主体——课题名、
+         * 队列例数、研究问题——全部来自 /api/projects，这里只补一条附属信息。
+         * 表还没建时后端返回 degraded 而不是 500，正是为了让页面照常打开；
+         * 前端若把这个分支当错误抛出去，等于把后端的降级白做了。故两种情形
+         * 都把 stepRows 置空，交给 stepDone 回落 localStorage。
+         */
+        async function loadStepRows(code) {
+            stepRows = {};
+            stepDegraded = false;
+            try {
+                var d = await CCR.api('/api/projects/' + encodeURIComponent(code) + '/steps');
+                if (d && d.degraded) {
+                    stepDegraded = true;
+                    return;
+                }
+                var map = {};
+                ((d && d.rows) || []).forEach(function (r) {
+                    if (!r || !r.stepKey) { return; }
+                    map[r.stepKey] = {
+                        doneAt: r.doneAt || '',
+                        evidence: r.evidence || '',
+                        note: r.note || ''
+                    };
+                });
+                stepRows = map;
+            } catch (e) {
+                // 读不到就当没有：下面会退回本机标记，页面不该因附属信息白掉。
+                stepRows = {};
+            }
+        }
+
+        function stepDone(state, key) {
+            if (key === 'pico') {
+                return !!(state.outcome && state.level && state.avoid);
+            }
+            // 「定队列」以服务器上的队列快照为准。
+            // 一旦存过队列，人数就是判据：>0 视为完成，0 例视为未完成
+            // （0 例是「按这组条件一个都没有」，是个结论，但据此开不了一个课题）。
+            // 没存过队列时退回人工标记——那是唯一可用的信号，但不能反过来
+            // 让「已存 0 例」被人工勾成完成。
+            if (key === 'cohort' && currentProj
+                    && typeof currentProj.cohortSize === 'number') {
+                return currentProj.cohortSize > 0;
+            }
+            // 定变量 / 出表 / 出包三步：服务器上有证据行才算完成。
+            // 没有行时才回落 localStorage——那是步骤表建起来之前记下的旧进度，
+            // 直接丢掉会让老用户的「已完成 4/5」一夜之间清零。
+            // 只认这三个键：pico 的判据是填写的三项、cohort 的判据是队列快照，
+            // 若让任意 step_key 都能让它们变「已完成」，就绕过了各自的客观信号。
+            if ((key === 'vars' || key === 'table' || key === 'pack') && stepRows[key]) {
+                return true;
+            }
+            return state.done && state.done[key] === true;
+        }
+
+        /** 是否已有服务器记录的队列快照。有则不再提供「标记完成」按钮。 */
+        function hasCohortSnapshot() {
+            return !!(currentProj && typeof currentProj.cohortSize === 'number');
+        }
+
+        function renderHead(p) {
+            var stageLabel = {
+                draft: '方案设计', data_prep: '数据准备', analysis: '统计分析',
+                writing: '论文撰写', closed: '已结题'
+            }[p.stage] || p.stage || '—';
+
+            el('wsHead').innerHTML =
+                '<div class="page-head ws-head">' +
+                    '<div>' +
+                        '<div class="eyebrow">课题工作台</div>' +
+                        '<h1 class="page-title">' + CCR.escape(p.projectName || p.name || '未命名课题') + '</h1>' +
+                        '<div class="ws-meta">' +
+                            '<span>编码 <b class="mono">' + CCR.escape(p.projectCode || p.code || '—') + '</b></span>' +
+                            '<span>阶段 <b>' + CCR.escape(stageLabel) + '</b></span>' +
+                            '<span>负责人 <b>' + CCR.escape(p.ownerName || '—') + '</b></span>' +
+                            '<span>队列 <b>' + (typeof p.cohortSize === 'number'
+                                ? CCR.n(p.cohortSize) + ' 例'
+                                : '未定') + '</b></span>' +
+                            '<span>伦理批件 <b>' + CCR.escape(p.ethicNo || '未填') + '</b></span>' +
+                        '</div>' +
+                    '</div>' +
+                    '<div class="page-actions">' +
+                        '<a class="btn" href="/app/projects">返回课题列表</a>' +
+                        '<a class="btn" href="/app/dashboard">数据概览</a>' +
+                    '</div>' +
+                '</div>';
+        }
+
+        function renderEmpty(msg) {
+            el('wsHead').innerHTML =
+                '<div class="page-head"><div>' +
+                    '<div class="eyebrow">课题工作台</div>' +
+                    '<h1 class="page-title">未找到课题</h1>' +
+                '</div></div>';
+            el('bodySlot').innerHTML = '<div class="card"><div class="empty-ws">' +
+                CCR.escape(msg) +
+                '<div style="margin-top:16px"><a class="btn btn-primary" href="/app/projects">返回课题列表</a></div>' +
+                '</div></div>';
+        }
+
+        function renderSteps(state) {
+            var doneCount = STEPS.filter(function (s) { return stepDone(state, s.key); }).length;
+            var nowIdx = 0;
+            for (var i = 0; i < STEPS.length; i++) {
+                if (!stepDone(state, STEPS[i].key)) { nowIdx = i; break; }
+                nowIdx = STEPS.length;
+            }
+
+            var html = '<div class="card" style="margin-top:28px">' +
+                '<h2 class="card-title">研究流程' +
+                '<span class="count">已完成 ' + doneCount + '/' + STEPS.length + ' 步</span></h2>' +
+                '<div class="flow">';
+
+            STEPS.forEach(function (s, i) {
+                var done = stepDone(state, s.key);
+                var isNow = (i === nowIdx) && !done;
+                // 步骤链接必须带上课题编码：不带的话点进队列/变量/基线页，
+                // 那些页面不知道自己在为哪个课题干活，筛完的队列也存不回来
+                // ——等于把用户又扔回「一个没有上下文的工具」。
+                var href = s.href
+                    ? s.href + (currentCode ? '?code=' + encodeURIComponent(currentCode) : '')
+                    : null;
+
+                var action;
+                if (s.key === 'pico') {
+                    action = '<span class="muted" style="font-size:12.5px">在下方「研究问题」区填写后自动完成</span>';
+                } else if (s.key === 'cohort' && hasCohortSnapshot()) {
+                    action = '<span class="muted" style="font-size:12.5px">已存队列 '
+                        + CCR.n(currentProj.cohortSize) + ' 例（以服务器记录为准，不可手改）</span>';
+                } else {
+                    action = '<button class="btn btn-sm' + (done ? '' : ' btn-primary')
+                        + '" data-toggle="' + s.key + '">'
+                        + (done ? '撤销完成' : '标记为完成') + '</button>';
+                }
+
+                html += '<div class="step' + (done ? ' is-done' : '') + (isNow ? ' is-now' : '') + '">' +
+                    '<div class="rail"><div class="dot">' + (done ? '✓' : (i + 1)) + '</div></div>' +
+                    '<div class="step-body">' +
+                        '<div class="step-h">' +
+                            '<span class="step-n">' + (i + 1) + '. ' + s.name + '</span>' +
+                            '<span class="step-q">' + CCR.escape(s.q) + '</span>' +
+                            (isNow ? '<span class="tag tag-red">当前</span>' : '') +
+                        '</div>' +
+                        '<ul class="crit">' +
+                            s.crit.map(function (c) { return '<li' + (done ? ' class="on"' : '') + '>' + CCR.escape(c) + '</li>'; }).join('') +
+                        '</ul>' +
+                        '<div class="step-act">' +
+                            (href
+                                ? '<a class="btn' + (isNow ? ' btn-primary' : '') + '" href="' + href + '">' + s.cta + '</a>'
+                                : '') +
+                            action +
+                        '</div>' +
+                    '</div>' +
+                '</div>';
+            });
+
+            html += '</div></div>';
+            return html;
+        }
+
+        function renderPico(state) {
+            var chosen = state.tpl || '';
+            var tplHtml = '<div class="tpls">' + TEMPLATES.map(function (t) {
+                return '<div class="tpl' + (chosen === t.code ? ' on' : '') + '" data-tpl="' + t.code + '">' +
+                    '<div class="tpl-code">' + t.code + '</div>' +
+                    '<div class="tpl-name">' + CCR.escape(t.name) + '</div>' +
+                    '<div class="tpl-claim">' + CCR.escape(t.claim) + '</div>' +
+                    '<div class="tpl-meta">' + t.level + ' · 距分析就绪 ' + t.layers + '</div>' +
+                '</div>';
+            }).join('') + '</div>';
+
+            return '<div class="card" style="margin-top:28px">' +
+                '<h2 class="card-title">第 1 步 · 研究问题' +
+                '<span class="count">从已验证方向起步，或自己写</span></h2>' +
+                '<p class="page-desc" style="margin:0 0 14px">' +
+                    '下面七条是本项目已经验过数据可得的真实方向（出自《科研方向总纲 v5》§1）。' +
+                    '点一个会自动填好主终点与红线，你可以在右边改。' +
+                '</p>' +
+                tplHtml +
+                '<div style="margin-top:20px" class="form-grid">' +
+                    '<div class="field" style="grid-column:1/-1">' +
+                        '<label for="wOutcome">主终点（要交付的那个量）</label>' +
+                        '<input id="wOutcome" type="text" maxlength="500" placeholder="如：差异的可加分解量表；不是「发生率差异」" value="' + CCR.escape(state.outcome || '') + '">' +
+                    '</div>' +
+                    '<div class="field">' +
+                        '<label for="wLevel">证据层级</label>' +
+                        '<select id="wLevel">' +
+                            ['', 'E1 确定性可复算', 'E2 结构描述', 'E3 口径敏感性带'].map(function (v) {
+                                var val = v.split(' ')[0];
+                                return '<option value="' + val + '"' + (state.level === val ? ' selected' : '') + '>' + (v || '— 请选择 —') + '</option>';
+                            }).join('') +
+                        '</select>' +
+                    '</div>' +
+                    '<div class="field" style="grid-column:1/-1">' +
+                        '<label for="wAvoid">本课题不做的是什么（至少一条）</label>' +
+                        '<input id="wAvoid" type="text" maxlength="500" placeholder="如：不得报两院 AKI 发生率差异" value="' + CCR.escape(state.avoid || '') + '">' +
+                    '</div>' +
+                '</div>' +
+                '<div class="form-actions" style="margin-top:14px;display:flex;gap:8px">' +
+                    '<button class="btn btn-primary" id="savePico" type="button">保存第 1 步</button>' +
+                    '<button class="btn" id="pushDesc" type="button">写入课题说明（服务器）</button>' +
+                '</div>' +
+                '<div class="filter-error" id="picoErr" hidden></div>' +
+            '</div>';
+        }
+
+        function renderVerdict(state) {
+            var doneCount = STEPS.filter(function (s) { return stepDone(state, s.key); }).length;
+            if (doneCount === STEPS.length) {
+                return '<div class="verdict ok" style="margin-top:24px">' +
+                    '<b>五步已齐。</b>可以出包对外交付了。' +
+                    '出包前请确认：图是 300dpi、包里含批号与算法版本、' +
+                    '任何一个数都能追到具体某一次取数。</div>';
+            }
+            var now = STEPS[0];
+            for (var i = 0; i < STEPS.length; i++) {
+                if (!stepDone(state, STEPS[i].key)) { now = STEPS[i]; break; }
+            }
+            return '<div class="verdict" style="margin-top:24px">' +
+                '<b>下一步：第 ' + (STEPS.indexOf(now) + 1) + ' 步「' + now.name + '」。</b>' +
+                CCR.escape(now.q) +
+                ' 判据有三条，都在上面那张卡里；三条都成立才算这一步完成。' +
+                '</div>';
+        }
+
+        function renderStepNotice() {
+            var slot = el('noticeSlot');
+            slot.innerHTML = '';
+            if (stepDegraded) {
+                // 必须挂在这里而不是标题旁：这几个字讲的是「页面上的勾能不能信」，
+                // 属于全页生效的前提，放进步骤卡里会被读成某一小节的备注。
+                // CCR.notice 只造元素、不自动挂载，故显式 append。
+                slot.appendChild(CCR.notice('warn', '进度只在本机',
+                    '步骤证据表尚未建（029_project_step.sql），本页记录的「已完成」' +
+                    '只存在这台机器的浏览器里：换台设备或换另一个人打开都会看到未完成。'));
+            }
+        }
+
+        function render(p) {
+            var code = p.projectCode || p.code;
+            currentCode = code;
+            // 先落到模块级变量：renderSteps / stepDone 都要用它，
+            // 而它们是被下面的 renderHead 与 innerHTML 间接调用的，不适合层层传参。
+            currentProj = p;
+            var state = loadState(code);
+            renderHead(p);
+            renderStepNotice();
+            el('bodySlot').innerHTML =
+                renderSteps(state) +
+                renderPico(state) +
+                renderVerdict(state);
+            bind(p, state);
+        }
+
+        /**
+         * 步骤的完成 / 撤销——走服务器，不再只写 localStorage。
+         *
+         * <p>只写本地时，「已完成 4/5」是一个只有本人看得见的数；两个人看同一个
+         * 课题会得到两份不同的进度，而界面上没有任何东西提示他们看到的不一样。
+         *
+         * <p>写入成功后必须重新拉一次 steps 再渲染：本页已经不自己维护完成状态，
+         * 若只改本地变量，下一次刷新又会被服务器上的旧状态覆盖回来。
+         */
+        async function toggleStepServer(key, btn) {
+            // 用与按钮文案同一个判定（stepDone），而不是只看 stepRows：
+            // 老数据里 localStorage 可能已标完成而服务器上没有行，此时按钮显示
+            // 「撤销完成」，点下去就必须是撤销。若按 stepRows 判断，会把撤销
+            // 走成 POST，反而把这一步正式记成完成。
+            var wasDone = stepDone(loadState(currentCode), key);
+            btn.disabled = true;
+            btn.textContent = wasDone ? '撤销中…' : '记录中…';
+            var url = '/api/projects/' + encodeURIComponent(currentCode) + '/steps/' + key;
+            try {
+                var res;
+                if (wasDone) {
+                    res = await CCR.api(url, { method: 'DELETE' });
+                } else {
+                    // 工作台没有实测值可交：evidence 留空，只记「谁在何时确认」。
+                    // 真正的实测证据（覆盖率分母、Table 1 行数、pack_id）由
+                    // 变量页 / 基线页 / 出包页在出结果时写入，这里不伪造。
+                    res = await CCR.api(url, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ evidence: '', note: '' })
+                    });
+                }
+                // 后端把「表未建」这类失败放在 200 的 error 字段里，
+                // 不抛 HTTP 错误；不查这一下，失败会被当成成功静默吞掉。
+                if (res && res.error) {
+                    throw new Error(res.error);
+                }
+                if (wasDone) {
+                    // 撤销后要顺手清掉本地旧标记：stepDone 在服务器无行时会回落
+                    // 到 localStorage，不清的话撤销成功、界面却仍显示「已完成」，
+                    // 用户会以为撤销没生效而反复点击。
+                    var st = loadState(currentCode);
+                    if (st.done) {
+                        st.done[key] = false;
+                        saveState(currentCode, st);
+                    }
+                }
+                await loadStepRows(currentCode);
+                render(currentProj);
+            } catch (e) {
+                btn.disabled = false;
+                btn.textContent = wasDone ? '撤销完成' : '标记为完成';
+                el('noticeSlot').appendChild(CCR.errorNotice(
+                    '步骤状态写入失败：' + (e.detail || e.message)));
+            }
+        }
+
+        function bind(p, state) {
+            var code = currentCode;
+
+            // 方向模板选择
+            Array.prototype.forEach.call(document.querySelectorAll('.tpl'), function (n) {
+                n.addEventListener('click', function () {
+                    var c = n.getAttribute('data-tpl');
+                    var t = TEMPLATES.filter(function (x) { return x.code === c; })[0];
+                    if (!t) { return; }
+                    state.tpl = t.code;
+                    state.outcome = t.outcome;
+                    state.level = t.level.split(' ')[0];
+                    state.avoid = t.avoid;
+                    saveState(code, state);
+                    render(p);
+                });
+            });
+
+            var sp = el('savePico');
+            if (sp) {
+                sp.addEventListener('click', function () {
+                    var outcome = el('wOutcome').value.trim();
+                    var level = el('wLevel').value;
+                    var avoid = el('wAvoid').value.trim();
+                    var err = el('picoErr');
+                    var miss = [];
+                    if (!outcome) { miss.push('主终点'); }
+                    if (!level) { miss.push('证据层级'); }
+                    if (!avoid) { miss.push('「不做」的那一条'); }
+                    if (miss.length) {
+                        err.hidden = false;
+                        err.textContent = '还差：' + miss.join('、') + '。这三项是第 2–5 步判据的前提，不能跳过。';
+                        return;
+                    }
+                    err.hidden = true;
+                    state.outcome = outcome;
+                    state.level = level;
+                    state.avoid = avoid;
+                    saveState(code, state);
+                    render(p);
+                });
+            }
+
+            var pd = el('pushDesc');
+            if (pd) {
+                pd.addEventListener('click', async function () {
+                    var outcome = el('wOutcome').value.trim();
+                    var level = el('wLevel').value;
+                    var avoid = el('wAvoid').value.trim();
+                    if (!outcome || !level || !avoid) {
+                        el('picoErr').hidden = false;
+                        el('picoErr').textContent = '先把三项填完再写入服务器。';
+                        return;
+                    }
+                    var desc = '【主终点】' + outcome + '　【证据层级】' + level + '　【不做】' + avoid;
+                    pd.disabled = true;
+                    try {
+                        // 只传 description：update 是「传什么改什么」的语义，
+                        // 顺手带上 progress:0 会把用户自评的进度清成 0。
+                        var r = await CCR.api('/api/projects/' + encodeURIComponent(currentCode), {
+                            method: 'PUT',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ description: desc })
+                        });
+                        if (r && r.error) { throw new Error(r.error); }
+                        el('picoErr').hidden = true;
+                        // CCR.notice 只负责造元素，不负责挂载；且它只有
+                        // info / warn / bad 三种色条（CSS 里没有 .n-ok）。
+                        var slot = el('noticeSlot');
+                        slot.innerHTML = '';
+                        slot.appendChild(CCR.notice('info', '已保存',
+                            '研究问题已写入课题说明，刷新或换设备仍在。'));
+                    } catch (err) {
+                        el('picoErr').hidden = false;
+                        el('picoErr').textContent = '写入失败：' + (err.message || err);
+                    } finally {
+                        pd.disabled = false;
+                    }
+                });
+            }
+
+            // 步骤完成标记
+            Array.prototype.forEach.call(document.querySelectorAll('[data-toggle]'), function (n) {
+                n.addEventListener('click', function () {
+                    var k = n.getAttribute('data-toggle');
+                    // 定变量 / 出表 / 出包三步落库：这三步没有服务器侧的客观信号
+                    // （不像定队列有 cohort_size），只能人工确认，但确认本身必须
+                    // 落在服务器上才叫「这个课题的进度」。
+                    // 表格未建（degraded）时退回旧的本机记录，行为与升级前一致，
+                    // 页头那条 warn 已经说明了为什么。
+                    if (!stepDegraded && (k === 'vars' || k === 'table' || k === 'pack')) {
+                        toggleStepServer(k, n);
+                        return;
+                    }
+                    state.done = state.done || {};
+                    state.done[k] = !state.done[k];
+                    saveState(code, state);
+                    render(p);
+                });
+            });
+        }
+
+        async function init() {
+            var session = await CCR.shell('projects');
+            if (!session) { return; }
+
+            var code = new URLSearchParams(location.search).get('code');
+            if (!code) {
+                renderEmpty('这个页面要从课题列表进入。点列表中任意课题的「工作台」即可。');
+                return;
+            }
+
+            try {
+                var r = await CCR.api('/api/projects');
+                var rows = (r && (r.rows || r.list || r.data)) || [];
+                var hit = rows.filter(function (x) {
+                    return (x.projectCode || x.code) === code;
+                })[0];
+                if (!hit) {
+                    renderEmpty('课题 ' + code + ' 不在当前数据源里。它可能被删除了，或数据库未连上。');
+                    return;
+                }
+                // 先取步骤证据再渲染：renderSteps / stepDone 在同步渲染里就要
+                // 知道「哪几步已完成」，拿到数据后再补渲染会让五个圆点先灰后绿地跳一次。
+                await loadStepRows(code);
+                render(hit);
+            } catch (e) {
+                renderEmpty('读取课题失败：' + (e.message || e));
+            }
+        }
+
+        init();
+    })();
+</script>
+</body>
+</html>
