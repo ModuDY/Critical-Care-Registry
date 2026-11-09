@@ -67,6 +67,33 @@ public class BatchColCheck {
                     }
                 }
                 System.out.println("  （batch=<NULL> 表示这份数据集按旧口径读：跨批取 MAX）");
+
+                // 023 的契约：两表的 snapshot_batch 必须是同一值。
+                // 不一致的失败模式很隐蔽——构建按 manifest 写的批次读，
+                // 出包却按 research_dataset 写的批次读，两边都能查到批号，
+                // 数字却不同，而没有任何一处会报错。
+                System.out.println("\n=== 两处 snapshot_batch 是否一致");
+                try (ResultSet rs = st.executeQuery(
+                        "SELECT d.dataset_code,"
+                                + " IFNULL(d.snapshot_batch, '<NULL>') AS ds_batch,"
+                                + " IFNULL(m.snapshot_batch, '<NULL>') AS mf_batch,"
+                                + " IFNULL(m.missing_evidence, '<NULL>') AS missing,"
+                                + " IFNULL(m.evidence_status, '<NULL>') AS status"
+                                + " FROM " + DB + ".research_dataset d"
+                                + " LEFT JOIN " + DB + ".research_dataset_manifest m"
+                                + "   ON m.dataset_code = d.dataset_code AND m.del_flag = '0'"
+                                + " WHERE d.del_flag = '0' ORDER BY d.dataset_code")) {
+                    while (rs.next()) {
+                        String ds = rs.getString(2);
+                        String mf = rs.getString(3);
+                        String verdict = ds.equals(mf) ? "一致"
+                                : ("不一致！ds=" + ds + " manifest=" + mf);
+                        System.out.printf("  %-22s ds=%-10s mf=%-10s %s%n",
+                                rs.getString(1), ds, mf, verdict);
+                        System.out.printf("  %-22s evidence=%s missing=%s%n",
+                                "", rs.getString(5), rs.getString(4));
+                    }
+                }
             }
         }
     }
