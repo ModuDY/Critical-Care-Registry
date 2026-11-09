@@ -968,7 +968,13 @@ public class PackBuilder {
                         + "（outcome='unknown' 未结算，并入存活会让死亡率偏低）"
                         + "（ChartService.outcomeMix 第 347–348 行）",
                 PackConsistencyChecker.SRC_OUTCOME));
-        out.add(denom("outcome_unknown", "结局未结算例数", m.outcomeTotal - m.outcomeSettled,
+        // 【标签必须是「条停留」，不是「例数」】本条的值是 outcomeTotal − outcomeSettled，
+        // 而两者的口径都是 cohort + in_depart_time IS NOT NULL，cohort 在本文件 :940
+        // 叫「队列**停留**数」——即这是停留数。它进 analysis-config.json 的
+        // denominators[].definition，是**发给外部机构**的定义文本：那边没有同屏的
+        // 「条停留」可对照纠偏，一个贴错单位的标签会原样抄进论文。
+        // 本仓口径：dim_stay 行数一律「条停留」，「例」只留给患者数。
+        out.add(denom("outcome_unknown", "结局未结算条停留", m.outcomeTotal - m.outcomeSettled,
                 "unknown = total − settled（上一条 settled = total − unknown 的移项）。"
                         + "**两种合并都是编造**：并入存活会让死亡率偏低、并入死亡会让偏高"
                         + "（ChartService 第 288–290 行注释即为此）",

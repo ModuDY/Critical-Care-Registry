@@ -168,7 +168,22 @@ public class PackAuditWriter {
         StringBuilder sb = new StringBuilder(160);
         sb.append("本行导出的是一份研究包（ZIP 压缩包），row_count=").append(fileCount)
                 .append(" 为包内文件数，不是病例数；column_count 未使用（本行不来自任何物理表）。")
-                .append("包内被校验文件 22 件。病例数见包内队列分母 N。")
+                // 【「22 件」不许写死】它是 PackBuilder.VERIFIED_PATHS 的当前长度，
+                // 有人往包里加一件产物、或改一处校验范围，这个数就会变，而这句话
+                // **没有任何测试守着**（PackDeterminismGuardTest 里的「22 件」全在
+                // DisplayName 与注释里，是描述不是断言）。写死的结果不是「报错」，
+                // 是这一行审计说明在外部机构手里悄悄变成假话。
+                // 取 size() 而不是加一条 assertEquals(22, …)：断言会把「此刻的文件数」
+                // 升级成契约，它红了以后第一个动作是改断言，不是查为什么变了。
+                .append("包内被校验文件 ").append(PackBuilder.VERIFIED_PATHS.size()).append(" 件。")
+                // 【原来这里写「病例数见包内队列分母 N」——那是错的，已撤】
+                // 「队列分母」（PackBuilder 的 denom("cohort", "队列停留数", …)）是**停留数**。
+                // 这句话不是「包里没有患者数」这种沉默，是**主动指路指向一个错的数**：
+                // 有人照它写方法学，「共纳入 N 例」就出去了，而那个数在包里长得完全正常、
+                // 旁边没有任何东西提示它是停留数。
+                // 待 denominators[] 真的有一项患者数（COUNT(DISTINCT patient_id)）之后，
+                // 这句才改回「见包内患者分母」；在那之前只能如实说包里没有。
+                .append("本包各项分母均按停留计，不含患者数——患者数见队列检索页。")
                 .append("校验=").append(verdictCode == null ? "UNKNOWN" : verdictCode)
                 .append(";at=").append(at == null ? "(未记录)" : at);
         if (extra != null && !extra.isBlank()) {
