@@ -207,7 +207,7 @@ class FactDiagnosisMapperTest {
                 row("d-2", "主要诊断", T_ADMIT.minusSeconds(1)), LOADED);
         assertEquals(FactDiagnosisMapper.Status.FILTERED, before.status(),
                 "早于入院时间必须过滤；若判隔离，会让院方去查一个并不存在的源缺陷");
-        assertTrue(before.reason().contains("早于入院时间"), before.reason());
+        assertTrue(before.reason().contains("早于"), before.reason());
 
         // 出院 +1 天是闭区间：正好 1 天整仍在窗内（出院诊断常落在这一天）
         assertEquals(FactDiagnosisMapper.Status.ACCEPTED, m.map(
@@ -216,6 +216,33 @@ class FactDiagnosisMapperTest {
         assertEquals(FactDiagnosisMapper.Status.FILTERED, m.map(
                 row("d-4", "主要诊断", T_DISCHARGE.plusSeconds(86_401)), LOADED).status(),
                 "超过出院+1 天 1 秒即出窗");
+    }
+
+    @Test
+    @DisplayName("早于入院：过滤，原因指向上一次住院档案（不是源数据缺陷）")
+    void diagTimeBeforeAdmitIsFiltered() {
+        // 这是本表 filtered 的主体（实测 4,532 个配对里 2,670 条、59%）。
+        // 判成隔离的后果是院方被要求去修一批「其实没错」的源数据；
+        // 判成入表的后果是把上一次住院的「股骨粗隆间骨折」写成这次因脓毒症入院的主要诊断。
+        FactDiagnosisMapper.Outcome out = mapper(Map.of())
+                .map(row("d-1", "主要诊断", T_ADMIT.minusSeconds(3600)), LOADED);
+        assertEquals(FactDiagnosisMapper.Status.FILTERED, out.status(), out.reason());
+        assertTrue(out.reason().contains("早于"), out.reason());
+        assertTrue(out.reason().contains("历次住院"), out.reason());
+        assertNull(out.fact(), "过滤行不得产生事实行");
+    }
+
+    @Test
+    @DisplayName("窗内：入表（含两端闭区间与出院+1天尾巴）")
+    void diagTimeInsideWindowIsAccepted() {
+        FactDiagnosisMapper m = mapper(Map.of());
+        for (Instant inside : List.of(T_ADMIT, T1, T2, T_DISCHARGE,
+                T_DISCHARGE.plusSeconds(86_400))) {
+            FactDiagnosisMapper.Outcome out = m.map(row("d-1", "主要诊断", inside), LOADED);
+            assertEquals(FactDiagnosisMapper.Status.ACCEPTED, out.status(),
+                    "窗内时间必须入表: " + inside + " / " + out.reason());
+            assertEquals(inside, out.fact().diagTime(), "diag_time 原样保留，不裁剪也不改写");
+        }
     }
 
     @Test
@@ -229,25 +256,55 @@ class FactDiagnosisMapperTest {
     }
 
     @Test
-    @DisplayName("diag_time 为空：过滤，且原因独立可辨")
+    @DisplayName("diag_time 为空：过滤（不是隔离），且原因独立可辨")
     void nullDiagTimeIsFiltered() {
         FactDiagnosisMapper.Outcome out = mapper(Map.of()).map(row("d-1", "主要诊断", null), LOADED);
         assertEquals(FactDiagnosisMapper.Status.FILTERED, out.status(),
                 "没有时间就无法证明属于本次住院，本表只存窗内行");
-        assertTrue(out.reason().contains("diag_time 为空"), out.reason());
-        assertFalse(out.reason().contains("早于入院时间"),
+        assertNotEquals(FactDiagnosisMapper.Status.QUARANTINED, out.status(),
+                "缺时间不是源数据缺陷（源表 diag_time 本就可空），判隔离会让院方被要求修一份修不了的数");
+        assertTrue(out.reason().contains("诊断时间为空"), out.reason());
+        assertFalse(out.reason().contains("早于"),
                 "「时间为空」必须与「早于入院」分开归因，否则院方修数据时找不到方向");
     }
 
     @Test
-    @DisplayName("住院无时间窗：过滤（不当成「无界窗口全收」）")
-    void missingEncounterWindowIsFiltered() {
+    @DisplayName("住院在 dim_encounter 里查不到：不设界全收（维表缺口，装载器 warn 计数）")
+    void missingEncounterWindowIsAcceptedOpenEnded() {
+        // 【团队裁决过的口径】缺 window 行是维表缺口（dim_encounter 没同步到这次住院），
+        // 不是源侧诊断有问题。按「主动不收」处理会把一整次住院的真实诊断抹掉，
+        // 而原因记成「无窗可判」——没人会因此去修维表。
+        // 缺口由 FactDiagnosisLoader#warnMissingWindows 统计并 warn 一次。
         FactDiagnosisMapper noWindow = mapper(Map.of(), Map.of());
         FactDiagnosisMapper.Outcome out = noWindow.map(row("d-1", "主要诊断", T2), LOADED);
-        assertEquals(FactDiagnosisMapper.Status.FILTERED, out.status(),
-                "「无窗就全收」会让一整个住院的诊断不经判定入表——"
-                        + "这正是把上一次住院诊断写进本次住院的入口");
-        assertTrue(out.reason().contains("dim_encounter"), out.reason());
+        assertEquals(FactDiagnosisMapper.Status.ACCEPTED, out.status(),
+                "缺 window 时按 OPEN_ENDED（两端不设界）放开，不是过滤");
+        assertNull(out.reason());
+        assertEquals(ENCOUNTER_ID, out.fact().encounterId());
+    }
+
+    @Test
+    @DisplayName("窗两侧只有一端为空：只按非空那端判，另一端不设界")
+    void halfOpenWindowBoundsOnlyOneSide() {
+        FactDiagnosisMapper onlyAdmit = mapper(
+                Map.of(ENCOUNTER_ID, new FactDiagnosisMapper.EncounterWindow(T_ADMIT, null)),
+                Map.of());
+        assertEquals(FactDiagnosisMapper.Status.ACCEPTED, onlyAdmit.map(
+                row("d-1", "主要诊断", T_DISCHARGE.plusSeconds(86_400 * 30)), LOADED).status(),
+                "没有出院时间表示仍在院，上界不设界");
+        assertEquals(FactDiagnosisMapper.Status.FILTERED, onlyAdmit.map(
+                row("d-2", "主要诊断", T_ADMIT.minusSeconds(1)), LOADED).status(),
+                "入院时间存在时下界照旧生效");
+
+        FactDiagnosisMapper onlyDischarge = mapper(
+                Map.of(ENCOUNTER_ID, new FactDiagnosisMapper.EncounterWindow(null, T_DISCHARGE)),
+                Map.of());
+        assertEquals(FactDiagnosisMapper.Status.ACCEPTED, onlyDischarge.map(
+                row("d-3", "主要诊断", Instant.parse("2019-01-01T00:00:00Z")), LOADED).status(),
+                "没有入院时间表示下界不设界");
+        assertEquals(FactDiagnosisMapper.Status.FILTERED, onlyDischarge.map(
+                row("d-4", "主要诊断", T_DISCHARGE.plusSeconds(86_401)), LOADED).status(),
+                "出院时间存在时上界照旧生效");
     }
 
     @Test
@@ -264,17 +321,70 @@ class FactDiagnosisMapperTest {
     }
 
     // ------------------------------------------------------------------
+    // 2c. 字符串归一：空串归 null、判主要诊断前先 trim
+    // ------------------------------------------------------------------
+
+    @Test
+    @DisplayName("diag_name 为空白：入表后为 null（不是空串）")
+    void diagNameBlankBecomesNull() {
+        // 源表 diag_name 允许 NULL，也存在全空白值。「有编码、没名称」是合法的一行，
+        // 但空串会在下游变成两个空括号「(%)」和一个没有名字的基线表分组——都不报错。
+        // 归一必须在映射这一层做一次，不能让每个消费者各自设防。
+        FactDiagnosisMapper m = mapper(Map.of());
+
+        FactDiagnosisMapper.Outcome blank = m.map(new FactDiagnosisMapper.SourceRow(
+                "d-1", SRC_STAY, "J18.900", "   ", "主要诊断", "主要诊断", "西医", null,
+                T2, "1"), LOADED);
+        assertEquals(FactDiagnosisMapper.Status.ACCEPTED, blank.status(), blank.reason());
+        assertNull(blank.fact().diagName(), "空白 diag_name 必须归成 null，不能是空串");
+        assertEquals("J18.900", blank.fact().diagCode(),
+                "名称归 null 不影响编码：这一行仍然可用");
+
+        FactDiagnosisMapper.Outcome nullName = m.map(new FactDiagnosisMapper.SourceRow(
+                "d-2", SRC_STAY, "J18.900", null, "主要诊断", "主要诊断", "西医", null,
+                T2, "1"), LOADED);
+        assertNull(nullName.fact().diagName(), "原本就是 null 的保持 null");
+
+        FactDiagnosisMapper.Outcome padded = m.map(new FactDiagnosisMapper.SourceRow(
+                "d-3", SRC_STAY, "J18.900", "  肺炎  ", "主要诊断", "主要诊断", "西医", null,
+                T2, "1"), LOADED);
+        assertEquals("肺炎", padded.fact().diagName(), "有内容的名称要 trim 掉两侧空白");
+    }
+
+    @Test
+    @DisplayName("diag_type_name 为 ' 主要诊断 '：判 is_primary='1'")
+    void diagTypeNameTrimmedBeforePrimaryDecision() {
+        // 不 trim 就判的后果不是报错，是主要诊断<b>静默消失</b>：
+        // is_primary 全 '0'，页面上「主要诊断」一栏空着，而数据看起来完好。
+        FactDiagnosisMapper.Outcome out = mapper(Map.of(ENCOUNTER_ID, "d-1")).map(
+                new FactDiagnosisMapper.SourceRow("d-1", SRC_STAY, "J18.900", "肺炎",
+                        " 主要诊断 ", " 主要诊断 ", "西医", null, T2, "1"), LOADED);
+        assertEquals(FactDiagnosisMapper.Status.ACCEPTED, out.status(), out.reason());
+        assertEquals(FactDiagnosisMapper.FLAG_YES, out.fact().isPrimary(),
+                "带空白的主要诊断必须仍判 '1'");
+        assertEquals("主要诊断", out.fact().diagTypeName(), "落库的是 trim 后的值");
+        assertEquals(FactDiagnosisMapper.FLAG_YES, out.fact().isPrimaryFinal(),
+                "winner 判定看的是 src_record_id，与该行是否被 trim 无关");
+    }
+
+    // ------------------------------------------------------------------
     // 3. is_primary_final
     // ------------------------------------------------------------------
 
     @Test
-    @DisplayName("is_primary_final：同一次住院只有 winner 为 '1'，其它主要诊断行仍为 '0'")
+    @DisplayName("is_primary_final：同住院两条窗内主要诊断，只有 winner 为 '1'")
     void onlyWinnerIsPrimaryFinal() {
+        // 加住院窗后仍有 30 个住院有 2 条主要诊断（同一窗内多重修正/补充），
+        // 所以这个标志不能因为「窗内基本只有一条」就省掉。
         FactDiagnosisMapper m = mapper(Map.of(ENCOUNTER_ID, "d-2"));
 
-        FactDiagnosisMapper.FactRow older = m.map(row("d-1", "主要诊断", T1), LOADED).fact();
-        FactDiagnosisMapper.FactRow newer = m.map(row("d-2", "主要诊断", T2), LOADED).fact();
+        FactDiagnosisMapper.Outcome olderOut = m.map(row("d-1", "主要诊断", T1), LOADED);
+        FactDiagnosisMapper.Outcome newerOut = m.map(row("d-2", "主要诊断", T2), LOADED);
+        assertEquals(FactDiagnosisMapper.Status.ACCEPTED, olderOut.status(), olderOut.reason());
+        assertEquals(FactDiagnosisMapper.Status.ACCEPTED, newerOut.status(), newerOut.reason());
 
+        FactDiagnosisMapper.FactRow older = olderOut.fact();
+        FactDiagnosisMapper.FactRow newer = newerOut.fact();
         assertEquals(FactDiagnosisMapper.FLAG_YES, older.isPrimary(),
                 "两条都是主要诊断，is_primary 各自为真（源侧可多条）");
         assertEquals(FactDiagnosisMapper.FLAG_YES, newer.isPrimary());
@@ -410,6 +520,56 @@ class FactDiagnosisMapperTest {
         // 而对账完全平衡，页面上只显示空白
         assertTrue(loader.contains("!window.contains(diagTime)"),
                 "readFinalPrimary 必须把窗外/无窗的候选排除在竞争之外");
+    }
+
+    @Test
+    @DisplayName("缺住院窗：装载器与映射器必须同一口径（放开 + 缺口 warn 一次）")
+    void missingWindowHandlingIsConsistentBetweenLoaderAndMapper() throws Exception {
+        // 两处各写一份窗判定（装载器挑 winner、映射器判入表），口径一旦分叉就会出
+        // 「winner 是 A、入表的是 B」这种对账平衡但结果错的情形。
+        // 这里用静态检查把两条要求钉住：
+        //   ① 两侧缺窗都退化成 OPEN_ENDED（不设界），不得写成「无窗即过滤」；
+        //   ② 缺口要 warn 一次计数，否则「filtered 掉到 0」只表现为一个数字变小。
+        String loader = Files.readString(
+                Path.of("src/main/java/com/ccr/core/FactDiagnosisLoader.java"));
+        String mapper = Files.readString(
+                Path.of("src/main/java/com/ccr/core/FactDiagnosisMapper.java"));
+
+        assertTrue(loader.contains("EncounterWindow.OPEN_ENDED"),
+                "装载器挑 winner 时缺窗必须按 OPEN_ENDED 放开，与映射器同口径");
+        assertTrue(mapper.contains("EncounterWindow.OPEN_ENDED"),
+                "映射器缺窗必须按 OPEN_ENDED 放开（维表缺口不丢数据）");
+        assertTrue(loader.contains("warnMissingWindows"),
+                "缺口必须统计并 warn，否则维表缺失永远没人发现");
+        assertTrue(loader.contains("windows.containsKey"),
+                "缺口判定要用 keySet 语义：窗值为 (null,null) 属『有记录、两端不设界』，"
+                        + "不能与『没有记录』混算");
+        // 缺口必须有独立的日志出口：dim_encounter 为空是「整批不设界」的极端情形，
+        // 装载器会在读维表后直接抛错，而「部分住院缺窗」只能靠这条 warn 暴露
+        assertTrue(loader.contains("dim_encounter 缺少"),
+                "缺口 warn 的文案要点明是 dim_encounter 缺行，否则运维看不懂该修哪张维表");
+    }
+
+    @Test
+    @DisplayName("对账口径：filtered 占多数是正常形态，且必须能在报告里被看见")
+    void filteredIsExpectedToBeTheMajority() throws Exception {
+        // 本表 filtered ≈ 七成是设计使然（源表把历次住院的诊断堆在一个停留 id 下）。
+        // 若某天它变成 0，只可能是住院窗没生效——对账仍平衡、界面无异常，
+        // 只有这一个数字变了，所以它必须出现在对账报告里（Reconciliation.filteredCount）。
+        String loader = Files.readString(
+                Path.of("src/main/java/com/ccr/core/FactDiagnosisLoader.java"));
+        assertTrue(loader.contains("filtered 占多数") || loader.contains("占多数"),
+                "load() 的注释里必须写清『filtered 占多数是正常形态』，"
+                        + "否则接手的人会把七成过滤当成 bug 去『修』");
+        assertTrue(loader.contains("tally.filtered"),
+                "filtered 必须独立计数并进对账，不能被并进 loaded 或被丢掉");
+        // 三条原因文案住在 Mapper 里（Tally 用它当分组键），必须逐条可辨：
+        // 拼行级时间戳会让每行成为独立原因，撞上 20 种上限后汇总量就出不来
+        String mapper = Files.readString(
+                Path.of("src/main/java/com/ccr/core/FactDiagnosisMapper.java"));
+        assertTrue(mapper.contains("诊断时间为空，无法判断归属住院"), "原因一：时间为空");
+        assertTrue(mapper.contains("诊断时间早于本次住院入院时间"), "原因二：早于入院");
+        assertTrue(mapper.contains("诊断时间晚于出院后 1 天"), "原因三：晚于出院+1天");
     }
 
     /** 从 DDL 文本解析出一张表实际声明的列名（去掉约束行与注释行）。

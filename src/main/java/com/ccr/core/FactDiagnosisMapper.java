@@ -153,6 +153,15 @@ public final class FactDiagnosisMapper {
         public static final java.time.Duration DISCHARGE_GRACE = java.time.Duration.ofDays(1);
 
         /**
+         * 两端都不设界的窗：用于「该住院在 {@code dim_encounter} 里没有记录」。
+         *
+         * <p>选它而不是「判过滤」，是因为缺 window 行属于<b>维表缺口</b>，
+         * 不是源侧诊断有问题；把它当主动不收，会把一整次住院的真实诊断抹掉，
+         * 且原因记成「无窗可判」——没人会因此去修维表。缺口由装载器 warn 计数暴露。
+         */
+        public static final EncounterWindow OPEN_ENDED = new EncounterWindow(null, null);
+
+        /**
          * 该诊断时间是否落在住院窗内。
          *
          * <p>{@code diagTime} 为空一律返回 {@code false}：没有时间就无法证明它属于
@@ -173,15 +182,19 @@ public final class FactDiagnosisMapper {
             return true;
         }
 
-        /** 窗外时的原因文案；调用方只在 {@link #contains} 为 false 时使用 */
+        /**
+         * 窗外时的原因文案；调用方只在 {@link #contains} 为 false 时使用。
+         *
+         * <p>【文案里刻意不带具体时间戳】原因字符串是 {@code Tally} 的<b>分组键</b>，
+         * 拼上行级时间戳会让每行都成为独立原因，撞上 20 种原因上限后
+         * 「早于入院 2,670 行」这种汇总量就再也出不来，只剩一句「另有 N 行未展开」。
+         * 需要定位具体行时按 {@code src_record_id} 回查，不要靠日志文案。
+         */
         String missReason(Instant diagTime) {
             if (admitTime != null && diagTime.isBefore(admitTime)) {
-                return "诊断时间 " + diagTime + " 早于入院时间 " + admitTime
-                        + "，属于上一次住院或入院前门诊，不属于本次住院";
+                return "诊断时间早于本次住院入院时间（属历次住院档案）";
             }
-            return "诊断时间 " + diagTime + " 晚于出院时间 "
-                    + (dischargeTime == null ? "（未记录）" : dischargeTime + " + 1 天")
-                    + "，不属于本次住院";
+            return "诊断时间晚于出院后 1 天";
         }
     }
 
@@ -235,9 +248,12 @@ public final class FactDiagnosisMapper {
      *
      * <p><b>三种去向，只有一处 FILTERED：</b>
      * <ul>
-     *   <li><b>ACCEPTED</b> —— 能定位住院且诊断时间落在住院窗内；</li>
-     *   <li><b>FILTERED</b> —— <b>主动不收</b>：诊断时间在住院窗之外（上一次住院、
-     *       入院前门诊、出院很久之后的迟录），或时间/住院窗缺失而无从判定。
+     *   <li><b>ACCEPTED</b> —— 能定位住院，且诊断时间落在住院窗内。
+     *       <b>不含「住院窗缺失」</b>：那属于维表缺口，按
+     *       {@link EncounterWindow#OPEN_ENDED} 放开（见下方注释）；</li>
+     *   <li><b>FILTERED</b> —— <b>主动不收</b>：诊断时间为空，或诊断时间在住院窗之外
+     *       （上一次住院、入院前门诊、出院很久之后的迟录）。这三种原因文案固定、
+     *       分开计数，理由见 {@link EncounterWindow#missReason}。
      *       实测这一档约七成，是<b>正常形态而不是缺陷</b>：源表把该患者历次住院的
      *       诊断全堆在一个 {@code patient_info.id} 下，不按住院窗切就会把上一次住院的
      *       「股骨粗隆间骨折」写成这次因脓毒症入院的主要诊断；</li>
@@ -296,19 +312,18 @@ public final class FactDiagnosisMapper {
         //   停留窗  → 滤掉的是出院诊断、会诊、门诊诊断（90.7%），绝不能滤。
         Instant diagTime = row.diagTime();
         if (diagTime == null) {
-            return filtered("diag_time 为空，无法证明该诊断属于本次住院"
-                    + "（本表只存住院窗内的诊断），故不计入");
+            return filtered("诊断时间为空，无法判断归属住院");
         }
-        EncounterWindow window = windowsByEncounter.get(stay.encounterId());
-        if (window == null) {
-            // dim_encounter 里没有这次住院的时间窗 → 既不能证明在窗内，
-            // 也不能像「时间缺失」那样归因到源侧字段。
-            // 【不选择「无窗就全收」】：那会让一整个住院的诊断不经任何判定入表，
-            // 而装载器的前置校验只保证 dim_encounter 非空，不保证每行都有窗口；
-            // 差额体现在 filtered 里比体现在论文的错误主要诊断里好得多。
-            return filtered("encounter_id=" + stay.encounterId()
-                    + " 在 dim_encounter 中无时间窗记录，无法判定诊断是否属于本次住院");
-        }
+        // 该住院没有时间窗记录 → 视为「两端都不限」，即不加限制。
+        //
+        // 【为什么是「放开」而不是「过滤」，这是团队明确裁决过的】
+        // 缺 window 行是<b>维表缺口</b>（dim_encounter 没同步到这次住院），
+        // 它不是源侧的诊断有问题，按「主动不收」处理会把一整次住院的真实诊断
+        // 从表里抹掉，而且原因会被记成「无窗可判」——没人会想到去修维表。
+        // 装载器会统计这类 encounter 的数目并 warn 一次（不逐行刷日志），
+        // 让缺口可见；可见 + 不丢数据，优于静默地少一半病人。
+        EncounterWindow window = windowsByEncounter.getOrDefault(
+                stay.encounterId(), EncounterWindow.OPEN_ENDED);
         if (!window.contains(diagTime)) {
             return filtered(window.missReason(diagTime));
         }
@@ -319,11 +334,18 @@ public final class FactDiagnosisMapper {
             return quarantined("diag_code 超过 " + MAX_DIAG_CODE_LENGTH
                     + " 字符，禁止静默截断: " + diagCode);
         }
-        String diagName = trim(row.diagName());
+        // 空串归 null，不是洁癖：下游消费者不止一个，各自设防就会漂。
+        //   · 队列页取到 '' 会渲染成「(%)」两个空括号，读者不知道那是什么；
+        //   · Table 1 按诊断分组时 '' 会变成<b>一个空标签的分组</b>——
+        //     不报错、安静地出现在基线表里，写论文时才发现有一行没有名字。
+        // 「有编码、没名称」是合法存在的行：名称显示「—」，编码照旧可用。
+        String diagName = emptyToNull(row.diagName());
         if (diagName != null && diagName.length() > MAX_DIAG_NAME_LENGTH) {
             return quarantined("diag_name 超过 " + MAX_DIAG_NAME_LENGTH
                     + " 字符，禁止静默截断: " + diagName);
         }
+        // diag_type_name 必须先 trim 再判 is_primary：源侧存在 ' 主要诊断 ' 这种
+        // 带空白的形式，不 trim 会落成 '0'，主要诊断静默消失且无处可查
         String diagTypeName = trim(row.diagTypeName());
         if (diagTypeName != null && diagTypeName.length() > MAX_DIAG_TYPE_LENGTH) {
             return quarantined("diag_type_name 超过 " + MAX_DIAG_TYPE_LENGTH
@@ -371,6 +393,20 @@ public final class FactDiagnosisMapper {
 
     private static String trim(String s) {
         return s == null ? null : s.trim();
+    }
+
+    /**
+     * trim 之后把空串归成 {@code null}。
+     *
+     * <p><b>为什么必须在源头归一，而不是各查询自设防：</b>下游不止一个消费者
+     * （队列页显示、按诊断名反查、Table 1 按诊断分组），每处各加一次
+     * {@code NULLIF(TRIM(...))} 迟早会漂；而 {@code ''} 的后果都不报错却都难看：
+     * 页面渲染成「(%)」两个空括号、基线表里多出一个没有名字的分组。
+     * 归一后「有编码没名称」仍然是一行合法数据：编码照旧可用，名称显示「—」。
+     */
+    private static String emptyToNull(String s) {
+        String trimmed = trim(s);
+        return trimmed == null || trimmed.isEmpty() ? null : trimmed;
     }
 
     private Outcome accepted(FactRow row) {

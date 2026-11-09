@@ -55,10 +55,26 @@ import java.util.function.Supplier;
  * </ol>
  *
  * <p><b>对账口径：</b>源总数取 {@code stg_diagnosis} 本批行数。
- * <b>过滤在本表占多数（约七成），这是正常形态，不是缺陷</b>——被过滤的是
- * 上一次住院、入院前门诊、出院很久之后的迟录诊断，以及无法判定归属的
- * 「时间为空 / 住院无时间窗」行。隔离则是源数据缺陷（{@code src_patient_id} 失效、
- * 列超宽），属院方要修的问题。两者必须分开计数，混算会让源问题永远看不见。
+ * <b>过滤（{@code filtered}）在本表占多数（实测约七成），这是正常形态，不是缺陷</b>
+ * ——源表把该患者历次住院的诊断全堆在一个 {@code patient_info.id} 下，
+ * 按住院窗切开后，被过滤的自然是「上一次住院」「入院前门诊」「出院很久之后的迟录」。
+ * 三条原因必须分开计数：
+ * <ol>
+ *   <li>{@code 诊断时间早于本次住院入院时间（属历次住院档案）} —— 实测占绝对多数
+ *       （4,532 个 (停留, 主要诊断) 配对里 2,670 条、59%）；</li>
+ *   <li>{@code 诊断时间晚于出院后 1 天} —— 实测 0 条，口子留着是因为出院诊断
+ *       迟录确实会晚几个小时；</li>
+ *   <li>{@code 诊断时间为空，无法判断归属住院} —— 独立一档，不能并进「早于入院」，
+ *       否则院方按原因修数据时会找错方向。</li>
+ * </ol>
+ * 隔离则是源数据缺陷（{@code src_patient_id} 失效、列超宽），属院方要修的问题。
+ * 两者必须分开计数，混算会让源问题永远看不见。
+ *
+ * <p><b>【{@code filtered} 突然变成 0 要当故障查】**：本表 filtered 占多数是设计使然。
+ * 某一天它掉到 0（或只有个位数），只可能是住院窗没生效——{@code dim_encounter}
+ * 读空、窗被写成 {@link FactDiagnosisMapper.EncounterWindow#OPEN_ENDED}、
+ * 或有人把过滤条件删了。那时对账仍然平衡（全部计入 loaded），
+ * 界面上也看不出异常，只有 filtered 这个数字变了。故对账报告里必须带这一项。
  *
  * <p><b>主要诊断索引为什么只取『主要诊断』那批：</b>全表 69,974 行做内存分组
  * 既慢又没必要——winner 只可能出自 4,613 条 {@code diag_type_name='主要诊断'}。
@@ -172,15 +188,22 @@ public class FactDiagnosisLoader {
                             + "没有停留就无法定位住院（encounter_id 是 NOT NULL）。"
                             + "请先完成 CORE 维表（etl_core_dims）");
                 }
-                // 住院窗同样必须早于删除：它是「哪些诊断算本次住院」的唯一依据，
-                // 为空时全部诊断都会被判「无窗可判」而过滤掉——那等于把整批装成空表
+                // 住院窗同样必须早于删除：它是「哪些诊断算本次住院」的唯一依据。
+                // 空表时每行都会退化成「两端不设界」（见 OPEN_ENDED），
+                // 于是历次住院的诊断会被<b>原样全收</b>——那比装出空表更糟：
+                // 对账完全平衡，界面上满满当当，内容却是错的
                 Map<Long, FactDiagnosisMapper.EncounterWindow> windows = readEncounters(c);
                 if (windows.isEmpty()) {
                     throw new SQLException("fact_diagnosis 源批次非空，但 dim_encounter 为空；"
                             + "没有住院时间窗就无法判定诊断是否属于本次住院"
-                            + "（本表只存住院窗内的诊断），全部行都会被判过滤。"
+                            + "（本表只存住院窗内的诊断），全部行都会按「两端不设界」原样入表。"
                             + "请先完成 CORE 维表（etl_core_dims）");
                 }
+
+                // 有停留、却没有住院时间窗的住院：这些住院的诊断将按「两端不设界」
+                // 全量入表（见 FactDiagnosisMapper.map）。缺口必须可见，否则
+                // 「filtered 掉到 0」这件事只会表现为一个数字变小，没人能定位原因
+                warnMissingWindows(stays, windows);
 
                 // 主要诊断索引：只取 diag_type_name='主要诊断'（全表实测 4,613 行），
                 // 可全量进内存；**不按本批过滤**，理由见 readFinalPrimary 的注释
@@ -236,6 +259,44 @@ public class FactDiagnosisLoader {
     }
 
     /**
+     * 统计「被停留引用、却在 {@code dim_encounter} 里查不到」的住院，warn 一次。
+     *
+     * <p><b>为什么是「不设界 + 告警」而不是「过滤」：</b>缺行属于<b>维表缺口</b>
+     * （{@code etl_core_dims} 没覆盖到这次住院），不是源侧诊断有问题。
+     * 按「主动不收」处理会把一整次住院的真实诊断从表里抹掉，而原因会被记成
+     * 「无窗可判」——没人会因此去修维表。可见 + 不丢数据，优于静默地少一半病人。
+     *
+     * <p><b>只 warn 一次、不逐行刷</b>：本表源行 69,974 条，若逐行告警会把日志刷满，
+     * 其他真正的错误就被埋掉了。这里报两个数：缺窗的<b>住院数</b>（去重）
+     * 与<b>受影响停留数</b>——前者说明维表缺几行，后者说明波及面多大。
+     *
+     * <p>用 {@code KeySet} 判定而不是 {@code get() != null}：{@code windows} 里的值
+     * 永不为 null（{@link #readEncounters} 每行都 new 一个，两侧时间可为 null），
+     * 故只要 key 在就是有窗，哪怕窗是 {@code (null, null)} 也属于「有记录、两端不设界」，
+     * 与「没有记录」是两件事，不能混算进缺口。
+     */
+    private static void warnMissingWindows(
+            Map<Long, FactDiagnosisMapper.StayRef> stays,
+            Map<Long, FactDiagnosisMapper.EncounterWindow> windows) {
+        Set<Long> missingEncounters = new LinkedHashSet<>();
+        long affectedStays = 0;
+        for (FactDiagnosisMapper.StayRef stay : stays.values()) {
+            if (!windows.containsKey(stay.encounterId())) {
+                missingEncounters.add(stay.encounterId());
+                affectedStays++;
+            }
+        }
+        if (missingEncounters.isEmpty()) {
+            return;
+        }
+        log.warn("dim_encounter 缺少 {} 个住院的时间窗（涉 {} 个停留）；"
+                        + "这些住院的诊断按「两端不设界」全量入表、不按住院窗过滤，"
+                        + "本表会因此混入历次住院的诊断。属维表缺口（etl_core_dims 未覆盖），"
+                        + "不是源侧诊断问题，请核对 dim_encounter 覆盖",
+                missingEncounters.size(), affectedStays);
+    }
+
+    /**
      * 读全部住院的时间窗（{@code dim_encounter}）。
      *
      * <p><b>【这是本表唯一的时间过滤依据】**：判「这条诊断属不属于本次住院」
@@ -245,9 +306,10 @@ public class FactDiagnosisLoader {
      *
      * <p><b>【刻意不加 {@code del_flag = '0'}】**：理由与 {@link #readStays} 相同——
      * 一次被标删的住院仍然是真实发生过的住院。更实际的一点是：若某次住院被标删，
-     * 而这里把它排除，那次住院的诊断会从「按窗判定」退化成「无窗可判」，
-     * 于是一批本来该过滤的历次住院诊断会以另一种理由被过滤掉，
-     * 对账里看到的只是原因变了，数字对不上，没人会想到是维表标删引起的。
+     * 而这里把它排除，那次住院的诊断会从「按住院窗判定」退化成
+     * 「缺窗 → 两端不设界」，于是<b>历次住院的诊断会被原样全收</b>；
+     * 对账里看到的只是原因变了（filtered 变小），没人会想到是维表标删引起的。
+     * 标删是「本平台是否还认这行」，不是「这次住院有没有发生过」。
      *
      * <p>两侧时间可以为 NULL，表示该侧不设界（见
      * {@link FactDiagnosisMapper.EncounterWindow}）。
@@ -395,9 +457,12 @@ public class FactDiagnosisLoader {
                     // winner 会被定成 D2，D1 被打成 '0'，而 D2 本身因窗外不入表。
                     // 结果本次住院一条 final 行都没有，页面上「主要诊断」显示为空，
                     // 对账却完全平衡（D2 计入 filtered，D1 计入 loaded）。
-                    FactDiagnosisMapper.EncounterWindow window =
-                            windows.get(stay.encounterId());
-                    if (window == null || !window.contains(diagTime)) {
+                    //
+                    // 无窗的住院按「两端不设界」处理，与 Mapper 同一口径
+                    // （缺 window 行是维表缺口，不是源侧诊断有问题）。
+                    FactDiagnosisMapper.EncounterWindow window = windows.getOrDefault(
+                            stay.encounterId(), FactDiagnosisMapper.EncounterWindow.OPEN_ENDED);
+                    if (!window.contains(diagTime)) {
                         continue;
                     }
                     candidates.add(new PrimaryCandidate(stay.encounterId(), srcRecordId,
@@ -561,9 +626,9 @@ public class FactDiagnosisLoader {
                         touchedEncounters.add(outcome.fact().encounterId());
                     }
                     case FILTERED -> {
-                        // 主动不收：诊断时间不在住院窗内，或时间/住院窗缺失。
+                        // 主动不收：诊断时间为空，或不在住院窗内（上一次住院 / 出院后迟录）。
                         // 本表 filtered 约占七成，是正常形态（见类注释）；
-                        // 原因是按「早于入院 / 晚于出院+1天 / 时间为空 / 无时间窗」分类的，
+                        // 三条原因是固定文案、由 Tally 分组计数，
                         // 所以对账里能看出到底丢在哪一段，而不是一个笼统的「过滤」。
                         tally.filtered++;
                         tally.note("过滤", outcome.reason());
