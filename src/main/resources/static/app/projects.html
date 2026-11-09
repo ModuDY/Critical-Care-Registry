@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>科研课题 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=4.6">
+    <link rel="stylesheet" href="/css/app.css?v=4.7">
 </head>
 <body>
 
@@ -51,7 +51,10 @@
                     </select>
                 </div>
                 <div class="field">
-                    <label for="pProgress">进度（%）</label>
+                    <!-- 这个数只能自己填，也只被自己参考。列表里的「已确认 n/5 步」
+                         才是判据（每步要留一行证据），两者不要混起来读。 -->
+                    <label for="pProgress">自报进度（%）<span
+                        style="font-weight:400;color:var(--sub);font-size:11.5px">不作判据</span></label>
                     <input id="pProgress" type="number" min="0" max="100" step="1" value="0">
                 </div>
                 <div class="field">
@@ -130,7 +133,7 @@
     .p-title { color: var(--text); font-weight: 500; }
 </style>
 
-<script src="/js/app.js?v=4.6"></script>
+<script src="/js/app.js?v=4.7"></script>
 <script>
     (function () {
         'use strict';
@@ -222,9 +225,18 @@
             var byStatus = data.byStatus || {};
 
             // 度量：只放三件事——总数、在研、结题。
-            // 第四格用"需跟进"（在研但进度不足 50%），这是管理者真正要看的
+            // 第四格是管理者真正要看的「落后」。
+            //
+            // 判据必须是客观的。原先这里是 p.progress < 50，而 progress 是
+            // 用户自己在新建/编辑表单里填的 0–100：用它算「谁落后」，等于让
+            // 被考核的人自己填是否落后。五步 n/5 不同——每完成一步要留下
+            // 一行证据（029 表），改不了，也换台机器照样在。
+            // 阈值取 3 是「过半」，与五步流程的最小可比口径一致。
             var lagging = rows.filter(function (p) {
-                return p.projectStatus === 'active' && (p.progress || 0) < 50;
+                if (p.projectStatus !== 'active') {
+                    return false;
+                }
+                return CCR.stepProgress(p, p.stepKeys || [], null).done < 3;
             }).length;
 
             CCR.renderKpiBand(document.getElementById('kpis'), [
@@ -234,7 +246,7 @@
                 {
                     label: '进度不足一半',
                     value: CCR.n(lagging),
-                    note: lagging > 0 ? '在研且自评进度 < 50%' : '无',
+                    note: lagging > 0 ? '在研且已确认 < 3/5 步' : '无',
                     tone: lagging > 0 ? 'down' : ''
                 }
             ]);
@@ -276,11 +288,18 @@
                             STAGE_LABEL[k][0] + '</option>';
                     }).join('') + '</select>';
 
-                // 自报百分比保留（是否让它退居次要位置是产品决策），下面再补一行
-                // 客观进度：五步是「确认过才有行」的证据，不随用户拖动而变。
+                // 这一列的排序语义是「做到哪一步了」，所以主行必须是客观的
+                // 五步 n/5：它的每一格都对应 029 表里的一行证据，换台机器、
+                // 换个人打开都一样。自报百分比降到副行并标明「自报」——
+                // 它与主行不是同一件事（一个是证据，一个是本人的说法），
+                // 并排等重时那个更大的数字会盖过证据。
                 // 用 CCR.stepProgress 而不是在这里再数一遍：判据只有一处实现，
                 // 否则这一行与工作台的「已完成 n/5」迟早对不上。
                 var sp = CCR.stepProgress(p, p.stepKeys || [], null);
+                var dots = '';
+                for (var di = 0; di < sp.total; di++) {
+                    dots += '<i' + (di < sp.done ? ' class="on"' : '') + '></i>';
+                }
                 html += '<tr' + (closed ? ' class="is-closed"' : '') + '>' +
                     '<td><span class="p-title">' + CCR.escape(p.projectName) + '</span>' +
                     (p.description
@@ -289,9 +308,10 @@
                     '<div class="cell-code">' + CCR.escape(code) + '</div></td>' +
                     '<td>' + (p.ownerName ? CCR.escape(p.ownerName) : CCR.dash) + '</td>' +
                     '<td>' + sel + '</td>' +
-                    '<td><div class="prog">' + CCR.bar(p.progress || 0, true) +
-                    '<span class="pct num">' + (p.progress || 0) + '%</span></div>' +
-                    '<div class="cell-sub muted">已确认 ' + sp.done + '/' + sp.total + ' 步</div></td>' +
+                    '<td>' +
+                    '<div class="stepdots">' + dots +
+                        '<b>' + sp.done + '/' + sp.total + '</b></div>' +
+                    '<div class="cell-sub">自报 ' + (p.progress || 0) + '%</div></td>' +
                     '<td>' + tagOf(STATUS_LABEL, p.projectStatus) + '</td>' +
                     '<td class="num">' + (p.cohortSize != null
                         ? '<span class="num">' + Number(p.cohortSize).toLocaleString('zh-CN') + '</span>'

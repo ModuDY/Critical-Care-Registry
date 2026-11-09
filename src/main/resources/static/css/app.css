@@ -1111,6 +1111,33 @@ td.num, th.num { text-align: right; }
 /* 表格内的进度条：更矮，因为它只是辅助说明，不是主角 */
 .bar.inline { width: 96px; height: 3px; margin-bottom: 5px; }
 
+/* 五步客观进度：一格一步，已确认的填实。
+   用格而不用百分比，因为五步是二值判据——「3/5」本身就是全部信息，
+   换算成 60% 反而多出一个需要解释、又能被拿去排序的数。 */
+.stepdots {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    margin-bottom: 4px;
+}
+
+.stepdots > i {
+    display: block;
+    width: 13px;
+    height: 4px;
+    background: var(--line-2);
+}
+
+.stepdots > i.on { background: var(--navy); }
+
+.stepdots > b {
+    margin-left: 5px;
+    font-family: var(--mono);
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text);
+}
+
 /* ============================================================
    13. 图表
    ============================================================ */
