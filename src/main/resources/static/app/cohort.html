@@ -483,7 +483,11 @@
                 return;
             }
 
-            meta.textContent = CCR.n(base) + ' → ' + CCR.n(d.finalCount) + ' 例';
+            // 单位必须是「条停留」而不是「例」：这里的 base / finalCount 都是
+            // dim_stay 的行数，一个病人两次入 ICU 就是两行。标「例」等于把停留数
+            // 谎报成人数，而这些数字会被抄进论文方法学部分的「共纳入 N 例患者」——
+            // 那一步抄错，后面所有分母都跟着错，且没人会发现。
+            meta.textContent = CCR.n(base) + ' → ' + CCR.n(d.finalCount) + ' 条停留';
 
             var html = '';
 
@@ -525,7 +529,7 @@
 
             html += '<div class="fn-final">' +
                 '<span>最终可纳入队列</span>' +
-                '<span class="v">' + CCR.n(d.finalCount) + ' 例</span>' +
+                '<span class="v">' + CCR.n(d.finalCount) + ' 条停留</span>' +
                 '</div>';
 
             // 自洽性必须显式暴露，而不是悄悄画一个看起来正常的漏斗。
@@ -680,8 +684,10 @@
             }
 
             renderEcho(data.filter, data.filterEmpty);
+            // 与覆盖率、漏斗统一叫「条停留」：data.total 是 dim_stay 行数，
+            // 同一屏里「条记录 / 条停留 / 例」三种叫法会让人以为说的是三件事。
             document.getElementById('total').textContent =
-                data.total ? CCR.n(data.total) + ' 条记录' : '';
+                data.total ? CCR.n(data.total) + ' 条停留' : '';
             document.getElementById('resultNote').innerHTML =
                 data.note ? CCR.caption(CCR.escape(data.note)) : '';
 
