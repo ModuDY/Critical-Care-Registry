@@ -395,11 +395,24 @@ class FactDiagnosisMapperTest {
     }
 
     @Test
-    @DisplayName("is_primary_final：该次住院本批无主要诊断时全部为 '0'（不抛异常）")
+    @DisplayName("窗内只有非主要诊断：照常入表，但 is_primary_final 为 '0'（不是过滤）")
     void noFinalWhenEncounterHasNoPrimary() {
-        FactDiagnosisMapper.FactRow f = mapper(Map.of())
-                .map(row("d-1", "其它诊断", T2), LOADED).fact();
-        assertEquals(FactDiagnosisMapper.FLAG_NO, f.isPrimaryFinal());
+        // 【这条是装载器行为的关键证据，别简化成只断言 flag】
+        // 它证明：窗内只有「其它诊断」的住院<b>照样有行</b>，只是没有一行 '1'。
+        // 后果：页面上那次住院的「主要诊断」列是空的，但诊断列本身有内容 ——
+        // 属源侧没给「主要诊断」这个类别，不是装载丢行。
+        // 若把状态断言省掉（只留 isPrimaryFinal），实现若改成 FILTERED 会先 NPE，
+        // 报错信息变成「空指针」而不是「该入表却没入表」，排查方向会被带偏。
+        FactDiagnosisMapper.Outcome out = mapper(Map.of()).map(row("d-1", "其它诊断", T2), LOADED);
+        assertEquals(FactDiagnosisMapper.Status.ACCEPTED, out.status(),
+                "窗内、非主要诊断：必须入表（本类不按 diag_type_name 取舍），"
+                        + "否则「有诊断但没主要诊断」的住院会在事实表里一行都没有");
+        assertNotNull(out.fact(), "ACCEPTED 必须有事实行");
+        assertEquals(FactDiagnosisMapper.FLAG_NO, out.fact().isPrimary(),
+                "它不是主要诊断");
+        assertEquals(FactDiagnosisMapper.FLAG_NO, out.fact().isPrimaryFinal(),
+                "本批该住院无主要诊断 → 全部 '0'");
+        assertEquals(T2, out.fact().diagTime(), "诊断时间原样保留");
     }
 
     @Test
