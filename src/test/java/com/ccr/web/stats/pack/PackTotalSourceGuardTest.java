@@ -17,6 +17,7 @@ import java.util.regex.Pattern;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -42,14 +43,18 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *       {@code losDaysMin=3} 两组都测。
  *       行为断言能抓「改了 WHERE 忘改另一处」，字符串相等恰恰抓不住
  *       「两处文本相同但语义错」。</li>
+ *   <li><b>错误透出守卫</b>（见 {@link ErrorSurfacing}，纯函数、无需库）：
+ *       {@code build()} 失败时取 {@code total} 必须抛出带真因原文的
+ *       {@link AssertionError}，而不是把「缺表 / 连不上 / 权限不足」压成同一个 NPE。</li>
  * </ol>
- * <p>两条都守住了，才等于「同源」这件事被证明了。
+ * <p>三者都守住了，才等于「同源」这件事被证明了。
  *
- * <p><b>【怎么跑真库那一组 —— 三个环境变量，缺一个就等于没跑】</b>
+ * <p><b>【怎么跑真库那一组 —— 四个环境变量，最后一个可选】</b>
  * <pre>
  *   CCR_RESEARCH_URL=jdbc:mariadb://&lt;主机&gt;:&lt;端口&gt;/&lt;库名&gt; \
  *   CCR_RESEARCH_USERNAME=root \
  *   CCR_RESEARCH_PASSWORD='&lt;口令&gt;' \
+ *   CCR_EXPECT_COUNTS=6623,3849 \
  *   mvn -o test -Dtest=PackTotalSourceGuardTest
  * </pre>
  * <b>具体主机/端口/库名不入代码</b>：{@code tools/scan-secrets.js} 会把任何内网地址
@@ -65,13 +70,48 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * 以及 {@code assumeTrue} 的跳过信息里明写「未设 CCR_RESEARCH_PASSWORD：连接会被拒。
  * 跳过不等于通过」。
  *
+ * <p><b>{@code CCR_EXPECT_COUNTS} 是第四道，也是唯一可选的一道，语义与前三个不同：</b>
+ * 前三个回答「连哪台库」，它回答「这台库应该是多少例」。<b>它不参与默认判定</b> ——
+ * 不设时只跳过那两条绝对数断言，五条等价/子集断言照跑；设了才把一份已记录的快照
+ * （A 院为 {@code 6623,3849}）钉成本实例的探针。
+ * 它只证明「环境没被换掉」，不证明「代码对不对」；后者只由等价断言负责。
+ *
  * <p><b>实测记录（A 院研发库，2026-11-07 首跑、2026-11-08 复跑）：</b>
  * {@code Behavioral} 1 例通过、{@code StructuralGuard} 6 例通过，共 7 例、
  * <b>0 跳过</b>；<b>6,623 / 6,623 与 3,849 / 3,849 四组数字两次全部对上</b>。
  * 复跑那次同时把全量用例一起跑过：<b>0 跳过、0 失败</b>——本组不再退化为 skip，
  * 故在这台机器上「跳过」与「通过」是可分辨的两件事，不必只靠 Skipped 计数猜。
  * 于是「{@code PackMeasures.table1Total} 在两个工厂里同名」这个理由<b>是被验证过的事实，
- * 不再是推理</b>。无库环境下退化正确：{@code Tests run: 7, Skipped: 1}（跳过而非失败）。
+ * 不再是推理</b>。
+ *
+ * <p><b>实测记录（B 院 DM8 实例，地址见本地未入库配置）：</b>
+ * {@code StructuralGuard} 6 例通过；{@code Behavioral} 1 例<b>红</b>。
+ * 当时<b>不是</b>代码错，是那个库缺 {@code derived_fluid} 表 —— 全实例搜 {@code %FLUID%}
+ * 只有一张无关的 {@code config_tube_info_seal_fluid}，{@code job_etl_task} 里
+ * 也没有 {@code etl_derived_fluid} 这个 task_code，而 {@code cohortFromFull()}
+ * 无条件挂这个 LEFT JOIN。于是 {@code build()} 抛 SQLException，被
+ * {@code Table1Service} 的 {@code catch (SQLException)} 收成
+ * {@code error="无效的表或视图名[derived_fluid]"}，<b>返回里没有 {@code total} 键</b>。
+ *
+ * <p><b>缺表时两个入口的失败是不对称的：</b>{@code total()} 走 {@code cohortFromLite()}
+ * 不受影响，{@code build()} 走 {@code cohortFromFull()} 整页失败 ——
+ * 这是「两处依赖本来就不同」的另一面，故缺表只会让一边倒。
+ * 而当时那版断言把 {@code build()} 的结果直接 {@code .get("total").longValue()}，
+ * 报告里只剩 {@code Cannot invoke "java.lang.Number.longValue()" because … is null}，
+ * 上面那行真因一个字都没进去 —— 于是排查会跑向「键名改了」而不是「表缺了」。
+ * 这正是 {@link #totalOf} 存在的理由。
+ *
+ * <p>该表补建装载后复跑：{@code total()} 与 {@code build().get("total")} 在两组条件下
+ * <b>逐字相等</b>——空条件 {@code 3,675}、{@code losDaysMin=3} 时 {@code 1,741}
+ * （另用纯 SQL 独立复核，四个数一致）。与 A 院的 6,623 / 3,849 不同，
+ * <b>因为两家医院病人数本来就不同</b>。
+ *
+ * <p>故：<b>等价值随库变，等价关系不变。</b>
+ * 「等价」是同一份数据上两个入口的一致；「等于某个数」只属于某一份快照。
+ * 把后者当前者，守卫就只能在原地绿 —— 换了库它红得毫无信息量，
+ * 而那时代的错是「换库」，不是「两处不同源」。
+ *
+ * <p>无库环境下退化正确：{@code Tests run: 8, Skipped: 1}（跳过而非失败）。
  */
 import com.ccr.web.stats.Table1Service;
 
@@ -199,12 +239,13 @@ class PackTotalSourceGuardTest {
             // 故无库时用 assumeTrue 跳过，而不是让整个构建红。
             //
             // 反过来说：**这条用例被跳过时不算通过**。它必须在有库的环境里跑过一次，
-            // 三个数字（6,623 / 6,623 / 3,849 / 3,849）都被看见，才等于验证过。
+            // 五条断言（两条「build 没返回 error」、两条「total 与 build 一致」、
+            // 一条「子集不可能更大」）都被看见，才等于验证过。
             // 故本方法把「跳过」这件事显式写在断言信息里，避免有人以为它一直绿。
             org.junit.jupiter.api.Assumptions.assumeTrue(
                     hasResearchUrl(),
                     "无 research.url：行为等价守卫跳过（须在有库环境执行一次）。"
-                            + "注意：跳过不等于通过 —— 6,623 与 3,849 两组等价性未验证");
+                            + "注意：跳过不等于通过 —— 两组条件下 total 与 build 的等价性未验证");
 
             // 【为什么必须同时传账号与口令】
             // 只设 CCR_RESEARCH_URL 时 DataSourceRegistry 会用空口令建池，
@@ -229,13 +270,75 @@ class PackTotalSourceGuardTest {
                             null, null, null, null, null, null, null, null, 3.0, null, false,
                             com.ccr.web.cohort.CohortFilter.DEFAULT_SORT, true);
 
+            // 【本条只断言「等价」，不断言「等于某个数」】
+            // 6,623 / 3,849 是 A 院某一份快照的事实，不是任何环境都该成立的常量。
+            // 「等价」是同一份数据上两个入口的一致；「等于某个数」只属于某一份快照。
+            // 把后者当前者，守卫就只能在原地绿 —— 换了库它红得毫无信息量。
+            java.util.Map<String, Object> b0 = svc.build(empty, null);
+            java.util.Map<String, Object> b3 = svc.build(los3, null);
+            long t0 = svc.total(empty);
+            long t3 = svc.total(los3);
+
             assertAll(
-                    () -> assertEquals(6623L, svc.total(empty), "空条件实测 6,623"),
-                    () -> assertEquals(6623L,
-                            ((Number) svc.build(empty, null).get("total")).longValue()),
-                    () -> assertEquals(3849L, svc.total(los3), "停留≥3天实测 3,849"),
-                    () -> assertEquals(3849L,
-                            ((Number) svc.build(los3, null).get("total")).longValue()));
+                    () -> assertFalse(b0.containsKey("error"),
+                            () -> "build(空条件) 返回错误而非分页数据：" + b0.get("error")
+                                    + "（errorCode=" + b0.get("errorCode") + "）"),
+                    () -> assertFalse(b3.containsKey("error"),
+                            () -> "build(los3) 返回错误而非分页数据：" + b3.get("error")
+                                    + "（errorCode=" + b3.get("errorCode") + "）"),
+                    () -> assertEquals(t0, totalOf(b0),
+                            "空条件：total() 与 build().total 必须一致"),
+                    () -> assertEquals(t3, totalOf(b3),
+                            "los3：total() 与 build().total 必须一致"),
+                    () -> assertTrue(t0 >= t3,
+                            "losDaysMin=3 是空条件的子集，分子不可能更大（" + t0 + " vs " + t3 + "）"));
+
+            // 【快照断言单独门控，不参与默认判定】
+            // 只有当运维明确给出「这台库应该是多少」时才比绝对值 —— 那时它是
+            // 「环境没被换掉」的探针，而不是「代码对不对」的判据。
+            String expect = System.getenv("CCR_EXPECT_COUNTS");
+            if (expect != null && !expect.isBlank()) {
+                String[] p = expect.split(",");
+                assertEquals(2, p.length, "CCR_EXPECT_COUNTS 形如 6623,3849");
+                assertAll(
+                        () -> assertEquals(Long.parseLong(p[0].trim()), t0,
+                                "空条件计数与本实例快照不符"),
+                        () -> assertEquals(Long.parseLong(p[1].trim()), t3,
+                                "los3 计数与本实例快照不符"));
+            }
+        }
+    }
+
+    // ================================================================
+    @Nested
+    @DisplayName("错误透出：build() 失败时不得退化成 NPE")
+    class ErrorSurfacing {
+
+        @Test
+        @DisplayName("totalOf 缺 total 键时抛 AssertionError 并带出 error 原文")
+        void buildErrorIsSurfacedVerbatim() {
+            // 【守的是 totalOf 自己，不需要数据库 —— 这是本组唯一能在 CI 无库时
+            //   证明「真因不会被 NPE 盖住」的用例】
+            // 真实形态：build() 的 catch (SQLException) 只放 error / errorCode，不放 total。
+            // 若有人把 totalOf 改回 page.get("total").longValue()，这条立刻红，
+            // 而不是等到某天缺表时，报告里只剩
+            // "Cannot invoke java.lang.Number.longValue() because ... is null"，
+            // 真因「无效的表或视图名[derived_fluid]」一个字都不进去 ——
+            // 那正是 B 院第一次跑本守卫时的实际情形。
+            java.util.Map<String, Object> page = java.util.Map.of(
+                    "error", "无效的表或视图名[derived_fluid]",
+                    "errorCode", "sqlError");
+
+            AssertionError e = assertThrows(AssertionError.class, () -> totalOf(page));
+            assertAll(
+                    () -> assertTrue(e.getMessage().contains("没有 total 键"),
+                            "必须明说缺的是 total 键，实际：" + e.getMessage()),
+                    () -> assertTrue(e.getMessage().contains("无效的表或视图名[derived_fluid]"),
+                            "必须带出 error 原文，实际：" + e.getMessage()),
+                    () -> assertTrue(e.getMessage().contains("sqlError"),
+                            "必须带出 errorCode，实际：" + e.getMessage()),
+                    // 反向控制：正常返回必须能取到值，否则 totalOf 可能严到把好数据也判错
+                    () -> assertEquals(6623L, totalOf(java.util.Map.of("total", 6623L))));
         }
     }
 
@@ -275,6 +378,26 @@ class PackTotalSourceGuardTest {
     private static String envOr(String key, String fallback) {
         String v = System.getenv(key);
         return v == null || v.isBlank() ? fallback : v;
+    }
+
+    /**
+     * 从 {@code build()} 的返回里取 {@code total}。
+     *
+     * <p><b>缺键时抛 {@link AssertionError} 并带上 {@code error} 原文</b>，而不是
+     * 让它变成 NPE：{@code build()} 的 {@code catch (SQLException)} 分支只往
+     * {@code out} 里放 {@code error} / {@code errorCode}，不放 {@code total}。
+     * 直接 {@code get("total")} 再 {@code .longValue()} 的报错是
+     * 「Cannot invoke Number.longValue() because … is null」——
+     * 这句话把「缺表 / 库连不上 / 权限不足」全部压成同一个 NPE，
+     * 而它们要的处置完全不同。
+     */
+    private static long totalOf(java.util.Map<String, Object> page) {
+        Object v = page.get("total");
+        if (v == null) {
+            throw new AssertionError("build() 结果里没有 total 键；error="
+                    + page.get("error") + "，errorCode=" + page.get("errorCode"));
+        }
+        return ((Number) v).longValue();
     }
 
     // ---------------------------------------------------------------- 工具
