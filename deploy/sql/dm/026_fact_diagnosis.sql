@@ -54,7 +54,7 @@ COMMENT ON COLUMN zing_ccr_db_prod.fact_diagnosis.diag_kind_name
 COMMENT ON COLUMN zing_ccr_db_prod.fact_diagnosis.diag_level
     IS '源 diag_level，实测全为 NULL，不可用于判定主要诊断';
 COMMENT ON COLUMN zing_ccr_db_prod.fact_diagnosis.diag_time
-    IS '诊断时间；装载时按住院窗过滤的依据';
+    IS '诊断时间，可空；【装载不按它过滤】空值仅在挑 is_primary_final 时视为最旧';
 COMMENT ON COLUMN zing_ccr_db_prod.fact_diagnosis.is_primary
     IS '1=源 diag_type_name 为主要诊断，可能多条';
 COMMENT ON COLUMN zing_ccr_db_prod.fact_diagnosis.is_primary_final

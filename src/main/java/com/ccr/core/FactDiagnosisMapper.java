@@ -9,22 +9,32 @@ import java.util.Objects;
  * STG 诊断行 → {@code fact_diagnosis} 的映射。
  *
  * <p><b>行粒度是「一次住院」，不是「一次 ICU 停留」。</b>
- * 源表 {@code patient_info_diagnosis} 用 {@code patient_info.id}（= 一次 ICU 停留）
- * 做关联，看起来像停留级，实测却是住院级概念被塞进了停留字段：
- * 全表 69,974 条里只有 16,880 条（24.5%）落在该停留的时间窗内，
- * 剩下 75.5% 是出院诊断、他科会诊、入院前门诊诊断、损伤与死亡原因——
- * 它们都属于这次住院，只是不落在 ICU 那段日子里。
- * 因此本类<b>不做任何时间窗判定</b>：由建档停留拿到 {@code encounter_id}，
- * 整次住院的诊断都挂在这个 encounter 上。
+ * 源表 {@code patient_info_diagnosis} 用 {@code patient_info.id} 做关联，
+ * 看起来像停留级，实测却是「住院级甚至患者级的档案被塞进了停留字段」：
+ * 全表 69,974 条诊断只对应 1,969 个不同的 {@code patient_info.id}，平均每个 id
+ * 下挂 35 条 —— 同一个 id 下堆的是该患者<b>历次住院</b>的诊断。
+ * 因此本表的归属单位取 {@code encounter_id}，不取 {@code stay_id}。
+ *
+ * <p><b>【两个时间窗必须分清，这是本表最容易搞错的一处】</b>
+ * <pre>
+ *   ✗ ICU 停留窗 [in_depart_time, out_depart_time]
+ *     按它过滤只剩 619 个停留（9.3%）。出院诊断、他科会诊、门诊诊断全在窗之外，
+ *     而那 90.7% 是真实诊断，不是噪声 —— 这一刀绝不能切。
+ *   ✓ 住院窗 [admit_time, discharge_time + 1 天]
+ *     按它过滤剩 1,941 个停留（29.3%），且内容干净：
+ *     不加窗时 4,532 个 (停留, 主要诊断) 配对里有 2,670 条（59%）的 diag_time
+ *     早于入院时间，那些是<b>上一次住院</b>的诊断。
+ * </pre>
+ * 本类因此<b>按住院窗过滤</b>（{@link EncounterWindow}），<b>不按停留窗过滤</b>。
+ * 二者的差别不是严格程度，而是「过滤掉的到底是不是本次住院的东西」。
+ * 把这 59% 挂到本次住院的后果是把「股骨粗隆间骨折」写成这次因脓毒症入院的
+ * 主要诊断——比留空更糟：留空医生知道没数据，填错了他会写进论文。
  *
  * <p><b>为什么按 {@code src_patient_id} → {@code dim_stay.src_stay_id} 关联，
  * 而不是 {@code in_hospital_no}：</b>
  * A 院的 {@code in_hospital_no} 是<b>病案号，跨住院不变</b>，同一患者多次入院共用一个号。
  * 按它关联会把不同住院的诊断串到一起——那种错误在结果里看不出来（诊断都真实存在），
  * 只是被挂到了错误的住院上，于是同一份病历出现两次入院各一份同样的出院诊断。
- *
- * <p><b>为什么不按停留时间窗过滤：</b>实测按窗过滤后只剩 619 个停留（9.3%），
- * 那不是「更严谨的子集」，那是把 91% 的真实诊断当噪声扔掉。
  *
  * <p><b>两个主要诊断标志，不是冗余：</b>
  * <ul>
@@ -33,7 +43,8 @@ import java.util.Objects;
  *   <li>{@code is_primary_final} 是装载器在<b>每次住院内</b>挑出的唯一一条，
  *       挑选顺序 {@code (diag_time DESC, src_sort_no ASC, src_record_id DESC)}，
  *       由 {@link FactDiagnosisLoader#pickFinalPrimary} 预先算好传进来。
- *       落成列而不是查询时现算，是因为 DM8 不支持 {@code LIMIT}，
+ *       加住院窗后仍有 30 个住院有 2 条主要诊断（同一窗内多重修正），
+ *       故这个标志不能省。落成列而不是查询时现算，是因为 DM8 不支持 {@code LIMIT}，
  *       而 MySQL 相关子查询里的 {@code LIMIT} 极易写成扇出。</li>
  * </ul>
  *
@@ -71,6 +82,7 @@ public final class FactDiagnosisMapper {
     private static final int MAX_SRC_STATUS_LENGTH = 16;
 
     private final Map<Long, StayRef> staysBySrcStayId;
+    private final Map<Long, EncounterWindow> windowsByEncounter;
     private final Map<Long, String> finalPrimaryByEncounter;
     private final String loadBatch;
 
@@ -79,20 +91,26 @@ public final class FactDiagnosisMapper {
      *                                <b>包含逻辑删除的停留</b>：一条被标删的停留仍然是
      *                                真实发生过的住院，把它排除只会让本来能归属的诊断
      *                                变成隔离。
+     * @param windowsByEncounter      encounter_id → 住院时间窗（{@code dim_encounter}
+     *                                的 {@code admit_time} / {@code discharge_time}）。
+     *                                缺失表示该住院维表行不存在，见 {@link #map} 的处置。
      * @param finalPrimaryByEncounter encounter_id → 该次住院挑出的那一条主要诊断的
      *                                {@code src_record_id}。缺失表示该次住院本批无主要诊断，
      *                                此时全部行的 {@code is_primary_final} 都是 {@code '0'}。
      * @param loadBatch               本批标识
      */
     public FactDiagnosisMapper(Map<Long, StayRef> staysBySrcStayId,
+                               Map<Long, EncounterWindow> windowsByEncounter,
                                Map<Long, String> finalPrimaryByEncounter,
                                String loadBatch) {
         Objects.requireNonNull(staysBySrcStayId, "staysBySrcStayId");
+        Objects.requireNonNull(windowsByEncounter, "windowsByEncounter");
         Objects.requireNonNull(finalPrimaryByEncounter, "finalPrimaryByEncounter");
         if (loadBatch == null || loadBatch.isBlank()) {
             throw new IllegalArgumentException("loadBatch 不能为空");
         }
         this.staysBySrcStayId = Map.copyOf(new LinkedHashMap<>(staysBySrcStayId));
+        this.windowsByEncounter = Map.copyOf(new LinkedHashMap<>(windowsByEncounter));
         this.finalPrimaryByEncounter =
                 Map.copyOf(new LinkedHashMap<>(finalPrimaryByEncounter));
         this.loadBatch = loadBatch;
@@ -101,15 +119,70 @@ public final class FactDiagnosisMapper {
     /**
      * 建档停留解析结果。
      *
-     * <p>只带三个代理键，<b>不带时间窗</b>：诊断不做时间判定（见类注释），
-     * 带上入出科时间只会诱使后来的人顺手加一个「在窗内才收」的判断，
-     * 而那正是把 91% 诊断当噪声的那个错误。
+     * <p>只带三个代理键，<b>不带停留的入出科时间</b>：本表按<b>住院窗</b>过滤，
+     * 不按 ICU 停留窗过滤（见类注释）。把停留时间带进来只会诱使后来的人顺手
+     * 加一个「在停留窗内才收」的判断——那正是把 90.7% 真实诊断当噪声扔掉的那一刀。
+     * 时间窗信息全部来自 {@link EncounterWindow}，两者不可混用。
      *
      * @param stayId      {@code dim_stay.id}，仅作溯源，可空
      * @param patientId   {@code dim_patient.id}
      * @param encounterId {@code dim_encounter.id}，本表真正的归属单位
      */
     public record StayRef(long stayId, long patientId, long encounterId) {
+    }
+
+    /**
+     * 住院时间窗：{@code [admit_time, discharge_time + 1 天]}，两端都<b>闭</b>。
+     *
+     * <p><b>为什么上界要 +1 天而不是就取 discharge_time：</b>
+     * 出院诊断、死亡记录、出院当日补录的诊断，{@code diag_time} 常晚于
+     * {@code discharge_time} 几个小时到半天。卡死在 discharge_time 会把这批
+     * 「这次住院的最终结论」全部滤掉——而它们恰恰是最该留下的那几条。
+     *
+     * <p><b>为什么两侧都允许 NULL：</b>实测 {@code dim_encounter} 存在
+     * {@code admit_time} 或 {@code discharge_time} 为空的行。空值表示
+     * <b>该侧不设界</b>（而不是「窗口不存在」），否则一次没有出院时间的在院
+     * 记录会把本次住院的全部诊断判成窗外。
+     *
+     * <p>这个口径与勘查脚本 {@code tools/dm-probe/DiagEncounterWindow.java}
+     * 第 3 段的 {@code win_strict} 完全一致，两侧数字才可比。
+     */
+    public record EncounterWindow(Instant admitTime, Instant dischargeTime) {
+
+        /** 出院后容差：出院诊断与迟录诊断落在这个尾巴里 */
+        public static final java.time.Duration DISCHARGE_GRACE = java.time.Duration.ofDays(1);
+
+        /**
+         * 该诊断时间是否落在住院窗内。
+         *
+         * <p>{@code diagTime} 为空一律返回 {@code false}：没有时间就无法证明它属于
+         * 本次住院，而本表的承诺是「只存住院窗内的诊断」（026 表头）。
+         * 调用方必须把它计入<b>过滤</b>并给出「时间为空」这一独立原因，
+         * 否则「时间为空」会被算进「早于入院」，让院方修数据时找不到方向。
+         */
+        public boolean contains(Instant diagTime) {
+            if (diagTime == null) {
+                return false;
+            }
+            if (admitTime != null && diagTime.isBefore(admitTime)) {
+                return false;
+            }
+            if (dischargeTime != null && diagTime.isAfter(dischargeTime.plus(DISCHARGE_GRACE))) {
+                return false;
+            }
+            return true;
+        }
+
+        /** 窗外时的原因文案；调用方只在 {@link #contains} 为 false 时使用 */
+        String missReason(Instant diagTime) {
+            if (admitTime != null && diagTime.isBefore(admitTime)) {
+                return "诊断时间 " + diagTime + " 早于入院时间 " + admitTime
+                        + "，属于上一次住院或入院前门诊，不属于本次住院";
+            }
+            return "诊断时间 " + diagTime + " 晚于出院时间 "
+                    + (dischargeTime == null ? "（未记录）" : dischargeTime + " + 1 天")
+                    + "，不属于本次住院";
+        }
     }
 
     /**
@@ -124,7 +197,8 @@ public final class FactDiagnosisMapper {
      * @param diagTypeCode 诊断类别代码（与名称同一取值域的中文串，实测）
      * @param diagKindName 诊断方式名称（西医 / 中医）
      * @param diagLevel    源 {@code diag_level}，实测 100% 为 NULL，仅作可验证性保留
-     * @param diagTime     诊断时间；可空，空值在 {@code is_primary_final} 的排序里视为最旧
+     * @param diagTime     诊断时间；<b>可空，空值会被过滤</b>——没有时间就无法证明它
+     *                     属于本次住院，而本表的承诺是「只存住院窗内的诊断」
      * @param srcStatus    源 {@code status}（1 正常 / 0 不启用），原样保留
      */
     public record SourceRow(String srcRecordId, String srcPatientId, String diagCode,
@@ -159,11 +233,19 @@ public final class FactDiagnosisMapper {
     /**
      * 映射一行。
      *
-     * <p><b>本表没有 FILTERED：</b>诊断不做时间窗裁剪、不做白名单收窄，
-     * 每一行要么能定位住院而入库，要么因源数据缺陷而隔离。
-     * 若将来出现「必须主动不收」的情形，务必同时修改
-     * {@code FactDiagnosisLoader} 的对账注释，说明为什么那是「主动不收」
-     * 而不是「源数据缺陷」——两者混在一起时，院方要修的源问题会永远看不见。
+     * <p><b>三种去向，只有一处 FILTERED：</b>
+     * <ul>
+     *   <li><b>ACCEPTED</b> —— 能定位住院且诊断时间落在住院窗内；</li>
+     *   <li><b>FILTERED</b> —— <b>主动不收</b>：诊断时间在住院窗之外（上一次住院、
+     *       入院前门诊、出院很久之后的迟录），或时间/住院窗缺失而无从判定。
+     *       实测这一档约七成，是<b>正常形态而不是缺陷</b>：源表把该患者历次住院的
+     *       诊断全堆在一个 {@code patient_info.id} 下，不按住院窗切就会把上一次住院的
+     *       「股骨粗隆间骨折」写成这次因脓毒症入院的主要诊断；</li>
+     *   <li><b>QUARANTINED</b> —— 源数据缺陷（{@code src_patient_id} 失效、列超宽），
+     *       需人工核对，不是本平台的取舍。</li>
+     * </ul>
+     * 两者的区别必须保住：「主动不收」不需要院方修数据，「隔离」需要。
+     * 混算会让院方要修的源问题永远看不见。
      *
      * @param row      STG 原始行，允许包含脏数据
      * @param loadedAt 本次入库时间，写入 {@code create_time}
@@ -204,6 +286,31 @@ public final class FactDiagnosisMapper {
             // 故计为隔离（源数据缺陷，需人工核对停留入维）。
             return quarantined("src_patient_id=" + stayKey
                     + "：建档停留不存在于 dim_stay，无法定位住院");
+        }
+
+        // ---------- 住院窗过滤：本表只存「本次住院期间」的诊断 ----------
+        //
+        // 这是本类唯一的一处「主动不收」，也是 filtered 在本表占多数的原因。
+        // 判据是住院窗而非 ICU 停留窗（见类注释）：
+        //   住院窗  → 滤掉的是「上一次住院」的诊断（实测 59%），必须滤；
+        //   停留窗  → 滤掉的是出院诊断、会诊、门诊诊断（90.7%），绝不能滤。
+        Instant diagTime = row.diagTime();
+        if (diagTime == null) {
+            return filtered("diag_time 为空，无法证明该诊断属于本次住院"
+                    + "（本表只存住院窗内的诊断），故不计入");
+        }
+        EncounterWindow window = windowsByEncounter.get(stay.encounterId());
+        if (window == null) {
+            // dim_encounter 里没有这次住院的时间窗 → 既不能证明在窗内，
+            // 也不能像「时间缺失」那样归因到源侧字段。
+            // 【不选择「无窗就全收」】：那会让一整个住院的诊断不经任何判定入表，
+            // 而装载器的前置校验只保证 dim_encounter 非空，不保证每行都有窗口；
+            // 差额体现在 filtered 里比体现在论文的错误主要诊断里好得多。
+            return filtered("encounter_id=" + stay.encounterId()
+                    + " 在 dim_encounter 中无时间窗记录，无法判定诊断是否属于本次住院");
+        }
+        if (!window.contains(diagTime)) {
+            return filtered(window.missReason(diagTime));
         }
 
         // ---------- 列宽校验：超长隔离，不靠数据库截断 ----------
@@ -257,7 +364,7 @@ public final class FactDiagnosisMapper {
 
         FactRow factRow = new FactRow(stay.encounterId(), stay.patientId(), stay.stayId(),
                 diagCode, diagName, diagTypeName, diagTypeCode, diagKindName, diagLevel,
-                row.diagTime(), isPrimary, isPrimaryFinal, srcStatus, DEL_FLAG_ACTIVE,
+                diagTime, isPrimary, isPrimaryFinal, srcStatus, DEL_FLAG_ACTIVE,
                 srcRecordId, loadBatch, loadedAt);
         return accepted(factRow);
     }
@@ -268,6 +375,10 @@ public final class FactDiagnosisMapper {
 
     private Outcome accepted(FactRow row) {
         return new Outcome(Status.ACCEPTED, row, null);
+    }
+
+    private Outcome filtered(String reason) {
+        return new Outcome(Status.FILTERED, null, reason);
     }
 
     private Outcome quarantined(String reason) {

@@ -64,7 +64,7 @@ CREATE TABLE zing_ccr_db_prod.fact_diagnosis (
     diag_type_code    VARCHAR(150)           COMMENT '诊断类别代码',
     diag_kind_name    VARCHAR(30)            COMMENT '诊断方式名称：西医/中医',
     diag_level        VARCHAR(30)            COMMENT '源 diag_level，实测全为 NULL，不可用于判定主要诊断',
-    diag_time         TIMESTAMP     NULL     COMMENT '诊断时间；装载时按住院窗过滤的依据',
+    diag_time         TIMESTAMP     NULL     COMMENT '诊断时间，可空；【装载不按它过滤】空值仅在挑 is_primary_final 时视为最旧',
     is_primary        CHAR(1)       DEFAULT '0' COMMENT '1=源 diag_type_name 为主要诊断，可能多条',
     is_primary_final  CHAR(1)       DEFAULT '0' COMMENT '1=本次住院唯一挑定的主要诊断，每次住院至多一行',
     src_status        VARCHAR(16)            COMMENT '源 status(1正常/0不启用)；与平台审计列 status 不同义',

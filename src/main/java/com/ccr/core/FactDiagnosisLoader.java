@@ -15,8 +15,10 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Supplier;
 
 /**
@@ -27,25 +29,36 @@ import java.util.function.Supplier;
  * 业务侧比用药简单一大截：<b>没有多表拼接</b>，只有「建档停留 → 住院」一次解析
  * 加两个主要诊断标志。
  *
- * <p><b>【本表最容易写错的四件事，写在最前面】</b>
+ * <p><b>【本表最容易写错的五件事，写在最前面】</b>
  * <ol>
- *   <li><b>行粒度是住院，不是 ICU 停留。</b>源表用 {@code patient_info.id}
- *       （= 一次停留）做关联，但 75.5% 的诊断落在该停留时间窗之外（出院诊断、
- *       会诊、门诊诊断）。按窗过滤只剩 619 个停留（9.3%）——那是把 91% 的真实
- *       诊断当噪声扔掉，不是「更严谨的子集」。故这里<b>完全不做时间判定</b>。</li>
+ *   <li><b>行粒度是住院，不是 ICU 停留。</b>归属单位是 {@code encounter_id}，
+ *       {@code stay_id} 只是溯源。</li>
+ *   <li><b>两个时间窗必须分清（最容易搞错的一处）。</b>
+ *       <ul>
+ *         <li>✗ ICU 停留窗 {@code [in_depart_time, out_depart_time]}：按它过滤只剩
+ *             619 个停留（9.3%）。被切掉的是出院诊断、他科会诊、入院前门诊诊断——
+ *             那是<b>真实诊断</b>，绝不能切。</li>
+ *         <li>✓ 住院窗 {@code [admit_time, discharge_time + 1 天]}：按它过滤剩
+ *             1,941 个停留（29.3%）。被切掉的是<b>上一次住院</b>的诊断
+ *             （实测 4,532 个配对里 2,670 条、59% 的 diag_time 早于入院时间），
+ *             必须切——否则会把「股骨粗隆间骨折」写成这次因脓毒症入院的主要诊断。</li>
+ *       </ul>
+ *       故本装载器<b>按住院窗过滤，不按停留窗过滤</b>。</li>
  *   <li><b>不要按 {@code in_hospital_no} 关联。</b>A 院这一列是病案号，跨住院不变，
  *       同一患者多次入院共用一个号，按它关联会把不同住院的诊断串到一起。</li>
- *   <li><b>读 {@code dim_stay} 不加 {@code del_flag='0'} 过滤。</b>逻辑删除的停留
- *       仍然属于真实住院；加了会把一批本来能归属的诊断变成隔离。</li>
+ *   <li><b>读 {@code dim_stay} / {@code dim_encounter} 都不加 {@code del_flag='0'} 过滤。</b>
+ *       逻辑删除的停留/住院仍然属于真实医疗事件；加了会把一批本来能归属的诊断
+ *       变成另一种理由的过滤，数字对不上却看不出原因。</li>
  *   <li><b>{@code is_primary} 与 {@code is_primary_final} 不是一回事。</b>
  *       前者照搬源 {@code diag_type_name='主要诊断'}（可能多条），
- *       后者是每次住院挑出的唯一一条。</li>
+ *       后者是每次住院挑出的唯一一条，且<b>只从会入表的候选里挑</b>。</li>
  * </ol>
  *
  * <p><b>对账口径：</b>源总数取 {@code stg_diagnosis} 本批行数。
- * <b>过滤恒为 0</b>——本表没有任何「主动不收」的场景（无时间窗、无白名单）；
- * 「建档停留查不到」计入<b>隔离</b>，因为那是源侧 {@code patient_info.id} 失效，
- * 属于院方要修的源问题，不是本平台的取舍。两者混算会让这一批数据质量无从判断。
+ * <b>过滤在本表占多数（约七成），这是正常形态，不是缺陷</b>——被过滤的是
+ * 上一次住院、入院前门诊、出院很久之后的迟录诊断，以及无法判定归属的
+ * 「时间为空 / 住院无时间窗」行。隔离则是源数据缺陷（{@code src_patient_id} 失效、
+ * 列超宽），属院方要修的问题。两者必须分开计数，混算会让源问题永远看不见。
  *
  * <p><b>主要诊断索引为什么只取『主要诊断』那批：</b>全表 69,974 行做内存分组
  * 既慢又没必要——winner 只可能出自 4,613 条 {@code diag_type_name='主要诊断'}。
@@ -159,9 +172,19 @@ public class FactDiagnosisLoader {
                             + "没有停留就无法定位住院（encounter_id 是 NOT NULL）。"
                             + "请先完成 CORE 维表（etl_core_dims）");
                 }
+                // 住院窗同样必须早于删除：它是「哪些诊断算本次住院」的唯一依据，
+                // 为空时全部诊断都会被判「无窗可判」而过滤掉——那等于把整批装成空表
+                Map<Long, FactDiagnosisMapper.EncounterWindow> windows = readEncounters(c);
+                if (windows.isEmpty()) {
+                    throw new SQLException("fact_diagnosis 源批次非空，但 dim_encounter 为空；"
+                            + "没有住院时间窗就无法判定诊断是否属于本次住院"
+                            + "（本表只存住院窗内的诊断），全部行都会被判过滤。"
+                            + "请先完成 CORE 维表（etl_core_dims）");
+                }
 
-                // 主要诊断索引：只取 diag_type_name='主要诊断'，实测 4,613 行，可全量进内存
-                Map<Long, String> finalPrimary = readFinalPrimary(c, loadBatch, stays);
+                // 主要诊断索引：只取 diag_type_name='主要诊断'（全表实测 4,613 行），
+                // 可全量进内存；**不按本批过滤**，理由见 readFinalPrimary 的注释
+                Map<Long, String> finalPrimary = readFinalPrimary(c, stays, windows);
 
                 long deleted = deleteBatch(c, loadBatch);
                 if (deleted > 0) {
@@ -169,7 +192,7 @@ public class FactDiagnosisLoader {
                 }
 
                 FactDiagnosisMapper mapper =
-                        new FactDiagnosisMapper(stays, finalPrimary, loadBatch);
+                        new FactDiagnosisMapper(stays, windows, finalPrimary, loadBatch);
                 Tally tally = new Tally();
                 long cursor = 0;
                 while (true) {
@@ -178,7 +201,13 @@ public class FactDiagnosisLoader {
                         break;
                     }
                     cursor = rows.get(rows.size() - 1).id();
-                    insertChunkFresh(mapper, rows, tally);
+                    insertChunkFresh(mapper, finalPrimary, rows, tally);
+                }
+                if (tally.demoted > 0) {
+                    // 这条 INFO 是「跨批次 final 标记已收敛」的唯一凭据：
+                    // 增量批每跑一次都可能留下上一批的旧 winner，数字归零说明本次没有
+                    log.info("fact_diagnosis 降级跨批次残留的 is_primary_final='1' 共 {} 行",
+                            tally.demoted);
                 }
 
                 Reconciliation rec = new Reconciliation(TASK_CODE, loadBatch, source,
@@ -206,6 +235,39 @@ public class FactDiagnosisLoader {
         }
     }
 
+    /**
+     * 读全部住院的时间窗（{@code dim_encounter}）。
+     *
+     * <p><b>【这是本表唯一的时间过滤依据】**：判「这条诊断属不属于本次住院」
+     * 只能用它，不能用 {@code dim_stay} 的入出科时间。两者的差别见类注释，
+     * 一句话概括：住院窗滤掉的是上一次住院的诊断（必须滤），
+     * 停留窗滤掉的是出院诊断与门诊诊断（绝不能滤）。
+     *
+     * <p><b>【刻意不加 {@code del_flag = '0'}】**：理由与 {@link #readStays} 相同——
+     * 一次被标删的住院仍然是真实发生过的住院。更实际的一点是：若某次住院被标删，
+     * 而这里把它排除，那次住院的诊断会从「按窗判定」退化成「无窗可判」，
+     * 于是一批本来该过滤的历次住院诊断会以另一种理由被过滤掉，
+     * 对账里看到的只是原因变了，数字对不上，没人会想到是维表标删引起的。
+     *
+     * <p>两侧时间可以为 NULL，表示该侧不设界（见
+     * {@link FactDiagnosisMapper.EncounterWindow}）。
+     */
+    private Map<Long, FactDiagnosisMapper.EncounterWindow> readEncounters(Connection c)
+            throws SQLException {
+        Map<Long, FactDiagnosisMapper.EncounterWindow> windows = new LinkedHashMap<>();
+        String sql = "SELECT e.id AS encounter_id, e.admit_time, e.discharge_time"
+                + " FROM " + db + ".dim_encounter e";
+        try (PreparedStatement ps = c.prepareStatement(sql);
+             ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) {
+                windows.put(rs.getLong("encounter_id"),
+                        new FactDiagnosisMapper.EncounterWindow(
+                                instant(rs, "admit_time"), instant(rs, "discharge_time")));
+            }
+        }
+        return windows;
+    }
+
     private long countSource(Connection c, String loadBatch) throws SQLException {
         String sql = "SELECT COUNT(*) FROM " + db + "." + STG_TABLE + " WHERE load_batch = ?";
         try (PreparedStatement ps = c.prepareStatement(sql)) {
@@ -222,11 +284,11 @@ public class FactDiagnosisLoader {
      * <p><b>【刻意不加 {@code del_flag = '0'}】**：{@code dim_stay} 里的逻辑删除
      * 是针对「维表行是否失效」，不是「这次住院是否发生过」。一条被标删的停留
      * 仍然对应一次真实住院，排除它只会把本来能正确归属的诊断推进隔离。
-     * 实测这类差别会影响一批行的归属，而隔离计数不会告诉任何人「原因是维表标删」。
      *
-     * <p><b>不加时间过滤**：本表不做时间判定（见类注释），
-     * 因此也不需要 {@code in_depart_time IS NOT NULL} —— 那个条件在
-     * {@code FactScoreLoader} 里是为时间窗比较服务的，这里没有比较可做。
+     * <p><b>不取停留时间**：本表的时间判定用<b>住院窗</b>（{@link #readEncounters}），
+     * 不用停留的入出科时间。这里若顺手把 {@code in_depart_time} 读出来，
+     * 下一个人就会拿它去过滤——而按停留窗过滤会切掉 90.7% 的真实诊断。
+     * 故本方法只返回代理键，连时间字段都不查询。
      */
     private Map<Long, FactDiagnosisMapper.StayRef> readStays(Connection c)
             throws SQLException {
@@ -266,13 +328,30 @@ public class FactDiagnosisLoader {
     /**
      * 构建「每次住院的唯一主要诊断」索引。
      *
-     * <p><b>只查 {@code diag_type_name='主要诊断'} 这一批</b>（实测 4,613 行）：
+     * <p><b>只查 {@code diag_type_name='主要诊断'} 这一批</b>（全表实测 4,613 行）：
      * winner 只可能出自这批，扫全表 69,974 行换不来任何正确性，只是更慢。
      *
-     * <p><b>按本批过滤</b>（{@code load_batch = ?}）：装载器只装本批行，
-     * 若把其它批次的候选也算进来，winner 可能落在<b>本批之外</b>，
-     * 于是本次装载的每一行都是 {@code '0'}，那次住院就永远没有 final 行——
-     * 这种「对账通过但没有主要诊断」的结果不会报错，只会在页面上显示「—」。
+     * <p><b>【刻意不加 {@code load_batch = ?}，这一条与其它装载步骤相反，必须留住】**：
+     * {@code is_primary_final} 的语义是「<b>这次住院</b>的最终主要诊断」，
+     * 它是<b>住院级派生属性</b>，不属于任何一批。STG 是增量<b>累积</b>的
+     * （水位线只限制抽取范围，不删旧行），故全表的 4,613 条主要诊断都在库里，
+     * 一次读完就得到全局唯一 winner。
+     *
+     * <p>若贪方便按本批过滤，会出两个错，且都不报错：
+     * <ol>
+     *   <li>本批没有某次住院的主要诊断时，该住院的行全是 {@code '0'}，
+     *       而上一批写的 winner 行还在表里——页面上「主要诊断」看似正常，
+     *       但「本批新增的诊断行里没有 final」这个事实无从判断；</li>
+     *   <li>【更严重】本批新增一条 {@code diag_time} 更早的主要诊断时，
+     *       本批的行会被选成 winner，而上一批写入事实表的、时间<b>更新</b>的
+     *       winner 仍是 {@code '1'}（主键只含业务键，REPLACE 只覆盖同键行，
+     *       不会碰上一批那一行）→ <b>一次住院出现两行 {@code '1'}</b>。
+     *       队列页取主要诊断是 {@code MAX(diag_name)}，此时命中哪一条取决于是
+     *       字典序，也就是随机。</li>
+     * </ol>
+     * 故 winner 必须按全表挑；本批行的 flag 由它决定，命中不了 winner 就是 {@code '0'}。
+     * 残余的跨批次旧 {@code '1'} 由 {@link #demoteStaleFinal} 在每块写入后清掉，
+     * 二者合起来才满足 026 表头承诺的「每次住院至多一行」。
      *
      * <p><b>{@code result} 为 encounter_id → winner 的 {@code src_record_id}：</b>
      * 用 encounter 做键而不是只用一个 Set，是为了在同一条源记录被重复挂到
@@ -281,17 +360,16 @@ public class FactDiagnosisLoader {
      * <p>解析不到停留的候选直接跳过：那行本身会在映射阶段被判隔离并计入对账，
      * 让它参与竞争只会把 winner 挪到一条进不了事实表的记录上。
      */
-    private Map<Long, String> readFinalPrimary(Connection c, String loadBatch,
-                                               Map<Long, FactDiagnosisMapper.StayRef> stays)
-            throws SQLException {
+    private Map<Long, String> readFinalPrimary(
+            Connection c, Map<Long, FactDiagnosisMapper.StayRef> stays,
+            Map<Long, FactDiagnosisMapper.EncounterWindow> windows) throws SQLException {
         List<PrimaryCandidate> candidates = new ArrayList<>();
         String sql = "SELECT src_patient_id, src_record_id, diag_time, src_sort_no"
                 + " FROM " + db + "." + STG_TABLE
-                + " WHERE load_batch = ? AND diag_type_name = ?";
+                + " WHERE diag_type_name = ?";
 
         try (PreparedStatement ps = c.prepareStatement(sql)) {
-            ps.setString(1, loadBatch);
-            ps.setString(2, FactDiagnosisMapper.TYPE_NAME_PRIMARY);
+            ps.setString(1, FactDiagnosisMapper.TYPE_NAME_PRIMARY);
             ps.setFetchSize(CHUNK_SIZE);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
@@ -308,8 +386,22 @@ public class FactDiagnosisLoader {
                     if (stay == null) {
                         continue;
                     }
+                    Instant diagTime = instant(rs, "diag_time");
+                    // 【必须先过住院窗再参与竞争】
+                    //
+                    // winner 只能是「会真正入表」的那一行。若把窗外候选算进来，
+                    // 典型后果是：本次住院里唯一在窗内的主要诊断 D1 时间较早，
+                    // 而窗外还有一条「上一次住院」的 D2 时间更晚——
+                    // winner 会被定成 D2，D1 被打成 '0'，而 D2 本身因窗外不入表。
+                    // 结果本次住院一条 final 行都没有，页面上「主要诊断」显示为空，
+                    // 对账却完全平衡（D2 计入 filtered，D1 计入 loaded）。
+                    FactDiagnosisMapper.EncounterWindow window =
+                            windows.get(stay.encounterId());
+                    if (window == null || !window.contains(diagTime)) {
+                        continue;
+                    }
                     candidates.add(new PrimaryCandidate(stay.encounterId(), srcRecordId,
-                            instant(rs, "diag_time"), nullableInt(rs, "src_sort_no")));
+                            diagTime, nullableInt(rs, "src_sort_no")));
                 }
             }
         }
@@ -409,12 +501,12 @@ public class FactDiagnosisLoader {
     }
 
     /** 用新连接写一批；块内一个事务，失败整块回滚后以同批号重跑 */
-    private void insertChunkFresh(FactDiagnosisMapper mapper, List<SourceRow> rows, Tally tally)
-            throws SQLException {
+    private void insertChunkFresh(FactDiagnosisMapper mapper, Map<Long, String> finalPrimary,
+                                 List<SourceRow> rows, Tally tally) throws SQLException {
         try (Connection c = researchProvider.get().getConnection()) {
             c.setAutoCommit(false);
             try {
-                insertChunk(c, mapper, rows, tally);
+                insertChunk(c, mapper, finalPrimary, rows, tally);
                 c.commit();
             } catch (SQLException | RuntimeException e) {
                 // 回滚不能覆盖主因（连接断掉时回滚也会失败），详见 SafeRollback
@@ -435,9 +527,13 @@ public class FactDiagnosisLoader {
      * 之后每个值整体错一位」的事故，故此处下标写在 {@link #bind} 里，
      * 列清单由 {@link #INSERT_COLUMNS} 单一来源生成，
      * 并由单测核对「列数 = 问号数 = 026 的列数」。
+     *
+     * <p>写完立即调 {@link #demoteStaleFinal}：{@code is_primary_final} 是住院级
+     * 派生属性，跨批次遗留的 {@code '1'} 必须在同一事务里降级，否则一次住院会有两行。
      */
-    private void insertChunk(Connection c, FactDiagnosisMapper mapper, List<SourceRow> rows,
-                             Tally tally) throws SQLException {
+    private void insertChunk(Connection c, FactDiagnosisMapper mapper,
+                             Map<Long, String> finalPrimary, List<SourceRow> rows, Tally tally)
+            throws SQLException {
         StringBuilder placeholders = new StringBuilder();
         for (int i = 0; i < INSERT_COLUMNS.size(); i++) {
             if (i > 0) {
@@ -449,6 +545,8 @@ public class FactDiagnosisLoader {
                 + " (" + String.join(", ", INSERT_COLUMNS) + ")"
                 + " VALUES (" + placeholders + ")";
         Instant loadedAt = Instant.now();
+        // 本块落库行涉及的住院：只有这些住院的 final 标记需要复查
+        Set<Long> touchedEncounters = new LinkedHashSet<>();
 
         try (PreparedStatement ps = c.prepareStatement(sql)) {
             int pending = 0;
@@ -460,11 +558,13 @@ public class FactDiagnosisLoader {
                         ps.addBatch();
                         pending++;
                         tally.loaded++;
+                        touchedEncounters.add(outcome.fact().encounterId());
                     }
                     case FILTERED -> {
-                        // 本表当前没有 FILTERED 场景（无时间窗、无白名单）。
-                        // 保留分支是为了将来若出现「主动不收」时不会静默变成
-                        // 「去向不明」——对账等式会立刻不平衡。
+                        // 主动不收：诊断时间不在住院窗内，或时间/住院窗缺失。
+                        // 本表 filtered 约占七成，是正常形态（见类注释）；
+                        // 原因是按「早于入院 / 晚于出院+1天 / 时间为空 / 无时间窗」分类的，
+                        // 所以对账里能看出到底丢在哪一段，而不是一个笼统的「过滤」。
                         tally.filtered++;
                         tally.note("过滤", outcome.reason());
                     }
@@ -478,6 +578,68 @@ public class FactDiagnosisLoader {
                 ps.executeBatch();
             }
         }
+        tally.demoted += demoteStaleFinal(c, finalPrimary, touchedEncounters);
+    }
+
+    /**
+     * 把「本块涉及的住院」里那些<b>不是当前 winner</b> 却仍是 {@code '1'} 的行降级为 {@code '0'}。
+     *
+     * <p><b>【为什么必须有这一步】</b>{@code is_primary_final} 是<b>住院级</b>派生属性
+     * （026 表头承诺「每次住院至多一行」），而事实表是跨批次累积的：
+     * <pre>
+     *   第 1 天  住院 E 的主要诊断只有 D1(D1 是 winner) → fact 里 D1.is_primary_final='1'
+     *   第 2 天  源侧补录 D2，且 D2 的 diag_time 更新           → D2 成为 winner
+     *            本批写入 D2('1')，但 D1 那一行属于上一批，
+     *            主键 (encounter_id, src_record_id) 不同、REPLACE 不会碰它
+     *            → 住院 E 出现两行 '1'
+     * </pre>
+     * 后果不是报错，而是队列页取主要诊断时（{@code MAX(diag_name)} /
+     * {@code ORDER BY ... LIMIT 1}）随机命中其一——两个都是真实诊断，
+     * 所以谁看都不会觉得可疑。降级语句只碰「本块涉及的住院」，
+     * 且带 {@code is_primary_final='1'} 条件，走
+     * {@code idx_fact_diagnosis_primary (encounter_id, is_primary_final)} 的定值定位，
+     * 每块至多「块内行数」条，代价可忽略。
+     *
+     * <p>不改 {@code load_batch}：这一行的来源批次是<b>历史事实</b>，
+     * 它确实由那一批写入；改它会让「这行是哪个批次写的」这条追溯线索失真。
+     *
+     * @return 实际降级的行数（用于 INFO 日志，不进入对账——它不是源行）
+     */
+    private long demoteStaleFinal(Connection c, Map<Long, String> finalPrimary,
+                                  Set<Long> touchedEncounters) throws SQLException {
+        if (touchedEncounters.isEmpty() || finalPrimary.isEmpty()) {
+            return 0;
+        }
+        List<Long> targets = new ArrayList<>();
+        for (Long encounterId : touchedEncounters) {
+            if (finalPrimary.containsKey(encounterId)) {
+                targets.add(encounterId);
+            }
+        }
+        if (targets.isEmpty()) {
+            // 本块涉及的住院在本表里一条主要诊断都没有 → 无从判断谁是 final，
+            // 保持原样比"猜一个"安全
+            return 0;
+        }
+        String sql = "UPDATE " + db + "." + FACT_TABLE
+                + " SET is_primary_final = '" + FactDiagnosisMapper.FLAG_NO + "'"
+                + " WHERE encounter_id = ?"
+                + " AND is_primary_final = '" + FactDiagnosisMapper.FLAG_YES + "'"
+                + " AND src_record_id <> ?";
+        long demoted = 0;
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
+            for (Long encounterId : targets) {
+                ps.setLong(1, encounterId);
+                ps.setString(2, finalPrimary.get(encounterId));
+                ps.addBatch();
+            }
+            for (int n : ps.executeBatch()) {
+                if (n > 0) {
+                    demoted += n;
+                }
+            }
+        }
+        return demoted;
     }
 
     /**
@@ -568,6 +730,8 @@ public class FactDiagnosisLoader {
         private long loaded;
         private long filtered;
         private long quarantined;
+        /** 跨批次残留的 is_primary_final='1' 被降级的行数；不进对账（不是源行） */
+        private long demoted;
         private final Map<String, Long> reasonCounts = new LinkedHashMap<>();
         private long omittedReasonRows;
 
