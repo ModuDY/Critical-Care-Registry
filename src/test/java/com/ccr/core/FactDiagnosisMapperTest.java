@@ -31,7 +31,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *       SQL 的 {@code NULL} 落到 Java 是 {@code null}，字符串 {@code equals} 会 NPE；</li>
  *   <li>建档停留查不到<b>必须隔离</b>，不能静默丢弃（丢弃后对账差额无法解释）；</li>
  *   <li><b>时间过滤只能用住院窗 {@code [admit, discharge+1天]}，不能用 ICU 停留窗。</b>
- *       住院窗切掉的是「上一次住院」（实测 59%，必须切）；
+ *       住院窗切掉的是「上一次住院」（A 院实测行级 50.7%，必须切）；
  *       停留窗切掉的是出院诊断与门诊诊断（90.7%，绝不能切）。两者搞反是本表最大的坑；</li>
  *   <li>{@code is_primary_final} 每次住院至多一行为 {@code '1'}，
  *       排序 {@code (diag_time DESC, src_sort_no ASC, src_record_id DESC)}，
@@ -202,7 +202,7 @@ class FactDiagnosisMapperTest {
         assertEquals(FactDiagnosisMapper.Status.ACCEPTED,
                 m.map(row("d-1", "主要诊断", T1), LOADED).status());
 
-        // 早于入院 —— 这类是「上一次住院」的诊断，实测占 59%，是必须切掉的主体
+        // 早于入院 —— 这类是「上一次住院」的诊断，实测行级占 50.7%，是必须切掉的主体
         FactDiagnosisMapper.Outcome before = m.map(
                 row("d-2", "主要诊断", T_ADMIT.minusSeconds(1)), LOADED);
         assertEquals(FactDiagnosisMapper.Status.FILTERED, before.status(),
@@ -221,7 +221,7 @@ class FactDiagnosisMapperTest {
     @Test
     @DisplayName("早于入院：过滤，原因指向上一次住院档案（不是源数据缺陷）")
     void diagTimeBeforeAdmitIsFiltered() {
-        // 这是本表 filtered 的主体（实测 4,532 个配对里 2,670 条、59%）。
+        // 这是本表 filtered 的主体（A 院批号 20261109：35,507 / 69,973 = 50.7%）。
         // 判成隔离的后果是院方被要求去修一批「其实没错」的源数据；
         // 判成入表的后果是把上一次住院的「股骨粗隆间骨折」写成这次因脓毒症入院的主要诊断。
         FactDiagnosisMapper.Outcome out = mapper(Map.of())
@@ -374,7 +374,8 @@ class FactDiagnosisMapperTest {
     @Test
     @DisplayName("is_primary_final：同住院两条窗内主要诊断，只有 winner 为 '1'")
     void onlyWinnerIsPrimaryFinal() {
-        // 加住院窗后仍有 30 个住院有 2 条主要诊断（同一窗内多重修正/补充），
+        // 加住院窗后实测仍有 29 个住院有 2 条主要诊断（同一窗内多重修正/补充；
+        // A 院批号 20261109：1 条 1,803 个住院 / 2 条 29 个），
         // 所以这个标志不能因为「窗内基本只有一条」就省掉。
         FactDiagnosisMapper m = mapper(Map.of(ENCOUNTER_ID, "d-2"));
 
@@ -553,14 +554,19 @@ class FactDiagnosisMapperTest {
     @Test
     @DisplayName("对账口径：filtered 占多数是正常形态，且必须能在报告里被看见")
     void filteredIsExpectedToBeTheMajority() throws Exception {
-        // 本表 filtered 占多数是设计使然（源表把历次住院的诊断堆在一个停留 id 下），
-        // 预期 55%~60%；准确比例以真库跑完的对账数字为准，代码里不写死一个实测值。
+        // 本表 filtered 约占五成是设计使然（源表把历次住院的诊断堆在一个停留 id 下），
+        // A 院批号 20261109 实测 35,508 / 69,973 = 50.7%。
         // 若某天它变成 0，只可能是住院窗没生效——对账仍平衡、界面无异常，
         // 只有这一个数字变了，所以它必须出现在对账报告里（Reconciliation.filteredCount）。
         String loader = Files.readString(
                 Path.of("src/main/java/com/ccr/core/FactDiagnosisLoader.java"));
-        assertTrue(loader.contains("filtered 占多数") || loader.contains("占多数"),
-                "load() 的注释里必须写清『filtered 占多数是正常形态』，"
+        // 措辞被收紧过（「占多数」→「约占五成」，因为后者可核），所以这里不能钉死
+        // 某一个词：这条要守的是「比例量级」和「这是正常形态不是缺陷」两件事同时
+        // 出现在注释里。按原句钉死的结果是，别人把措辞改得更准，测试反而变红——
+        // 那种红会训练出「这条红了先不管」的习惯，比不写这条断言更糟。
+        boolean hasRatio = loader.contains("占多数") || loader.contains("五成");
+        assertTrue(hasRatio && loader.contains("正常形态"),
+                "load() 的注释里必须写清『filtered 占多数/五成是正常形态』，"
                         + "否则接手的人会把大部分过滤当成 bug 去『修』");
         assertTrue(loader.contains("tally.filtered"),
                 "filtered 必须独立计数并进对账，不能被并进 loaded 或被丢掉");
