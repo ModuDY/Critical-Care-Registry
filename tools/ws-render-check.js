@@ -11,16 +11,28 @@ const script = m[1];
 function run(project, search, steps) {
   const els = {};
   const mk = (id) => (els[id] = els[id] || {
-    id, innerHTML: '', textContent: '', hidden: false, value: '', disabled: false, children: [],
-    addEventListener() {}, appendChild(c) { this.children.push(c); },
+    id, innerHTML: '', textContent: '', hidden: false, value: '', disabled: false, children: [], _h: {},
+    addEventListener(t, fn) { this._h[t] = fn; }, appendChild(c) { this.children.push(c); },
   });
+  // 模板卡：bind 按 .tpl 取节点挂点击处理器。桩里只放一张 D10（它的层级是组合值 E1 + E3），
+  // 用来验证「点模板不会把组合层级截成单项」。
+  const tpl = {
+    _h: {}, attributes: { 'data-tpl': 'D10' },
+    classList: {
+      _s: new Set(), add(c) { this._s.add(c); }, remove(c) { this._s.delete(c); },
+      contains(c) { return this._s.has(c); },
+    },
+    getAttribute(k) { return this.attributes[k] === undefined ? null : this.attributes[k]; },
+    addEventListener(t, fn) { this._h[t] = fn; },
+  };
+  const tpls = [tpl];
   // 工作台现在发两次请求：/api/projects 取课题，/api/projects/{code}/steps 取步骤证据。
   // 按路径分派而不是「一律返回同一个对象」——否则 steps 会拿到课题对象，
   // 被解析成一张空的步骤表，测出来的「0/5」看着正常，其实是因为桩写错了。
   const calls = [];
   const sandbox = {
     console,
-    document: { getElementById: (id) => mk(id), querySelectorAll: () => [], addEventListener() {} },
+    document: { getElementById: (id) => mk(id), querySelectorAll: (sel) => (sel === '.tpl' ? tpls : []), addEventListener() {} },
     localStorage: { _d: {}, getItem(k) { return this._d[k] || null; }, setItem(k, v) { this._d[k] = v; } },
     location: { search },
     URLSearchParams: class {
@@ -51,7 +63,7 @@ function run(project, search, steps) {
   };
   vm.createContext(sandbox);
   vm.runInContext(script, sandbox);
-  return new Promise((res) => setTimeout(() => res({ els, calls }), 30));
+  return new Promise((res) => setTimeout(() => res({ els, calls, tpl }), 30));
 }
 
 (async () => {
@@ -146,6 +158,51 @@ function run(project, search, steps) {
   check('「不做」输入框被回填', F.includes('value="不得报两院 AKI 发生率差异"'));
   check('证据层级选中 E1', F.includes('<option value="E1" selected>'));
   check('步骤卡不再声称「填写后自动完成」', !F.includes('填写后自动完成'));
+
+  // 场景 G：组合证据层级（E1 + E3）—— 下拉必须显示这组值，而不是回落到「请选择」
+  const g = (await run({
+    projectCode: 'PRJ-TEST', projectName: '测试课题', stage: 'draft',
+    ownerName: '张三', cohortSize: 1807, ethicNo: null, description: null,
+  }, '?code=PRJ-TEST', [
+    {
+      stepKey: 'pico', doneAt: '2026-11-09T18:35:00', note: '立题三项',
+      evidence: '{"outcome":"差异的可加分解量表","level":"E1 + E3","avoid":"不得报两院 AKI 发生率差异"}',
+    },
+  ])).els;
+  const G = g.bodySlot.innerHTML;
+  console.log('场景 G：组合证据层级 E1 + E3');
+  check('下拉选中「E1 + E3」而不是「— 请选择 —」', G.includes('<option value="E1 + E3" selected'));
+  check('没有被截成单项 E1', !G.includes('<option value="E1" selected'));
+  check('立题仍计入完成（队列 + 立题 = 2/5）', G.includes('已完成 2/5 步'));
+
+  // 场景 H：取值域外的层级（历史数据/API 直接写入的自由文本）—— 必须补成临时选项
+  const h = (await run({
+    projectCode: 'PRJ-TEST', projectName: '测试课题', stage: 'draft',
+    ownerName: '张三', cohortSize: 1807, ethicNo: null, description: null,
+  }, '?code=PRJ-TEST', [
+    {
+      stepKey: 'pico', doneAt: '2026-11-09T18:36:00', note: '',
+      evidence: '{"outcome":"x","level":"E4 自定义层级","avoid":"y"}',
+    },
+  ])).els;
+  const H = h.bodySlot.innerHTML;
+  console.log('场景 H：取值域外的证据层级');
+  check('自由文本被补成临时选项并选中', H.includes('<option value="E4 自定义层级" selected'));
+  check('没有退化成空值选项被选中', !H.includes('<option value="" selected'));
+
+  // 场景 I：点模板卡 —— 组合层级必须整段填入，不能被空格截断
+  const i = await run({
+    projectCode: 'PRJ-TEST', projectName: '测试课题', stage: 'draft',
+    ownerName: '张三', cohortSize: null, ethicNo: null, description: null,
+  }, '?code=PRJ-TEST', []);
+  const beforeClick = i.els.bodySlot.innerHTML;
+  i.tpl._h.click();
+  console.log('场景 I：点模板卡（D10 的层级是 E1 + E3）');
+  check('wLevel 填入完整组合值', i.els.wLevel.value === 'E1 + E3', JSON.stringify(i.els.wLevel.value));
+  check('主终点与「不做」也被填入', !!i.els.wOutcome.value && !!i.els.wAvoid.value);
+  check('点模板不改变完成计数（只是改本机草稿，未落库）',
+    i.els.bodySlot.innerHTML === beforeClick);
+  check('模板卡被高亮', i.tpl.classList.contains('on'));
 
   console.log(fail === 0 ? '\n全部通过' : '\n失败 ' + fail + ' 项');
   process.exit(fail === 0 ? 0 : 1);

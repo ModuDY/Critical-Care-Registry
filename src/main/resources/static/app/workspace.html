@@ -280,6 +280,51 @@
         /** 步骤证据表未建（后端 degraded）。此时进度只能留在本机，UI 要明说。 */
         var stepDegraded = false;
 
+        /**
+         * 证据层级的取值域。
+         *
+         * <p>单项与组合都是合法的证据声明，且语义不同：{@code E1 + E3} 是
+         * 「确定性可复算 + 口径敏感性带」，被截成 {@code E1} 就少了一整段声明。
+         * 所以选项必须覆盖模板里实际出现的全部组合（见 TEMPLATES[].level），
+         * 不能只列三个单项——否则模板一选就静默改写了用户的意思。
+         *
+         * <p>这里只是界面取值域，服务端不加白名单：加一种层级不该变成跨层改动，
+         * 由 renderLevelOptions 的兜底保证「存得进去的值一定显示得出来」。
+         */
+        var LEVEL_OPTIONS = [
+            '', 'E1', 'E2', 'E3',
+            'E1 + E2', 'E1 + E3', 'E2 + E3', 'E1 + E2 + E3'
+        ];
+
+        /** 单项带中文释义；组合值直接用原文（组合的含义由各单项拼出）。 */
+        var LEVEL_LABEL = {
+            '': '— 请选择 —',
+            'E1': 'E1 确定性可复算',
+            'E2': 'E2 结构描述',
+            'E3': 'E3 口径敏感性带'
+        };
+
+        /**
+         * 证据层级下拉。
+         *
+         * <p>兜底规则：当前值不在取值域里（历史数据、API 直接写入的自由文本）时，
+         * 把它作为临时选项补进去并选中。否则 select.value 会退化成空串，
+         * 页面出现「徽标已完成、下拉显示请选择」，再点保存就报缺证据层级——
+         * 用户会以为数据丢了，实际是界面显示不出来。
+         */
+        function renderLevelOptions(current) {
+            var list = LEVEL_OPTIONS.slice();
+            if (current && list.indexOf(current) < 0) {
+                list.push(current);
+            }
+            return list.map(function (v) {
+                var label = LEVEL_LABEL[v] || v || '— 请选择 —';
+                return '<option value="' + CCR.escape(v) + '"'
+                    + (current === v ? ' selected' : '') + '>'
+                    + CCR.escape(label) + '</option>';
+            }).join('');
+        }
+
         function el(id) { return document.getElementById(id); }
 
         function loadState(code) {
@@ -556,12 +601,7 @@
                     '</div>' +
                     '<div class="field">' +
                         '<label for="wLevel">证据层级</label>' +
-                        '<select id="wLevel">' +
-                            ['', 'E1 确定性可复算', 'E2 结构描述', 'E3 口径敏感性带'].map(function (v) {
-                                var val = v.split(' ')[0];
-                                return '<option value="' + val + '"' + (pico.level === val ? ' selected' : '') + '>' + (v || '— 请选择 —') + '</option>';
-                            }).join('') +
-                        '</select>' +
+                        '<select id="wLevel">' + renderLevelOptions(pico.level) + '</select>' +
                     '</div>' +
                     '<div class="field" style="grid-column:1/-1">' +
                         '<label for="wAvoid">本课题不做的是什么（至少一条）</label>' +
@@ -692,14 +732,17 @@
                     if (!t) { return; }
                     state.tpl = t.code;
                     state.outcome = t.outcome;
-                    state.level = t.level.split(' ')[0];
+                    // 原样存/填 t.level：它是 'E1 + E2 + E3' 这样的组合值，
+                    // 之前按空格取首段会把组合静默截成单项，而「E1+E3」与「E1」
+                    // 是不同的证据声明，少一段等于替用户改了主张。
+                    state.level = t.level;
                     state.avoid = t.avoid;
                     saveState(code, state);
                     // 不重绘整页：picoValues 会优先用服务器上的已确认证据回填三个
                     // 输入框，重绘会把刚点选的模板当场盖掉，看起来像点了没反应。
                     // 直接写输入框 + 切高亮，语义就是「改本机草稿，等用户保存」。
                     el('wOutcome').value = t.outcome;
-                    el('wLevel').value = t.level.split(' ')[0];
+                    el('wLevel').value = t.level;
                     el('wAvoid').value = t.avoid;
                     Array.prototype.forEach.call(document.querySelectorAll('.tpl'), function (x) {
                         if (x.getAttribute('data-tpl') === t.code) {
