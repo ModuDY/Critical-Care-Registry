@@ -540,6 +540,12 @@ OPTIONAL_SQL_FILES=(
   # 但「不自动执行」不等于「可以忘」：漏跑会让 REPLACE INTO 按含批号的旧主键判重，
   # 跨批重复静默回归。StartupVerifier 已加主键自检，未迁移会拒绝启动。
   "020_fact_pk_drop_batch.sql"
+  # 024 是一次**数据纠正**，故不进 SQL_FILES：
+  # 它把 dim_stay.is_planned / is_readmit_48h 的默认值从 '0' 改成 NULL，
+  # 并把存量那 6,623 行的 '0' 置空（这两列装载器从未写过，全是建表默认值）。
+  # 含 UPDATE，按本文件「可选脚本」一段确立的规矩，DML 一律由运维看过预演再跑。
+  # 不跑不会让功能报错，但宽表导出会继续把「未知」当成「否」。
+  "024_stay_flags_unknown.sql"
 )
 
 # ---------- 1. 环境检查 ----------

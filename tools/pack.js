@@ -977,8 +977,13 @@ for (const dialect of ['mysql', 'dm']) {
   // 017：大表建索引，按需 opt-in。
   // 018：一次性数据修复，内含真实 DELETE，必须由运维在确认重复形态后手工执行。
   // 020：存量库升级（事实表主键去 load_batch），要重建整表 + 停 ETL，走维护窗口。
+  // 024：dim_stay 两列假 0 的数据纠正。全新库不需要（004 已改 DEFAULT NULL），
+  //      存量库才要跑，故与 020 同属「随包交付但不自动执行」。
+  //      漏跑不会崩，只会让 Table 1 继续显示「非计划入科 100.0%」——
+  //      一条看着完全正常的假结论，比报错更难发现。
   const optional = [
     '017_perf_index.sql', '018_factor_batch_dedup.sql', '020_fact_pk_drop_batch.sql',
+    '024_stay_flags_unknown.sql',
   ];
   const optionalMiss = optional.filter((f) => !files.includes(f));
   if (optionalMiss.length) die(`sql/${dialect} 缺可选脚本: ${optionalMiss.join(', ')}`);

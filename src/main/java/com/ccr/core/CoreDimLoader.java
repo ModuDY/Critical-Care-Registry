@@ -44,6 +44,40 @@ public class CoreDimLoader {
 
     private static final Logger log = LoggerFactory.getLogger(CoreDimLoader.class);
 
+    /**
+     * {@code dim_stay} 实际写入的列，<b>唯一来源</b>。
+     *
+     * <p><b>为什么把它抽成常量而不是留在 INSERT 字符串里：</b>这张表还有
+     * {@code is_planned} / {@code is_readmit_48h} / {@code admission_source} 三列，
+     * 建表脚本给了 {@code DEFAULT '0'} 或允许 NULL，而装载器<b>从来没写过它们</b>。
+     * 于是「全部非计划入科」「48 小时零再入」这类结论其实是 DDL 默认值的回声，
+     * 报表上却长得像队列特征。
+     *
+     * <p>把列清单变成常量之后，{@code DimStayColumnAlignmentTest} 能机械比对
+     * 「Table 1 里每个 {@code s.xxx} 是否真在这张清单里」——这类错误只有在
+     * 建表默认值与查询列名不一致时才出现，靠人工审查很难守住。
+     *
+     * <p>{@code del_flag} 在 VALUES 里写死 {@code '0'}，故占位符不是简单的「全是 ?」，
+     * 见 {@link #stayInsertPlaceholders()}。
+     */
+    static final java.util.List<String> STAY_INSERT_COLUMNS = java.util.List.of(
+            "patient_id", "encounter_id", "ward_code", "ward_name",
+            "in_depart_time", "out_depart_time", "los_hours",
+            "outcome", "is_finalized", "src_stay_id",
+            "del_flag", "create_time", "update_time");
+
+    /** 与 {@link #STAY_INSERT_COLUMNS} 一一对应的占位符；{@code del_flag} 是常量 '0' */
+    static String stayInsertPlaceholders() {
+        StringBuilder sb = new StringBuilder();
+        for (String col : STAY_INSERT_COLUMNS) {
+            if (sb.length() > 0) {
+                sb.append(", ");
+            }
+            sb.append("del_flag".equals(col) ? "'0'" : "?");
+        }
+        return sb.toString();
+    }
+
     private final Supplier<DataSource> researchProvider;
     private final String db;
     private final HmacHasher hasher;
@@ -241,10 +275,8 @@ public class CoreDimLoader {
                 "SELECT src_stay_id FROM " + db + ".dim_stay");
 
         String insert = "INSERT INTO " + db + ".dim_stay"
-                + " (patient_id, encounter_id, ward_code, ward_name,"
-                + "  in_depart_time, out_depart_time, los_hours,"
-                + "  outcome, is_finalized, src_stay_id, del_flag, create_time, update_time)"
-                + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '0', ?, ?)";
+                + " (" + String.join(", ", STAY_INSERT_COLUMNS) + ")"
+                + " VALUES (" + stayInsertPlaceholders() + ")";
         Timestamp now = Timestamp.from(Instant.now());
         int added = 0;
 

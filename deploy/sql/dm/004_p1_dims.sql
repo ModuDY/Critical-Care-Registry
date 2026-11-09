@@ -105,8 +105,10 @@ CREATE TABLE zing_ccr_db_prod.dim_stay (
     los_hours        DECIMAL(10,2),
     stay_seq         SMALLINT,
     admission_source VARCHAR(96),
-    is_planned       CHAR(1)      DEFAULT '0',
-    is_readmit_48h   CHAR(1)      DEFAULT '0',
+    -- 这两列装载器从未写入（见 CoreDimLoader.STAY_INSERT_COLUMNS）。
+    -- 默认值必须是 NULL 而不是 '0'：'0' 会把「未知」说成「否」。
+    is_planned       CHAR(1)      DEFAULT NULL,
+    is_readmit_48h   CHAR(1)      DEFAULT NULL,
     outcome          VARCHAR(60),
     is_finalized     CHAR(1)      DEFAULT '0',
     src_stay_id      VARCHAR(96),
