@@ -255,19 +255,74 @@ public class EtlWatermark {
      *
      * <p><b>为什么时间类型不能直接字符串比较：</b>{@code '2026-11-5 9:00'} 与
      * {@code '2026-11-05 09:00:00'} 字典序与实际时间序相反。
-     * 故时间类型先归一化成 {@link Timestamp}，id 类型按数值比较
-     * （不能用字符串比较：{@code '9' > '10'} 为真，但 9 &lt; 10）。
+     * 故时间类型先归一化成 {@link Timestamp}，解析失败一律抛异常（宁可拒绝续跑，
+     * 也不能把无法解析的值静默当成 0——那等于水位线归零，下次从表头重搬全表）。
+     *
+     * <p><b>{@code id} 类型必须分两种情形，不能无条件按数值解析：</b>
+     * <ul>
+     *   <li><b>自增 bigint</b>（观测/出入量/评分等）→ 按数值比较。
+     *       不能按字符串：{@code '9' > '10'} 为真，但 9 &lt; 10。</li>
+     *   <li><b>源主键是 UUID 字符串</b>（如 {@code stg_diagnosis} 的 {@code id}、
+     *       {@code stg_advice_execute} 一类，实测 {@code MAX(id)='ffffdf5f9d7d4164b2d3f127e829136d'}）
+     *       → 退回字符串比较（字典序）。</li>
+     * </ul>
+     *
+     * <p><b>为什么 UUID 这一类只能用字符串比较，且这不是妥协：</b>
+     * 抽取侧 SQL 生成的是 {@code WHERE id > 'ffff...' ORDER BY id}，
+     * 而数据库对 {@code varchar} 列做的是<b>字符串</b>比较。Java 侧若坚持按数值解析，
+     * 与 SQL 侧口径就不一致——而水位线的唯一用途就是当作下一次 SQL 的下界，
+     * 两侧口径不一致会让「翻页边界」在两边落在不同位置。
+     * 十六进制 UUID 定长（32 位、实测该列为小写），字典序与 SQL 的比较结果一致；
+     * 若将来出现大小写混合的取值，需先归一再比（MySQL 默认 ci 排序对大小写不敏感，
+     * Java 的 {@link String#compareTo} 不是）。
+     *
+     * <p><b>一边能解析成数值、另一边不能时</b>（如 {@code '100'} 与 {@code 'abc'}）
+     * 同样退回字符串比较，不抛异常：抛异常会让整条通道<b>永久卡在旧起点</b>
+     * （{@code advance} 在比较处失败 → 数据已落库但水位线不动 → 每天重搬）。
+     * 这个调用点已经在 {@code advance} 里，异常代价远大于「边界略偏」。
      *
      * @return 负数表示 {@code a} 早于 {@code b}
      */
     static int compare(String type, String a, String b) throws SQLException {
+        if (a == null || b == null) {
+            throw new SQLException("水位线值不能为空：" + a + " / " + b);
+        }
+        if (TYPE_ID.equals(type)) {
+            return compareId(a, b);
+        }
         try {
-            if (TYPE_ID.equals(type)) {
-                return Long.compare(Long.parseLong(a.trim()), Long.parseLong(b.trim()));
-            }
             return Timestamp.valueOf(normalizeTime(a)).compareTo(Timestamp.valueOf(normalizeTime(b)));
         } catch (RuntimeException e) {
             throw new SQLException("水位线值无法按 " + type + " 解析：" + a + " / " + b, e);
+        }
+    }
+
+    /**
+     * {@code id} 游标的比较：两边都是整数串时按数值，否则按字典序。
+     *
+     * <p>详见 {@link #compare} 的说明——UUID 主键必须与抽取侧 SQL 的
+     * {@code varchar} 比较口径保持一致，否则翻页边界会错位。
+     */
+    private static int compareId(String a, String b) {
+        Long na = parseLongOrNull(a);
+        Long nb = parseLongOrNull(b);
+        if (na != null && nb != null) {
+            return Long.compare(na, nb);
+        }
+        return a.trim().compareTo(b.trim());
+    }
+
+    /** 能解析成 long 就返回数值，否则返回 {@code null}（交给调用方决定退路） */
+    private static Long parseLongOrNull(String raw) {
+        String s = raw.trim();
+        if (s.isEmpty()) {
+            return null;
+        }
+        try {
+            return Long.valueOf(s);
+        } catch (NumberFormatException e) {
+            // UUID / 十六进制主键：这里不是错误，只是「不是数值型游标」
+            return null;
         }
     }
 

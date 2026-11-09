@@ -62,14 +62,61 @@ class EtlWatermarkTest {
     }
 
     @Test
-    @DisplayName("无法解析的值必须抛异常，不能静默当作 0")
-    void unparsableValueThrows() {
-        // 静默当作 0 会让水位线归零 → 下次从表头重搬全部数据。
+    @DisplayName("无法解析的【时间】必须抛异常；id 的非数值游标不再抛——它要退回字符串比较")
+    void unparsableValueThrows() throws Exception {
+        // 时间类型必须抛：静默当作 0 会让水位线归零 → 下次从表头重搬全部数据。
         // 这个错误在日志里看起来和"正常运行"一样，只能靠抛异常暴露。
         assertThrows(SQLException.class,
-                () -> EtlWatermark.compare(EtlWatermark.TYPE_ID, "abc", "100"));
-        assertThrows(SQLException.class,
                 () -> EtlWatermark.compare(EtlWatermark.TYPE_TIME, "not-a-date", "2026-01-01"));
+        // 【决策反转，理由见 EtlWatermark.compare 的注释】
+        // id 类型遇到非数值不再抛异常：stg_diagnosis / stg_advice_execute 的源主键
+        // 是 varchar(32) 的 UUID，无条件 Long.parseLong 会让它们的
+        // 「水位线推进失败」每轮必现，于是每天从 0 重搬全表 69,973 行。
+        // 那是比「翻页边界略偏」严重得多的失效形态，故改为与 SQL 侧一致的字符串比较。
+        assertDoesNotThrow(() -> EtlWatermark.compare(EtlWatermark.TYPE_ID, "abc", "100"),
+                "非数值 id 游标不得再抛异常，否则 UUID 主键的表水位线永远推不动");
+        assertTrue(EtlWatermark.compare(EtlWatermark.TYPE_ID, "abc", "100") > 0,
+                "'abc' 与 '100' 按字典序比（'a' > '1'）");
+        // 空值仍然拒绝：null 进 String.compareTo 会 NPE，进 Long 解析会抛非 SQL 异常
+        assertThrows(SQLException.class,
+                () -> EtlWatermark.compare(EtlWatermark.TYPE_ID, null, "100"));
+    }
+
+    @Test
+    @DisplayName("UUID 主键的 id 游标按【字典序】比较——与抽取侧 SQL 的 varchar 比较口径一致")
+    void uuidIdComparedLexicographically() throws Exception {
+        // 真实现场：stg_diagnosis 全量抽取结束后 WARN
+        //   SQLException: 水位线值无法按 id 解析：ffffdf5f9d7d4164b2d3f127e829136d / 0
+        // 抽取侧 SQL 是 WHERE id > 'ffff...' ORDER BY id，数据库对 varchar 列
+        // 做的是字符串比较；Java 侧若坚持数值解析，两边口径就不一致。
+        // 十六进制 UUID 定长，字典序与 SQL 的比较结果一致。
+        String min = "0000a1b2c3d4e5f60718293a4b5c6d7e";
+        String mid = "8f14e45fceea167a5a36dedd4bea2543";
+        String max = "ffffdf5f9d7d4164b2d3f127e829136d";
+
+        assertTrue(EtlWatermark.compare(EtlWatermark.TYPE_ID, min, mid) < 0);
+        assertTrue(EtlWatermark.compare(EtlWatermark.TYPE_ID, mid, max) < 0);
+        assertTrue(EtlWatermark.compare(EtlWatermark.TYPE_ID, min, max) < 0);
+        assertEquals(0, EtlWatermark.compare(EtlWatermark.TYPE_ID, max, max));
+        assertEquals(0, EtlWatermark.compare(EtlWatermark.TYPE_ID, " " + max + " ", max),
+                "空白仍应被忽略");
+        // 只差最后一位的字典序：'d' < 'e'
+        assertTrue(EtlWatermark.compare(EtlWatermark.TYPE_ID,
+                "ffffdf5f9d7d4164b2d3f127e829136d", "ffffdf5f9d7d4164b2d3f127e829136e") < 0,
+                "同一前缀下末位大小必须判得出，否则水位线永远判为「未前进」");
+        // 反向也必须能比（advance 判断的是「不高于现值就跳过」）
+        assertTrue(EtlWatermark.compare(EtlWatermark.TYPE_ID, max, min) > 0);
+    }
+
+    @Test
+    @DisplayName("一边数值一边 UUID 不抛异常、退回字符串比较——抛异常会让通道永久卡在旧起点")
+    void mixedNumericAndUuidFallsBackToText() throws Exception {
+        // 抛异常的真实代价在 advance()：比较处失败 → 数据已落库但水位线不动
+        // → 下一轮从旧起点重搬全表，而日志里只有一行 WARN。
+        assertDoesNotThrow(() -> EtlWatermark.compare(EtlWatermark.TYPE_ID, "100", "abc"));
+        assertTrue(EtlWatermark.compare(EtlWatermark.TYPE_ID, "100", "abc") < 0,
+                "'1' < 'a'，按字典序 100 在前");
+        assertTrue(EtlWatermark.compare(EtlWatermark.TYPE_ID, "abc", "100") > 0);
     }
 
     @Test
