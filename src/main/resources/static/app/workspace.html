@@ -328,9 +328,79 @@
             }
         }
 
+        /**
+         * 从课题说明里只读解析立题三项。
+         *
+         * <p>旧路径把三项拼成「【主终点】X　【证据层级】Y　【不做】Z」写进
+         * description。解析它只是为了让升级前就推过说明的课题不至于显示成未完成；
+         * 解析结果<b>不回写、不作为落库依据</b>——它是一句概括，缺项时无法区分
+         * 「没做」和「做了但没写」，真正确认必须写 research_project_step。
+         *
+         * <p>缺任一项返回 null：三项是一组判据，凑不齐就不算完成，也不能拿
+         * 半句话去回填三个输入框。
+         */
+        function picoFromDescription(desc) {
+            if (!desc) { return null; }
+            // 分隔符是全角空格 U+3000，但 JS 的 \s 已含它；这里不写死分隔符，
+            // 半角空格/换行也能解析，避免手工改过描述的课题解析不出来。
+            var m = /【主终点】([\s\S]*?)【证据层级】([\s\S]*?)【不做】([\s\S]*)/.exec(String(desc));
+            if (!m) { return null; }
+            var outcome = m[1].trim();
+            var level = m[2].trim();
+            var avoid = m[3].trim();
+            if (!outcome || !level || !avoid) { return null; }
+            return { outcome: outcome, level: level, avoid: avoid };
+        }
+
+        /** 解析 pico 步的 evidence_json；缺项或不是 JSON 一律返回 null。 */
+        function parsePicoEvidence(raw) {
+            if (!raw) { return null; }
+            try {
+                var o = JSON.parse(raw);
+                if (!o || typeof o !== 'object') { return null; }
+                var outcome = typeof o.outcome === 'string' ? o.outcome.trim() : '';
+                var level = typeof o.level === 'string' ? o.level.trim() : '';
+                var avoid = typeof o.avoid === 'string' ? o.avoid.trim() : '';
+                if (!outcome || !level || !avoid) { return null; }
+                return { outcome: outcome, level: level, avoid: avoid };
+            } catch (e) {
+                return null;
+            }
+        }
+
+        /**
+         * 三个输入框的初值。
+         *
+         * <p>顺序：服务器证据行 → 本机草稿 → 课题说明旧串 → 空。
+         * 服务器那份排第一，是因为它才是「这个课题的立题」：换台设备、换个人
+         * 打开，框里必须有内容，否则界面上写着「已完成」而三项全空。
+         * 课题说明排在 localStorage 之后：那是升级前的旧写法，只在没有任何
+         * 新数据时才用，避免一句旧概括盖过本机刚填的草稿。
+         */
+        function picoValues(state) {
+            var row = stepRows.pico;
+            if (row) {
+                var fromRow = parsePicoEvidence(row.evidence);
+                if (fromRow) { return fromRow; }
+            }
+            if (state.outcome && state.level && state.avoid) {
+                return { outcome: state.outcome, level: state.level, avoid: state.avoid };
+            }
+            var fromDesc = picoFromDescription(currentProj && currentProj.description);
+            if (fromDesc) { return fromDesc; }
+            return { outcome: '', level: '', avoid: '' };
+        }
+
         function stepDone(state, key) {
             if (key === 'pico') {
-                return !!(state.outcome && state.level && state.avoid);
+                // 立题完成 = 三项已作为结构化证据写进服务器。
+                // 服务器有行即视为三项齐：后端 markStep 对 pico 做了完整性校验，
+                // 缺项的提交进不来，故这里不必再解析一遍。
+                // 后两级是升级前的旧进度，只读兼容、不写库：
+                // 说明里的拼接串（推过「写入课题说明」的课题）、以及本机标记。
+                if (stepRows.pico) { return true; }
+                if (picoFromDescription(currentProj && currentProj.description)) { return true; }
+                return !!(state.done && state.done.pico === true);
             }
             // 「定队列」以服务器上的队列快照为准。
             // 一旦存过队列，人数就是判据：>0 视为完成，0 例视为未完成
@@ -344,8 +414,8 @@
             // 定变量 / 出表 / 出包三步：服务器上有证据行才算完成。
             // 没有行时才回落 localStorage——那是步骤表建起来之前记下的旧进度，
             // 直接丢掉会让老用户的「已完成 4/5」一夜之间清零。
-            // 只认这三个键：pico 的判据是填写的三项、cohort 的判据是队列快照，
-            // 若让任意 step_key 都能让它们变「已完成」，就绕过了各自的客观信号。
+            // 只认这三个键：pico 与 cohort 的判据各自在上面单独处理（结构化证据 /
+            // 队列快照），若让任意 step_key 都能让它们变「已完成」，就绕过了各自的客观信号。
             if ((key === 'vars' || key === 'table' || key === 'pack') && stepRows[key]) {
                 return true;
             }
@@ -422,7 +492,9 @@
 
                 var action;
                 if (s.key === 'pico') {
-                    action = '<span class="muted" style="font-size:12.5px">在下方「研究问题」区填写后自动完成</span>';
+                    // 这句必须写实：改造后「只是填在框里」不再算完成，
+                    // 否则卡片会告诉用户一个页面并不认的判据。
+                    action = '<span class="muted" style="font-size:12.5px">在下方填齐三项并点「保存第 1 步」，写入服务器后才算完成</span>';
                 } else if (s.key === 'cohort' && hasCohortSnapshot()) {
                     action = '<span class="muted" style="font-size:12.5px">已存队列 '
                         + CCR.n(currentProj.cohortSize) + ' 例（以服务器记录为准，不可手改）</span>';
@@ -458,6 +530,7 @@
         }
 
         function renderPico(state) {
+            var pico = picoValues(state);
             var chosen = state.tpl || '';
             var tplHtml = '<div class="tpls">' + TEMPLATES.map(function (t) {
                 return '<div class="tpl' + (chosen === t.code ? ' on' : '') + '" data-tpl="' + t.code + '">' +
@@ -479,25 +552,25 @@
                 '<div style="margin-top:20px" class="form-grid">' +
                     '<div class="field" style="grid-column:1/-1">' +
                         '<label for="wOutcome">主终点（要交付的那个量）</label>' +
-                        '<input id="wOutcome" type="text" maxlength="500" placeholder="如：差异的可加分解量表；不是「发生率差异」" value="' + CCR.escape(state.outcome || '') + '">' +
+                        '<input id="wOutcome" type="text" maxlength="500" placeholder="如：差异的可加分解量表；不是「发生率差异」" value="' + CCR.escape(pico.outcome) + '">' +
                     '</div>' +
                     '<div class="field">' +
                         '<label for="wLevel">证据层级</label>' +
                         '<select id="wLevel">' +
                             ['', 'E1 确定性可复算', 'E2 结构描述', 'E3 口径敏感性带'].map(function (v) {
                                 var val = v.split(' ')[0];
-                                return '<option value="' + val + '"' + (state.level === val ? ' selected' : '') + '>' + (v || '— 请选择 —') + '</option>';
+                                return '<option value="' + val + '"' + (pico.level === val ? ' selected' : '') + '>' + (v || '— 请选择 —') + '</option>';
                             }).join('') +
                         '</select>' +
                     '</div>' +
                     '<div class="field" style="grid-column:1/-1">' +
                         '<label for="wAvoid">本课题不做的是什么（至少一条）</label>' +
-                        '<input id="wAvoid" type="text" maxlength="500" placeholder="如：不得报两院 AKI 发生率差异" value="' + CCR.escape(state.avoid || '') + '">' +
+                        '<input id="wAvoid" type="text" maxlength="500" placeholder="如：不得报两院 AKI 发生率差异" value="' + CCR.escape(pico.avoid) + '">' +
                     '</div>' +
                 '</div>' +
                 '<div class="form-actions" style="margin-top:14px;display:flex;gap:8px">' +
                     '<button class="btn btn-primary" id="savePico" type="button">保存第 1 步</button>' +
-                    '<button class="btn" id="pushDesc" type="button">写入课题说明（服务器）</button>' +
+                    '<button class="btn" id="pushDesc" type="button">同步到课题说明（列表页展示）</button>' +
                 '</div>' +
                 '<div class="filter-error" id="picoErr" hidden></div>' +
             '</div>';
@@ -622,13 +695,25 @@
                     state.level = t.level.split(' ')[0];
                     state.avoid = t.avoid;
                     saveState(code, state);
-                    render(p);
+                    // 不重绘整页：picoValues 会优先用服务器上的已确认证据回填三个
+                    // 输入框，重绘会把刚点选的模板当场盖掉，看起来像点了没反应。
+                    // 直接写输入框 + 切高亮，语义就是「改本机草稿，等用户保存」。
+                    el('wOutcome').value = t.outcome;
+                    el('wLevel').value = t.level.split(' ')[0];
+                    el('wAvoid').value = t.avoid;
+                    Array.prototype.forEach.call(document.querySelectorAll('.tpl'), function (x) {
+                        if (x.getAttribute('data-tpl') === t.code) {
+                            x.classList.add('on');
+                        } else {
+                            x.classList.remove('on');
+                        }
+                    });
                 });
             });
 
             var sp = el('savePico');
             if (sp) {
-                sp.addEventListener('click', function () {
+                sp.addEventListener('click', async function () {
                     var outcome = el('wOutcome').value.trim();
                     var level = el('wLevel').value;
                     var avoid = el('wAvoid').value.trim();
@@ -643,14 +728,61 @@
                         return;
                     }
                     err.hidden = true;
-                    state.outcome = outcome;
-                    state.level = level;
-                    state.avoid = avoid;
-                    saveState(code, state);
-                    render(p);
+
+                    // 步骤证据表未建时后端记不了这一步，退回升级前的本机保存：
+                    // 页面顶部那条 warn 已经声明「进度只在本机」，此时让按钮
+                    // 直接失败，等于在这个部署上把立题做死。
+                    if (stepDegraded) {
+                        state.outcome = outcome;
+                        state.level = level;
+                        state.avoid = avoid;
+                        // 本机标记要显式写 done.pico：正常的完成判定只看服务器行，
+                        // 这里不写就等于「保存成功但永远不算完成」，比升级前更差。
+                        state.done = state.done || {};
+                        state.done.pico = true;
+                        saveState(code, state);
+                        render(p);
+                        return;
+                    }
+
+                    sp.disabled = true;
+                    sp.textContent = '保存中…';
+                    try {
+                        var r = await CCR.api('/api/projects/' + encodeURIComponent(code) + '/steps/pico', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            // 三项原样存成 JSON：它不是给人读的摘要，是能填回
+                            // 三个输入框、能被后端复核判据的结构化证据。
+                            body: JSON.stringify({
+                                evidence: JSON.stringify({ outcome: outcome, level: level, avoid: avoid }),
+                                note: '立题三项'
+                            })
+                        });
+                        // 后端校验失败走 200 + {error}，不查这一下会被当成保存成功。
+                        if (r && r.error) { throw new Error(r.error); }
+                        // 服务器确认之后才写本地：本地只是草稿镜像，
+                        // 先写本地会让「到底存进去没有」变成两处可能不一致的状态。
+                        state.outcome = outcome;
+                        state.level = level;
+                        state.avoid = avoid;
+                        saveState(code, state);
+                        await loadStepRows(code);
+                        render(p);
+                    } catch (e) {
+                        // 立题的判据全在这一步，失败必须留在页面上：
+                        // 静默失败会让人以为已经记下了，而工作台仍显示未完成。
+                        err.hidden = false;
+                        err.textContent = '保存失败：' + (e.detail || e.message);
+                    } finally {
+                        sp.disabled = false;
+                        sp.textContent = '保存第 1 步';
+                    }
                 });
             }
 
+            // 「同步到课题说明」只服务于列表页展示（projects.html 显示 description）。
+            // 它刻意不再承担「让立题变完成」的职责：一句拼接出来的概括读不回来，
+            // 【不做】被后续编辑覆盖时判据也不会变——这正是要拆成结构化证据的原因。
             var pd = el('pushDesc');
             if (pd) {
                 pd.addEventListener('click', async function () {
@@ -659,7 +791,7 @@
                     var avoid = el('wAvoid').value.trim();
                     if (!outcome || !level || !avoid) {
                         el('picoErr').hidden = false;
-                        el('picoErr').textContent = '先把三项填完再写入服务器。';
+                        el('picoErr').textContent = '先把三项填完再同步到课题说明。';
                         return;
                     }
                     var desc = '【主终点】' + outcome + '　【证据层级】' + level + '　【不做】' + avoid;
@@ -678,11 +810,12 @@
                         // info / warn / bad 三种色条（CSS 里没有 .n-ok）。
                         var slot = el('noticeSlot');
                         slot.innerHTML = '';
-                        slot.appendChild(CCR.notice('info', '已保存',
-                            '研究问题已写入课题说明，刷新或换设备仍在。'));
+                        slot.appendChild(CCR.notice('info', '已同步',
+                            '课题说明已更新（列表页展示用）。这一步是否完成，以「保存第 1 步」'
+                            + '写入的课题证据为准，与这句说明无关。'));
                     } catch (err) {
                         el('picoErr').hidden = false;
-                        el('picoErr').textContent = '写入失败：' + (err.message || err);
+                        el('picoErr').textContent = '同步失败：' + (err.message || err);
                     } finally {
                         pd.disabled = false;
                     }

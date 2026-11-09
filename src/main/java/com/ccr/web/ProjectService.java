@@ -2,6 +2,8 @@ package com.ccr.web;
 
 import com.ccr.config.DataSourceProperties;
 import com.ccr.db.DataSourceRegistry;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -364,6 +366,16 @@ public class ProjectService {
         }
         String evidence = trim(body == null ? null : body.get("evidence"));
         String note = trim(body == null ? null : body.get("note"));
+        // 立题这一步的「完成」就是三项齐（主终点 / 证据层级 / 不做）。
+        // 若只信前端传来的一个 pico 键，任何调用方（含手工 curl）都能提交一行
+        // 空 evidence 把它记成已完成，而页面上三个输入框仍是空的——
+        // 判据必须能在服务端复核，否则它只是客户端的一个布尔标志。
+        if ("pico".equals(key)) {
+            String invalid = picoEvidenceError(evidence);
+            if (invalid != null) {
+                return fail(invalid);
+            }
+        }
         // 截到秒：列是 TIMESTAMP，库里本来就只存到秒。若不截，首次确认返回
         // "...T18:23:55.072966700"（内存值），而再次确认走「内容未变」分支时
         // 返回的是从库里读回的 "...T18:23:55"。同一个字段两种精度，客户端一比较
@@ -498,6 +510,58 @@ public class ProjectService {
             log.error("撤销课题步骤失败", e);
             return fail("撤销失败：" + e.getMessage());
         }
+    }
+
+    /**
+     * 立题三项的完整性校验。合法返回 {@code null}，不合法返回给用户看的原因。
+     *
+     * <p><b>为什么校验必须在这里而不是只在前端：</b>「立题完成」的唯一内容就是
+     * 这三项。若服务端只认「pico 这个键存在」，一行空 evidence 也能把这一步
+     * 记成已完成，而页面上三个输入框仍是空的——判据退化成「有人调用过这个接口」。
+     * 放在服务端，页面、脚本、手工 curl 走的是同一套判据。
+     *
+     * <p>抽成 {@code static} 是为了能单测：本类其余方法都要连库，
+     * 连库才能测的判据通常就没人测。
+     *
+     * <p>evidence 的约定形态：
+     * {@code {"outcome":"…","level":"E1","avoid":"…"}}，三项都必须是
+     * 非空白<b>字符串</b>。数字或对象不算——它们填不回三个输入框。
+     */
+    static String picoEvidenceError(String evidence) {
+        if (evidence == null || evidence.isBlank()) {
+            return "立题三项不完整，还差：主终点、证据层级、不做";
+        }
+        JsonNode node;
+        try {
+            node = new ObjectMapper().readTree(evidence);
+        } catch (Exception e) {
+            return "立题证据不是合法 JSON，应形如 "
+                    + "{\"outcome\":\"…\",\"level\":\"E1\",\"avoid\":\"…\"}";
+        }
+        if (node == null || !node.isObject()) {
+            return "立题证据必须是 JSON 对象，应形如 "
+                    + "{\"outcome\":\"…\",\"level\":\"E1\",\"avoid\":\"…\"}";
+        }
+        List<String> miss = new ArrayList<>();
+        if (!hasNonBlankText(node, "outcome")) {
+            miss.add("主终点");
+        }
+        if (!hasNonBlankText(node, "level")) {
+            miss.add("证据层级");
+        }
+        if (!hasNonBlankText(node, "avoid")) {
+            miss.add("不做");
+        }
+        if (miss.isEmpty()) {
+            return null;
+        }
+        return "立题三项不完整，还差：" + String.join("、", miss);
+    }
+
+    /** 字段存在、是字符串、且去掉首尾空白后非空。数字/布尔/对象一律不算填了。 */
+    private static boolean hasNonBlankText(JsonNode node, String field) {
+        JsonNode v = node.get(field);
+        return v != null && v.isTextual() && !v.asText().trim().isEmpty();
     }
 
     /** 软删课题。不物理删除：历史课题可能已被论文引用，行必须留痕。 */

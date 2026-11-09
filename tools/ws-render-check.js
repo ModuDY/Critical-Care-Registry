@@ -1,0 +1,152 @@
+// 用最小 DOM 桩真跑 workspace.html 的渲染逻辑，断言关键输出。
+// 目的不是「语法通过」，而是「给定服务器数据，页面上到底写出了什么」。
+const fs = require('fs');
+const vm = require('vm');
+
+const html = fs.readFileSync('src/main/resources/static/app/workspace.html', 'utf8');
+const m = html.match(/<script>([\s\S]*?)<\/script>/);
+if (!m) throw new Error('取不到内联脚本');
+const script = m[1];
+
+function run(project, search, steps) {
+  const els = {};
+  const mk = (id) => (els[id] = els[id] || {
+    id, innerHTML: '', textContent: '', hidden: false, value: '', disabled: false, children: [],
+    addEventListener() {}, appendChild(c) { this.children.push(c); },
+  });
+  // 工作台现在发两次请求：/api/projects 取课题，/api/projects/{code}/steps 取步骤证据。
+  // 按路径分派而不是「一律返回同一个对象」——否则 steps 会拿到课题对象，
+  // 被解析成一张空的步骤表，测出来的「0/5」看着正常，其实是因为桩写错了。
+  const calls = [];
+  const sandbox = {
+    console,
+    document: { getElementById: (id) => mk(id), querySelectorAll: () => [], addEventListener() {} },
+    localStorage: { _d: {}, getItem(k) { return this._d[k] || null; }, setItem(k, v) { this._d[k] = v; } },
+    location: { search },
+    URLSearchParams: class {
+      constructor(s) { this.s = s || ''; }
+      get(k) {
+        const mm = new RegExp('[?&]' + k + '=([^&]*)').exec(this.s);
+        return mm ? decodeURIComponent(mm[1]) : null;
+      }
+    },
+    CCR: {
+      escape: (s) => String(s == null ? '' : s),
+      n: (x) => Number(x).toLocaleString('en-US'),
+      api: async (path) => {
+        calls.push(path);
+        if (/\/steps$/.test(path)) {
+          if (steps === 'degraded') {
+            return { projectCode: 'PRJ-TEST', rows: [], degraded: true, note: '步骤证据表尚未创建' };
+          }
+          return { projectCode: 'PRJ-TEST', rows: steps || [] };
+        }
+        return { rows: [project] };
+      },
+      shell: async () => ({}),
+      notice: (kind, label, text) => ({ textContent: label + text, kind }),
+      errorNotice: (text) => ({ textContent: text }),
+    },
+    setTimeout,
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(script, sandbox);
+  return new Promise((res) => setTimeout(() => res({ els, calls }), 30));
+}
+
+(async () => {
+  let fail = 0;
+  const check = (name, cond, extra) => {
+    console.log((cond ? '  PASS  ' : '  FAIL  ') + name + (cond ? '' : '   ' + (extra || '')));
+    if (!cond) fail++;
+  };
+
+  // 场景 A：已存队列 1807 例，第 1 步未填，服务器无步骤记录
+  const a = (await run({
+    projectCode: 'PRJ-TEST', projectName: '测试课题', stage: 'draft',
+    ownerName: '张三', cohortSize: 1807, ethicNo: null,
+  }, '?code=PRJ-TEST', [])).els;
+  const A = a.bodySlot.innerHTML;
+  console.log('场景 A：已存队列、第 1 步未填、无步骤记录');
+  check('头部显示队列 1,807 例', a.wsHead.innerHTML.includes('1,807 例'));
+  check('第 2 步显示「已存队列 1,807 例（以服务器记录为准…）」', A.includes('已存队列 1,807 例（以服务器记录为准'));
+  check('第 2 步不再提供「标记完成」按钮', !A.includes('data-toggle="cohort"'));
+  check('队列链接带上课题编码', A.includes('href="/app/cohort?code=PRJ-TEST"'));
+  check('已完成计数为 1/5', A.includes('已完成 1/5 步'));
+  check('当前步指向第 1 步「立题」', A.includes('下一步：第 1 步「立题」'));
+  check('第 3 步链接带上课题编码', A.includes('href="/app/variables?code=PRJ-TEST"'));
+
+  // 场景 B：未存队列
+  const b = (await run({
+    projectCode: 'PRJ-TEST', projectName: '测试课题', stage: 'draft',
+    ownerName: '张三', cohortSize: null, ethicNo: null,
+  }, '?code=PRJ-TEST', [])).els;
+  console.log('场景 B：未存队列');
+  check('头部显示「未定」', b.wsHead.innerHTML.includes('未定'));
+  check('第 2 步仍提供「标记完成」按钮', b.bodySlot.innerHTML.includes('data-toggle="cohort"'));
+  check('已完成计数为 0/5（第 1 步未填）',
+    b.bodySlot.innerHTML.includes('已完成 0/5 步'));
+
+  // 场景 C：队列 0 例 —— 存过，但不该算完成
+  const c = (await run({
+    projectCode: 'PRJ-TEST', projectName: '测试课题', stage: 'draft',
+    ownerName: '张三', cohortSize: 0, ethicNo: null,
+  }, '?code=PRJ-TEST', [])).els;
+  console.log('场景 C：队列 0 例');
+  check('标签如实显示「已存队列 0 例」', c.bodySlot.innerHTML.includes('已存队列 0 例'));
+  check('但不计入已完成（仍是 0/5）', c.bodySlot.innerHTML.includes('已完成 0/5 步'));
+  check('当前步仍是第 1 步「立题」（第 2 步并未完成，不会跳过去）',
+    c.bodySlot.innerHTML.includes('下一步：第 1 步「立题」'));
+
+  // 场景 D：服务器上已有 vars 证据行 —— 必须算完成，且不再是「标记为完成」按钮
+  const d = (await run({
+    projectCode: 'PRJ-TEST', projectName: '测试课题', stage: 'draft',
+    ownerName: '张三', cohortSize: 1807, ethicNo: null,
+  }, '?code=PRJ-TEST', [
+    { stepKey: 'vars', doneAt: '2026-11-09T18:20:00', evidence: '{"module":"lab"}', note: '' },
+  ])).els;
+  const D = d.bodySlot.innerHTML;
+  console.log('场景 D：服务器已有 vars 证据');
+  check('已完成计数变成 2/5（队列 + 定变量）', D.includes('已完成 2/5 步'));
+  check('第 3 步的三条判据全部点亮（class="on"）', D.includes('<li class="on">每个关键变量都有实测覆盖率'));
+  check('第 3 步按钮变成「撤销完成」而不是「标记为完成」',
+    D.includes('data-toggle="vars">撤销完成'));
+  check('当前步推进到第 1 步之后仍以「立题」为准（pico 未填）',
+    D.includes('下一步：第 1 步「立题」'));
+
+  // 场景 E：steps 返回 degraded（表未建）—— 页面不能白，也不能假装完成
+  const eRun = await run({
+    projectCode: 'PRJ-TEST', projectName: '测试课题', stage: 'draft',
+    ownerName: '张三', cohortSize: 1807, ethicNo: null,
+  }, '?code=PRJ-TEST', 'degraded');
+  const E = eRun.els.bodySlot.innerHTML;
+  console.log('场景 E：步骤表未建（degraded）');
+  check('页面主体照常渲染（不是空白）', E.includes('研究流程') && E.includes('已完成'));
+  check('不把降级当成三步已完成', E.includes('已完成 1/5 步'));
+  check('确实请求了 /steps 接口（说明不是压根没接）',
+    eRun.calls.some((p) => /\/steps$/.test(p)));
+  check('提示了降级原因', (eRun.els.noticeSlot.children.length > 0)
+    || String(eRun.els.noticeSlot.innerHTML).includes('步骤'));
+
+  // 场景 F：立题已作为结构化证据写入服务器 —— 必须计完成，且三个输入框被回填
+  const fRun = await run({
+    projectCode: 'PRJ-TEST', projectName: '测试课题', stage: 'draft',
+    ownerName: '张三', cohortSize: 1807, ethicNo: null, description: null,
+  }, '?code=PRJ-TEST', [
+    {
+      stepKey: 'pico', doneAt: '2026-11-09T18:30:00', note: '立题三项',
+      evidence: '{"outcome":"差异的可加分解量表","level":"E1","avoid":"不得报两院 AKI 发生率差异"}',
+    },
+  ]);
+  const F = fRun.els.bodySlot.innerHTML;
+  console.log('场景 F：服务器已有 pico 证据');
+  check('立题计入已完成（队列 + 立题 = 2/5）', F.includes('已完成 2/5 步'));
+  check('第 1 步的三条判据全部点亮', F.includes('<li class="on">主终点已写明'));
+  check('主终点输入框被回填', F.includes('value="差异的可加分解量表"'));
+  check('「不做」输入框被回填', F.includes('value="不得报两院 AKI 发生率差异"'));
+  check('证据层级选中 E1', F.includes('<option value="E1" selected>'));
+  check('步骤卡不再声称「填写后自动完成」', !F.includes('填写后自动完成'));
+
+  console.log(fail === 0 ? '\n全部通过' : '\n失败 ' + fail + ' 项');
+  process.exit(fail === 0 ? 0 : 1);
+})();
