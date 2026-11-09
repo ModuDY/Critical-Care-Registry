@@ -20,6 +20,20 @@
 
     <div id="noticeSlot"></div>
 
+    <!-- 我的课题：登录后第一件事通常是「继续上次那个课题」，而不是看全院
+         数据总量。这一块放在最上面，让「做科研」有一个明确的起点；数据概览
+         仍然从下面开始，两部分各管一件事。
+
+         不把首页直接改成课题列表，是因为概览页对管理者是有用的（全院 ICU
+         数据状态）。加一条继续通道，比挪走别人的入口更稳。 -->
+    <section class="card" id="myWork" style="margin-bottom:28px" hidden>
+        <h2 class="card-title">
+            我的在研课题
+            <span class="count" id="myWorkMeta"></span>
+        </h2>
+        <div id="myWorkList"></div>
+    </section>
+
     <!-- 度量带：四条事实。不是四张"业绩卡"，是一条连续的数表。 -->
     <!-- 度量带拆成两条。
          原来九项挤在一条里，「6,623 例」和「571,473 条」只靠单位那个小字区分，
@@ -280,6 +294,83 @@
             document.getElementById('trendSide').hidden = false;
         }
 
+        /**
+         * 「我的在研课题」：把「继续做哪一个」摆在概览页最上面。
+         *
+         * <p>为什么进度只报 n/5、不报百分比：五步是二值判据，n/5 本身就是
+         * 全部信息；百分比需要一个没有人定义过的换算，还会被当成可排序的
+         * 质量分数——本项目明令禁止把质量做成单一分数。
+         *
+         * <p>为什么下一步用「第 N 步」而不写步骤名：步骤名与顺序定义在
+         * 工作台的 STEPS 里，这里再抄一份就会出现两处不一致（改了流程名，
+         * 概览页还说着旧名字）。编号取自 CCR.STEP_ORDER，那是共享的。
+         */
+        async function loadMyWork() {
+            var box = document.getElementById('myWork');
+            var list = document.getElementById('myWorkList');
+            var meta = document.getElementById('myWorkMeta');
+            var d;
+            try {
+                d = await CCR.api('/api/projects');
+            } catch (e) {
+                // 课题接口挂了不该拖垮概览页：这一块是附加通道，不是页面主体。
+                // 静默隐藏比报一个红框更合适——数据概览本身仍然可用。
+                return;
+            }
+            var rows = ((d && d.rows) || []).filter(function (p) {
+                return p.projectStatus !== 'closed';
+            });
+            box.hidden = false;
+
+            if (!rows.length) {
+                meta.textContent = '从零开始';
+                list.innerHTML =
+                    '<div class="empty">' +
+                    '<div class="t">还没有在研课题</div>' +
+                    '<div class="d">新建一个课题后，工作台会带你把' +
+                    '「立题 → 定队列 → 定变量 → 出表 → 出包」走一遍，' +
+                    '每一步都有可核的判据。</div>' +
+                    '</div>' +
+                    '<a class="btn btn-primary" href="/app/projects">去新建课题</a>';
+                return;
+            }
+
+            // 最近建的排前面。科研课题通常只有几个，用户要的是「我刚才那个」，
+            // 不是「按拼音排序的第一个」。结题的已在上一步滤掉。
+            rows.sort(function (a, b) {
+                return String(b.createTime || '').localeCompare(String(a.createTime || ''));
+            });
+            var shown = rows.slice(0, 3);
+            meta.textContent = rows.length > shown.length
+                ? '共 ' + rows.length + ' 个，这里列最近 ' + shown.length + ' 个'
+                : '共 ' + rows.length + ' 个';
+
+            list.innerHTML = shown.map(function (p) {
+                var code = p.projectCode;
+                var sp = CCR.stepProgress(p, p.stepKeys || [], null);
+                var next = -1;
+                for (var i = 0; i < CCR.STEP_ORDER.length; i++) {
+                    if (sp.keys.indexOf(CCR.STEP_ORDER[i]) < 0) {
+                        next = i;
+                        break;
+                    }
+                }
+                var href = '/app/workspace?code=' + encodeURIComponent(code);
+                return '<div class="mywork-row">' +
+                    '<div class="mw-main">' +
+                    '<a class="mw-name" href="' + href + '">' + CCR.escape(p.projectName) + '</a>' +
+                    '<div class="cell-sub">已确认 ' + sp.done + '/' + sp.total + ' 步' +
+                    (next < 0
+                        ? ' · 五步已齐，可以出包交付'
+                        : ' · 下一步：第 ' + (next + 1) + ' 步') +
+                    '</div>' +
+                    '</div>' +
+                    '<a class="btn btn-sm' + (next < 0 ? '' : ' btn-primary') + '" href="' + href + '">' +
+                    (next < 0 ? '查看' : '继续') + '</a>' +
+                    '</div>';
+            }).join('');
+        }
+
         async function loadTrend() {
             var t = await CCR.api('/api/dashboard/trend');
             if (t.error) {
@@ -310,6 +401,13 @@
 
         (async function () {
             await CCR.shell('dashboard');
+
+            // 与下面的 KPI 请求并行发出：这一块在页面顶部，但它不该让
+            // 数据概览等它。失败已在 loadMyWork 内部吞掉，这里再兜一层
+            // 是防渲染期异常冒出未处理的 rejection。
+            loadMyWork().catch(function (e) {
+                console.warn('我的课题加载失败', e);
+            });
 
             var slot = document.getElementById('noticeSlot');
 

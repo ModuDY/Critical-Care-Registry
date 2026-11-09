@@ -1091,6 +1091,32 @@ td.num, th.num { text-align: right; }
     50% { opacity: .5; }
 }
 
+/* 「我的在研课题」列表（概览页顶部）。
+   一行一个课题，右侧是继续入口。不做卡片网格：这里最多三条，
+   卡片会让「继续哪一个」变成一道三选一的视觉选择题。 */
+.mywork-row {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    padding: 12px 0;
+    border-top: 1px solid var(--line-2);
+}
+
+.mywork-row:first-child { border-top: 0; }
+
+.mw-main {
+    flex: 1;
+    min-width: 0;              /* 长课题名要能省略，否则把按钮挤出卡片 */
+}
+
+.mw-name {
+    color: var(--text);
+    font-weight: 500;
+    text-decoration: none;
+}
+
+.mw-name:hover { text-decoration: underline; }
+
 /* ============================================================
    12. 进度
    ============================================================ */
