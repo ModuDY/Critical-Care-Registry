@@ -496,6 +496,9 @@ public class ResearchQueryService {
             m.put("limit", safeLimit);
             m.put("filter", filter.describe());
             m.put("filterEmpty", filter.isEmpty());
+            // 【note 里没有患者数】患者数是独立的 patientTotal 字段，note 只写停留口径。
+            // 本响应不含把「N 条停留 · M 例患者」并成一句话的文本——这不是遗漏：
+            // 页面两个数都读，而 note 这段文字只出现在页面（见 cohortNote 的说明）。
             m.put("note", cohortNote(total, rows.size(), filter, diagCovered));
         } catch (SQLException e) {
             log.error("队列查询失败", e);
@@ -726,8 +729,9 @@ public class ResearchQueryService {
      *
      * <p><b>只要队列非空就给出诊断覆盖率，不等「有缺口」才说。</b>
      * 覆盖率 100% 时这句话同样要出现——它是这批数据的口径声明，不是异常告警。
-     * 只在有缺口时省略，研究包里就会少一句「本队列主要诊断覆盖 412/412」，
-     * 而审稿人恰恰会问「你们的诊断列是不是全都有」。前端兜底行按数字判重，
+     * 只在有缺口时省略，页面上就会少一句「本队列主要诊断覆盖 412/412」，
+     * 而研究者会把队列页上的比例抄进论文方法学部分，审稿人恰恰会问
+     * 「你们的诊断列是不是全都有」。前端兜底行按数字判重，
      * 后端说了它就自动让位，因此 100% 也说不会造成重复。
      *
      * <p><b>覆盖率偏低时要主动解释年份断层</b>：
@@ -741,8 +745,15 @@ public class ResearchQueryService {
      * {@code total} 是 {@code dim_stay} 的行数（停留数），{@code diagCovered} 是其中
      * 有主要诊断的停留数。一个病人两次入 ICU 就贡献两行，所以「412/1,306」若写成
      * 「例」，会被读成「1,306 个病人」，而它实际是 1,306 条停留——这两个数在这家医院
-     * 相差近三成。这句话会随 {@code note} 进研究包，包里没有 DOM、读者只能读到文字，
-     * 写错分母的代价是论文方法学部分整套队列定义要重写。
+     * 相差近三成。读者会把队列页上的这个比例抄进论文方法学部分，写错分母的代价是
+     * 整套队列定义要重写，而这正是本平台一直在防的那个错（停留数不是人数）。
+     *
+     * <p><b>这段文字只出现在队列页，不进研究包——别按「包里读得到」来写它。</b>
+     * {@code cohort()} 的唯一调用方是 {@code ApiController} 的队列接口；
+     * {@code web/stats/pack/} 只调 {@code funnel()}（见 {@code PackConsistencyChecker}），
+     * {@code PackBuilder} 的图注取的是 {@code funnel()} 的 note。此处曾写「这句话会随
+     * note 进研究包」，是个没有依据的因果；照着它判断「哪些话该写」会判断错。
+     * 包该不该有覆盖率和患者数，是 pack 侧的独立议题。
      *
      * @param diagCovered 本次队列里带主要诊断的**停留**数（见 {@link #cohort}）
      */
@@ -789,8 +800,8 @@ public class ResearchQueryService {
                     // 【逐字对齐前端兜底行】src/main/resources/static/app/cohort.html 的
                     // 覆盖率兜底行写的是「… 条停留（31.5%，按 ICU 停留计）」，连缩写词
                     // 与全角逗号都一致。前端那道去重守卫判数字不判措辞，所以措辞一旦
-                    // 两边分叉，守卫照样能挡住重复；但分叉本身会让同一页出现两种说法，
-                    // 而这句话会进研究包——包里只有文字，没有这一行兜底可供对照。
+                    // 两边分叉，守卫照样能挡住重复；但分叉本身会让同一屏出现两种说法——
+                    // 这段文字与兜底行是同一组数字的两个出口，措辞必须一致。
                     //
                     // 【percentText 而不是裸 double】整数不留 .0：同一段文字里
                     // 「31.5%」与「100.0%」并列出现两种精度，会被问「保留几位」。
