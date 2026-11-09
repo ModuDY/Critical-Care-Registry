@@ -192,7 +192,7 @@ public class FactDiagnosisLoader {
                 }
                 // 住院窗同样必须早于删除：它是「哪些诊断算本次住院」的唯一依据。
                 // 空表时每行都会退化成「两端不设界」（见 OPEN_ENDED），
-                // 于是历次住院的诊断会被<b>原样全收</b>——那比装出空表更糟：
+                // 于是历次住院的诊断会被原样全收——那比装出空表更糟：
                 // 对账完全平衡，界面上满满当当，内容却是错的
                 Map<Long, FactDiagnosisMapper.EncounterWindow> windows = readEncounters(c);
                 if (windows.isEmpty()) {
