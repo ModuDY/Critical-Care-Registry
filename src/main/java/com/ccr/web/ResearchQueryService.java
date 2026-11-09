@@ -145,12 +145,20 @@ public class ResearchQueryService {
             long sofa = ScalarQuery.longValue(sofaStat, "sofa");
             long sofaComplete = ScalarQuery.longValue(sofaStat, "sofaComplete");
 
+            // 【单位列必须与取值同一口径，逐行核】这一块的三个数有两种粒度：
+            //   ICU 停留 = COUNT(DISTINCT stay_id)  → 条
+            //   SOFA 已算 = COUNT(DISTINCT stay_id) → 条
+            //   去重患者  = COUNT(DISTINCT patient_id) → 人（写在取值列里，不是单位列）
+            // 此前两行停留数都标「例」。同一张表里「6,623 例」会被读成 6,623 个病人，
+            // 而 A 院实际是 6,623 条停留 / 6,279 个注册号 —— 差的那部分是同一病人
+            // 多次入 ICU。这种单位错不会报错、不会让页面异常，只会让抄数字的人
+            // 把「停留数」当「病例数」写进方法学部分。
             items.add(item("ICU 停留", String.format("%,d", stays),
-                    "去重患者 " + String.format("%,d", patients) + " 人", "例"));
+                    "去重患者 " + String.format("%,d", patients) + " 人", "条"));
             items.add(item("评分记录", String.format("%,d", scores),
                     "六种评分，按 score_code 区分", "条"));
             items.add(item("SOFA 已算", String.format("%,d", sofa),
-                    "六项齐全的 " + String.format("%,d", sofaComplete) + " 个", "例"));
+                    "六项齐全的 " + String.format("%,d", sofaComplete) + " 个", "条"));
 
             // 三条事实表的计数。每条都同时服务于 dataNote()，
             // 故在这里算一次并把结果传下去——原来 dataNote() 会各重算一遍，
@@ -391,13 +399,31 @@ public class ResearchQueryService {
                     + " WHERE s.del_flag = '0'"
                     + (where.hasWhere() ? " AND (" + where.whereClause() + ")" : "");
 
-            long total = countCohort(c, "SELECT COUNT(*)" + from, where.params());
+            // 【停留数与患者数必须出自同一条 SQL】
+            // total 是停留数（dim_stay 行数），patientTotal 是去重患者数。
+            // 分两次查看着更直白，但两次之间隔着一次网络往返，装载进程随时可能
+            // 提交新行 —— 于是「1,306 条停留 · 1,402 例患者」这种自相矛盾的组合
+            // 会真的出现在页面上，而且两个数各自都对、都不报错，只有并排看才不对劲。
+            // 同一条 SQL 的两个聚合取自同一个读视图，这种矛盾在结构上就不可能出现。
+            //
+            // 【别改 total 的语义】total 一直是、且只用于「共 N 条停留」；
+            // patientTotal 是新增的第二个数，不是 total 的替代品。
+            // 前端要的是「1,306 条停留 · 1,183 例患者」，两个数并排显示。
+            Map<String, Number> cohortCounts = countCohortMany(c,
+                    "SELECT COUNT(*) AS stays,"
+                            + " COUNT(DISTINCT s.patient_id) AS patients" + from,
+                    where.params(), "stays", "patients");
+            long total = ScalarQuery.longValue(cohortCounts, "stays");
+            // patient_id 为空的停留会被 COUNT(DISTINCT) 跳过（SQL 里 DISTINCT 不数 NULL），
+            // 故 patientTotal 是「能归属到病人的停留覆盖了多少人」，可能略小于真实人数。
+            // 不拿 COALESCE 补一个假 id：那会把所有无主停留并成「一个病人」。
+            long patientTotal = ScalarQuery.longValue(cohortCounts, "patients");
 
             // 【诊断覆盖率：为什么必须连着人数一起给，而不是等用户自己发现「怎么一半是 —」】
-            // 源系统 2025 年才上线诊断：2020–2023 年入院的病人在源库就没有诊断记录，
-            // 2024 年仅 13 例，2025 年 39%，2026 年 91.8%。于是「同样的筛选条件，
-            // 换个年份区间，诊断列一半是空」会让研究者以为平台在丢数据。
-            // 覆盖率把这个「年份断层」变成页面上一个可读的数字。
+            // 源系统 2025 年才上线诊断：2020–2023 年入 ICU 的病人在源库一条诊断都没有，
+            // 2024 年 1,236 条停留只有 13 条有（1.1%），2025 年 37.8%，2026 年 94%。
+            // 于是「同样的筛选条件，换个年份区间，诊断列一半是空」会让研究者以为
+            // 平台在丢数据。覆盖率把这个「年份断层」变成页面上一个可读的数字。
             //
             // 【分母与分子各是什么，必须钉死——这两个数会被抄进论文】
             // 分母 total = 本队列的**停留**数（dim_stay 行数），不是患者数：
@@ -461,7 +487,11 @@ public class ResearchQueryService {
             }
 
             m.put("rows", rows);
+            // total 是停留数，patientTotal 是同一份筛选条件下的去重患者数。
+            // 两者并排给出，读者才能自己看出「一条停留 ≠ 一个病人」，
+            // 而不是靠一句话去解释。
             m.put("total", total);
+            m.put("patientTotal", patientTotal);
             m.put("returned", rows.size());
             m.put("limit", safeLimit);
             m.put("filter", filter.describe());
@@ -472,6 +502,9 @@ public class ResearchQueryService {
             m.put("error", "数据库查询失败：" + e.getMessage());
             m.put("rows", List.of());
             m.put("total", 0);
+            // 出错时两个计数一起归零：只归零一个会让前端显示
+            // 「共 0 条停留 · 1,183 例患者」这种不可能的组合。
+            m.put("patientTotal", 0);
             m.put("returned", 0);
         }
         return m;
@@ -634,6 +667,54 @@ public class ResearchQueryService {
     }
 
     /**
+     * 一次往返取多个计数（带绑定参数），按列名取值。
+     *
+     * <p>{@link ScalarQuery#values} 能一次取多个聚合，但它没有参数绑定入口；
+     * 队列的 WHERE 是编译出来的带 {@code ?} 的条件，必须绑定。故这里补一个
+     * 「同一张表、同一 WHERE、多个聚合」的入口，而不是把两个计数拆成两次查询——
+     * 拆开会各自读一次数据库，中间插进来的装载批次能让两个数互相矛盾。
+     *
+     * <p><b>按列名取值，不按位置。</b>位置取值（{@code getLong(1)/(2)}）在有人
+     * 调整 SELECT 列序时会静默取错值：两个都是 long，类型检查发现不了，
+     * 页面上「停留数」和「患者数」互换而看不出为什么。
+     *
+     * @param sql     形如 {@code SELECT COUNT(*) AS a, COUNT(DISTINCT x) AS b FROM …}
+     * @param columns 需要读取的列名，顺序无关
+     * @return 列名 → 数值；缺列时不放入（调用方用 {@link ScalarQuery#longValue} 拿 0）
+     */
+    private static Map<String, Number> countCohortMany(Connection c, String sql,
+                                                       List<Object> params, String... columns)
+            throws SQLException {
+        Map<String, Number> out = new LinkedHashMap<>();
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
+            bindAll(ps, params);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    return out;
+                }
+                for (String col : columns) {
+                    // getObject 而不是 getLong：COUNT 返回 long，但同一个入口
+                    // 以后可能被复用来取 AVG，getLong 会把小数截断
+                    Object v = rs.getObject(col);
+                    if (v instanceof Number n) {
+                        out.put(col, n);
+                    } else if (v != null) {
+                        // 个别驱动对聚合列返回字符串形态的数值，这里兜底转换；
+                        // 转不了只记 WARN、不放 0——放 0 会让「查不到」变成「是零」，
+                        // 而这两件事在页面上看起来一样。
+                        try {
+                            out.put(col, new java.math.BigDecimal(v.toString()));
+                        } catch (NumberFormatException e) {
+                            log.warn("队列计数的列 {} 无法转为数值: {}", col, v);
+                        }
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
+    /**
      * 结果说明。
      *
      * <p>三种情况必须说清楚，否则用户会误判：
@@ -643,7 +724,13 @@ public class ResearchQueryService {
      *   <li>命中数超过返回上限 → 只给了前 N 条，总数在 total 里。</li>
      * </ol>
      *
-     * <p><b>诊断覆盖率偏低时要主动解释年份断层</b>（{@code diagCovered < total}）：
+     * <p><b>只要队列非空就给出诊断覆盖率，不等「有缺口」才说。</b>
+     * 覆盖率 100% 时这句话同样要出现——它是这批数据的口径声明，不是异常告警。
+     * 只在有缺口时省略，研究包里就会少一句「本队列主要诊断覆盖 412/412」，
+     * 而审稿人恰恰会问「你们的诊断列是不是全都有」。前端兜底行按数字判重，
+     * 后端说了它就自动让位，因此 100% 也说不会造成重复。
+     *
+     * <p><b>覆盖率偏低时要主动解释年份断层</b>：
      * 只给一个「覆盖 412/1,306 条停留（31.5%，按 ICU 停留计）」的数字，
      * 读者会以为是本平台在丢数据，
      * 或者去查自己的筛选条件。真实原因是源系统 2025 年才上线诊断。
@@ -690,7 +777,7 @@ public class ResearchQueryService {
         } else {
             sb.append("符合条件共 ").append(total).append(" 条，已全部返回");
         }
-        if (total > 0 && diagCovered < total) {
+        if (total > 0) {
             double percent = Math.round(diagCovered * 1000.0 / total) / 10.0;
             // 单位写「条停留」而不是「例」：见方法注释——「例」在这里会被读成人数
             // 千分位沿用本类既有的 String.format("%,d", …) 写法（见 quality 那一段）。
@@ -704,22 +791,62 @@ public class ResearchQueryService {
                     // 与全角逗号都一致。前端那道去重守卫判数字不判措辞，所以措辞一旦
                     // 两边分叉，守卫照样能挡住重复；但分叉本身会让同一页出现两种说法，
                     // 而这句话会进研究包——包里只有文字，没有这一行兜底可供对照。
-                    .append(" 条停留（").append(percent).append("%，按 ICU 停留计）。");
+                    //
+                    // 【percentText 而不是裸 double】整数不留 .0：同一段文字里
+                    // 「31.5%」与「100.0%」并列出现两种精度，会被问「保留几位」。
+                    .append(" 条停留（").append(percentText(percent)).append("%，按 ICU 停留计）。");
+            // 【这里的 50 是覆盖率阈值，与上面是否打印覆盖率无关】
+            // 100% 走不到这一支（100 < 50 为假），故「覆盖率偏低」不会在
+            // 满分队列里出现——这句话若误出现在 100% 上方，读者会去查一个不存在的问题。
             if (percent < 50.0) {
-                sb.append("覆盖率偏低主要来自源系统的上线时间：按各年入 ICU 的全部停留计，")
-                        .append("2020–2023 年几乎没有诊断，2024 年只有 13 条停留，")
-                        .append("2025 年 39%，2026 年 91.8%")
-                        // 【这几个比例是历史实测，必须标出测量时点】
-                        // 它们测于 026 收窄为「只存住院窗内诊断」之前。装载口径一变，
-                        // 分子就变小、比例整体下移，而这些写死的数字不会跟着动——
-                        // 不标时点，页面上就会出现「实时覆盖率 21%」与「2025 年 39%」
-                        // 并列而互相矛盾的两句话。故这里声明以实时值为准。
-                        .append("（这些比例实测于 2026-11 装载口径收窄之前，")
-                        .append("会随装载口径变化，当前值以上面的实时覆盖率为准）。")
+                // 【数字是实测的，不是估的】A 院 2026-11、批号 20261109，
+                // 口径是**按各年入 ICU 的全部停留**（不是出院年份、不是患者数），
+                // 且已含住院窗过滤：
+                //   2020   5 /    0 →  0%      2024 1,236 /   13 → 1.1%
+                //   2021 506 /    0 →  0%      2025 1,592 /  602 → 37.8%
+                //   2022 766 /    0 →  0%      2026 1,410 /1,326 → 94%
+                //   2023 1,108/   0 →  0%      合计 6,623 /1,941 → 29.3%
+                //
+                // 【2020–2023 必须写「一条都没有」，不能写「几乎没有」】
+                // 实测是 0，不是很少。写「几乎没有」会让读者以为还能筛出几个人，
+                // 于是按诊断筛选筛出 0 人时回头怀疑自己的条件写错了。
+                // 整段为空这件事必须说成整段为空。
+                //
+                // 【为什么这些数字可以写死】它们只用于解释「为什么早年没有诊断」这一
+                // 历史事实，不参与任何计算；实时值由上面那句覆盖率给出。
+                // 装载口径若再变，这几个数需要重测——这是写死数字的代价，故在此标明
+                // 测量时点与批号，让后来的人知道该在什么条件下重跑。
+                sb.append("覆盖率偏低主要来自源系统的上线时间：")
+                        .append("2020–2023 年入 ICU 的 2,385 条停留一条诊断都没有，")
+                        .append("2024 年 1,236 条里只有 13 条（1.1%），")
+                        .append("2025 年 37.8%，2026 年 94%。")
                         .append("按诊断筛选会把早年病人整段排除，纳排流程里必须写明时间窗。");
             }
         }
         return sb.toString();
+    }
+
+    /**
+     * 百分比文案：一位小数，整数不留 {@code .0}。
+     *
+     * <p><b>为什么不能只写 {@code String.valueOf(percent)}：</b>整数会输出
+     * {@code 100.0}、{@code 31.0}，而同一段文字里的 {@code 31.5} 又必须带小数——
+     * 两种精度并列会让读的人不知道这份报告保留几位。
+     *
+     * <p><b>为什么不能统一保留一位：</b>「100.0%」比「100%」更像还没算完。
+     * 覆盖率 100% 是个结论，写全了反而弱化它。
+     *
+     * <p>与前端 {@code cohort.html} 的兜底行同规则
+     * （{@code toFixed(1).replace(/\.0$/,'')}），故两边渲染出的文字一致。
+     *
+     * @param percent 已四舍五入到一位小数的百分比数值
+     */
+    private static String percentText(double percent) {
+        if (!Double.isNaN(percent) && !Double.isInfinite(percent)
+                && percent == Math.rint(percent)) {
+            return String.valueOf((long) percent);
+        }
+        return String.valueOf(percent);
     }
 
     private Map<String, Object> cohortRow(ResultSet rs) throws SQLException {
