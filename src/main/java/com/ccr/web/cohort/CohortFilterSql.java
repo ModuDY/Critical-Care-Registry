@@ -83,9 +83,29 @@ public final class CohortFilterSql {
 
         if (f.keyword() != null) {
             String like = "%" + f.keyword() + "%";
+            // 【2026-11-09 补上住院号】原条件只匹配 s.patient_id / s.encounter_id，
+            // 那是本平台的自增代理键——医生手上没有，界面上也从未展示过。
+            // 他真正会输入的是住院号（病案号）和 ICU 停留号，两者存在 dim_encounter。
+            // 不接这一条，医生把住院号打进搜索框永远查不到人，
+            // 而页面看起来「有搜索功能」——这比没有搜索框更误导。
+            //
+            // 【为什么用 EXISTS 而不是 JOIN】JOIN 要改 FROM，而计数与取数共用同一份
+            // FROM，改一次两处都得跟着改；更麻烦的是一旦 dim_encounter 出现重复行，
+            // 结果集会被放大，「共 N 条」与列表条数又对不上。EXISTS 不改变行粒度。
+            //
+            // 【为什么可以直接 LIKE 明文】dim_encounter.in_hospital_no 与
+            // in_hospital_serial_no 目前就是明文列（实测样本 300268404），
+            // 与 dim_patient.patient_hash 的 HMAC 策略并不一致。这里就着现状匹配，
+            // 是为了让医生今天就能查到人；脱敏口径的统一是另一件事，
+            // 不能因为「将来要改」就让检索继续空着。
             steps.add(new Condition("关键词「" + f.keyword() + "」",
-                    List.of("(CAST(s.patient_id AS CHAR) LIKE ? OR CAST(s.encounter_id AS CHAR) LIKE ?)"),
-                    List.of(like, like)));
+                    List.of("(CAST(s.patient_id AS CHAR) LIKE ?"
+                            + " OR CAST(s.encounter_id AS CHAR) LIKE ?"
+                            + " OR EXISTS (SELECT 1 FROM " + db + ".dim_encounter e"
+                            + "  WHERE e.id = s.encounter_id AND e.del_flag = '0'"
+                            + "    AND (e.in_hospital_no LIKE ?"
+                            + "     OR e.in_hospital_serial_no LIKE ?)))"),
+                    List.of(like, like, like, like)));
         }
 
         // 年龄：dim_patient 只有 birth_year，按入科年相减，误差 ≤1 岁。

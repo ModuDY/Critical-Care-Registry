@@ -276,6 +276,35 @@ class CohortFilterTest {
     }
 
     @Test
+    @DisplayName("关键词必须能匹配住院号——医生手上只有这个号")
+    void keywordMatchesInHospitalNo() {
+        // 这条守的是一个已经发生过的功能性缺陷：搜索框只比对
+        // s.patient_id / s.encounter_id，那是本平台的自增代理键，
+        // 医生手上既没有、界面上也从未显示。他把住院号打进去永远查不到人，
+        // 而页面看起来「有搜索功能」——比没有搜索框更误导。
+        CohortFilter f = CohortFilterParser.parse("{\"keyword\":\"300268404\"}");
+        CohortFilterSql.Compiled c = CohortFilterSql.compile(f, "zing_ccr_db_prod", true);
+        String sql = c.whereClause();
+
+        assertAll(
+                () -> assertTrue(sql.contains("dim_encounter"),
+                        "关键词条件必须查 dim_encounter，否则医生手里的住院号无处可比：" + sql),
+                () -> assertTrue(sql.contains("in_hospital_no"),
+                        "必须比对病案号列：" + sql),
+                () -> assertTrue(sql.contains("in_hospital_serial_no"),
+                        "必须比对住院流水号列（部分院区只用这一列）：" + sql),
+                () -> assertTrue(sql.contains("EXISTS"),
+                        "必须用 EXISTS 而非 JOIN：dim_encounter 一旦出现重复行，"
+                                + "JOIN 会放大结果集，使「共 N 条」与列表条数对不上"),
+                () -> assertFalse(sql.contains("300268404"),
+                        "住院号不得拼进 SQL：" + sql),
+                () -> assertEquals(4, c.params().stream()
+                                .filter("%300268404%"::equals).count(),
+                        "住院号要参与两列比较，加上原有的两处代理键，共 4 个同值参数；"
+                                + "少一个就有一列永远不比，实际：" + c.params()));
+    }
+
+    @Test
     @DisplayName("占位符个数必须与参数个数完全一致——错位会让条件绑到别的列上")
     void placeholderCountMatchesParams() {
         CohortFilter f = CohortFilterParser.parse("""

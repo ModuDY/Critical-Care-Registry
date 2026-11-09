@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>队列检索 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=4.2">
+    <link rel="stylesheet" href="/css/app.css?v=4.4">
 </head>
 <body>
 
@@ -286,7 +286,7 @@
     }
 </style>
 
-<script src="/js/app.js?v=4.2"></script>
+<script src="/js/app.js?v=4.4"></script>
 <script>
     (function () {
         var num = function (id) {
@@ -544,11 +544,23 @@
             // 列名必须与后端 cohortRow 返回的键一致。
             // 之前这里写的是 unit / admitDate / los，而后端返回 ward / inDepart / losDays，
             // 三列会静默显示为空——表格看起来「有数据」，只是那几格没值。
+            //
+            // 【outDepart 补上了】后端一直返回 outDepart（ResearchQueryService 的
+            // cohortRow），但这里只画了入科日期和停留天数。临床上看一个停留，
+            // 「什么时候出科」和「住了多久」是两件事：前者决定观察窗终点，
+            // 后者只是它的一个导数。缺了它，医生只能自己拿入科日期加天数去推。
+            //
+            // 【diagnosis 暂标「未接入」】后端 cohortRow 把它硬编码为 null，
+            // 全库也没有任何诊断表。表头不标注时，那一列的「—」会被读成
+            // 「这个病人没有诊断」，而不是「我们还没有诊断数据」——
+            // 前者是临床事实，后者是我们的缺口，两者不能长得一样。
             var cols = [
                 ['patientId', '患者号', '', '96px'], ['sex', '性别', '', '64px'],
                 ['age', '年龄', 'num', '76px'],
-                ['ward', '病区', '', '104px'], ['inDepart', '入 ICU 日期', 'num', '128px'],
-                ['losDays', '停留（天）', 'num', '96px'], ['diagnosis', '主要诊断', ''],
+                ['ward', '病区', '', '104px'], ['inDepart', '入 ICU 日期', 'num', '116px'],
+                ['outDepart', '出 ICU 日期', 'num', '116px'],
+                ['losDays', '停留（天）', 'num', '96px'],
+                ['diagnosis', '主要诊断（未接入）', ''],
                 ['outcome', '结局', '', '100px']
             ];
 
