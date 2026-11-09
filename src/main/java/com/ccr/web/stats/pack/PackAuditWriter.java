@@ -168,14 +168,19 @@ public class PackAuditWriter {
         StringBuilder sb = new StringBuilder(160);
         sb.append("本行导出的是一份研究包（ZIP 压缩包），row_count=").append(fileCount)
                 .append(" 为包内文件数，不是病例数；column_count 未使用（本行不来自任何物理表）。")
-                // 【「22 件」不许写死】它是 PackBuilder.VERIFIED_PATHS 的当前长度，
-                // 有人往包里加一件产物、或改一处校验范围，这个数就会变，而这句话
-                // **没有任何测试守着**（PackDeterminismGuardTest 里的「22 件」全在
-                // DisplayName 与注释里，是描述不是断言）。写死的结果不是「报错」，
-                // 是这一行审计说明在外部机构手里悄悄变成假话。
-                // 取 size() 而不是加一条 assertEquals(22, …)：断言会把「此刻的文件数」
-                // 升级成契约，它红了以后第一个动作是改断言，不是查为什么变了。
-                .append("包内被校验文件 ").append(PackBuilder.VERIFIED_PATHS.size()).append(" 件。")
+                // 【「22 件」不许写死，也不许换成 VERIFIED_PATHS.size()】
+                // 这两个都不是「校验的依据」：
+                //   · 字面量 22 —— 有人改 VERIFIED_TOTAL 之后，这里不会跟着变；
+                //   · VERIFIED_PATHS.size() —— 它是**另一处独立手写的清单**，
+                //     与 PackFile.VERIFIED_TOTAL 之间没有编译期约束，可能各说各的。
+                // 真正被 requireCount(files, VERIFIED_FILES, …) 拿去校验的期望值是
+                // PackBuilder.VERIFIED_FILES（= PackFile.VERIFIED_TOTAL），
+                // 所以这里引用它 —— **文案与被校验的那个数同源**，这才是消除分叉，
+                // 而不是「把写死改成动态」。
+                //
+                // 不加 assertEquals：断言会把「此刻的文件数」升级成契约，
+                // 它红了以后第一个动作是改断言，不是查为什么变了。
+                .append("包内被校验文件 ").append(PackBuilder.VERIFIED_FILES).append(" 件。")
                 // 【原来这里写「病例数见包内队列分母 N」——那是错的，已撤】
                 // 「队列分母」（PackBuilder 的 denom("cohort", "队列停留数", …)）是**停留数**。
                 // 这句话不是「包里没有患者数」这种沉默，是**主动指路指向一个错的数**：
