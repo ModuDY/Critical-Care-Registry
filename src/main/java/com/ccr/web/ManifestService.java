@@ -630,9 +630,12 @@ public class ManifestService {
     // ---------- 落库 ----------
 
     private void persist(Connection c, String code, String tableName, Evidence ev) {
-        // snapshot_batch 追加在列清单末尾而不是插在中间：本方法靠<b>位置</b>绑定 23 个参数，
+        // snapshot_batch 追加在列清单末尾而不是插在中间：本方法靠<b>位置</b>绑定 24 个参数，
         // 插在中间会让后面每个 setString 的下标整体错一位，而错位不报错——
         // 表现是「证据串写到了隔壁列」，只能靠逐列比对才能发现。
+        // del_flag 在 VALUES 里是字面量 '0'，所以参数序号比列序号少一位：
+        // 第 22 列 del_flag 不占问号，第 25 列 snapshot_batch 对应第 24 个问号。
+        // 这两个数字的对应关系由 ManifestGuardTest.PersistColumnAlignment 钉住。
         String sql = "INSERT INTO " + db + ".research_dataset_manifest"
                 + " (dataset_code, table_name, cohort_filter, cohort_where_sql, cohort_params,"
                 + "  base_row_count, source_watermark, load_batches, algorithm_versions,"

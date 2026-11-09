@@ -10,8 +10,19 @@
 -- 而读取侧（Table1Service / CohortFilterSql / DatasetBuilderService）
 -- 一律写成 (SELECT MAX(d.col) ... WHERE d.stay_id = s.id AND d.del_flag='0')，
 -- 不挑批次 —— 于是「防扇出的去重 MAX」变成了「跨三次装载取最大值」。
--- 实测 derived_apache2.total_score 有 1,663 / 6,623 例（25%）在三次装载间不一致，
--- derived_sofa 231 例、derived_kdigo 133 例。
+--
+-- 【实测代价（A 院 2026-11-09，判据 = 换口径后该列取值发生变化的停留数）】
+--   列                        会变例数 / 6,623   旧均值 -> 新均值
+--   derived_sofa.sofa_total        167 ( 2.5%)   2.278 -> 2.253
+--   derived_apache2.total_score  1,448 (21.9%)   9.284 -> 8.230
+--   derived_kdigo.stage            163 ( 2.5%)   0.404 -> 0.338
+--   derived_fluid.net_72h_ml         0           不变（三批该列一致）
+-- 四表公共批次解析为 20261109。
+--
+-- 注意判据不是「三批间取值不唯一」——那个数一定 >= 本例数（取值都相同则
+-- MAX 必然不变，反之不然）。本例数是「已出的包会不会变」的答案，
+-- 也是诚实的代价：APACHE II 均值下降 11.4%，Table 1 那一行与全部校验值随之改变，
+-- 改造前已出的研究包作废。这是选「钉单批」而非「跨批取 MAX」的必然代价。
 --
 -- 本列记下「这个数据集是在哪一批派生数据上冻的」，读取侧据此过滤。
 --

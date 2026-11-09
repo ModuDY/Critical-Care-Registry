@@ -9,6 +9,7 @@ import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
@@ -101,6 +102,145 @@ class ManifestGuardTest {
                             "recordManifest 必须自己吞掉异常"),
                     () -> assertFalse(body.contains("throw "),
                             "recordManifest 不得向上抛：那会把已建成的数据集标记为 failed"));
+        }
+    }
+
+    @Nested
+    @DisplayName("persist 的列、占位符与参数下标必须自洽")
+    class PersistColumnAlignment {
+
+        // 【为什么这批断言值钱】persist 用位置绑定 24 个参数，insert 的列清单
+        // 与 setString(1..24) 是两串手工维护、互不引用的下标。
+        // 往中间插一列的后果不是报错，而是「之后每个值整体错一位」：
+        // cohort_params 落进 base_row_count，base_row_count 被当水位表……
+        // 类型恰好都能转，SQL 也不报错，只有逐列比对才看得出。
+        // javac 对此完全无能为力，所以只能把下标关系写成断言。
+
+        @Test
+        @DisplayName("列总数 = 占位符数 + 字面量数，且最后一个参数下标对得上")
+        void placeholderCountMatchesColumns() {
+            String body = persistBody();
+            int columns = columnList(body).size();
+            long placeholders = placeholderCount(body);
+            long literals = valuesList(body).size() - placeholders;
+            int lastIndex = lastParamIndex(body);
+
+            assertAll(
+                    () -> assertTrue(columns > 0 && placeholders > 0,
+                            "解析失败：没读到列清单或 VALUES，断言会变成空转"),
+                    () -> assertEquals(columns, placeholders + literals,
+                            "列清单有 " + columns + " 列，VALUES 却有 " + placeholders
+                                    + " 个问号 + " + literals + " 个字面量：列数必须等于"
+                                    + "括号里的表达式个数，否则 INSERT 直接报列数不符"),
+                    () -> assertEquals(columns, lastIndex + literals,
+                            "最后一个 setXxx 下标是 " + lastIndex + "，但列数是 " + columns
+                                    + "（字面量 " + literals + " 个）。二者不符意味着"
+                                    + "有参数没被绑定，或绑到了不存在的下标上"),
+                    () -> assertEquals(literals, 1L,
+                            "VALUES 里应当只有 del_flag 一个 '0' 字面量。"
+                                    + "多出字面量就会让「参数序号 = 列序号 - 字面量数」这条"
+                                    + "换算关系失真，而下面的 snapshot_batch 断言依赖它"));
+        }
+
+        @Test
+        @DisplayName("snapshot_batch 必须在列清单末尾，且由第 24 个问号承接")
+        void snapshotBatchIsLastColumnAndLastParam() {
+            String body = persistBody();
+            List<String> cols = columnList(body);
+            int lastIndex = lastParamIndex(body);
+
+            assertAll(
+                    () -> assertEquals("snapshot_batch", cols.get(cols.size() - 1),
+                            "snapshot_batch 只能追加在列清单末尾。插在中间会让它之后的"
+                                    + "每个 setXxx 下标错位，且错位不报错"),
+                    () -> assertEquals(24, lastIndex,
+                            "最后一个参数下标应为 24（25 列减去 del_flag 字面量）。"
+                                    + "改动列数时必须同步改下标，这两者是手工维护的"),
+                    () -> assertTrue(body.matches("(?s).*ps\\.setString\\(\\s*24\\s*,"
+                                    + "\\s*ev\\.snapshotBatch\\(\\)\\).*"),
+                            "第 24 个问号必须由 ev.snapshotBatch() 承接。"
+                                    + "个数对但顺序错是最难发现的一种：证据里记的是"
+                                    + "「按 A 批读的」，实际宽表取自 B 批，两边都自洽"));
+        }
+
+        @Test
+        @DisplayName("解析不出公共批次时必须登记 snapshot_batch 缺失，不得留空")
+        void nullBatchIsDeclaredMissing() {
+            // 与 021 的契约一致：取不到就留空让人看见，绝不填默认值。
+            // 这里防的是「快照批次为 null 时静默跳过登记」——
+            // 那样出包侧读到的 snapshot_batch 为 null，会退回跨批取 MAX，
+            // 而证据里没有任何一位说明这件事，读者只会以为这批数据没有快照概念。
+            String src = source("ManifestService");
+            int start = src.indexOf("String buildBy, String snapshotBatch)");
+            int end = src.indexOf("private Long baseRowCount(");
+            assertTrue(start > 0 && end > start, "collect 应位于 baseRowCount 之前");
+            String body = src.substring(start, end);
+            assertAll(
+                    () -> assertTrue(body.contains("if (snapshotBatch == null)"),
+                            "必须在 null 时显式分支"),
+                    () -> assertTrue(body.contains("missing.add(\"snapshot_batch\")"),
+                            "必须把 snapshot_batch 记进 missing_evidence"));
+        }
+
+        private String persistBody() {
+            String src = source("ManifestService");
+            int start = src.indexOf("private void persist(");
+            int end = src.indexOf("private static void setLong(");
+            assertTrue(start > 0 && end > start, "persist 应位于 setLong 之前");
+            return src.substring(start, end);
+        }
+
+        /** 列清单：从 "(dataset_code" 到紧跟的右括号，中间不含括号 */
+        private List<String> columnList(String body) {
+            int start = body.indexOf("(dataset_code");
+            int end = start < 0 ? -1 : body.indexOf(")", start);
+            return splitTopLevel(joinStringLiterals(body.substring(start + 1, end)));
+        }
+
+        /** VALUES 括号里的表达式，按逗号切（'0' 算一个） */
+        private List<String> valuesList(String body) {
+            int start = body.indexOf("VALUES (");
+            int end = start < 0 ? -1 : body.indexOf(")", start);
+            return splitTopLevel(joinStringLiterals(
+                    body.substring(start + "VALUES (".length(), end)));
+        }
+
+        /**
+         * 把 Java 源码里的跨行字符串拼接并成一行。
+         *
+         * <p>列清单在源码里是 {@code "...params," + "  base_row_count..."} 这样跨行拼的，
+         * 直接按逗号切会让每段末尾粘上 {@code "+ "}，于是「最后一列是不是
+         * snapshot_batch」永远为假。这里只并掉 <b>两个字符串之间的</b> 引号加号，
+         * 不动字面量内部的内容（VALUES 里的 '0' 是单引号，不受影响）。
+         */
+        private String joinStringLiterals(String s) {
+            return s.replaceAll("\"\\s*\\+\\s*\"", "");
+        }
+
+        private long placeholderCount(String body) {
+            return valuesList(body).stream().filter(v -> v.equals("?")).count();
+        }
+
+        private List<String> splitTopLevel(String s) {
+            List<String> out = new ArrayList<>();
+            for (String part : s.split(",")) {
+                String t = part.trim();
+                if (!t.isEmpty()) {
+                    out.add(t);
+                }
+            }
+            return out;
+        }
+
+        /** 取所有 ps.setXxx(n, / setLong(ps, n, 中最大的 n */
+        private int lastParamIndex(String body) {
+            Matcher m = Pattern.compile(
+                    "(?:ps\\.set\\w+|setLong)\\s*\\(\\s*(?:ps\\s*,\\s*)?(\\d+)").matcher(body);
+            int max = 0;
+            while (m.find()) {
+                max = Math.max(max, Integer.parseInt(m.group(1)));
+            }
+            return max;
         }
     }
 

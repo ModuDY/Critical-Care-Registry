@@ -11,7 +11,12 @@
 --
 -- 而读取侧一律 (SELECT MAX(d.col) ... WHERE d.stay_id = s.id AND d.del_flag='0')，
 -- 不挑批次 —— 「防扇出的去重 MAX」于是变成「跨三次装载取最大值」。
--- 实测 derived_apache2.total_score 有 1,663 / 6,623 例在三次装载间不一致。
+--
+-- 实测代价（A 院，判据 = 换口径后取值变化的停留数 / 6,623）：
+--   sofa_total 167、total_score 1,448、kdigo.stage 163、fluid.net_72h_ml 0；
+-- APACHE II 均值 9.284 -> 8.230（降 11.4%），Table 1 该行与校验值随之改变，
+-- 改造前已出的研究包作废。判据不是「三批取值不唯一」（那个数更大，
+-- 因为 MAX 可能恰好来自被钉的那批）。详见 mysql 版注释。
 --
 -- NULL 语义：各表批次互不相交时写 NULL 并记入 missing_evidence，
 -- 不填默认值（与 021 的契约一致）。
