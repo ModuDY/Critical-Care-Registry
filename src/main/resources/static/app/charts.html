@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>科研图表 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css">
+    <link rel="stylesheet" href="/css/app.css?v=4.2">
 </head>
 <body>
 
@@ -248,13 +248,43 @@
     }
     .layer-table td.why { font-size: 12px; color: var(--muted); }
 
+    /* 图目录：三列。列宽固定，长句不会把图名挤走。
+       不可用的三项整行压暗一档——它们是"已知做不了"，不是错误，
+       但要与能做的三项在视觉上分开，否则读者会先去找不存在的图。 */
+    .cat-table { table-layout: fixed; }
+    .cat-table thead th {
+        padding-bottom: 10px;
+        font-size: 11.5px;
+        font-weight: 400;
+        color: var(--sub);
+        border-bottom: 1px solid var(--line);
+    }
+    .cat-table td {
+        padding: 11px 20px 11px 0;
+        vertical-align: top;
+        line-height: 1.62;
+    }
+    .cat-table tbody tr + tr td { border-top: 1px solid var(--line-2); }
+    .cat-name {
+        font-size: 13px;
+        font-weight: 500;
+        color: var(--text);
+    }
+    .cat-tr.off .cat-name { color: var(--sub); font-weight: 400; }
+    .cat-stat { font-size: 12px; }
+    .cat-note {
+        font-size: 12.5px;
+        color: var(--sub);
+    }
+    .cat-tr.off .cat-note { color: var(--muted); }
+
     @media (max-width: 900px) {
         .excluded .x { border-right: none; border-bottom: 1px solid var(--line-2); }
     }
 </style>
 
-<script src="/js/vendor/chart.umd.js"></script>
-<script src="/js/app.js"></script>
+<script src="/js/vendor/chart.umd.js?v=4.2"></script>
+<script src="/js/app.js?v=4.2"></script>
 <script>
     (function () {
         'use strict';
@@ -388,19 +418,34 @@
          * 只列能画的，读者会以为平台只想到三张图；
          * 列了不能画的并写明原因，读者才知道平台已经核实过那些图不成立。
          */
+        /**
+         * 图目录：三列表。
+         *
+         * <p>原来这里是一个 div 堆叠，且 .cat-row / .cat-label / .cat-note
+         * 三个类名写了却没写样式——页面渲染出来就是"标签 + 徽标 + 一段小字"
+         * 自然堆叠，六项里"能做/不能做"取决于徽标长度，肉眼数不出比例。
+         * 改成表格后，「状态」列纵向对齐，3 可出图 / 3 暂不可用 一眼可数；
+         * 「口径与不做的原因」独立成列，长句有稳定的左缘，不再与图名混读。
+         */
         function renderCatalog(d) {
             document.getElementById('catalogMeta').textContent = d.note || '';
             var rows = (d.items || []).map(function (it) {
                 var mark = it.available
                     ? '<span class="tag">可出图</span>'
                     : '<span class="tag dim">暂不可用</span>';
-                return '<div class="cat-row">' +
-                    '<div class="cat-main">' +
-                    '<span class="cat-label">' + CCR.escape(it.label) + '</span>' + mark +
-                    '<div class="cat-note">' + CCR.escape(it.note) + '</div>' +
-                    '</div></div>';
+                return '<tr class="cat-tr' + (it.available ? '' : ' off') + '">' +
+                    '<td class="cat-name">' + CCR.escape(it.label) + '</td>' +
+                    '<td class="cat-stat">' + mark + '</td>' +
+                    '<td class="cat-note">' + CCR.escape(it.note) + '</td>' +
+                    '</tr>';
             }).join('');
-            document.getElementById('catalogSlot').innerHTML = rows;
+
+            document.getElementById('catalogSlot').innerHTML =
+                '<table class="cat-table"><thead><tr>' +
+                '<th style="width:196px">图</th>' +
+                '<th style="width:104px">状态</th>' +
+                '<th>口径与不做的原因</th>' +
+                '</tr></thead><tbody>' + rows + '</tbody></table>';
         }
 
         // ---------------------------------------------------------- 图 1
@@ -1154,6 +1199,9 @@
             var session = await CCR.shell('charts');
             gateExportByRole(session && session.role);
             wireExport();
+            // 图目录是这一页的索引，先给出它的骨架；
+            // 三张图画布自带边框与标题，空着也读得出是"图位"，不必再叠灰块。
+            CCR.skeleton.lines(document.getElementById('catalogSlot'), 3);
             await load();
         })();
     })();

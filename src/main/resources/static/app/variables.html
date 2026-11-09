@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>变量字典 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css">
+    <link rel="stylesheet" href="/css/app.css?v=4.2">
 </head>
 <body>
 
@@ -123,6 +123,18 @@
     .var-table .v-unit,
     .var-table .v-ref { font-family: var(--mono); letter-spacing: 0; }
 
+    /* 参考区间不折行。
+       区间是一个整体（135.00 ~ 148.00），折成 "135.00 ~" / "148.00" 两行后，
+       读者会先去猜是不是两段范围；而单元格一折行，这一行的行高就从 48 跳到 62，
+       整张表每隔几行高一次，像没有对齐。ellipsis 是极端值的兜底，
+       完整串在 title 里。 */
+    .var-table .v-ref {
+        display: block;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+
     /* 覆盖率附着在变量名下方，不新增一列：本例只对当前模块计算，
        给整张表加一列会让其余模块那列全空。 */
     .v-cov {
@@ -139,7 +151,7 @@
     .v-cov.none { color: var(--warn-text); }
 </style>
 
-<script src="/js/app.js"></script>
+<script src="/js/app.js?v=4.2"></script>
 <script>
     (function () {
         /** 全量数据。前端本地筛选，不再发请求 —— dim_item 只有几百到两千行 */
@@ -223,6 +235,19 @@
          * 且「单位」「参考区间」在两行卡片里对不齐，读者无法竖着比较。
          * 表格让同一列的值天然可比，这正是字典的用途。
          */
+        /**
+         * 参考区间。
+         *
+         * <p>数据源把「正常」两个字写进了区间串本身（"正常 135.00 ~ 148.00"）。
+         * 表头已经声明了这是参考区间，这五个字符（含全角空格）在每一格重复一次，
+         * 只是把真正的数字往后推。剥掉之后，132px 的列装不下 19 个字符导致的折行
+         * 也一并消失——原来那张表行高在 48 与 62px 之间交替，看起来像被揉过。
+         */
+        function refText(range) {
+            if (!range) return CCR.dash;
+            return esc(String(range).replace(/^正常\s*/, ''));
+        }
+
         function itemRow(module, v) {
             var typeCell = v.type
                 ? '<span class="v-type">' + esc(v.type) + '</span>'
@@ -241,7 +266,8 @@
                 '<td><span class="num v-code">' + esc(v.code) + '</span></td>' +
                 '<td>' + typeCell + '</td>' +
                 '<td><span class="num v-unit">' + (v.unit ? esc(v.unit) : CCR.dash) + '</span></td>' +
-                '<td><span class="num v-ref">' + (v.referenceRange ? esc(v.referenceRange) : CCR.dash) + '</span></td>' +
+                '<td><span class="num v-ref" title="' + esc(v.referenceRange || '') + '">' +
+                    refText(v.referenceRange) + '</span></td>' +
                 '<td>' + dirCell + '</td>' +
                 '</tr>';
         }
@@ -284,7 +310,7 @@
                     '<th style="width:132px">编码</th>' +
                     '<th style="width:88px">类型</th>' +
                     '<th style="width:104px">单位</th>' +
-                    '<th style="width:132px">参考区间</th>' +
+                    '<th style="width:156px">参考区间</th>' +
                     '<th style="width:104px">方向</th>' +
                     '</tr></thead><tbody>' +
                     items.map(function (v) { return itemRow(g.module, v); }).join('') +
@@ -445,6 +471,11 @@
         (async function () {
             await CCR.shell('variables');
             var slot = document.getElementById('noticeSlot');
+
+            // 字典约两百行，真实库上要 1–2 秒
+            CCR.skeleton.band(document.getElementById('kpis'), 4);
+            CCR.skeleton.table(document.getElementById('groupSlot'), 8,
+                [32, 12, 8, 10, 14, 10]);
 
             var data;
             try {

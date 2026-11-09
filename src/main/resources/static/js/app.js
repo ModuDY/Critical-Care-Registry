@@ -278,7 +278,8 @@
         if (!slot) return;
         let cls = 'kpis';
         if (count === 9) cls = 'kpis k3';
-        else if (count > 4) cls = 'kpis k4';
+        else if (count === 5) cls = 'kpis k5';
+        else if (count > 5) cls = 'kpis k4';
         slot.className = cls;
     };
 
@@ -299,6 +300,72 @@
     CCR.caption = function (html) {
         return '<p class="caption">' + html + '</p>';
     };
+
+    /**
+     * 加载骨架：数据到达前的"占位显影"。
+     *
+     * <p>为什么需要它：接口在真实库上要 2–3 秒，这段时间页面上只有一个
+     * 标题，读者无法区分"在加载"和"页面出错"。评审时我把数据质量页的
+     * 白屏误判为渲染故障，这是最直接的反证。
+     *
+     * <p>为什么骨架必须复用真实结构（.kpis / .kpi、44px 行高）：骨架用
+     * 固定高度的灰块时，数据一到达整页就会跳动一次——那比短促的白屏更
+     * 让人觉得系统不稳。版位对齐后，替换读作"显影"而不是"重排"。
+     *
+     * <p>宽度故意每格不同（按 index 微调）：等宽的骨架块一眼就是"批量
+     * 生成的占位"，而真实数据的长度从来不会齐平。
+     */
+    CCR.skeleton = {
+        /** 数带骨架。count 应与该页真实项数一致，否则替换时会跳。 */
+        band: function (slot, count) {
+            if (!slot) return;
+            const n = count || 4;
+            let cells = '';
+            for (let i = 0; i < n; i++) {
+                cells += '<div class="kpi sk-kpi">' +
+                    '<div class="sk sk-label" style="width:' + (52 + (i % 3) * 7) + '%"></div>' +
+                    '<div class="sk sk-num" style="width:' + (70 - (i % 4) * 6) + '%"></div>' +
+                    '<div class="sk sk-note" style="width:' + (44 + (i % 3) * 6) + '%"></div>' +
+                    '</div>';
+            }
+            slot.innerHTML = cells;
+            CCR.fitKpiBand(slot, n);
+        },
+
+        /**
+         * 表格骨架。widths 是每列宽度的百分比；行高固定 44px，
+         * 与 var-table / etl-table 的真实行高一致。
+         */
+        table: function (slot, rows, widths) {
+            if (!slot) return;
+            const n = rows || 6;
+            const cols = widths || [24, 30, 14, 16];
+            let html = '<div class="sk-tbl">';
+            for (let r = 0; r < n; r++) {
+                html += '<div class="sk-tr">';
+                cols.forEach(function (w, ci) {
+                    // 第一列（通常是名称）不抖动：名称列宽度最稳定
+                    const jitter = ci === 0 ? 0 : (r % 3) * 2;
+                    html += '<div class="sk sk-td" style="width:' + Math.max(6, w - jitter) + '%"></div>';
+                });
+                html += '</div>';
+            }
+            slot.innerHTML = html + '</div>';
+        },
+
+        /** 段落骨架：说明块、图目录这类以文字为主的位置 */
+        lines: function (slot, count) {
+            if (!slot) return;
+            const n = count || 3;
+            let html = '<div class="sk-block">';
+            for (let i = 0; i < n; i++) {
+                const w = i === n - 1 ? 52 : 94 - (i % 2) * 8;
+                html += '<div class="sk sk-p" style="width:' + w + '%"></div>';
+            }
+            slot.innerHTML = html + '</div>';
+        }
+    };
+
 
     CCR.el = function (tag, cls, html) {
         const e = document.createElement(tag);

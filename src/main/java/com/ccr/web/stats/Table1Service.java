@@ -137,6 +137,13 @@ public class Table1Service {
                 rows.add(buildVariableRow(v, raw, groupVar == null ? null : groupVar.key(), groupLabels));
             }
 
+            // 【两处「随批次变化」的例数在此实时统计，不写进静态文案】
+            // 派生层按批次累积：同一份 SOFA 口径在三个批次上的可用例数是
+            // 145 / 38 / 38。文案是静态字符串，写死哪一个都会在下次重装后
+            // 与上面的表格自相矛盾——而且是同一次响应里矛盾。
+            appendSofaMissingDistribution(rows, raw);
+            long sofaUsable = overallCount(rows, "sofa");
+
             out.put("groupKey", groupVar == null ? null : groupVar.key());
             out.put("groupLabel", groupVar == null ? null : groupVar.label());
             out.put("groupValues", groupLabels);
@@ -146,7 +153,9 @@ public class Table1Service {
             out.put("rows", rows);
             out.put("filter", filter.describe());
             out.put("filterEmpty", filter.isEmpty());
-            out.put("note", note(raw.size(), groupVar));
+            out.put("note", note(raw.size(), groupVar, sofaUsable));
+            // 结构化表注：页面按编号注逐条排，`note` 仍给一整段（导出与旧调用方在用）
+            out.put("notes", notes(raw.size(), groupVar, sofaUsable));
             // columnCount 必须与真实行数一致：前端与导出按它校验表体行数，
             // 若仍报「注册表全量」而实际少了一行（排除分组变量自身），
             // 前端会以为少了数据而报错，或按错的列数分配宽度。
@@ -840,6 +849,12 @@ public class Table1Service {
 
     private static Map<String, Object> categoricalMap(Descriptive.Categorical d) {
         Map<String, Object> m = new LinkedHashMap<>();
+        // n 与 total 在这里是同一个数（非缺失例数 = 百分比的分母）。
+        // 两个键都给，是因为连续行只有 n、分类行原本只有 total：
+        // 下游若按「n 就是这一行实际参与计算的例数」去读，遇到分类行会读到 null；
+        // 而按「total 减 missing」去还原，会得到负数——total 本来就不含缺失。
+        // 一处口径两个名字，代价是冗余；一处口径没有名字，代价是一列负 n 进了交付包。
+        m.put("n", d.total());
         m.put("total", d.total());
         m.put("missing", d.missing());
         List<Map<String, Object>> cats = new ArrayList<>();
@@ -891,7 +906,38 @@ public class Table1Service {
 
     // ---------- 说明 ----------
 
-    private static String note(int total, Table1Variables.Variable groupVar) {
+    private static String note(int total, Table1Variables.Variable groupVar, long sofaUsable) {
+        return noteBasis(total, groupVar) + noteMethods() + scoreCaliberNote(total, sofaUsable);
+    }
+
+    /**
+     * 表注的结构化版本：三条编号注。
+     *
+     * <p><b>为什么不是一整段。</b>原来 {@link #note} 拼出的是约 300 字的连续散文，
+     * 在页面上占掉九行，读者无从知道哪一句在讲分母、哪一句在讲检验选择。
+     * 三条注各管一件事，标题就是索引，扫一眼就知道要不要读下去。
+     *
+     * <p>内容与 {@link #note} 同源（复用下面三个方法），因此页面与导出包不会漂移；
+     * 篇幅不减，只是被编号分开了。
+     */
+    private static List<Map<String, String>> notes(int total, Table1Variables.Variable groupVar,
+                                                    long sofaUsable) {
+        List<Map<String, String>> list = new ArrayList<>();
+        list.add(noteItem("分母与取样", noteBasis(total, groupVar)));
+        list.add(noteItem("描述与检验", noteMethods()));
+        list.add(noteItem("评分行的完整度过滤", scoreCaliberNote(total, sofaUsable)));
+        return list;
+    }
+
+    private static Map<String, String> noteItem(String title, String text) {
+        Map<String, String> m = new LinkedHashMap<>();
+        m.put("title", title);
+        m.put("text", text);
+        return m;
+    }
+
+    /** 第一段：这些数字来自哪次查询、分母之间怎么对得上。 */
+    private static String noteBasis(int total, Table1Variables.Variable groupVar) {
         StringBuilder sb = new StringBuilder();
         sb.append("整体列与各分组列均来自同一次查询（共 ").append(total).append(" 次停留），")
                 .append("因此「整体 n = 各组 n 之和」恒成立。");
@@ -899,6 +945,12 @@ public class Table1Service {
             sb.append("分组变量「").append(groupVar.label()).append("」的缺失单独成组，不并入任何一组；")
                     .append("该变量自身不重复成行，其分布见列标题的分组例数。");
         }
+        return sb.toString();
+    }
+
+    /** 第二段：描述方式与检验方法是怎么选的。 */
+    private static String noteMethods() {
+        StringBuilder sb = new StringBuilder();
         sb.append("连续变量按分布自动选择描述方式：正态用 mean ± SD，偏态用 median [Q1, Q3]；")
                 .append("检验方法随之选择（Welch t / Mann-Whitney U）。")
                 .append("分类变量用 n(%)，期望频数 < 5 时自动切 Fisher 精确检验。")
@@ -906,17 +958,120 @@ public class Table1Service {
                 .append("建议与 p 值并列解读——大样本下 p 会因微小差异而显著。")
                 .append("较小一组例数 < ").append(HypothesisTest.MIN_GROUP_N)
                 .append(" 时不计算 p 值（此时 p 对单个观测的去留过于敏感），SMD 仍给出。");
-        // 【完整度过滤与两项评分不可用的说明必须出现在脚注里】
-        // 评分行的 n 远小于整体 n，若不解释，读者第一反应是「取数漏了」，
-        // 而真实原因是「不同完整度的已知项之和不可比」。这属于口径，
-        // 不是数据缺失，不能只写在代码注释里——导出 Excel 的人看不到代码。
+        return sb.toString();
+    }
+
+    /**
+     * 评分口径脚注：SOFA 完整度过滤 + APACHE II 不列的原因。
+     *
+     * <p><b>单独抽成公开方法，因为页面与出包是两个出口。</b>
+     * {@code PackTextWriter} 生成 {@code table1.md / table1.csv} 时需要同一段话；
+     * 若在那边照抄一份，两处必然漂移——而漂移的后果是「页面说缺项 ≤1 才计入、
+     * 包里的表却列了全部」这种同编号两答案，且接收方无法判断该信哪一个。
+     *
+     * <p><b>例数必须由调用方传入，不许写在这里。</b>这是本方法存在的第二个理由：
+     * 实测同一口径在三个装载批次上的可用例数为 145 / 38 / 38，
+     * 任何写死的数字都会在下一次装载后与表格自相矛盾。
+     * {@code total <= 0} 时只输出口径、不输出去例数（如空队列）。
+     *
+     * @param total      本批队列例数（{@code Table 1} 的 total）
+     * @param sofaUsable 本批中缺项 ≤{@link ChartService#SOFA_USABLE_MISSING} 的例数
+     */
+    public static String scoreCaliberNote(long total, long sofaUsable) {
+        StringBuilder sb = new StringBuilder();
         sb.append("SOFA 与 APACHE II 的总分均为「已知项之和」，")
                 .append("不同完整度之间不可比，故按完整度过滤后计入：")
-                .append("SOFA 依方案 §5.1 要求「完整度 ≥5/6」取缺项 ≤1，")
-                .append("实测 6,623 例中仅 145 例达标（缺失率 97.8%）；")
-                .append("APACHE II 因 14 项中最高只有 8 项有值（完整 0 例）、")
-                .append("且缺失组合在各档内部亦不同质，任一子集都不构成可解释的 APACHE II，")
+                .append("SOFA 依方案 §5.1 要求「完整度 ≥5/6」取缺项 ≤")
+                .append(ChartService.SOFA_USABLE_MISSING)
+                // 【必须写明「缺 1 项 = 五项之和」】
+                // 缺项 ≤1 是「可入组」，不是「六项齐全」。实际执行中缺项高度集中：
+                // 某一项的事实层未装载时，几乎所有入组样本都在同一项上缺失，
+                // 于是这一列读起来像「完整 SOFA」，实际是「少一项的保守下界」。
+                // 这属于口径，不是实测值，写死在文案里不会随批次失效。
+                .append("，缺 1 项者为其余五项之和，属保守下界，"
+                        + "不可与完整六项评分直接比较");
+        if (total > 0) {
+            sb.append("，本批 ").append(total).append(" 例中 ").append(sofaUsable)
+                    .append(" 例达标（缺失率 ")
+                    .append(percent(total - sofaUsable, total)).append("%）");
+        }
+        sb.append("；APACHE II 因 14 项中多数无事实层来源、无一例构成完整评分，")
+                .append("且各档缺失组合亦不同质，任一子集都不构成可解释的 APACHE II，")
                 .append("故本表不列该行——这是事实层待补的缺口，不是本表取舍。");
         return sb.toString();
+    }
+
+    /** 百分比，保留 1 位小数（与前端 {@code missingRate} 的精度一致） */
+    private static String percent(long part, long whole) {
+        if (whole <= 0) {
+            return "—";
+        }
+        double p = part * 100.0 / whole;
+        return String.valueOf(Math.round(p * 10) / 10.0);
+    }
+
+    /**
+     * 取某变量「整体列」的非缺失例数。
+     *
+     * <p>从**已装好的行**里读，而不是再查一次库：Table 1 的核心不变量是
+     * 「表里的数字与脚注讲的是同一批人」，再查一次就可能在两次之间遇到重装。
+     */
+    private static long overallCount(List<Map<String, Object>> rows, String key) {
+        for (Map<String, Object> r : rows) {
+            if (!key.equals(r.get("key"))) {
+                continue;
+            }
+            Object o = r.get("overall");
+            if (o instanceof Map<?, ?> m && m.get("n") instanceof Number n) {
+                return n.longValue();
+            }
+        }
+        return 0;
+    }
+
+    /**
+     * 把「本批缺项分布」实时追加到 {@code sofaMissing} 行的说明里。
+     *
+     * <p>这一行的价值就在于分布形态：读者看到「缺 6 项 3,325 例」才明白
+     * 上面那行 SOFA 为什么只剩少数例。原先这段分布是写死在 {@code note} 文案里的，
+     * 换一个装载批次就与表格不符，故改为从本次取到的原始行统计。
+     *
+     * <p>分母是「有评分记录的停留数」，不含完全没有评分行的停留——
+     * 后者在 {@code overall.missing} 里，两者含义不同，不能混成一个百分比。
+     */
+    private static void appendSofaMissingDistribution(List<Map<String, Object>> rows,
+                                                      List<Map<String, Object>> raw) {
+        if (rows.isEmpty() || raw.isEmpty()) {
+            return;
+        }
+        int[] cnt = new int[7];
+        long scored = 0;
+        for (Double v : valuesOf(raw, "sofaMissing", null, null)) {
+            if (v == null) {
+                continue;
+            }
+            int k = (int) Math.round(v);
+            if (k >= 0 && k < cnt.length) {
+                cnt[k]++;
+                scored++;
+            }
+        }
+        if (scored == 0) {
+            return;
+        }
+        StringBuilder dist = new StringBuilder();
+        for (int k = 0; k < cnt.length; k++) {
+            if (k > 0) {
+                dist.append('、');
+            }
+            dist.append(k == 0 ? "齐全" : "缺 " + k + " 项").append(' ').append(cnt[k]).append(" 例");
+        }
+        dist.append("（合计 ").append(scored).append(" 例有评分记录）");
+        for (Map<String, Object> r : rows) {
+            if ("sofaMissing".equals(r.get("key"))) {
+                r.put("note", r.get("note") + "。本批分布：" + dist);
+                return;
+            }
+        }
     }
 }

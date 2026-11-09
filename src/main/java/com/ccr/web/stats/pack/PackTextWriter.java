@@ -300,8 +300,13 @@ public final class PackTextWriter {
      * <p><b>为什么它必须存在：</b>接收方拿到两个包、指纹不同时，除了「数据变了」
      * 还有一种可能——「包格式改版了」。没有这个字段，两者无法区分，
      * 而处置完全不同（前者要重写论文数字，后者只需换工具重读）。
+     *
+     * <p><b>1.1：{@code table1.csv} / {@code table1.md} 各增一列 {@code n}</b>
+     * （该行非缺失例数），并新增「评分口径」注释。仅凭 {@code 6.6 ± 1.3}
+     * 无法判断它基于 21 例还是 6,000 例，而 SOFA 行正是那种「n 远小于总体 N」的行。
+     * 列数变化属于格式变更，按本常量的规则必须升版。
      */
-    public static final String PACK_FORMAT_VERSION = "1.0";
+    public static final String PACK_FORMAT_VERSION = "1.1";
 
     /**
      * 包内字段规则版本（整数）。进 {@code analysis-config.json} 的 {@code schema} 节。
@@ -1529,10 +1534,25 @@ public final class PackTextWriter {
                 .append(Table1Service.MISSING_GROUP)
                 .append("」组单列不并入任何类别。")
                 .append('\n');
+        // 【评分口径必须随包外发，且其中例数来自本批】
+        // Table 1 的 SOFA 行 n 远小于总体 N。若不写这一条，接收方第一反应是
+        // 「出包时取数漏了」——而真实原因是完整度过滤（总分是「已知项之和」，
+        // 不同完整度不可比）。这段文字取自 Table1Service.scoreCaliberNote，
+        // 与页面脚注<b>同源</b>：在包里另抄一份必然漂移，而漂移后的形态是
+        // 「页面说缺项 ≤1 才计入、包里的表却列了全部」，接收方无从判断该信哪个。
+        sb.append("# 评分口径,")
+                .append(csv(Table1Service.scoreCaliberNote(total, sofaUsable(table1))))
+                .append('\n');
+        sb.append("# n 列说明,")
+                .append("该行实际参与计算的例数（非缺失数）；连续变量为均值/中位数所用的 n，")
+                .append("分类变量为百分比的分母。")
+                .append('\n');
         sb.append('\n');
 
-        // 表头：变量 + 总体 + 各组 + p + SMD + 检验方法
-        sb.append("变量,单位,总体(n=").append(total).append(')');
+        // 表头：变量 + n + 总体 + 各组 + p + 检验方法 + SMD
+        // 【n 列为什么必须进包】只有「6.6 ± 1.3」时读者无法知道它基于 21 例
+        // 还是 6,000 例；而这个差别决定这张表能不能用来做样本量说明。
+        sb.append("变量,单位,n,总体(n=").append(total).append(')');
         for (String g : groupValues) {
             sb.append(',').append(csv(g));
         }
@@ -1580,13 +1600,16 @@ public final class PackTextWriter {
                 .append(groupLabel == null ? "—" : groupLabel).append("）")
                 .append(" · 总体 N = ").append(total).append('\n').append(NL);
 
-        sb.append("| 变量 | 单位 | 总体 (n=").append(total).append(") | ");
+        sb.append("| 变量 | 单位 | n | 总体 (n=").append(total).append(") | ");
         for (String g : groupValues) {
             sb.append(escapeMd(g)).append(" | ");
         }
         sb.append("p | 检验方法 | SMD |").append('\n');
+        // 分隔行必须与表头格子数相同：变量/单位/n/总体 + 各组 + p/检验方法/SMD
+        // = 4 + g + 3。原先写的是 1 + (g + 4) = g + 5，比表头少一格——
+        // 少的那一格在多数渲染器里被补成空列，表格看起来是歪的而无任何报错。
         sb.append("|---|");
-        for (int i = 0; i < groupValues.size() + 4; i++) {
+        for (int i = 0; i < groupValues.size() + 6; i++) {
             sb.append("---|");
         }
         sb.append('\n');
@@ -1603,6 +1626,7 @@ public final class PackTextWriter {
                 String overallText = valueText(overall.get("display"));
                 sb.append("| ").append(escapeMd(label)).append(" | ")
                         .append(escapeMd(unit == null ? "" : unit)).append(" | ")
+                        .append(valueText(overall.get("n"))).append(" | ")
                         .append(overallText).append(" | ");
                 for (String g : groupValues) {
                     sb.append(valueText(mapOf(mapOf(r.get("byGroup")).get(g))
@@ -1613,6 +1637,7 @@ public final class PackTextWriter {
             } else {
                 sb.append("| ").append(escapeMd(label)).append(" | ")
                         .append(escapeMd(unit == null ? "" : unit)).append(" | ")
+                        .append(nonMissing(overall)).append(" | ")
                         .append(valueText(overall.get("total"))).append(" | ");
                 for (String g : groupValues) {
                     sb.append(valueText(mapOf(mapOf(r.get("byGroup")).get(g))
@@ -1639,7 +1664,13 @@ public final class PackTextWriter {
                 .append(Table1Service.MISSING_GROUP)
                 .append("」，不并入任何类别。")
                 .append('\n');
-        sb.append("5. 整体列与各分组列来自同一次查询，故「整体 n = 各组 n 之和」恒成立。")
+        sb.append("5. 整体列与各分组列来自同一次查询，故「整体 n = 各组 n 之和」恒成立；")
+                .append("表中 n 列是该行实际参与计算的例数（非缺失数），")
+                .append("连续行是均值/中位数所用的 n，分类行是百分比的分母。")
+                .append('\n');
+        // 【评分口径与页面同源】正文的 SOFA 行 n 远小于总体 N，不解释就成「取数漏了」。
+        // 取自 Table1Service.scoreCaliberNote(...)，例数由本批结果算出——不许在这里写死。
+        sb.append("6. ").append(Table1Service.scoreCaliberNote(total, sofaUsable(table1)))
                 .append('\n');
 
         return utf8(sb.toString());
@@ -1650,6 +1681,7 @@ public final class PackTextWriter {
                                             Map<String, Object> row, List<String> groupValues) {
         sb.append(csv(label)).append(',')
                 .append(csv(unit)).append(',')
+                .append(valueText(overall.get("n"))).append(',')
                 .append(csv(valueText(overall.get("display")))).append(',');
         Map<String, Object> byGroup = mapOf(row.get("byGroup"));
         for (String g : groupValues) {
@@ -1665,22 +1697,28 @@ public final class PackTextWriter {
                                              Map<String, Object> row, List<String> groupValues) {
         // 分类变量的「一行」是「变量 + 每个类别一行」：表里人读时就是这么排的。
         // 只写一个合计会让读者无法看到分布，而分布正是这类变量唯一的表达方式
+        //
+        // 【合计格不再追加「(100.0%)」】那一格是非缺失例数（百分比的分母），
+        // 写「1255 (100.0%)」等于宣称「这一行 100% 都是某一类」，
+        // 而真相是「有 1255 例的取值已知」。md 版从来没有这个后缀，
+        // 两件产物因此在同一格上说了两句不同的话。
         sb.append(csv(label)).append(',')
                 .append(csv(unit)).append(',')
-                .append(valueText(overall.get("total"))).append(' ')
-                .append("(100.0%)").append(',');
+                .append(nonMissing(overall)).append(',')
+                .append(valueText(overall.get("total"))).append(',');
         Map<String, Object> byGroup = mapOf(row.get("byGroup"));
         for (String g : groupValues) {
             String total = valueText(mapOf(byGroup.get(g)).get("total"));
-            sb.append(csv(total.isEmpty() ? "" : total + " (100.0%)")).append(',');
+            sb.append(csv(total.isEmpty() ? "" : total)).append(',');
         }
         sb.append(csv(testP(row.get("test")))).append(',')
                 .append(csv(testMethod(row.get("test")))).append(',')
                 .append(csv(smdDisplay(row.get("smd")))).append('\n');
 
         // 各分类别：缩进两格，方便在 Excel 里看出层级
+        // 前三列为空（变量名占第一列，单位与 n 留空），故是三个逗号
         for (Map<String, Object> cat : maps(overall.get("categories"))) {
-            sb.append("  ").append(csv(valueText(cat.get("label")))).append(",,")
+            sb.append("  ").append(csv(valueText(cat.get("label")))).append(",,,")
                     .append(csv(valueText(cat.get("display")))).append(',');
             for (String g : groupValues) {
                 sb.append(csv(categoryDisplay(byGroup.get(g), valueText(cat.get("label")))))
@@ -1696,7 +1734,8 @@ public final class PackTextWriter {
         Map<String, Object> overall = mapOf(row.get("overall"));
         for (Map<String, Object> cat : maps(overall.get("categories"))) {
             String name = valueText(cat.get("label"));
-            sb.append("| &nbsp;&nbsp;").append(escapeMd(name)).append(" | | ")
+            // 单位与 n 两列留空，故是连续两个空单元格
+            sb.append("| &nbsp;&nbsp;").append(escapeMd(name)).append(" | | | ")
                     .append(csv(valueText(cat.get("display")))).append(" | ");
             Map<String, Object> byGroup = mapOf(row.get("byGroup"));
             for (String g : groupValues) {
@@ -1715,6 +1754,56 @@ public final class PackTextWriter {
             }
         }
         return "0 (0.0%)";
+    }
+
+    /**
+     * 一行的非缺失例数——也就是它百分比 / 均值所用的分母。
+     *
+     * <p><b>为什么要单独给一列：</b>分类行给的是 {@code n(%)}，但「n」是分子、
+     * 「%」的分母是非缺失数，两者都不是总体 N。只有一个百分比的表在
+     * 「这批人 45% 男性」与「这批人有 45% 的人性别已知且为男」之间
+     * 无法区分，而后者才是这批数据的真实含义。
+     *
+     * <p><b>【曾经算成负数】</b>本方法原先写 {@code total - missing}。连续行的
+     * {@code overall.total} 不存在（只有 {@code n}），分类行的 {@code total}
+     * <b>本身就已经是非缺失数</b>——于是「入科病区」这种有 67% 缺失的行
+     * 输出 {@code 1255 - 2594 = -1339}，负 n 直接进了交付包。
+     * 之所以一直没被看见，是因为开发和自测用的行（性别、出科结局）恰好没有缺失。
+     * 现在改成直接取 {@code n}（{@code Table1Service} 已让分类行也带这一项），
+     * 回退到 {@code total}，<b>不再做任何减法</b>。
+     *
+     * <p>{@code n} 与 {@code total} 都不存在时返回空串（不是 0）：
+     * 该变量在这批人里根本没有任何取值，写 0 会被读成「一个都没有」。
+     */
+    private static String nonMissing(Map<String, Object> overall) {
+        long n = num(overall.get("n"));
+        if (n > 0) {
+            return String.valueOf(n);
+        }
+        long total = num(overall.get("total"));
+        if (total > 0) {
+            return String.valueOf(total);
+        }
+        return "";
+    }
+
+    /**
+     * 本批「缺项 ≤ {@link ChartService#SOFA_USABLE_MISSING}」的可判读例数。
+     *
+     * <p><b>从 {@code table1} 结果里读，不重新查库。</b>包里的脚注与包里的表
+     * 必须讲同一批人：再查一次就可能落在两次装载之间，于是「脚注说 38 例、
+     * 表里只有 21 例」——而这种矛盾在 sha256 校验上完全看不出来。
+     *
+     * <p>没有 {@code sofa} 行时返回 0，脚注相应退化为只讲口径、不给例数。
+     */
+    private static long sofaUsable(Map<String, Object> table1) {
+        for (Map<String, Object> r : maps(table1 == null ? null : table1.get("rows"))) {
+            if (!"sofa".equals(valueText(r.get("key")))) {
+                continue;
+            }
+            return num(mapOf(r.get("overall")).get("n"));
+        }
+        return 0L;
     }
 
     // ================================================================

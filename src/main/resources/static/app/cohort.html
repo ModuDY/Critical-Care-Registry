@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>队列检索 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css">
+    <link rel="stylesheet" href="/css/app.css?v=4.2">
 </head>
 <body>
 
@@ -270,6 +270,12 @@
         letter-spacing: -0.2px;
     }
 
+    /* 结果表固定列宽。
+       原来八列都是 auto：浏览器按内容分配，「年龄」这种最窄的列只剩 26px，
+       表头两个汉字直接顶到下一列的起点上，数据行读起来像 "89 1-3B" 是一串。
+       定宽之后「病区」「入 ICU 日期」也有了稳定的左缘，纵向扫读才对得齐。 */
+    .cohort-table { table-layout: fixed; }
+
     /* 失败与矛盾提示统一走 CCR.errorNotice / CCR.notice('bad', …)，
        页面不再自带一套 .fn-bad 样式——两套"坏消息"形态并存，
        读者会以为它们语义不同。 */
@@ -280,7 +286,7 @@
     }
 </style>
 
-<script src="/js/app.js"></script>
+<script src="/js/app.js?v=4.2"></script>
 <script>
     (function () {
         var num = function (id) {
@@ -494,6 +500,12 @@
             var qs = Object.keys(f).length
                 ? '?filter=' + encodeURIComponent(JSON.stringify(f))
                 : '';
+            // 请求前先铺骨架：连续调条件时，表区若先清空再等接口，
+            // 那一两秒的空白会被读成"查询没生效"。骨架在，读者知道在算。
+            CCR.skeleton.table(document.getElementById('tableSlot'), 8,
+                [14, 7, 7, 13, 13, 9, 24]);
+            CCR.skeleton.lines(document.getElementById('funnelSlot'), 2);
+
             var data;
             try {
                 data = await CCR.api('/api/cohort' + qs + (qs ? '&' : '?') + 'limit=200');
@@ -533,15 +545,17 @@
             // 之前这里写的是 unit / admitDate / los，而后端返回 ward / inDepart / losDays，
             // 三列会静默显示为空——表格看起来「有数据」，只是那几格没值。
             var cols = [
-                ['patientId', '患者号', ''], ['sex', '性别', ''], ['age', '年龄', 'num'],
-                ['ward', '病区', ''], ['inDepart', '入 ICU 日期', 'num'],
-                ['losDays', '停留（天）', 'num'], ['diagnosis', '主要诊断', ''],
-                ['outcome', '结局', '']
+                ['patientId', '患者号', '', '96px'], ['sex', '性别', '', '64px'],
+                ['age', '年龄', 'num', '76px'],
+                ['ward', '病区', '', '104px'], ['inDepart', '入 ICU 日期', 'num', '128px'],
+                ['losDays', '停留（天）', 'num', '96px'], ['diagnosis', '主要诊断', ''],
+                ['outcome', '结局', '', '100px']
             ];
 
-            var html = '<table><thead><tr>' +
+            var html = '<table class="cohort-table"><thead><tr>' +
                 cols.map(function (c) {
-                    return '<th' + (c[2] === 'num' ? ' class="num"' : '') + '>' + c[1] + '</th>';
+                    return '<th' + (c[2] === 'num' ? ' class="num"' : '') +
+                        (c[3] ? ' style="width:' + c[3] + '"' : '') + '>' + c[1] + '</th>';
                 }).join('') +
                 '</tr></thead><tbody>';
 

@@ -42,7 +42,7 @@ node tools/scan-secrets.js               # 涉密与敏感信息扫描
 | 启动自检（9 项） | ✅ | 缺配置/只读错/占位符/指纹不符均拒绝启动 |
 | 目标 schema 命名约束 | ✅ | 「误填存量库」事故已拦 |
 | **登录 + 服务端鉴权** | ✅ | 浏览器实测：未登录 302、API 401 |
-| **8 个功能页面** | ✅ | 浏览器逐页导航 8 页，无 JS 报错 |
+| **11 个功能页面** | ✅ | 浏览器逐页导航 11 页，无 JS 报错 |
 | **视觉规范 v4.0「墨蓝学术」落地** | ✅ | 令牌/字号/骨架实测符合；`[5]` 段 16 项断言全通过 |
 | 单容器部署产物 | ⚠️ | jar 可构建；本机无 Docker，镜像与健康检查未实测 |
 | 页面接入真实数据 | 🔄 | 主要页面已接真实数据；`projects` 仍显式占位 |
@@ -57,9 +57,9 @@ mvn clean package            # 运行全量单测并产出 target/app.jar
 mvn test                     # 仅运行全量单测
 
 # 以下需先启动服务（连真实库，见下方「演示模式」说明）；脚本在 tests/e2e/，从仓库根执行
-node tests/e2e/e2e-test.js         # 102 项：登录→8 页→鉴权→各接口契约→退出
-node tests/e2e/e2e-dom-test.js     # 89 项：脚本语法、页面结构、规范符合性
-node tests/e2e/browser-verify.js   # 真实 Chrome 逐页导航 8 页（需 agent-browser）
+node tests/e2e/e2e-test.js         # 153 项：登录→11 页→鉴权→各接口契约→退出
+node tests/e2e/e2e-dom-test.js     # 110 项：脚本语法、页面结构、规范符合性
+node tests/e2e/browser-verify.js   # 真实 Chrome 逐页导航 11 页（需 agent-browser）
 ```
 
 > **`e2e-test.js` 只断言结构，不断言数量**（如「KPI 每项都带单位」而非「KPI 共 4 项」）。

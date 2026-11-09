@@ -67,6 +67,16 @@
     --card: #FFFFFF;
     --input-bg: #FFFFFF;
 
+    /* 字号三档。正文 14px 由 body 定，这里补的是"小字"的两档：
+       12.5px 给读者真的要读的口径（表注、度量项第三行），
+       11.5px 只留给扫一眼即可的微注（编码、时间戳、分母）。
+
+       原先只有 11.5px 一档，于是表注与表格里的编码用了同一个字号——
+       读者无法从字号判断"这句要不要读"。11.5px 的中文在 1 倍屏上
+       笔画已经开始糊，不该承担任何需要阅读的正文。 */
+    --fs-note: 12.5px;
+    --fs-micro: 11.5px;
+
     /* 形状：小圆角。12px 气泡圆角是移动端卡片语言，
        桌面表格系统用小圆角更像正式文书。 */
     --r: 3px;
@@ -490,7 +500,7 @@ a:hover { color: var(--navy-hover); }
 /* 表注：数字下面的口径说明。全站唯一允许的"小字一行"形态。 */
 .caption {
     margin: 10px 0 0;
-    font-size: 11.5px;
+    font-size: var(--fs-note);
     line-height: 1.7;
     color: var(--sub);
     max-width: 88ch;
@@ -538,6 +548,31 @@ a:hover { color: var(--navy-hover); }
 .kpis.k4 .kpi:nth-child(4n+1) { border-left: none; padding-left: 0; }
 .kpis.k4 .kpi:nth-child(n+5) { border-top: 1px solid var(--line-2); }
 
+/* 五项的带子：与其排成 4+1（第二行只剩一个孤格，看起来像漏了一项），
+   不如一行五列。最宽的数字 "1,272,614" 在 30px 等宽下约 160px，
+   主区 1260px 分五列每列 250px，放得下。 */
+.kpis.k5 { grid-auto-flow: row; grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.kpis.k5 .kpi:nth-child(5n+1) { border-left: none; padding-left: 0; }
+
+/* 度量带小节标题。
+   一条数带里混着「例」与「条」时，读者只能靠单位那个小字判断这是人数还是记录数。
+   拆成两条之后，标题必须自己说明单位与分母，否则两个带子看起来只是"九个数字被切开"。 */
+.band-head {
+    display: flex;
+    align-items: baseline;
+    gap: 12px;
+    margin: 0 0 10px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--ink-2);
+}
+.band-head .band-u {
+    font-size: 11.5px;
+    font-weight: 400;
+    color: var(--muted);
+}
+.kpis + .band-head { margin-top: 30px; }
+
 .kpis.k3 { grid-auto-flow: row; grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .kpis.k3 .kpi:nth-child(3n+1) { border-left: none; padding-left: 0; }
 .kpis.k3 .kpi:nth-child(n+4) { border-top: 1px solid var(--line-2); }
@@ -580,7 +615,7 @@ a:hover { color: var(--navy-hover); }
 
 /* 第三行是口径，不是情绪。不用红绿大字，只在确有升降时给颜色。 */
 .kpi .d {
-    font-size: 11.5px;
+    font-size: var(--fs-note);
     color: var(--sub);
     margin-top: 7px;
     line-height: 1.55;
@@ -970,6 +1005,15 @@ td.num, th.num { text-align: right; }
     padding: 56px 0 48px;
     text-align: left;
     color: var(--sub);
+}
+
+/* 空态紧跟在章节标题之后时，56px 的上内边距是多余的。
+   标题自身已有 14px 下沿留白，两者相加在「纳排归因」这种标题短、正文也短的
+   区块里会留下一段 80px 的纯白，读起来像标题和内容断开了。
+   收紧到 20px：标题到空态标题的距离变成 34px，与规范里「标题下 32px 起正文」
+   一致；空态位于整页中部时（前面没有标题）仍走上面的 56px。 */
+.card-title + div > .empty {
+    padding-top: 20px;
 }
 
 /* 不用单字圆形徽章。一个空心方框 + 里面一条线，是排版意义上的"空"，
@@ -1481,6 +1525,72 @@ td.num, th.num { text-align: right; }
     thead th, tbody td { padding-right: 14px; }
 }
 
+/* ============================================================
+   12. 加载骨架
+
+   起因：异步页在接口返回前是一片纯白，实测 2–3 秒。首次进入的人没有
+   任何依据判断"是在加载"还是"页面坏了"——评审时我自己就把数据质量页
+   误判成整页空白。骨架的作用不是装饰，是回答"这里马上会有东西"。
+
+   形态刻意贴着真实内容：同一套 .kpis 网格、同一行高、同样的三段式
+   （标签 / 数值 / 说明）。天真的灰块会让数据到达时整页跳动一次，
+   而版位对齐时，替换是"显影"而不是"重排"。
+
+   不用彩色渐变扫光：那是后台管理模板的语言。这里是纸——用更浅的
+   一层纸色打底，一条白影慢慢掠过，接近"还没印上去"。
+   ============================================================ */
+.sk {
+    display: block;
+    position: relative;
+    overflow: hidden;
+    background: var(--line-2);
+    border-radius: 2px;
+}
+
+.sk::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    transform: translateX(-100%);
+    background: linear-gradient(90deg,
+        rgba(255, 255, 255, 0) 0%,
+        rgba(255, 255, 255, .78) 50%,
+        rgba(255, 255, 255, 0) 100%);
+    animation: sk-sweep 1.5s cubic-bezier(.4, 0, .2, 1) infinite;
+}
+
+@keyframes sk-sweep {
+    to { transform: translateX(100%); }
+}
+
+/* 三段高度对应真实元素：标签 12px / 数值 30px 等宽 / 说明 11.5px */
+.sk-label { height: 10px; }
+.sk-num { height: 26px; margin: 9px 0 8px; }
+.sk-note { height: 9px; }
+
+.sk-kpi { pointer-events: none; }
+
+/* 表格骨架：行高与真实表一致（td 上下各 11px + 行高 22px） */
+.sk-tbl { display: block; }
+.sk-tr {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 44px;
+    border-bottom: 1px solid var(--line-2);
+}
+.sk-tr:first-child { border-bottom-color: var(--line); }
+.sk-td { height: 9px; flex: 0 0 auto; }
+
+/* 正文段落骨架：用于说明块与图目录 */
+.sk-p { height: 9px; margin-bottom: 11px; }
+.sk-p:last-child { margin-bottom: 0; }
+
+/* 一张表/一段文字的最小骨架容器：不撑出多余高度，
+   避免数据到达时页面整体上移一次。 */
+.sk-block { padding: 4px 0 8px; }
+
 @media (prefers-reduced-motion: reduce) {
     * { animation-duration: .001ms !important; transition-duration: .001ms !important; }
+    /* 扫光停掉后仍要能看出"这里有位置"，保留底色即可，不额外加静态条纹 */
 }

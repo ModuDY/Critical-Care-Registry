@@ -151,7 +151,9 @@ function section(t) { console.log('\n' + t); }
     const st = json(r.text);
     ok('status 标记已认证', st && st.authenticated === true);
 
-    // ============ 4. 八个页面全部可访问 ============
+    // ============ 4. 全部页面可访问 ============
+    // 页数不写进断言标题：加到 11 页时，原来那句「八个页面」就成了假话。
+    // 新增页面只改这个数组，不改断言文案。
     section('[4] 页面路由');
 
     const pages = [
@@ -160,8 +162,11 @@ function section(t) { console.log('\n' + t); }
         ['datasets', '数据集'],
         ['variables', '变量字典'],
         ['projects', '科研课题'],
+        ['baseline', '基线表'],
+        ['charts', '科研图表'],
         ['etl', 'ETL 任务'],
         ['quality', '数据质量'],
+        ['pack', '研究包'],
         ['settings', '系统设置'],
     ];
 
@@ -355,6 +360,163 @@ function section(t) { console.log('\n' + t); }
 
     r = await req('/api/ping');
     ok('ping 可用', r.status === 200 && r.text.includes('"ok":true'), 'status=' + r.status);
+
+    // ============ 6b. 后加的三页：基线表 / 图表 / 研究包 ============
+    // 这三页此前不在本脚本范围内（脚本停在 8 页时写的），属于真实的覆盖缺口。
+    // 断言同样只断结构：n、组数、图数都会随装载变化。
+    section('[6b] 基线表 / 科研图表 / 研究包');
+
+    // ---- 基线表：分组清单必须由后端给出，且不得给出连续变量 ----
+    r = await req('/api/stats/table1/groups');
+    ok('分组清单接口 200', r.status === 200, 'status=' + r.status);
+    const groups = json(r.text);
+    ok('分组清单返回 options 数组', groups && Array.isArray(groups.options));
+    ok('分组清单非空', groups && groups.options.length > 0);
+    if (groups && Array.isArray(groups.options) && groups.options.length) {
+        const bad = groups.options.filter(o => !o.key || !o.label
+            || !['categorical', 'binary'].includes(o.kind));
+        ok('每个分组项都有 key / label，且 kind 只能是 categorical 或 binary',
+            bad.length === 0, '异常项: ' + bad.map(o => o.key).join(' / '));
+        // 连续变量做分组要先离散化，本版未实现；后端不该把它列出来
+        ok('分组清单不含连续变量',
+            !groups.options.some(o => o.kind === 'continuous'));
+    }
+
+    // ---- 基线表：整体列 ----
+    r = await req('/api/stats/table1');
+    ok('基线表接口 200', r.status === 200, 'status=' + r.status);
+    const t1 = json(r.text);
+    ok('基线表标注 placeholder=false', t1 && t1.placeholder === false);
+    ok('基线表含 rows 数组', t1 && Array.isArray(t1.rows) && t1.rows.length > 0);
+    ok('基线表 total 为正整数', t1 && Number.isInteger(t1.total) && t1.total > 0,
+        t1 ? ('total=' + t1.total) : '');
+    ok('基线表 columnCount 等于实际行数（前端据此校验表体）',
+        t1 && t1.columnCount === t1.rows.length,
+        t1 ? ('columnCount=' + t1.columnCount + ' rows=' + t1.rows.length) : '');
+    if (t1 && Array.isArray(t1.rows)) {
+        const noOverall = t1.rows.filter(x => !x.overall);
+        ok('每行都有 overall 描述', noOverall.length === 0,
+            noOverall.map(x => x.key).join(' / '));
+        const noKey = t1.rows.filter(x => !x.key || !x.label || !x.kind);
+        ok('每行都有 key / label / kind', noKey.length === 0);
+        // 未指定分组时不应冒出一个分组列
+        ok('未分组时 groupValues 为空', Array.isArray(t1.groupValues)
+            && t1.groupValues.length === 0 && t1.groupKey === null);
+    }
+
+    // ---- 基线表：分组列的自洽关系 ----
+    r = await req('/api/stats/table1?groupBy=deceased');
+    const t1g = json(r.text);
+    ok('按结局分组的基线表 200', r.status === 200, 'status=' + r.status);
+    ok('分组后回显 groupKey', t1g && t1g.groupKey === 'deceased',
+        t1g ? ('groupKey=' + t1g.groupKey) : '');
+    ok('分组后 groupValues 非空', t1g && Array.isArray(t1g.groupValues)
+        && t1g.groupValues.length > 0);
+    if (t1g && t1g.groupSizes && Array.isArray(t1g.groupValues)) {
+        // 与漏斗同一条纪律：各组 n 之和必须回到 total，否则分母对不上
+        const sum = Object.values(t1g.groupSizes).reduce((a, b) => a + b, 0);
+        ok('各分组 n 之和 == total', sum === t1g.total,
+            'sum=' + sum + ' total=' + t1g.total);
+        ok('groupSizes 覆盖全部 groupValues',
+            t1g.groupValues.every(v => typeof t1g.groupSizes[v] === 'number'));
+    }
+    if (t1g && Array.isArray(t1g.rows)) {
+        // 分组变量自身不该再作为一行出现（否则「按结局分结局」）
+        ok('分组变量自身不作为数据行',
+            !t1g.rows.some(x => x.key === t1g.groupKey));
+        const missGroup = t1g.rows.filter(x => !x.byGroup
+            || t1g.groupValues.some(v => !(v in x.byGroup)));
+        ok('每行的 byGroup 覆盖全部分组值', missGroup.length === 0,
+            missGroup.map(x => x.key).join(' / '));
+    }
+
+    // ---- 科研图表：目录必须自证「不可用的原因」 ----
+    r = await req('/api/charts/catalog');
+    ok('图表目录接口 200', r.status === 200, 'status=' + r.status);
+    const cat = json(r.text);
+    ok('图表目录返回 items 数组', cat && Array.isArray(cat.items));
+    ok('图表目录非空', cat && cat.items.length > 0);
+    if (cat && Array.isArray(cat.items)) {
+        const badAvail = cat.items.filter(i => typeof i.available !== 'boolean');
+        ok('每张图都声明 available 布尔值', badAvail.length === 0);
+        // 这条是本页的核心承诺：画不出来的图必须写明为什么
+        const noReason = cat.items.filter(i => i.available === false
+            && (!i.note || !String(i.note).trim()));
+        ok('不可用的图都写明了原因', noReason.length === 0,
+            noReason.map(i => i.key).join(' / '));
+        const noEndpoint = cat.items.filter(i => i.available === true && !i.endpoint);
+        ok('可用的图都有 endpoint', noEndpoint.length === 0,
+            noEndpoint.map(i => i.key).join(' / '));
+    }
+
+    // ---- 三张可用图 ----
+    r = await req('/api/charts/los');
+    ok('停留时长图 200', r.status === 200, 'status=' + r.status);
+    const los = json(r.text);
+    ok('停留时长返回 buckets', los && Array.isArray(los.buckets) && los.buckets.length > 0);
+    if (los && Array.isArray(los.buckets)) {
+        const sum = los.buckets.reduce((a, b) => a + (b.n || 0), 0);
+        // 进图例数不得多于分母，且缺口要能被缺失/非法时长解释
+        ok('各档例数之和 ≤ total', sum <= los.total,
+            'sum=' + sum + ' total=' + los.total);
+        ok('每档都有 label 与 n',
+            los.buckets.every(b => b.label && Number.isInteger(b.n)));
+    }
+
+    r = await req('/api/charts/outcome');
+    ok('结局构成图 200', r.status === 200, 'status=' + r.status);
+    const outc = json(r.text);
+    ok('结局构成返回 rows', outc && Array.isArray(outc.rows) && outc.rows.length > 0);
+    if (outc && Array.isArray(outc.rows)) {
+        const pct = outc.rows.reduce((a, b) => a + (b.pct || 0), 0);
+        // 构成图百分比必须回到 100（允许四舍五入误差）
+        ok('结局百分比之和 ≈ 100', Math.abs(pct - 100) <= 0.5, 'sum=' + pct.toFixed(2));
+    }
+
+    r = await req('/api/charts/score');
+    ok('SOFA 子项图 200', r.status === 200, 'status=' + r.status);
+    const score = json(r.text);
+    ok('SOFA 子项图返回 items', score && Array.isArray(score.items));
+    if (score && Array.isArray(score.items) && score.items.length) {
+        // 每项 n + missing 应回到本图总例数；对不上说明该项统计口径漂了
+        const bad = score.items.filter(i => (i.n || 0) + (i.missing || 0) !== score.n);
+        ok('每子项 n + missing == 总例数', bad.length === 0,
+            bad.map(i => i.key + '(' + i.n + '+' + i.missing + ')').join(' / '));
+    }
+
+    // ---- 图表导出：留痕必填，格式不兜底 ----
+    r = await req('/api/charts/los/export?format=png');
+    ok('导出缺接收方/用途时拒绝', r.status === 400, 'status=' + r.status);
+    r = await req('/api/charts/los/export?format=exe&recipient=t&purpose=t');
+    ok('导出不支持的格式时拒绝', r.status === 400, 'status=' + r.status);
+    r = await req('/api/charts/los/export?format=png&recipient=' + encodeURIComponent('测试')
+        + '&purpose=' + encodeURIComponent('验收'));
+    ok('PNG 导出成功', r.status === 200 && r.text.length > 1000,
+        'status=' + r.status + ' bytes=' + r.text.length);
+    r = await req('/api/charts/los/export?format=csv&recipient=' + encodeURIComponent('测试')
+        + '&purpose=' + encodeURIComponent('验收'));
+    ok('CSV 导出成功', r.status === 200 && r.text.length > 50);
+    // 导出件必须自带口径，否则离开页面就没人知道它是哪个队列的
+    ok('CSV 导出自带口径脚注', r.text.includes('口径') || r.text.includes('#'),
+        '导出件缺少口径说明');
+
+    // ---- 研究包：页面能开，任务接口必须可用 ----
+    r = await req('/api/packs/tasks?scope=mine');
+    ok('出包任务列表接口 200', r.status === 200, 'status=' + r.status);
+    const tasks = json(r.text);
+    ok('出包任务列表返回 tasks 数组', tasks && Array.isArray(tasks.tasks));
+    // workerAlive 是页面写「生成服务运行中 / 未启动」的唯一依据。
+    // 缺了它，前端只能猜，而猜错的代价是让用户对着一批永不推进的任务等待。
+    ok('出包任务列表带 workerAlive', tasks && typeof tasks.workerAlive === 'boolean');
+    ok('出包任务列表带 staleSeconds', tasks && typeof tasks.staleSeconds === 'number');
+    r = await req('/api/packs/audits?scope=mine');
+    ok('出包审计列表接口 200', r.status === 200, 'status=' + r.status);
+    const audits = json(r.text);
+    ok('出包审计返回 rows 数组', audits && Array.isArray(audits.rows));
+    r = await req('/api/packs/precheck', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    ok('预检缺数据集编码时 400 且说明原因', r.status === 400,
+        'status=' + r.status);
 
     // ============ 7. 静态资源 ============
     section('[7] 静态资源');

@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>数据概览 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css">
+    <link rel="stylesheet" href="/css/app.css?v=4.2">
 </head>
 <body>
 
@@ -21,7 +21,22 @@
     <div id="noticeSlot"></div>
 
     <!-- 度量带：四条事实。不是四张"业绩卡"，是一条连续的数表。 -->
-    <div class="kpis" id="kpis"></div>
+    <!-- 度量带拆成两条。
+         原来九项挤在一条里，「6,623 例」和「571,473 条」只靠单位那个小字区分，
+         读者很容易把"记录条数"当成"人数"。两条的标题直接写明单位是什么、
+         分母是谁，这比在九个数字之间反复比对量词可靠。 -->
+    <div class="band-head">
+        队列与评分
+        <span class="band-u">以 ICU 停留为单位 · 三项分母同为 6,623</span>
+    </div>
+    <div class="kpis" id="kpisStay"></div>
+
+    <div class="band-head">
+        事实记录
+        <span class="band-u">以记录条数为单位，不是人数</span>
+    </div>
+    <div class="kpis" id="kpisFact"></div>
+
     <div id="kpiNote"></div>
 
     <!-- 本节是这一页的重心：入 ICU 人次的时间序列。 -->
@@ -135,8 +150,8 @@
     }
 </style>
 
-<script src="/js/vendor/chart.umd.js"></script>
-<script src="/js/app.js"></script>
+<script src="/js/vendor/chart.umd.js?v=4.2"></script>
+<script src="/js/app.js?v=4.2"></script>
 <script>
     (function () {
         'use strict';
@@ -298,6 +313,11 @@
 
             var slot = document.getElementById('noticeSlot');
 
+            // 九项度量在真实库上要 1–2 秒。先按真实项数铺骨架：
+            // 项数一致，数据到达时列数不变，页面不会横向跳一次。
+            CCR.skeleton.band(document.getElementById('kpisStay'), 4);
+            CCR.skeleton.band(document.getElementById('kpisFact'), 5);
+
             var k = await CCR.api('/api/dashboard/kpis');
             if (k.error) {
                 slot.appendChild(CCR.errorNotice('KPI 数据加载失败：' + k.error));
@@ -309,11 +329,15 @@
                 }
 
                 var items = k.items || [];
-                // 后端给的是 "较上月 +37" 这类文案，直接落在第三行当口径用。
-                // 量词（例/条/个）必须渲染成小一号的字：1,130,878 后面若跟同字号
-                // 的"条"，读者会把它读成数字的一部分。
-                CCR.renderKpiBand(document.getElementById('kpis'),
-                    items.map(function (it) {
+                // 分组依据是 unit，不是 label 白名单：
+                // 这一页九项的语义就只有两类——「以 ICU 停留计（例）」与
+                // 「以事实记录计（条）」。label 会随文案调整，量词不会。
+                // 出现第三类单位时自然落到事实记录这一条，仍然显示得出来。
+                var stayItems = items.filter(function (it) { return it.unit === '例'; });
+                var factItems = items.filter(function (it) { return it.unit !== '例'; });
+
+                var toBand = function (list) {
+                    return list.map(function (it) {
                         return {
                             label: it.label,
                             value: CCR.escape(it.value) +
@@ -321,7 +345,14 @@
                             note: it.delta ? CCR.escape(it.delta) : '',
                             tone: /^\-|减少|下降/.test(it.delta || '') ? 'down' : ''
                         };
-                    }));
+                    });
+                };
+
+                // 后端给的是 "较上月 +37" 这类文案，直接落在第三行当口径用。
+                // 量词（例/条/个）必须渲染成小一号的字：1,130,878 后面若跟同字号
+                // 的"条"，读者会把它读成数字的一部分。
+                CCR.renderKpiBand(document.getElementById('kpisStay'), toBand(stayItems));
+                CCR.renderKpiBand(document.getElementById('kpisFact'), toBand(factItems));
 
                 if (k.dataNote) {
                     document.getElementById('kpiNote').innerHTML =

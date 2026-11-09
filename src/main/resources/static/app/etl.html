@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>ETL 任务 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css">
+    <link rel="stylesheet" href="/css/app.css?v=4.2">
 </head>
 <body>
 
@@ -48,6 +48,23 @@
 </div>
 
 <style>
+    /* 通道名：全部任务码共享 etl_stg_ 前缀，它是"落库层"的技术前缀，
+       不承担区分职责，却在每一行占掉 56px。把它压成浅色，读者纵向扫十行时
+       看到的就是 observe_module_item_record / measure_module_item_record 这一段
+       真正的差异。完整串仍放在 title 里，需要复制时悬停即可。
+
+       ellipsis 是兜底：以后任务名还会变长，宁可截断让人悬停看全，
+       也不能再让它溢出压住邻列。 */
+    .etl-code {
+        display: block;
+        font-family: var(--mono);
+        font-size: 12px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+    .etl-code .pfx { color: var(--muted); }
+
     .err-cell {
         max-width: none;
         font-size: 12px;
@@ -98,7 +115,7 @@
     }
 </style>
 
-<script src="/js/app.js"></script>
+<script src="/js/app.js?v=4.2"></script>
 <script>
     (function () {
         'use strict';
@@ -138,9 +155,29 @@
                 + CCR.escape(String(t).replace('T', ' ').substring(0, 19)) + '</span>';
         }
 
+        /**
+         * 通道名单元格。
+         *
+         * <p>把 etl_stg_ 前缀压成浅色：它在每一行都出现，等于没有信息量，
+         * 却吃掉半列宽度。去掉之后十行之间靠 observe_ / measure_ / abs_ 这些段
+         * 就能一眼分开，读者不必逐个字符读过去。
+         */
+        function codeCell(code) {
+            var s = String(code == null ? '' : code);
+            var pfx = 'etl_stg_';
+            var body = s.indexOf(pfx) === 0
+                ? '<span class="pfx">' + pfx + '</span>' + CCR.escape(s.substring(pfx.length))
+                : CCR.escape(s);
+            return '<span class="etl-code" title="' + CCR.escape(s) + '">' + body + '</span>';
+        }
+
         async function load() {
             var slot = document.getElementById('noticeSlot');
             slot.innerHTML = '';
+
+            CCR.skeleton.band(document.getElementById('kpis'), 4);
+            CCR.skeleton.table(document.getElementById('tableSlot'), 7,
+                [8, 20, 11, 6, 9, 13, 20]);
 
             var data;
             try {
@@ -213,7 +250,10 @@
             // 失败原因是排障时唯一要看的东西，给它是这一页最宽的列。
             var html = '<table class="etl-table"><thead><tr>' +
                 '<th style="width:92px">批次</th>' +
-                '<th style="width:186px">通道</th>' +
+                // 通道列原来的 186px 装不下 etl_stg_observe_module_item_record
+                // （31 字符 × 7.2px ≈ 223px）。它又不折行，于是直接压到「状态」列上，
+                // 十行里有四行的「● 成功」被吃掉半个字——那是最容易被截图报障的形态。
+                '<th style="width:244px">通道</th>' +
                 '<th style="width:82px">状态</th>' +
                 '<th style="width:52px" class="num">尝试</th>' +
                 '<th style="width:106px" class="num">耗时</th>' +
@@ -229,7 +269,7 @@
                     || r.runStatus === 'skipped';
                 html += '<tr>' +
                     '<td><span class="num" style="font-size:12px">' + CCR.escape(r.loadBatch) + '</span></td>' +
-                    '<td><span class="num" style="font-size:12px">' + CCR.escape(r.taskCode) + '</span></td>' +
+                    '<td>' + codeCell(r.taskCode) + '</td>' +
                     '<td>' + tag(r.runStatus) + '</td>' +
                     '<td class="num"><span class="num">' + (r.attemptCount || 0) + '</span></td>' +
                     '<td class="num">' + fmtCost(r.costSeconds) + '</td>' +

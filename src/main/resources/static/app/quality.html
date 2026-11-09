@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>数据质量 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css">
+    <link rel="stylesheet" href="/css/app.css?v=4.2">
 </head>
 <body>
 
@@ -80,12 +80,16 @@
     }
 </style>
 
-<script src="/js/app.js"></script>
+<script src="/js/app.js?v=4.2"></script>
 <script>
     (function () {
         (async function () {
             await CCR.shell('quality');
             var slot = document.getElementById('noticeSlot');
+
+            // 接口在真实库上要 2–3 秒。先铺骨架，别让首屏是一整片纯白。
+            CCR.skeleton.band(document.getElementById('kpis'), 4);
+            CCR.skeleton.table(document.getElementById('tableSlot'), 6, [50, 22, 10, 10, 12]);
 
             var data = await CCR.api('/api/quality');
 

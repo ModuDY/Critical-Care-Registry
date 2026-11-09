@@ -25,7 +25,8 @@ import com.ccr.web.cohort.CohortFilter;
  * @param filterJson  原始条件 JSON 原文；审计、回显、指纹都用它
  * @param filter      已解析的条件对象；取数用它，不重解析原文
  * @param groupKey    分组键，取值域必须与 {@code Table1Service} 完全一致
- *                    （{@code gender / ward / plannedAdmission / kdigo / deceased}）
+ *                    （{@code gender / ward / kdigo / deceased}；{@code plannedAdmission}
+ *                    已随 is_planned 恒为默认值一并移除，见 {@code Table1Variables}）
  * @param recipient   数据接收方（外发审计必填）
  * @param purpose     数据用途（外发审计必填）
  * @param note        用户备注；可为 null

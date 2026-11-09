@@ -140,7 +140,7 @@ class Table1GuardTest {
             //
             // 根因：Map.copyOf / Map.of 对迭代顺序没有任何承诺。
             // Binary 变量的 0 必须排在 1 前面，否则「存活/死亡」列序会颠倒。
-            assertOrderedLabels("plannedAdmission", List.of("非计划", "计划"));
+            assertOrderedLabels("kdigo", List.of("0 期", "1 期", "2 期", "3 期"));
             assertOrderedLabels("deceased", List.of("存活", "死亡"));
         }
 
@@ -152,14 +152,23 @@ class Table1GuardTest {
         }
 
         @Test
-        @DisplayName("全 NULL 的字段不得登记：这是能力缺失，不是数据缺失")
+        @DisplayName("全 NULL 或整列常量的字段不得登记：这是能力缺失，不是数据缺失")
         void noAlwaysNullColumns() {
             // admission_source 实测 6623/6623 全为 NULL，已移除。
             // 保留它会让表里出现一整行破折号，读者看到的是「病人都没填」，
             // 真相是「字段从未接入」——两者在方法学上完全不同。
+            //
+            // is_planned 更隐蔽：它不是 NULL，而是 CoreDimLoader 从未写过这一列，
+            // 6623 行全是建表默认值 '0'。于是表上出现「非计划 100.0%、SMD 0.000」——
+            // 一行一类别、检验因零方差跳过，没有任何异常信号，
+            // 读者只能得出「全部非计划入科」。常量列的危害就在这里：
+            // 它不会显示为缺失，它显示为一个结论。
             for (Table1Variables.Variable v : Table1Variables.all()) {
                 assertFalse("admissionSource".equals(v.key()),
                         "admission_source 在真实库上全为 NULL，不应出现在 Table 1 中");
+                assertFalse("plannedAdmission".equals(v.key()),
+                        "is_planned 装载器从未写入（全是 DDL 默认值 0），"
+                                + "进表会生成「非计划 100%」这种由默认值造成的假发现");
             }
         }
 
@@ -189,7 +198,7 @@ class Table1GuardTest {
             // 反向守护：descriptiveOnly 是一个很有用的开关，但滥用会让
             // 「本该检验的行」悄悄变成「不适用」，而报表不报错。
             // 这几行是明确的临床特征，必须保留组间检验。
-            for (String key : List.of("age", "gender", "losDays", "fluidNet72h", "sofa")) {
+            for (String key : List.of("age", "gender", "losDays", "sofa")) {
                 Table1Variables.Variable v = Table1Variables.byKey(key)
                         .orElseThrow(() -> new AssertionError("缺少变量 " + key));
                 assertFalse(v.descriptiveOnly(),
@@ -314,12 +323,14 @@ class Table1GuardTest {
             // 按自然序排「存活」会排在「死亡」前（存 U+5B58 < 死 U+6B7B），
             // 纯属巧合；换成「非计划/计划」（非 U+975E > 计 U+8BA1）就反了。
             // 声明顺序才可预期：与库值 0→1 对应。
+            // 这里的 key 是测试用的假变量名，不对应注册表里的变量
+            //（原 plannedAdmission 已因整列是默认值移除）。
             List<java.util.Map<String, Object>> rows = List.of(
-                    row("plannedAdmission", "计划"),
-                    row("plannedAdmission", "非计划"),
-                    row("plannedAdmission", "计划"));
+                    row("demoFlag", "计划"),
+                    row("demoFlag", "非计划"),
+                    row("demoFlag", "计划"));
             List<String> labels = Table1Service.collectGroupLabels(
-                    rows, "plannedAdmission", List.of("非计划", "计划"));
+                    rows, "demoFlag", List.of("非计划", "计划"));
             assertEquals(List.of("非计划", "计划"), labels,
                     "分组列必须按声明的取值顺序，而不是字母/码点序");
         }

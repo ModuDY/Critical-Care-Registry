@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>数据集 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css">
+    <link rel="stylesheet" href="/css/app.css?v=4.2">
 </head>
 <body>
 
@@ -128,7 +128,7 @@
     }
 </style>
 
-<script src="/js/app.js"></script>
+<script src="/js/app.js?v=4.2"></script>
 <script>
     (function () {
         'use strict';
@@ -231,10 +231,13 @@
             // 清空而不是追加：否则每次刷新都在旧提示下面叠一条新提示
             slot.innerHTML = '';
 
-            // 演示数据提示放在最前：读者先知道"这是什么数据"，再看细节。
-            // 放在 loadAll 内部而不是只调一次，是为了每次刷新都还在。
-            slot.appendChild(CCR.placeholderNotice(
-                '数据集登记与分层统计来自当前库，构建功能仅用于流程验证。'));
+            // 提示条不再在这里追加：数据来源说明与「行数是估算」原本是两条
+            // 40px 的横条，各占一行，首屏被它们切掉近 90px，而两张表反而不见了。
+            // 两句都是"看表前要知道的事"，合并到请求之后一次输出（见下方）。
+
+            CCR.skeleton.band(document.getElementById('kpis'), 4);
+            CCR.skeleton.table(document.getElementById('tableSlot'), 7,
+                [10, 22, 12, 14, 16, 10]);
 
             var data;
             try {
@@ -249,11 +252,14 @@
                 return;
             }
 
-            // 行数是估算值这件事必须写在页面上，不能只写在代码注释里。
+            // 一条提示条说完两件事：数据来自哪里、行数为什么是估算的。
+            // 行数是估算值这件事必须写在页面上，不能只写在代码注释里——
             // 把估算值当精确值展示，与不展示是同一类错误。
+            var notices = ['数据集登记与分层统计来自当前库，构建功能仅用于流程验证。'];
             if (data.note) {
-                slot.appendChild(CCR.warnNotice(data.note));
+                notices.push(data.note);
             }
+            slot.appendChild(CCR.warnNotice(notices.join(' ')));
 
             var layers = data.layers || [];
 

@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>基线表 Table 1 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css">
+    <link rel="stylesheet" href="/css/app.css?v=4.2">
 </head>
 <body>
 
@@ -60,8 +60,8 @@
             基线特征
             <span class="meta" id="tableMeta"></span>
         </h2>
-        <div id="tableNote"></div>
         <div id="tableSlot"></div>
+        <div id="tableNote"></div>
     </section>
 </main>
 </div>
@@ -83,6 +83,73 @@
        多列结构，且每组列内还要分两行（数值 + 分母）。
        故不用通用 table 的宽松行高，改为紧凑模式，让一屏能看更多变量。 */
     .t1-table { font-size: 13px; }
+
+    /* 表格不拉满主区。
+       原来 table 吃通用的 width:100%，变量名在 x=305、数值在 x=1515，
+       中间 1200px 全是空当，读者的视线要从变量名横穿一整屏才落到数字上。
+       改为按内容定宽后，缺口只剩变量列本身的宽度；右侧留白是正常的
+       ——期刊里的表本来就不会撑满页宽。 */
+    .t1-table {
+        width: auto;
+        max-width: 100%;
+    }
+
+    /* 变量列定宽：口径备注在这宽度内折两行是可以接受的，
+       而它一旦交给 auto 布局，最长的那句备注会把整列撑到 700px。 */
+    .t1-table .t1-var { width: 360px; }
+
+    /* 缺失率列：研究里「这个变量缺了多少」是必看项，
+       但它不该挤到右端各组的数字之间，所以紧贴变量名。 */
+    .t1-table .t1-miss {
+        width: 62px;
+        padding-left: 10px;
+        /* 分类变量的类别名紧跟在缺失列右侧。间距只有 14px 时，
+           「62.8%」与「1-3B」会读成同一串，看起来像该类别的数值。 */
+        padding-right: 24px;
+        font-family: var(--mono);
+        font-variant-numeric: tabular-nums;
+        font-size: 11.5px;
+        color: var(--sub);
+    }
+    .t1-table thead .t1-miss { color: var(--sub); }
+    /* 零缺失用更浅的一档：它表示"这一行没有缺口"，
+       与真有一个非零数字的行不该同样醒目。 */
+    .t1-table .t1-miss .z { color: var(--muted); }
+
+    /* 编号注：三条各管一件事，序号就是索引。
+       铜色只用在序号上——它与章节号是同一类东西（版面的坐标），
+       不承担任何交互含义。 */
+    .t1-notes {
+        margin: 20px 0 0;
+        padding: 0;
+        list-style: none;
+        counter-reset: t1n;
+        max-width: 980px;
+    }
+    .t1-notes li {
+        counter-increment: t1n;
+        position: relative;
+        padding-left: 24px;
+        margin: 0 0 9px;
+        font-size: 12.5px;
+        line-height: 1.72;
+        color: var(--sub);
+    }
+    .t1-notes li:last-child { margin-bottom: 0; }
+    .t1-notes li::before {
+        content: counter(t1n);
+        position: absolute;
+        left: 0;
+        top: 0;
+        font-family: var(--mono);
+        font-size: 11px;
+        color: var(--brass-text);
+    }
+    .t1-notes b {
+        margin-right: 6px;
+        font-weight: 600;
+        color: var(--ink-2);
+    }
 
     .t1-table thead th {
         padding: 0 14px 9px 0;
@@ -203,7 +270,7 @@
     }
 </style>
 
-<script src="/js/app.js"></script>
+<script src="/js/app.js?v=4.2"></script>
 <script>
     (function () {
         // 当前生效的筛选条件。本页不自己拼条件，而是从 URL 的 filter 参数读取
@@ -394,6 +461,7 @@
 
             // ---- 表头 ----
             var head = '<tr><th>变量</th>';
+            head += '<th class="num t1-miss">缺失</th>';
             head += '<th class="num">整体<span class="hn">n=' + CCR.n(d.total) + '</span></th>';
             groupLabels.forEach(function (lb) {
                 var sz = groupSizes[lb];
@@ -414,13 +482,14 @@
                 // 且不放进 rows 的序号——它属于版面结构，不属于数据
                 if (r.group && r.group !== lastGroup) {
                     body += '<tr class="t1-group"><td colspan="' +
-                        (2 + groupLabels.length + (groupLabels.length ? 1 : 0)) +
+                        (3 + groupLabels.length + (groupLabels.length ? 1 : 0)) +
                         '">' + CCR.escape(r.group) + '</td></tr>';
                     lastGroup = r.group;
                 }
 
                 body += '<tr>';
                 body += '<td class="t1-var">' + variableCell(r) + '</td>';
+                body += '<td class="num t1-miss">' + missCell(r) + '</td>';
 
                 var cellFn = r.kind === 'continuous' ? continuousCell : categoricalCell;
 
@@ -442,7 +511,19 @@
 
             // 表注：口径必须写在数字之后。读者要先看到数字，
             // "分母是什么"才有对象。
-            noteSlot.innerHTML = d.note ? CCR.caption(CCR.escape(d.note)) : '';
+            // 表注：口径必须写在数字之后。读者要先看到数字，
+            // "分母是什么"才有对象。后端给结构化 notes（三条编号注），
+            // 缺字段时退回整段 note，避免老接口返回时页面空白。
+            var notes = d.notes || [];
+            if (notes.length) {
+                noteSlot.innerHTML = '<ol class="t1-notes">' +
+                    notes.map(function (n) {
+                        return '<li><b>' + CCR.escape(n.title || '') + '</b>' +
+                            CCR.escape(n.text || '') + '</li>';
+                    }).join('') + '</ol>';
+            } else {
+                noteSlot.innerHTML = d.note ? CCR.caption(CCR.escape(d.note)) : '';
+            }
 
             // 自洽性：整体 n 必须等于各组 n 之和。
             // 后端已在一次查询内分组保证这一点，前端再核一次是因为
@@ -460,6 +541,31 @@
             }
         }
 
+        /**
+         * 缺失率单元格。
+         *
+         * <p>分母是这一行自己的可用例数，不是队列总数——年龄 6,613/6,623 与
+         * 血气某项 3,000/6,623 的缺失率不能用同一个分母解释。后端已按行算好。
+         *
+         * <p>0 不画成「—」：零缺失是一个结论（这一行数据是完整的），
+         * 而「—」在全站表示「没有这个值」。用浅色 0 与其它行区分即可。
+         */
+        function missCell(r) {
+            var o = r.overall || {};
+            var rate = o.missingRate;
+            if (rate === null || rate === undefined || rate === '') {
+                return CCR.dash;
+            }
+            var n = Number(rate);
+            if (!isFinite(n)) {
+                return CCR.dash;
+            }
+            if (n <= 0) {
+                return '<span class="z">0</span>';
+            }
+            return n.toFixed(1) + '%';
+        }
+
         var seq = 0;
         async function load() {
             var mySeq = ++seq;
@@ -472,9 +578,10 @@
             if (gb) qs.push('groupBy=' + encodeURIComponent(gb));
             var url = '/api/stats/table1' + (qs.length ? '?' + qs.join('&') : '');
 
-            document.getElementById('tableSlot').innerHTML =
-                '<div class="empty"><div class="t">正在统计…</div>' +
-                '<div class="d">事实表较大时需要几秒。</div></div>';
+            // 统计在真实库上要数秒。原来这里写的是「正在统计…」的文字空态，
+            // 换成与结果表同构的骨架：数据到达时是显影，不是换了一屏东西。
+            CCR.skeleton.table(document.getElementById('tableSlot'), 7,
+                [30, 12, 12, 12, 12]);
 
             try {
                 var d = await CCR.api(url);

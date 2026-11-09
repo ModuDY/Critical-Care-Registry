@@ -72,8 +72,10 @@ function inlineScripts(html) {
 
     const required = {
         // dashboard 的图表容器是 canvas#trendChart，挂载点按实际 DOM 断言；
-        // 旧断言里的 'chart'/'axis' 是 v3.1 模板的残留（那两条 id 从未存在过）
-        'dashboard.html': ['kpis', 'trendChart', 'greet'],
+        // 旧断言里的 'chart'/'axis' 是 v3.1 模板的残留（那两条 id 从未存在过）。
+        // 度量带已按「停留侧 / 事实侧」拆成两条（kpisStay / kpisFact），
+        // 旧断言仍在找合并时代的 id="kpis"。
+        'dashboard.html': ['kpisStay', 'kpisFact', 'trendChart', 'greet'],
         // cohort 的筛选表单 id 是 filterForm（旧断言写的是 searchForm）
         'cohort.html': ['filterForm', 'tableSlot', 'total', 'funnelSlot'],
         'datasets.html': ['layerSlot', 'dsSlot'],
@@ -112,7 +114,10 @@ function inlineScripts(html) {
     const placeholderPages = ['datasets.html', 'projects.html'];
     for (const f of placeholderPages) {
         const html = fs.readFileSync(path.join(STATIC, 'app', f), 'utf8');
-        ok(f + ' 显示演示数据提示', html.includes('placeholderNotice'));
+        // datasets 把「来自当前库」与「行数是估算」两条 40px 横条并成了一条，
+        // 容器随之由 placeholderNotice 换成 warnNotice——要求仍是「页面自己说清楚这是什么数据」。
+        ok(f + ' 显示演示数据提示',
+            html.includes('placeholderNotice') || html.includes('warnNotice'));
     }
 
     // settings 是真实数据，不应有占位提示
@@ -302,7 +307,21 @@ function inlineScripts(html) {
     iconBlock.replace(/\n        (\w+):/g, (_, k) => iconKeys.push(k));
     const missingIcon = navKeys.filter(k => !iconKeys.includes(k));
     ok('每个导航项都有图标', missingIcon.length === 0, '缺图标: ' + missingIcon.join(','));
-    ok('导航项数为 10', navKeys.length === 10, '实测 ' + navKeys.length + ' 项');
+    // 不写死项数。页数会随开发增加，写死 10 的结果是「加了页面测试就红」，
+    // 而真正要守的是两条结构关系：
+    //   ① 导航不重复（同一个 key 出现两次会让高亮同时落在两处）；
+    //   ② 每个导航项都指向一个真实存在的页面文件（否则点了 404）。
+    ok('导航项无重复', new Set(navKeys).size === navKeys.length,
+        '重复: ' + navKeys.filter((k, i) => navKeys.indexOf(k) !== i).join(','));
+    const appDir = path.join(STATIC, 'app');
+    const pageSlugs = fs.existsSync(appDir)
+        ? fs.readdirSync(appDir).filter(f => f.endsWith('.html')).map(f => f.replace(/\.html$/, ''))
+        : [];
+    const noPage = navKeys.filter(k => !pageSlugs.includes(k));
+    ok('每个导航项都有对应页面文件', noPage.length === 0, '无页面: ' + noPage.join(','));
+    // 反向也要守：有页面却没进导航，入口就成了隐藏页
+    const orphan = pageSlugs.filter(f => !navKeys.includes(f));
+    ok('每个页面都在导航中可达', orphan.length === 0, '未入导航: ' + orphan.join(','));
 
     // 品牌下沿不得用渐变：1px 高度上的渐变读作"线断了"，不是"渐隐"
     const brandAfter = (cssCode.match(/\.side-brand::after\s*\{[^}]*\}/g) || []).join('\n');
@@ -312,6 +331,82 @@ function inlineScripts(html) {
     // 头像不得跨行：跨行会让后续单元格落点不可预期，实测把退出按钮甩到中间列
     ok('用户区头像不跨行', !/grid-row:\s*1\s*\/\s*span\s*2/.test(
         (cssCode.match(/\.side-user .avatar\s*\{[^}]*\}/g) || []).join('\n')));
+
+    // ---------- 5A. v4.3 评审后新增能力 ----------
+    // 这一节是为「评审发现的问题不再回流」而写，不是为了凑数。
+    // 每条都对应一个曾经真实存在的缺陷，注释里写明它长什么样。
+    section('[5A] v4.3 新增（骨架 / 字号档 / 编号注 / 表宽）');
+
+    // 骨架：规范 v4.2 登记过 .skel 但代码里没有这个类，于是异步页首屏是纯白。
+    // 正则必须锚住 `{`：只写 /@keyframes\s+sk-sweep/ 时，把 keyframes 改名成
+    // `sk-sweep-renamed`（动画实际失效）仍然能匹配上——变异测试当场漏报。
+    ok('定义了骨架扫光动画', /@keyframes\s+sk-sweep\s*\{/.test(cssCode));
+    ok('骨架底色用 line-2', /\.sk\s*\{[^}]*background:\s*var\(--line-2\)/.test(cssCode));
+    ok('骨架在减弱动效下降级', /prefers-reduced-motion/.test(cssCode));
+
+    const v43AppJs = fs.readFileSync(path.join(STATIC, 'js/app.js'), 'utf8');
+    ok('共享脚本提供骨架入口', /CCR\.skeleton\s*=/.test(v43AppJs));
+    ['band', 'table', 'lines'].forEach(fn => {
+        ok('骨架提供 ' + fn + ' 方法', new RegExp(fn + ':\\s*function').test(v43AppJs));
+    });
+    // 异步页必须在发请求前铺骨架；漏一页等于那页仍然白屏
+    const asyncPages = ['dashboard', 'cohort', 'datasets', 'variables', 'baseline', 'charts',
+        'projects', 'etl', 'quality'];
+    const noSkeleton = asyncPages.filter(f => {
+        const h = fs.readFileSync(path.join(STATIC, 'app', f + '.html'), 'utf8');
+        return !/CCR\.skeleton\./.test(h);
+    });
+    ok('所有异步页都铺了骨架', noSkeleton.length === 0, '缺骨架: ' + noSkeleton.join(','));
+
+    // 字号：11.5px 曾同时承担表注与表格编码，读者无法由字号判断"要不要读"
+    ok('定义 --fs-note 令牌', /--fs-note:\s*12\.5px/.test(cssCode));
+    ok('定义 --fs-micro 令牌', /--fs-micro:\s*11\.5px/.test(cssCode));
+    ok('表注取 --fs-note', /\.caption\s*\{[^}]*font-size:\s*var\(--fs-note\)/.test(cssCode));
+
+    // 基线表：表注 9 行散文 → 三条编号注；缺「缺失率」列时读者要回头算分母
+    const v43Baseline = fs.readFileSync(path.join(STATIC, 'app/baseline.html'), 'utf8');
+    ok('基线表渲染编号注', /t1-notes/.test(v43Baseline));
+    ok('编号注有计数序号', /counter-increment:\s*t1n/.test(v43Baseline));
+    ok('基线表含缺失率列', /t1-miss/.test(v43Baseline));
+    ok('基线表不拉满主区', /\.t1-table\s*\{[^}]*width:\s*auto/.test(v43Baseline));
+    // 表注必须在表格之后：先看到数字，"分母是什么"才有对象
+    ok('表注位置在表格之后',
+        v43Baseline.indexOf('id="tableSlot"') < v43Baseline.indexOf('id="tableNote"'));
+
+    // 后端给结构化 notes，前端不切字符串
+    const v43T1 = fs.readFileSync(
+        path.join(ROOT, 'src/main/java/com/ccr/web/stats/Table1Service.java'), 'utf8');
+    ok('后端返回结构化 notes', /out\.put\("notes"/.test(v43T1));
+    ok('整段 note 仍保留给导出', /out\.put\("note"/.test(v43T1));
+
+    // 概览：九项挤一条时「6,623 例」与「571,473 条」只靠单位小字区分
+    const v43Dash = fs.readFileSync(path.join(STATIC, 'app/dashboard.html'), 'utf8');
+    ok('概览数带拆成两条', /id="kpisStay"/.test(v43Dash) && /id="kpisFact"/.test(v43Dash));
+    ok('概览不再用单一 kpis 容器', !/id="kpis"/.test(v43Dash));
+    ok('五列数带样式存在', /\.kpis\.k5\s*\{[^}]*repeat\(5/.test(cssCode));
+
+    // 图目录：原来 .cat-row/.cat-label/.cat-note 三个类名一个样式都没有
+    const v43Charts = fs.readFileSync(path.join(STATIC, 'app/charts.html'), 'utf8');
+    ok('图目录为三列表', /cat-table/.test(v43Charts));
+    ok('图目录样式已定义', /\.cat-table\s*\{/.test(v43Charts));
+
+    // ETL 通道列：186px 装不下 31 字符任务码，溢出直接压住「状态」列
+    const v43Etl = fs.readFileSync(path.join(STATIC, 'app/etl.html'), 'utf8');
+    ok('ETL 通道列宽 ≥236px', /width:2[3-9]\dpx/.test(v43Etl));
+    ok('ETL 通道名可省略', /\.etl-code\s*\{[^}]*text-overflow:\s*ellipsis/.test(v43Etl));
+
+    // 队列结果表：八列 auto 时「年龄」只剩 26px，表头两个汉字顶到下一列
+    const v43Cohort = fs.readFileSync(path.join(STATIC, 'app/cohort.html'), 'utf8');
+    ok('队列结果表固定列宽', /\.cohort-table\s*\{[^}]*table-layout:\s*fixed/.test(v43Cohort));
+
+    // 资源版本串：没有它，浏览器用启发式缓存把改动藏住（升级后"只看见登录页变了"）
+    const v43Htmls = pageSlugs.map(f => 'app/' + f + '.html').concat('login.html');
+    const v43NoVer = v43Htmls.filter(f => {
+        const h = fs.readFileSync(path.join(STATIC, f), 'utf8');
+        return !/app\.css\?v=/.test(h) || !/app\.js\?v=/.test(h);
+    }).filter(f => f !== 'login.html');   // 登录页不引 app.js
+    ok('静态资源引用带版本串', v43NoVer.length === 0, '缺版本串: ' + v43NoVer.join(','));
+
 
     // ---------- 6. 服务端静态资源可达（含实际渲染验证） ----------
     section('[6] 服务端渲染');
@@ -338,7 +433,7 @@ function inlineScripts(html) {
 
     // 页面返回的 HTML 必须包含挂载点（说明 forward 到正确文件）
     for (const [key, ids] of Object.entries({
-        dashboard: ['kpis', 'trendChart'],
+        dashboard: ['kpisStay', 'kpisFact', 'trendChart'],
         cohort: ['filterForm', 'tableSlot'],
         settings: ['runtimeSlot'],
     })) {

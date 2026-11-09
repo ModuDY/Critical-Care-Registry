@@ -594,35 +594,62 @@ class ChartGuardTest {
 
         /**
          * <p><b>这条守的是「克制」，而克制是最难自动检查的品质。</b>
-         * 三个被拒绝的图各有实测依据：用药覆盖 7.3%、APACHE II 无有效完整度、
-         * SOFA 按结局分组死亡组仅 5 例。若有人后来「顺手补上」其中一张，
-         * 平台就会开始输出看起来专业但不成立的图。
+         * 三个被拒绝的图各有结构性依据：用药事实的覆盖时间窗与队列不重叠、
+         * APACHE II 无任一例构成完整评分、SOFA 分组内某组例数不足阈值。
+         * 若有人后来「顺手补上」其中一张，平台就会开始输出看起来专业但不成立的图。
+         *
+         * <p><b>原因里不许写实测例数——这条是踩过坑之后改的。</b>
+         * 原先此处断言源码含「486/6,623」「8/14」「5 例」，把它们当作「可核对」的证据。
+         * 但那些数字随装载批次变化：同一 SOFA 口径的可用例数在三个批次上是
+         * <b>145 / 38 / 38</b>，而文案里的「5 例」一直是 5。结果是页面说
+         * 「145 例中死亡组 5 例」、表格却是 38 例里 0 例——两句话都在描述同一件事。
+         * 故判据改为「原因引用了可复现的结构与常量」+「不得回退到写死例数」：
+         * 前者不会过期，后者正是这条测试原先鼓励的错法。
          */
         @Test
-        @DisplayName("APACHE II 与治疗区间不得出现在可用图清单里")
+        @DisplayName("每张不可用图都必须写明原因，不能只给一个 false")
+        void unavailableChartsExplainWhy() {
+            String src = readController();
+            assertTrue(src.contains("时间窗与队列不重叠"),
+                    "治疗区间未说明「覆盖时间窗与队列不重叠」——这是它不可用的根因");
+            assertTrue(src.contains("无一例构成完整的 14 项评分"),
+                    "APACHE II 未说明完整度不足（14 项中无一例齐全）");
+            assertTrue(src.contains("MIN_GROUP_N"),
+                    "SOFA 分组未引用最小分组例数常量，原因就成了无法复核的一句话");
+            // 【2026-11-09 改判据】原文断言源码含「不满足」——当时可用例数只有 38，
+            // 判据是真的。本轮 fact_lab 补齐后可用例数到 2,371（筛选后 1,396，
+            // 两组均远超 10），「样本不足」已不成立，真实原因是该端点尚未实现。
+            // 断言改为「说明缺的是端点」，同样可复核；继续断言「不满足」会逼着
+            // 人保留一句过期的话——这正是本条测试要防的那类问题。
+            assertTrue(src.contains("端点"),
+                    "SOFA 分组未说明真实原因（分组对比端点尚未实现）");
+
+            // 反向：不得回退到写死实测例数。它们是本条测试原先的判据，
+            // 也正是「文案与表格自相矛盾」的来源。
+            for (String stale : new String[]{"486/6,623", "7.3%", "8/14", "3,294", "145 例"}) {
+                assertFalse(src.contains(stale),
+                        "ChartController 的文案里出现写死的实测数「" + stale + "」："
+                                + "派生层重装后它与表格数字必然不一致，且没有任何机制会提醒改它");
+            }
+        }
+
+        @Test
+        @DisplayName("APACHE II、治疗区间与液体平衡不得出现在可用图清单里")
         void undefensibleChartsStayUnavailable() {
             String src = readController();
             assertTrue(src.contains("apache2"), "APACHE II 的拒绝记录被删了，理由也随之丢失");
             assertTrue(src.contains("interval"), "治疗区间的拒绝记录被删了");
+            // 液体平衡：入量侧没有静脉输液类项目，两侧口径不对等，
+            // 净平衡会整体偏负——画出来的分布反映的是入量缺项，不是体液状态。
+            assertTrue(src.contains("入量侧缺主项"), "液体平衡的拒绝记录被删了，理由也随之丢失");
             // 两者都必须 available=false
-            for (String key : new String[]{"apache2", "interval"}) {
+            for (String key : new String[]{"apache2", "interval", "fluid"}) {
                 int at = src.indexOf("chart(\"" + key + "\"");
                 assertTrue(at > 0, "找不到 " + key + " 的登记");
                 String seg = src.substring(at, Math.min(src.length(), at + 260));
                 assertTrue(seg.contains("false"),
                         key + " 被标记为可用，但实测数据不足以支撑该图");
             }
-        }
-
-        @Test
-        @DisplayName("每张不可用图都必须写明原因，不能只给一个 false")
-        void unavailableChartsExplainWhy() {
-            String src = readController();
-            // 原因里必须出现可核对的数字（覆盖率、例数、完整度），
-            // 只写「数据不足」等于没说
-            assertTrue(src.contains("486/6,623"), "治疗区间未给出实测覆盖率");
-            assertTrue(src.contains("8/14"), "APACHE II 未给出实测完整度");
-            assertTrue(src.contains("5 例"), "SOFA 分组未给出最小分组例数");
         }
 
         private String readController() {
