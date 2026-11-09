@@ -134,7 +134,8 @@ class CohortFunnelTest {
         @DisplayName("年龄区间编译为一个步骤，不拆成上下限两步")
         void ageRangeIsOneStep() {
             CohortFilter f = new CohortFilter(null, 18, 65, Set.of(), null, null,
-                    null, null, null, null, null, null, null, null, false, "inDepart", true, null);
+                    null, null, null, null, null, null, null, null, false, "inDepart", true,
+                    null, null);
             List<CohortFilterSql.Condition> steps =
                     CohortFilterSql.compileSteps(f, "db", true);
 
@@ -151,7 +152,8 @@ class CohortFunnelTest {
         @DisplayName("评分区间同样编译为单步")
         void scoreRangeIsOneStep() {
             CohortFilter f = new CohortFilter(null, null, null, Set.of(), 8.0, 24.0,
-                    null, null, null, null, null, null, null, null, false, "inDepart", true, null);
+                    null, null, null, null, null, null, null, null, false, "inDepart", true,
+                    null, null);
             List<CohortFilterSql.Condition> steps =
                     CohortFilterSql.compileSteps(f, "db", true);
             CohortFilterSql.Condition sofa = steps.stream()
@@ -176,7 +178,7 @@ class CohortFunnelTest {
             // 以及「≥2 且 ≤不限」这种虚假上界，都是对外材料上的可见瑕疵。
             CohortFilter f = new CohortFilter(null, 18, 80, Set.of(), 2.0, null,
                     null, null, null, null, null, null, 1.0, null,
-                    false, "inDepart", true, null);
+                    false, "inDepart", true, null, null);
             List<CohortFilterSql.Condition> steps =
                     CohortFilterSql.compileSteps(f, "db", true);
 
@@ -194,7 +196,7 @@ class CohortFunnelTest {
         void compileMatchesSteps() {
             CohortFilter f = new CohortFilter(null, 18, 65, Set.of("男"), 8.0, null,
                     null, null, 2, 3, "2024-01-01", "2025-01-01", 2.0, null,
-                    false, "sofa", true, null);
+                    false, "sofa", true, null, null);
 
             CohortFilterSql.Compiled compiled = CohortFilterSql.compile(f, "db", true);
             List<CohortFilterSql.Condition> steps =
@@ -233,7 +235,7 @@ class CohortFunnelTest {
         void preservesOtherFields() {
             CohortFilter base = new CohortFilter(null, 18, 65, Set.of("男"), 8.0, null,
                     null, null, 2, 3, "2024-01-01", "2025-01-01", 2.0, null,
-                    true, "sofa", false, null);
+                    true, "sofa", false, null, null);
             CohortFilter merged = base.withKeyword("icu");
 
             assertEquals(18, merged.ageMin());
