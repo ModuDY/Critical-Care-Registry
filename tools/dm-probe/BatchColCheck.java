@@ -49,6 +49,25 @@ public class BatchColCheck {
                     System.out.printf("  %-28s %s%n", t, rs.getLong(1));
                 }
             }
+
+            // 老数据集的 snapshot_batch 必然是 NULL（023 之前建的，没人写过这一列）。
+            // 这不是 bug，但会让人误以为改造已完成：出包侧读到 NULL 会退回
+            // 跨批取 MAX，也就是改造前的口径。必须重建一次才会真正钉住。
+            if (found == TABLES.length) {
+                System.out.println("\n=== 现有数据集的快照批次");
+                try (ResultSet rs = st.executeQuery(
+                        "SELECT dataset_code, table_name, build_status, row_count,"
+                                + " IFNULL(snapshot_batch, '<NULL>')"
+                                + " FROM " + DB + ".research_dataset"
+                                + " WHERE del_flag = '0' ORDER BY dataset_code")) {
+                    while (rs.next()) {
+                        System.out.printf("  %-22s %-40s %-8s n=%-6s batch=%s%n",
+                                rs.getString(1), rs.getString(2), rs.getString(3),
+                                rs.getString(4), rs.getString(5));
+                    }
+                }
+                System.out.println("  （batch=<NULL> 表示这份数据集按旧口径读：跨批取 MAX）");
+            }
         }
     }
 }
