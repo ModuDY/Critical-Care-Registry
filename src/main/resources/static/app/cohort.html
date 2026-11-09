@@ -194,6 +194,9 @@
              而真实原因是早年没采集（数据缺口）。两者不能长得一样。 -->
         <div id="coverageNote"></div>
         <div id="tableSlot"></div>
+        <!-- 表注：按诊断筛选时说明命中依据（匹配全部诊断类型，而不是表里那一列）。
+             放在表格之后，与全站「先看数字，再看口径」的顺序一致。 -->
+        <div id="tableNote"></div>
     </section>
 </main>
 </div>
@@ -558,14 +561,21 @@
          * 数据事实（规范要求信息性提示走中性色，红色只留给失败）。用红条框住它，
          * 读者会以为查询出了问题，反而去排查接口。
          *
+         * <p><b>与后端 note 的关系：同一句话只说一遍。</b>后端 cohortNote 也会在
+         * note 里写覆盖率（覆盖率低时还带更细的年份断层数字），而 note 同样渲染在
+         * 表格上方。两边都写就会出现两句几乎相同的覆盖率贴在表格上方。
+         * 故先看 note 是否已经给出同一组分子分母：给了就以 note 为准，这里不再重复。
+         *
          * @param {?{covered:number,total:number,percent:number}} cov 后端 diagnosisCoverage
+         * @param {?string} note 后端返回的口径说明（resultNote 渲染的那一段）
          */
-        function renderCoverage(cov) {
+        function renderCoverage(cov, note) {
             var slot = document.getElementById('coverageNote');
             if (!slot) return;
 
             // 后端还没给出该字段、或队列为空时不说话：
             // 「覆盖 0/0 例（0%）」会被读成「一条诊断都没有」，实际是没算。
+            // SQLException 分支里后端刻意不产出该键（不编造 0%），也走这里。
             if (!cov || !cov.total) {
                 slot.innerHTML = '';
                 return;
@@ -574,6 +584,15 @@
             var total = Number(cov.total);
             var covered = Number(cov.covered);
             if (!isFinite(covered)) covered = 0;
+
+            // 同一组数字已经在 note 里出现过 → note 已交代过，这里留空。
+            // 判定依据是分子分母这两个数，不是措辞：措辞会改，数字不会。
+            var pair = covered + '/' + total;
+            var pairGrouped = CCR.n(covered) + '/' + CCR.n(total);
+            if (note && (String(note).indexOf(pair) >= 0 || String(note).indexOf(pairGrouped) >= 0)) {
+                slot.innerHTML = '';
+                return;
+            }
 
             // percent 由后端给，但缺了就按分子分母自己算，
             // 免得出现「有分子分母却没有百分比」的半截提示。
@@ -602,6 +621,31 @@
             slot.innerHTML = html;
         }
 
+        /**
+         * 按诊断筛选时，表格下方补一句命中口径。
+         *
+         * <p>为什么必须写：diagnosisKeyword 匹配的是该次住院的<b>全部</b>诊断类型
+         * （主要 / 其它 / 门诊 / 入院初诊），而表里那一列只显示<b>主要</b>诊断。
+         * 于是筛「脓毒症」时，列表里会正常出现主要诊断为「呼吸衰竭」甚至「—」的行。
+         * 不解释，读者只有两种理解：筛选坏了，或者平台把诊断接错了 —— 两种都会让他
+         * 回去逐条核对病历，等于把这个筛选白做一遍。
+         *
+         * <p>没有按诊断筛选时不显示：空表单下这句话没有对象，只是一条噪声。
+         *
+         * @param {?string} keyword 本次生效的诊断关键词
+         */
+        function renderTableNote(keyword) {
+            var slot = document.getElementById('tableNote');
+            if (!slot) return;
+            if (!keyword) {
+                slot.innerHTML = '';
+                return;
+            }
+            slot.innerHTML = CCR.caption(CCR.escape(
+                '「' + keyword + '」按住院匹配全部诊断类型（主要 / 其它 / 门诊 / 入院初诊），' +
+                '命中依据不是「主要诊断」这一列：表中的诊断名可能不是所筛的词，也可能为空。'));
+        }
+
         async function render() {
             var f = collect();
             var qs = Object.keys(f).length
@@ -615,6 +659,8 @@
             // 覆盖率提示先清空：上一次查询的覆盖率若留在这里，
             // 加载中的一两秒里它会挂在新条件的标题下，读作新队列的数字。
             document.getElementById('coverageNote').innerHTML = '';
+            // 命中口径表注同理：上一组条件的说明不能留在新结果下面。
+            document.getElementById('tableNote').innerHTML = '';
 
             var data;
             try {
@@ -634,7 +680,8 @@
                 data.note ? CCR.caption(CCR.escape(data.note)) : '';
 
             // 覆盖率属于「这批数据是什么」，与 note 同级，都在表之前。
-            renderCoverage(data.diagnosisCoverage);
+            // 把 note 一起传进去：后端已在 note 里写过同一组数字时不再重复一遍。
+            renderCoverage(data.diagnosisCoverage, data.note);
 
             // 漏斗与队列必须用同一份 filter：若两处各自拼条件，
             // 就会出现「漏斗末步 1807 / 队列 1805」，而两边单独看都正常。
@@ -672,20 +719,26 @@
             // 列序按阅读习惯排：入 ICU → 出 ICU → 停留 → 诊断 → 结局。
             // 诊断紧跟停留，因为「住了多久、因为什么病住」是同一次停留的两个面；
             // 结局在最后，它是整个停留的结果，不属于停留本身的描述。
+            // 第 5 个元素是表头 tooltip。诊断这一列必须挂一条：它是**住院级**的值，
+            // 同一次住院有两次 ICU 停留时，两行会显示同一个诊断（临床上是对的）。
+            // 不知道这一点的人按行数点诊断例数，会把同一次住院数两遍。
             var cols = [
                 ['patientId', '患者号', '', '96px'], ['sex', '性别', '', '64px'],
                 ['age', '年龄', 'num', '76px'],
                 ['ward', '病区', '', '104px'], ['inDepart', '入 ICU 日期', 'num', '116px'],
                 ['outDepart', '出 ICU 日期', 'num', '116px'],
                 ['losDays', '停留（天）', 'num', '96px'],
-                ['diagnosis', '主要诊断', ''],
+                ['diagnosis', '主要诊断', '', '',
+                    '住院级：取该次住院的主要诊断，同一次住院的多条 ICU 停留显示同一个诊断'],
                 ['outcome', '结局', '', '100px']
             ];
 
             var html = '<table class="cohort-table"><thead><tr>' +
                 cols.map(function (c) {
                     return '<th' + (c[2] === 'num' ? ' class="num"' : '') +
-                        (c[3] ? ' style="width:' + c[3] + '"' : '') + '>' + c[1] + '</th>';
+                        (c[3] ? ' style="width:' + c[3] + '"' : '') +
+                        (c[4] ? ' title="' + CCR.escape(c[4]) + '"' : '') +
+                        '>' + c[1] + '</th>';
                 }).join('') +
                 '</tr></thead><tbody>';
 
@@ -712,6 +765,10 @@
 
             html += '</tbody></table>';
             slot.innerHTML = html;
+
+            // 表注只在按诊断筛选时出现：它解释的是「为什么命中行的主要诊断
+            // 不是所筛的词」，没有这句筛选时它没有对象。
+            renderTableNote(f.diagnosisKeyword);
         }
 
         /**
