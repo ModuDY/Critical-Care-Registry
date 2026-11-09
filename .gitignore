@@ -66,6 +66,19 @@ tools/dm-probe/*.out
 # browser-verify.js 生成的页面截图，属本地产物
 .screenshots/
 
+# 本机会话记忆（.workbuddy/memory/）：排查现场记录，含院内主机地址与端口。
+# 【为什么必须整目录挡掉而不是给 IP 打码】
+# 这些文件此前既没入库也没被忽略 —— 处于「git add . 会静默带进去」的状态。
+# tools/scan-secrets.js 会扫未跟踪且未被忽略的文件（:65 靠
+# `git ls-files --others --ignored --exclude-standard` 判定），于是它报了 3 处
+# [内网 IP] 阻断。那不是误报：一旦有人执行 git add .，地址与端口就随仓库扩散了。
+# 给记忆文件里的 IP 打码只会毁掉排查证据，且下次再写一条带地址的记录又会复发，
+# 故治因不治症 —— 把目录本身排除。
+#
+# 【前导斜杠】同 :37-41 的理由：不带斜杠会匹配任意层级，
+# 将来若某个子项目有自己的 .workbuddy 会被静默跳过。
+/.workbuddy/
+
 # IDE
 .idea/
 *.iml
