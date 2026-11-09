@@ -40,6 +40,22 @@
             </div>
 
             <!--
+              诊断筛选：主要诊断接进来之后，「按病种提队列」成了这一页最常用的
+              一条路径 —— 研究者先定病种（脓毒症 / 呼吸衰竭），再在病种内部
+              收窄用药、评分与时间窗。因此它排在「用药」之前：先定人群，再定暴露。
+
+              与用药一样只匹配名称不匹配编码：医生记得住「脓毒症」，记不住
+              A41.900。诊断名取该次住院的主要诊断，源系统 2025 年才上线，
+              2020–2023 年普遍为空 —— 按诊断筛选会排除早年病人，这一点在
+              结果区的覆盖率提示里显式说明，不能让「筛完只剩几百例」无从解释。
+            -->
+            <div class="field">
+                <label for="diagnosisKeyword">诊断</label>
+                <input id="diagnosisKeyword" type="text"
+                       placeholder="诊断名称，如 脓毒症 / 呼吸衰竭">
+            </div>
+
+            <!--
               药物筛选：此前 17 个条件里没有任何一项碰得到用药，
               而 fact_medication 有 23.7 万行、药名 100% 非空、字典 8,745 种。
               数据一直在，只是没人能从「用过某药」这个方向反查病人。
@@ -172,6 +188,11 @@
             <span class="meta" id="total"></span>
         </h2>
         <div id="resultNote"></div>
+        <!-- 主要诊断覆盖率：紧贴表格之上。
+             放在这里而不是页脚，是因为它的作用就是解释这张表里那些「—」：
+             读者看到一列大半是空的，第一反应是「这些病人没有诊断」（临床结论），
+             而真实原因是早年没采集（数据缺口）。两者不能长得一样。 -->
+        <div id="coverageNote"></div>
         <div id="tableSlot"></div>
     </section>
 </main>
@@ -325,6 +346,12 @@
             var f = {};
             var q = document.getElementById('q').value.trim();
             if (q) f.keyword = q;
+
+            // 诊断名关键词：和 keyword 也不是同一件事 —— keyword 找的是
+            // 「这次停留」，diagnosisKeyword 找的是「主要诊断是这个病的停留」，
+            // 即从病种反查人群，决定的是纳入谁，而不是查某一条记录。
+            var diag = document.getElementById('diagnosisKeyword').value.trim();
+            if (diag) f.diagnosisKeyword = diag;
 
             // 药名关键词单独一个字段，不和 keyword 合并：
             // keyword 找的是「这次停留」，drugKeyword 找的是「用过这个药的停留」。
@@ -519,6 +546,62 @@
             slot.innerHTML = html;
         }
 
+        /**
+         * 主要诊断覆盖率提示。
+         *
+         * <p>为什么必须把覆盖率写出来：源系统 2025 年才上线诊断，2020–2023 年的
+         * 停留普遍没有主要诊断。若只在表格里显示「—」，读者会把「我们没采到」
+         * 读成「这个病人没有诊断」—— 前者是数据缺口，后者是临床事实，写进论文
+         * 就是两种结论。所以缺口由页面自己交代，且给出分子分母让人自己核对。
+         *
+         * <p>为什么用中性字色而不是红色警告：这不是错误，是采集时间窗造成的
+         * 数据事实（规范要求信息性提示走中性色，红色只留给失败）。用红条框住它，
+         * 读者会以为查询出了问题，反而去排查接口。
+         *
+         * @param {?{covered:number,total:number,percent:number}} cov 后端 diagnosisCoverage
+         */
+        function renderCoverage(cov) {
+            var slot = document.getElementById('coverageNote');
+            if (!slot) return;
+
+            // 后端还没给出该字段、或队列为空时不说话：
+            // 「覆盖 0/0 例（0%）」会被读成「一条诊断都没有」，实际是没算。
+            if (!cov || !cov.total) {
+                slot.innerHTML = '';
+                return;
+            }
+
+            var total = Number(cov.total);
+            var covered = Number(cov.covered);
+            if (!isFinite(covered)) covered = 0;
+
+            // percent 由后端给，但缺了就按分子分母自己算，
+            // 免得出现「有分子分母却没有百分比」的半截提示。
+            // 注意必须先判 null / ''：Number(null) === 0，直接转换会把
+            // 「没给百分比」变成「覆盖率 0%」，进而误报一条时间窗提示。
+            var pct = (cov.percent === null || cov.percent === undefined || cov.percent === '')
+                ? NaN
+                : Number(cov.percent);
+            if (!isFinite(pct)) pct = total > 0 ? (covered / total) * 100 : 0;
+
+            // 一位小数，整数不留 .0：「100%」比「100.0%」更像结论。
+            var pctText = pct.toFixed(1).replace(/\.0$/, '') + '%';
+
+            var html = CCR.caption(
+                '本队列主要诊断覆盖 <b>' + CCR.n(covered) + '/' + CCR.n(total) + '</b> 例（' +
+                '<b>' + CCR.escape(pctText) + '</b>）');
+
+            // 不足一半时补成因，且必须落到「会改变纳排结论」的那一点上：
+            // 只说「数据不全」对写论文的人没有用，得说清「按诊断筛选会排除早年病人」。
+            if (pct < 50) {
+                html += CCR.caption(CCR.escape(
+                    '源系统 2025 年才上线诊断，2020–2023 年普遍为空；' +
+                    '按诊断筛选会排除早年病人，纳排流程里需写明时间窗。'));
+            }
+
+            slot.innerHTML = html;
+        }
+
         async function render() {
             var f = collect();
             var qs = Object.keys(f).length
@@ -529,6 +612,9 @@
             CCR.skeleton.table(document.getElementById('tableSlot'), 8,
                 [14, 7, 7, 13, 13, 9, 24]);
             CCR.skeleton.lines(document.getElementById('funnelSlot'), 2);
+            // 覆盖率提示先清空：上一次查询的覆盖率若留在这里，
+            // 加载中的一两秒里它会挂在新条件的标题下，读作新队列的数字。
+            document.getElementById('coverageNote').innerHTML = '';
 
             var data;
             try {
@@ -546,6 +632,9 @@
                 data.total ? CCR.n(data.total) + ' 条记录' : '';
             document.getElementById('resultNote').innerHTML =
                 data.note ? CCR.caption(CCR.escape(data.note)) : '';
+
+            // 覆盖率属于「这批数据是什么」，与 note 同级，都在表之前。
+            renderCoverage(data.diagnosisCoverage);
 
             // 漏斗与队列必须用同一份 filter：若两处各自拼条件，
             // 就会出现「漏斗末步 1807 / 队列 1805」，而两边单独看都正常。
@@ -574,17 +663,22 @@
             // 「什么时候出科」和「住了多久」是两件事：前者决定观察窗终点，
             // 后者只是它的一个导数。缺了它，医生只能自己拿入科日期加天数去推。
             //
-            // 【diagnosis 暂标「未接入」】后端 cohortRow 把它硬编码为 null，
-            // 全库也没有任何诊断表。表头不标注时，那一列的「—」会被读成
-            // 「这个病人没有诊断」，而不是「我们还没有诊断数据」——
-            // 前者是临床事实，后者是我们的缺口，两者不能长得一样。
+            // 【diagnosis 已接真实诊断】后端 cohortRow 现在返回该次住院的
+            // 主要诊断名称；null 表示源库没有这次住院的诊断记录 —— 这是
+            // 数据缺口，不是「这个病人没有诊断」这个临床事实。两者都显示为
+            // 「—」，由下方统一的空值分支处理，不为这一列单写特例；
+            // 缺口的规模由上方的覆盖率提示交代（多少例有、多少例没有）。
+            //
+            // 列序按阅读习惯排：入 ICU → 出 ICU → 停留 → 诊断 → 结局。
+            // 诊断紧跟停留，因为「住了多久、因为什么病住」是同一次停留的两个面；
+            // 结局在最后，它是整个停留的结果，不属于停留本身的描述。
             var cols = [
                 ['patientId', '患者号', '', '96px'], ['sex', '性别', '', '64px'],
                 ['age', '年龄', 'num', '76px'],
                 ['ward', '病区', '', '104px'], ['inDepart', '入 ICU 日期', 'num', '116px'],
                 ['outDepart', '出 ICU 日期', 'num', '116px'],
                 ['losDays', '停留（天）', 'num', '96px'],
-                ['diagnosis', '主要诊断（未接入）', ''],
+                ['diagnosis', '主要诊断', ''],
                 ['outcome', '结局', '', '100px']
             ];
 
