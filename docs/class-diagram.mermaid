@@ -1,0 +1,63 @@
+classDiagram
+    class PackController {
+        +precheck(Map) Map
+        +create(Map) Map
+        +download(long) void
+    }
+    class PackService {
+        +precheck(PackSpec) PrecheckResult
+        +create(PackSpec) long
+        +runTask(long) void
+    }
+    class PackConsistencyChecker {
+        +precheck(PackSpec) PrecheckResult
+        +fetch(PackSpec) PackSnapshot
+        +fingerprintOf(PackSnapshot) String
+        +check(PackSnapshot) List~ConsistencyItem~
+        +whereMatchesManifest(CohortFilter, Compiled, Map) WhereCheck
+        +requireDictionaryFull(List, Map) List~ConsistencyItem~
+        +requireDataset(String) DatasetMeta
+        +requireManifest(Map) void
+    }
+    class PackSnapshot {
+        +String computeFingerprint
+        +withFingerprint(String) PackSnapshot
+        +withContentHash(String, String) PackSnapshot
+        +requireClean() void
+    }
+    class PackWorker {
+        +submit(long, Body) boolean
+        +isRunning() boolean
+        +recoverZombies 门禁标志
+    }
+    class PackBuilder {
+        +build(PackSnapshot, Stamp) LinkedHashMap
+    }
+    class PackTaskStore
+    class ChartFigure {
+        +flow(String caption, String stampLine, long base, List~FlowStep~ steps, long finalN) Figure
+        +note(Figure f, String note, double anchorBottom) void
+        +fitLabel(String text, double size) List~String~
+        +clipToWidth(String text, double size, double maxW) String
+        +clipToWidthForce(String text, double size, double maxW) String
+    }
+    PackController --> PackService
+    PackController --> PackTaskStore
+    PackController --> PackAuditReader
+    PackController --> PackDownloadService
+    PackController --> PackWorker
+    PackWorker --> PackService
+    PackService --> PackConsistencyChecker
+    PackService --> PackBuilder
+    PackService --> PackTaskStore
+    PackService --> PackAuditWriter
+    PackConsistencyChecker --> Table1Service
+    PackConsistencyChecker --> VariableService
+    PackConsistencyChecker --> ChartService
+    PackConsistencyChecker --> ManifestService
+    PackBuilder --> ChartExportService
+    PackBuilder --> ChartFigure
+    PackBuilder --> PackTextWriter
+    PackBuilder --> PackZipWriter
+    PackBuilder ..> PackSnapshot
+    PackBuilder ..> Stamp

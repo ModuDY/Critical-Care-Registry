@@ -1,0 +1,55 @@
+sequenceDiagram
+    autonumber
+    participant B as Browser
+    participant C as PackController
+    participant CK as PackConsistencyChecker
+    participant S as PackTaskStore
+    participant SV as PackService
+    participant BD as PackBuilder
+    participant AU as PackAuditWriter
+    participant DL as PackDownloadService
+    B->>C: POST /api/packs/precheck
+    C->>CK: precheck(spec) —— WHERE+params 比 manifest；total / funnel / 三图 cohortTotal / row_count / baseRowCount / 字典逐模块
+    CK-->>C: PrecheckResult（items + blocks + 四个分母）；有 FAIL 则「生成」禁用，precheck.csv 可单独下载
+    Note over B,C: 同步预检 ≤5 秒；FAIL 即停，不落任务
+    B->>C: POST /api/packs（recipient / purpose 必填）
+    C->>CK: precheck 复跑（同一 spec 对象，不重解析 URL）
+    C->>S: create(spec) → queued
+    Note over C,S: submit 前须过门禁：recovered==false 时 submit 返回 false → 503（防线①的前提）
+    C->>SV: submit(taskId)
+    C-->>B: 202 {taskId, exportCode}
+    SV->>S: markChecking + heartbeat
+    SV->>CK: fetch(spec) → PackSnapshot（Table1 build / funnel / 三个 Built / 字典全量 / manifest）
+    SV->>CK: check(snapshot) —— 同一对象引用，零额外取数
+    alt blocks 非空（分母类 FAIL/UNKNOWN、跨组不等、consistent=false、条件不符、字典截断）
+        CK-->>SV: blocks
+        SV->>S: markFailed(last_error = 诊断摘要)
+    else 全 PASS
+        SV->>CK: fingerprintOf(snapshot) → snapshot.withFingerprint(fp)（只串接已有分母，不取数）
+        SV->>S: markBuilding(total=24)
+        SV->>BD: build(snapshot, stamp) —— 第一行 snapshot.requireClean()：MAX_ROWS / EMPTY_COHORT / SQL 三派在此抛出，此刻磁盘上零字节（§2）
+        loop 序 1–20 内容文件（内存 Map，逐件 heartbeat）：buildOne → progress(done)
+        end
+        BD->>BD: INDEX.md(24 行对照表 + 前 21 件 SHA-256) → pack_fingerprint(21) → pack_id → PACK-LOG.txt → SHA256SUMS.txt(22)
+        BD->>BD: selfCheckIndex + writeZip(setTime(0), ATOMIC_MOVE) + 侧车 meta.json
+        SV->>AU: insert(一行：row_count=24 / file_size=zipBytes / clip(note))
+        alt 审计抛异常
+            SV->>S: markFailed(写入导出审计失败，已取消出包)
+        else
+            SV->>S: markReady(packId, bytes)
+        end
+    end
+    B->>C: GET /api/packs/tasks/{id}
+    C-->>B: status + done/total + stale + workerAlive
+    B->>C: GET /api/packs/tasks/{id}/download
+    C->>DL: open(taskId)
+    alt 磁盘命中
+        DL-->>C: bytes
+        C->>AU: insert(重新下载，未重新生成)
+        C-->>B: 200 ZIP + X-Pack-Id / X-Export-Code / X-Pack-Source: disk
+    else 磁盘未命中
+        DL-->>C: Missing
+        C-->>B: 410 + regenerateUrl
+        B->>C: POST /api/packs/tasks/{id}/regenerate
+        Note over S,AU: 重生成后比对侧车 pack_fingerprint：一致→「与上次逐字节相同」；不一致→「数据已变化，这是新包，两份数字不得混用」并新写一行审计
+    end
