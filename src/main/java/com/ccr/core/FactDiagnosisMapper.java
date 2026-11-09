@@ -108,6 +108,12 @@ public final class FactDiagnosisMapper {
      * @param finalPrimaryByEncounter encounter_id → 该次住院挑出的那一条主要诊断的
      *                                {@code src_record_id}。缺失表示该次住院本批无主要诊断，
      *                                此时全部行的 {@code is_primary_final} 都是 {@code '0'}。
+     *                                <b>这不是「装载丢了一行」</b>：常见的一种是
+     *                                「窗内只有其它类别的诊断（门诊诊断／入院初诊／其它诊断），
+     *                                没有 {@code diag_type_name='主要诊断'} 的记录」——
+     *                                这类住院<b>有行、但一行 {@code '1'} 都没有</b>，
+     *                                页面上「主要诊断」列就是空的，属源侧事实。
+     *                                判 {@code '1'} 的口径见 {@code FactDiagnosisLoader#readFinalPrimary}。
      * @param loadBatch               本批标识
      */
     public FactDiagnosisMapper(Map<Long, StayRef> staysBySrcStayId,
