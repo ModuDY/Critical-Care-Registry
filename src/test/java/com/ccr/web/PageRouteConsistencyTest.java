@@ -166,6 +166,7 @@ class PageRouteConsistencyTest {
     void everyPageFileIsReachable() throws IOException {
         Set<String> nav = navKeys();
         Set<String> pages = pageFiles();
+        Set<String> routes = routePaths();
 
         List<String> problems = new ArrayList<>();
         for (String p : pages) {
@@ -178,6 +179,15 @@ class PageRouteConsistencyTest {
                 if (!linkedFromSomePage(p)) {
                     problems.add("详情页 " + p + ".html 不在导航里，也没有任何页面链接到 /app/"
                             + p + "，用户无法到达");
+                } else if (!routes.contains(p)) {
+                    // 【为什么白名单还必须配一条路由判据】
+                    // 白名单降低的是「进导航」的要求，不是「能被访问」的要求。
+                    // 没有这一支时，删掉 PageController 里详情页那条 @GetMapping，
+                    // 本用例仍然全绿——而页面上那几处 /app/<详情>?code=… 链接会变成 404，
+                    // 且没有任何用例会红。实测过：删掉 /app/workspace 整块路由，
+                    // 本类 4/4 全绿、BUILD SUCCESS，而入口链接当场失效。
+                    problems.add("详情页 " + p + ".html 有入口链接，但没有 PageController 路由"
+                            + "——点进去是 404");
                 }
                 continue;
             }
