@@ -7,6 +7,7 @@ import com.ccr.stats.HypothesisTest;
 import com.ccr.web.QueryDialect;
 import com.ccr.web.cohort.CohortFilter;
 import com.ccr.web.cohort.CohortFilterSql;
+import com.ccr.web.cohort.DerivedSnapshot;
 import com.ccr.config.DataSourceProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -57,10 +58,20 @@ public class Table1Service {
     /**
      * 生成 Table 1。
      *
+     * <p><b>为什么要显式传入派生批次 {@code batch}：</b>派生表按批次累积
+     * （{@code DerivedLoadTemplate} 重装只删本批），同一个 stay 在历次装载里
+     * 都有行。不钉批次时，{@link #cohortFromFull} 里的 {@code MAX(...)}
+     * 名义上是防扇出的去重手段，实际上却在跨批次替我们挑最大值——
+     * 那是把「取哪一份数据」这个口径问题藏在了一个去重函数里。
+     * <b>判据：去重手段不能兼任取值口径。</b>故批次由调用方给（预检/出包
+     * 与筛选条件读到的是同一批），缺省时才由 {@link DerivedSnapshot#resolve}
+     * 兜底解析「四张派生表共有的最晚批次」。
+     *
      * @param filter     队列筛选条件（与队列页、漏斗共用同一份编译结果）
      * @param groupKey   分组变量 key（如 "deceased"），null 表示只出整体列
+     * @param batch      派生快照批号；null 表示由本方法自行解析
      */
-    public Map<String, Object> build(CohortFilter filter, String groupKey) {
+    public Map<String, Object> build(CohortFilter filter, String groupKey, String batch) {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("placeholder", false);
 
@@ -83,9 +94,17 @@ public class Table1Service {
 
         try (Connection c = registry.getResearch().getConnection()) {
             boolean mysql = QueryDialect.isMysql(c);
-            CohortFilterSql.Compiled where = CohortFilterSql.compile(filter, db, mysql);
+            // 【先钉批次，再编译条件、再取数】
+            // 顺序不能反：CohortFilterSql 里凡是按派生列筛选的条件（如 sofaMaxMin）
+            // 都会带 load_batch 谓词，若这里不先定下 b，筛选用一个批次、
+            // 取值用另一个批次，就会出现「按 SOFA≥8 筛出 200 人」而
+            // Table 1 里 SOFA 中位数来自另一份数据——两边各自都算得通。
+            // 无公共批次时 resolve 返回 null，filter(null) 返回空串（不过滤），
+            // 此时行为退回旧口径，但不会编造一个默认批号。
+            String b = batch != null ? batch : DerivedSnapshot.resolve(c, db);
+            CohortFilterSql.Compiled where = CohortFilterSql.compile(filter, db, mysql, b);
 
-            List<Map<String, Object>> raw = loadRows(c, where, mysql, groupVar);
+            List<Map<String, Object>> raw = loadRows(c, where, mysql, groupVar, b);
             if (raw == null) {
                 out.put("error", "取数行数超过上限 " + MAX_ROWS
                         + "，请缩小队列范围后再生成 Table 1");
@@ -171,12 +190,16 @@ public class Table1Service {
      * <p><b>为什么设上限。</b>Table 1 的语义是「这批人的基线特征」。
      * 5 万行的队列本身说明筛选条件没起作用，此时算 p 值已无意义
      * （任何微小差异都会显著）。拒绝比静默给出一个爆炸的表更负责。
+     *
+     * @param batch 派生快照批号，原样透传给 {@link #selectSql}；
+     *              null 表示不过滤（reads 混合批次，由调用方声明）
      */
     private List<Map<String, Object>> loadRows(Connection c,
                                                CohortFilterSql.Compiled where,
                                                boolean mysql,
-                                               Table1Variables.Variable groupVar) throws SQLException {
-        String sql = selectSql(mysql, where);
+                                               Table1Variables.Variable groupVar,
+                                               String batch) throws SQLException {
+        String sql = selectSql(mysql, where, batch);
         List<Map<String, Object>> rows = new ArrayList<>();
         try (PreparedStatement ps = c.prepareStatement(sql)) {
             bindAll(ps, where.params());
@@ -198,29 +221,37 @@ public class Table1Service {
     }
 
     /**
-     * 拼 SELECT。派生指标用 LEFT JOIN 子查询取「该停留最重的一次」。
+     * 拼 SELECT。派生指标用 LEFT JOIN 子查询取「该停留在该批次内最重的一次」。
      *
      * <p><b>用子查询而非直接 JOIN 派生表。</b>派生表一个停留可能有多行
-     * （多次装载未清理干净时），直接 JOIN 会让该停留扇出成多行，
+     * （不同 {@code algorithm_version} / 评分时点，以及——多批共存时最常见的那一种——
+     * <b>不同 {@code load_batch}</b>），直接 JOIN 会让该停留扇出成多行，
      * Table 1 的 n 凭空变大且不报错。子查询取 MAX 保证一行一停留。
+     *
+     * <p><b>但 MAX 只管去重，不管取哪一份数据。</b>批次由 {@code batch} 参数
+     * 下推到子查询里（{@link #cohortFromFull}），先钉批次、再聚合：
+     * 同一批次内仍可能多行，此时 MAX 才退回它本来的职责——
+     * 「同一份数据内取最重的一次」，而不是跨批次替我们挑一个值。
      *
      * <p>这与 {@code DatasetBuilderService.scoreSub} 是同一形态，
      * 但刻意不复用那个私有方法：两处的失败代价不同（那里影响导出文件的列，
      * 这里影响分母），各自持有一份更容易在改动时被看见。
      *
-     * <p><b>本方法由 {@link #cohortFromFull()} / {@link #cohortWhere} 组合而成，
+     * <p><b>本方法由 {@link #cohortFromFull(String)} / {@link #cohortWhere} 组合而成，
      * 不再自己拼 FROM/WHERE。</b>理由见 {@link #total}：{@code total} 要复用
      * 同一段 WHERE，两处各拼一遍就会出现「Table 1 说 6,623、预检说 6,624」，
      * 而两边单独看都正常。
+     *
+     * @param batch 派生快照批号；null/空白表示不钉批次（退回混合批次口径）
      */
-    String selectSql(boolean mysql, CohortFilterSql.Compiled where) {
+    String selectSql(boolean mysql, CohortFilterSql.Compiled where, String batch) {
         StringBuilder sb = new StringBuilder("SELECT ");
         List<String> cols = new ArrayList<>();
         for (Table1Variables.Variable v : Table1Variables.all()) {
             cols.add(v.sql() + " AS " + alias(v.key()));
         }
         sb.append(String.join(", ", cols));
-        sb.append(cohortFromFull());
+        sb.append(cohortFromFull(batch));
         sb.append(cohortWhere(where));
         return sb.toString();
     }
@@ -248,25 +279,59 @@ public class Table1Service {
      * 队列 FROM —— <b>完整版</b>：在精简版之上挂 4 个派生表。
      *
      * <p>派生层每张表一个子查询、按 {@code stay_id} 取 {@code MAX}：
-     * 一个停留可能有多行（不同 {@code algorithm_version} / 评分时点），
-     * 直接 JOIN 会扇出成多行，{@code n} 凭空变大且不报错。
+     * 一个停留可能有多行，直接 JOIN 会扇出成多行，{@code n} 凭空变大且不报错。
+     * 多行的三种来源：
+     * <ol>
+     *   <li>不同 {@code algorithm_version}（算法升级后新旧结果并存）；</li>
+     *   <li>不同评分时点（同一停留多次评分）；</li>
+     *   <li><b>不同 {@code load_batch}</b> —— 实测中最常见的一种。
+     *       {@code DerivedLoadTemplate} 重装时只删本批
+     *       （{@code DELETE FROM <表> WHERE load_batch = ?}），
+     *       历次装载的行会同时留在表里。实测某院四张派生表各有 3 个批次、
+     *       每批 6,623 行，且<b>每个 stay 在 3 个批次里都有行</b>。</li>
+     * </ol>
+     *
+     * <p><b>第三种的危害在于它会让 MAX 改变含义。</b>若子查询不限定批次，
+     * {@code MAX(sofa_total)} 就不是「同一份数据内取最重的一次」，而是
+     * <b>跨三次装载取最大值</b>——实测 {@code derived_apache2.total_score}
+     * 有 1,663/6,623 例（25%）在三次装载间取值不一致，{@code derived_sofa} 231 例、
+     * {@code derived_kdigo} 133 例。于是 Table 1 里那一列是三次装载的包络，
+     * 不对应任何一次真实的数据快照，而单看数字完全正常。
+     *
+     * <p><b>故本轮把批次谓词下推到这里，先钉批次再聚合。</b>
+     * 判据：<b>去重手段不能兼任取值口径</b>——顺序反了，聚合就在替你做选择。
+     * 钉住批次之后，同一批次内仍可能多行（上面前两种），
+     * {@code MAX} 与 {@code GROUP BY stay_id} 一个字都不用改，
+     * 它这才退回它本来的职责：在同一份数据内防扇出。
+     *
+     * <p>子查询没有别名，故把<b>限定名</b>（{@code <db>.<table>}）当 alias 传给
+     * {@link DerivedSnapshot#filter}；{@code <db>.<table>.load_batch} 这样的
+     * 三级限定在 MySQL 与 DM8 上都合法。
+     *
+     * @param batch 派生快照批号；null/空白表示不钉批次（返回空谓词，
+     *              即退回"混合批次"口径）。<b>调用方必须知道自己在读混合批次</b>，
+     *              不能以为过滤生效了
      */
-    private String cohortFromFull() {
+    private String cohortFromFull(String batch) {
         StringBuilder sb = new StringBuilder(cohortFromLite());
-        // 派生层：每张表一个子查询，取 MAX 保证一停留一行
+        // 派生层：每张表一个子查询，先按批次裁剪、再取 MAX 保证一停留一行
         sb.append(" LEFT JOIN (SELECT stay_id, MAX(sofa_total) AS sofa_total,"
                 + " MAX(missing_item_count) AS missing_item_count"
-                + " FROM ").append(db).append(".derived_sofa WHERE del_flag='0'"
-                + " GROUP BY stay_id) sofa ON sofa.stay_id = s.id");
+                + " FROM ").append(db).append(".derived_sofa WHERE del_flag='0'")
+                .append(DerivedSnapshot.filter(db + ".derived_sofa", batch))
+                .append(" GROUP BY stay_id) sofa ON sofa.stay_id = s.id");
         sb.append(" LEFT JOIN (SELECT stay_id, MAX(total_score) AS total_score"
-                + " FROM ").append(db).append(".derived_apache2 WHERE del_flag='0'"
-                + " GROUP BY stay_id) apache2 ON apache2.stay_id = s.id");
+                + " FROM ").append(db).append(".derived_apache2 WHERE del_flag='0'")
+                .append(DerivedSnapshot.filter(db + ".derived_apache2", batch))
+                .append(" GROUP BY stay_id) apache2 ON apache2.stay_id = s.id");
         sb.append(" LEFT JOIN (SELECT stay_id, MAX(stage) AS stage"
-                + " FROM ").append(db).append(".derived_kdigo WHERE del_flag='0'"
-                + " GROUP BY stay_id) kdigo ON kdigo.stay_id = s.id");
+                + " FROM ").append(db).append(".derived_kdigo WHERE del_flag='0'")
+                .append(DerivedSnapshot.filter(db + ".derived_kdigo", batch))
+                .append(" GROUP BY stay_id) kdigo ON kdigo.stay_id = s.id");
         sb.append(" LEFT JOIN (SELECT stay_id, MAX(net_72h_ml) AS net_72h_ml"
-                + " FROM ").append(db).append(".derived_fluid WHERE del_flag='0'"
-                + " GROUP BY stay_id) fluid ON fluid.stay_id = s.id");
+                + " FROM ").append(db).append(".derived_fluid WHERE del_flag='0'")
+                .append(DerivedSnapshot.filter(db + ".derived_fluid", batch))
+                .append(" GROUP BY stay_id) fluid ON fluid.stay_id = s.id");
         return sb.toString();
     }
 
@@ -312,20 +377,33 @@ public class Table1Service {
      * 而红了之后工程师第一反应是去改测试——<b>测试比实现更容易被改对，
      * 这是最坏的失败模式</b>。故守卫是两条：① 结构守卫（本类里
      * {@code whereClause()} 的直接拼接只出现在 {@link #cohortWhere} 一处）；
-     * ② 真库等价守卫（{@code total(f) == build(f, null).get("total")}，
+     * ② 真库等价守卫（{@code total(f, b) == build(f, null, b).get("total")}，
      * 空条件与 {@code losDaysMin=3} 两组都测）。行为断言能抓「改了 WHERE
      * 忘改另一处」，字符串相等恰恰抓不住「两处文本相同但语义错」。
      *
+     * <p><b>为什么必须收同一个 {@code batch}：</b>{@code CohortFilterSql} 里
+     * 按派生列筛选的条件（如 SOFA 阈值）会带 {@code load_batch} 谓词。
+     * 若 {@code build} 用最新批次、{@code total} 用另一批（或不钉批次），
+     * 两者的分母就会不相等——而那正是本条等价守卫要抓的错。
+     * 注意本方法的 FROM 仍然只有 {@link #cohortFromLite()}：
+     * 派生子查询只被筛选条件的相关子查询引用，不挂在 FROM 上，
+     * 故批次只经 {@code compile} 的第 4 参进入，不需要 {@link #cohortFromFull}。
+     *
      * @param filter 队列筛选条件；{@code null} 视为不筛选
+     * @param batch  派生快照批号；{@code null} 表示由本方法自行解析，
+     *               与 {@link #build} 的解析规则完全一致（同一份实现）
      * @throws SQLException 读库失败。<b>不吞异常</b>：把失败折成 0 会让
      *         预检得出「队列为空 → 分母 0 = 图表分母 0 → PASS」，
      *         那是最坏的一种绿灯
      */
-    public long total(CohortFilter filter) throws SQLException {
+    public long total(CohortFilter filter, String batch) throws SQLException {
         CohortFilter f = filter == null ? CohortFilter.empty() : filter;
         try (Connection c = registry.getResearch().getConnection()) {
             boolean mysql = QueryDialect.isMysql(c);
-            CohortFilterSql.Compiled where = CohortFilterSql.compile(f, db, mysql);
+            // 【与 build 同一套解析】两处若各解析一次，理论上可能因入参不同而分叉；
+            // 这里刻意保持逐字相同的表达式，使「不传批次的调用方」在两边拿到同一批。
+            String b = batch != null ? batch : DerivedSnapshot.resolve(c, db);
+            CohortFilterSql.Compiled where = CohortFilterSql.compile(f, db, mysql, b);
             String sql = "SELECT COUNT(*)" + cohortFromLite() + cohortWhere(where);
             try (PreparedStatement ps = c.prepareStatement(sql)) {
                 bindAll(ps, where.params());

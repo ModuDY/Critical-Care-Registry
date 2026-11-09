@@ -4,6 +4,7 @@ import com.ccr.config.DataSourceProperties;
 import com.ccr.db.DataSourceRegistry;
 import com.ccr.web.cohort.CohortFilter;
 import com.ccr.web.cohort.CohortFilterSql;
+import com.ccr.web.cohort.DerivedSnapshot;
 import com.ccr.web.cohort.MetricRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -109,15 +110,21 @@ public class DatasetBuilderService {
 
         try (Connection c = registry.getResearch().getConnection()) {
             boolean mysql = QueryDialect.isMysql(c);
-            CohortFilterSql.Compiled where = CohortFilterSql.compile(filter, db, mysql);
+            // 【批次只解析这一次，之后一律用这个值】
+            // 宽表的每一列、筛选条件、以及随后写进 research_dataset / manifest 的
+            // snapshot_batch，必须是同一个批号。若各环节各解析一次，中间恰好落地一批
+            // 新数据，就会出现「宽表的 SOFA 取自 A 批、证据说 B 批、筛选又说 C 批」——
+            // 三处各自自洽，合起来无法复现，而且没有任何一处会报错。
+            String batch = DerivedSnapshot.resolve(c, db);
+            CohortFilterSql.Compiled where = CohortFilterSql.compile(filter, db, mysql, batch);
 
             // 先登记为 building，成功后再改 ready。倒过来不行：
             // 若建表成功但登记失败，库里会多一张没人知道的表。
             register(c, code, name, projectCode, tableName, filterJson,
-                    description, "building");
+                    description, "building", batch);
 
             try {
-                createWideTable(c, tableName, where, mysql);
+                createWideTable(c, tableName, where, mysql, batch);
                 long rows = countRows(c, tableName);
                 int cols = countColumns(c, tableName);
 
@@ -129,7 +136,7 @@ public class DatasetBuilderService {
                 // 【证据缺失不得使构建失败】record() 内部吞掉 SQL 异常：
                 // 数据集已经建好，因为「自证材料」取不到就报失败，等于让研究者
                 // 无法使用数据。缺失会挂在数据集的 evidence_status 上，导出可见。
-                recordManifest(c, code, tableName, filterJson, where);
+                recordManifest(c, code, tableName, filterJson, where, batch);
 
                 Map<String, Object> ok = new LinkedHashMap<>();
                 ok.put("datasetCode", code);
@@ -176,7 +183,7 @@ public class DatasetBuilderService {
      * 宽表从设计上就拿不到明文标识。
      */
     private void createWideTable(Connection c, String tableName,
-                                 CohortFilterSql.Compiled where, boolean mysql)
+                                 CohortFilterSql.Compiled where, boolean mysql, String batch)
             throws SQLException {
         String from = " FROM " + db + ".dim_stay s"
                 + " LEFT JOIN " + db + ".dim_patient p ON p.id = s.patient_id"
@@ -184,7 +191,7 @@ public class DatasetBuilderService {
                 + (where.hasWhere() ? " AND (" + where.whereClause() + ")" : "");
 
         String ddl = "CREATE TABLE " + db + "." + tableName + " AS "
-                + wideSelect(where, mysql);
+                + wideSelect(where, mysql, batch);
 
         try (PreparedStatement ps = c.prepareStatement(ddl)) {
             bindAll(ps, where.params());
@@ -202,6 +209,18 @@ public class DatasetBuilderService {
      * 「逻辑正确」保证，只能把最终字符串钉在断言里。
      */
     String wideSelect(CohortFilterSql.Compiled where, boolean mysql) {
+        return wideSelect(where, mysql, null);
+    }
+
+    /**
+     * 带「派生快照批次」的宽表主体 —— <b>生产路径用的是这个</b>。
+     *
+     * @param batch 本数据集要冻在哪一批派生数据上（{@link DerivedSnapshot#resolve}）；
+     *              {@code null} 只允许出现在纯字符串单测里，表示"不钉批次"。
+     *              <b>生产路径传 null 等于把跨批次取 MAX 又放了回来</b>，
+     *              故 {@link #build} 必定先解析再传，绝不透传外部值。
+     */
+    String wideSelect(CohortFilterSql.Compiled where, boolean mysql, String batch) {
         return "SELECT s.id AS stay_id_key,"
                 + " p.patient_hash AS subject_id,"
                 + " p.gender,"
@@ -222,7 +241,7 @@ public class DatasetBuilderService {
                 //
                 // 注意：上面最后一列不带尾逗号，由 metricColumns 自带前置逗号。
                 // 两边都带会生成「, , (SELECT ...)」，MySQL 直接报语法错。
-                + metricColumns(mysql)
+                + metricColumns(mysql, batch)
                 + " FROM " + db + ".dim_stay s"
                 + " LEFT JOIN " + db + ".dim_patient p ON p.id = s.patient_id"
                 + " WHERE s.del_flag = '0'"
@@ -236,9 +255,10 @@ public class DatasetBuilderService {
                 : "DATEDIFF(HOUR, s.in_depart_time, s.out_depart_time)";
     }
 
-    private String scoreSub(boolean mysql, String table, String column) {
+    private String scoreSub(boolean mysql, String table, String column, String batch) {
         return "(SELECT MAX(d." + column + ") FROM " + db + "." + table
-                + " d WHERE d.stay_id = s.id AND d.del_flag = '0')";
+                + " d WHERE d.stay_id = s.id AND d.del_flag = '0'"
+                + DerivedSnapshot.filter("d", batch) + ")";
     }
 
     /**
@@ -256,14 +276,14 @@ public class DatasetBuilderService {
      * 这类「伴随的质量列」通过 {@code companion} 概念表达，
      * 不塞进指标定义里，否则每个指标都要为它加一个特殊分支。
      */
-    private String metricColumns(boolean mysql) {
+    private String metricColumns(boolean mysql, String batch) {
         StringBuilder sb = new StringBuilder();
         for (MetricRegistry.Metric m : MetricRegistry.all()) {
-            sb.append(", ").append(scoreSub(mysql, m.table(), m.column()))
+            sb.append(", ").append(scoreSub(mysql, m.table(), m.column(), batch))
                     .append(" AS ").append(m.column());
         }
         // 质量伴随列：只对存在缺失项计数的表追加
-        sb.append(", ").append(scoreSub(mysql, "derived_sofa", "missing_item_count"))
+        sb.append(", ").append(scoreSub(mysql, "derived_sofa", "missing_item_count", batch))
                 .append(" AS sofa_missing");
         return sb.toString();
     }
@@ -282,7 +302,7 @@ public class DatasetBuilderService {
      * 单独 log.warn，并把它转成 {@code missing_evidence} 的显式条目。
      */
     private void recordManifest(Connection c, String code, String tableName,
-                                String filterJson, CohortFilterSql.Compiled where) {
+                                String filterJson, CohortFilterSql.Compiled where, String batch) {
         if (manifest == null) {
             // 构造上允许 null（纯字符串单测不走取证路径）。
             // 生产路径由 Spring 注入，这里只是让「没接 manifest」的情形不抛空指针
@@ -290,7 +310,7 @@ public class DatasetBuilderService {
         }
         try {
             List<String> columns = manifest.wideColumns(c, tableName);
-            manifest.record(c, code, tableName, filterJson, where, columns, "web");
+            manifest.record(c, code, tableName, filterJson, where, columns, "web", batch);
         } catch (SQLException | RuntimeException e) {
             log.error("数据集 {} 的快照 manifest 取证失败，该数据集将没有证据链", code, e);
         }
@@ -300,13 +320,13 @@ public class DatasetBuilderService {
 
     private void register(Connection c, String code, String name, String projectCode,
                           String tableName, String filterJson, String description,
-                          String status) throws SQLException {
+                          String status, String batch) throws SQLException {
         try (PreparedStatement ps = c.prepareStatement(
                 "INSERT INTO " + db + ".research_dataset "
                 + "(dataset_code, dataset_name, project_code, table_name, row_count, "
                 + " column_count, build_status, data_layer, cohort_filter, description, "
-                + " del_flag, create_by, create_time) "
-                + "VALUES (?,?,?,?,0,0,?,'research',?,?,'0',?,?)")) {
+                + " del_flag, create_by, create_time, snapshot_batch) "
+                + "VALUES (?,?,?,?,0,0,?,'research',?,?,'0',?,?,?)")) {
             ps.setString(1, code);
             ps.setString(2, name);
             ps.setString(3, nullIfBlank(projectCode));
@@ -316,6 +336,10 @@ public class DatasetBuilderService {
             ps.setString(7, description);
             ps.setString(8, "web");
             ps.setTimestamp(9, Timestamp.valueOf(LocalDateTime.now()));
+            // 登记时就写批次，而不是等 markReady 再补：
+            // 若中途失败停在 building，这条记录仍要说明「它本来要基于哪一批」——
+            // 否则失败记录变成一条无法解释的孤儿，而失败恰恰是最需要说明口径的时候
+            ps.setString(10, batch);
             ps.executeUpdate();
         }
     }

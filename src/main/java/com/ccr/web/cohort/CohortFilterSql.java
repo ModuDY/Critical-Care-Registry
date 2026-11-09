@@ -67,6 +67,18 @@ public final class CohortFilterSql {
      * 而两边都跑得通，只能靠人工比对数字才能发现。
      */
     public static List<Condition> compileSteps(CohortFilter f, String db, boolean mysql) {
+        return compileSteps(f, db, mysql, null);
+    }
+
+    /**
+     * 带「派生快照批次」的版本 —— <b>这是生产路径该用的那个</b>。
+     *
+     * @param batch 应读取的派生批次（见 {@link DerivedSnapshot#resolve}）；
+     *              {@code null} 表示不钉批次，此时筛选条件里含派生指标
+     *              （SOFA / APACHE II / KDIGO）会跨批次取 {@code MAX}
+     */
+    public static List<Condition> compileSteps(CohortFilter f, String db, boolean mysql,
+                                               String batch) {
         List<Condition> steps = new ArrayList<>();
 
         if (f.keyword() != null) {
@@ -127,7 +139,7 @@ public final class CohortFilterSql {
         // 筛选、回显、宽表三处自动跟随。
         for (MetricRegistry.Metric m : MetricRegistry.all()) {
             addScoreStep(steps, db, m.table(), m.column(), m.label(),
-                    f.metricRange(m.key(), true), f.metricRange(m.key(), false));
+                    f.metricRange(m.key(), true), f.metricRange(m.key(), false), batch);
         }
 
         List<String> dateFrag = new ArrayList<>();
@@ -207,11 +219,12 @@ public final class CohortFilterSql {
 
     /** 评分区间作为一个整体步骤，不拆成两步 */
     private static void addScoreStep(List<Condition> steps, String db, String table,
-                                     String column, String label, Double min, Double max) {
+                                     String column, String label, Double min, Double max,
+                                     String batch) {
         if (min == null && max == null) {
             return;
         }
-        String sub = scoreSub(db, table, column);
+        String sub = scoreSub(db, table, column, batch);
         List<String> frag = new ArrayList<>();
         List<Object> params = new ArrayList<>();
         if (min != null) {
@@ -238,9 +251,22 @@ public final class CohortFilterSql {
      *                既没有 mysql 也没有 dm 字样，按名字猜必然猜错。
      */
     public static Compiled compile(CohortFilter f, String db, boolean mysql) {
+        return compile(f, db, mysql, null);
+    }
+
+    /**
+     * 带「派生快照批次」的版本 —— 生产路径用这个。
+     *
+     * <p>批次必须与 {@code Table1Service} / {@code DatasetBuilderService}
+     * 读到的是同一个，否则「按 SOFA≥8 筛出 200 人」与「Table 1 里 SOFA 的中位数」
+     * 会建立在两份不同的数据上，而两边各自都算得通。
+     *
+     * @param batch 派生批次（见 {@link DerivedSnapshot#resolve}）；null = 不钉批次
+     */
+    public static Compiled compile(CohortFilter f, String db, boolean mysql, String batch) {
         List<String> parts = new ArrayList<>();
         List<Object> params = new ArrayList<>();
-        for (Condition cond : compileSteps(f, db, mysql)) {
+        for (Condition cond : compileSteps(f, db, mysql, batch)) {
             parts.addAll(cond.fragments());
             params.addAll(cond.params());
         }
@@ -282,19 +308,45 @@ public final class CohortFilterSql {
      * 大量患者同分，没有 tie-breaker 会让分页结果在两次查询间漂移。
      */
     public static String orderBy(CohortFilter f, String db, boolean mysql) {
+        return orderBy(f, db, mysql, null);
+    }
+
+    /**
+     * 带「派生快照批次」的排序版本。
+     *
+     * <p>排序用到的 {@code sofa_total} / {@code total_score} / {@code stage}
+     * 与筛选走的是同一个 {@link #scoreSub}，故批次也必须一致 ——
+     * 否则「按 SOFA 降序取前 20」会按跨批 MAX 排，而页面显示的是单批值，
+     * 用户会看到一排「名不副实」的顺序。
+     */
+    public static String orderBy(CohortFilter f, String db, boolean mysql, String batch) {
         String col = switch (f.sortBy()) {
             case "losDays" -> losDaysExpr(mysql);
             case "age" -> ageExpr();
-            case "sofa" -> scoreSub(db, "derived_sofa", "sofa_total");
-            case "apache2" -> scoreSub(db, "derived_apache2", "total_score");
-            case "kdigo" -> scoreSub(db, "derived_kdigo", "stage");
+            case "sofa" -> scoreSub(db, "derived_sofa", "sofa_total", batch);
+            case "apache2" -> scoreSub(db, "derived_apache2", "total_score", batch);
+            case "kdigo" -> scoreSub(db, "derived_kdigo", "stage", batch);
             default -> "s.in_depart_time";
         };
         return " ORDER BY " + col + (f.sortDesc() ? " DESC" : " ASC") + ", s.id ASC";
     }
 
-    private static String scoreSub(String db, String table, String column) {
+    /**
+     * 「该停留的某个派生指标值」的相关子查询。
+     *
+     * <p><b>为什么 {@code MAX} 之前必须先钉批次：</b>派生表按批次累积
+     * （{@code DerivedLoadTemplate} 只删本批），同停留会在多个批次里各有一行。
+     * 这个 {@code MAX} 的原始理由是防扇出，但在多批共存后它实际上是
+     * 「跨多次装载取最大值」—— 去重手段悄悄兼任了取值口径。
+     * 本方法把"取哪一批"显式前置：{@code batch} 非空时子查询只命中一批，
+     * {@code MAX} 才退回它本来的职责（同一批内的多行去重）。
+     *
+     * @param batch {@link DerivedSnapshot} 解析出的批号；null 表示沿用旧口径
+     *              （跨批次取 MAX，仅用于历史数据集复现，不可用于新计算）
+     */
+    private static String scoreSub(String db, String table, String column, String batch) {
         return "(SELECT MAX(d." + column + ") FROM " + db + "." + table
-                + " d WHERE d.stay_id = s.id AND d.del_flag = '0')";
+                + " d WHERE d.stay_id = s.id AND d.del_flag = '0'"
+                + DerivedSnapshot.filter("d", batch) + ")";
     }
 }

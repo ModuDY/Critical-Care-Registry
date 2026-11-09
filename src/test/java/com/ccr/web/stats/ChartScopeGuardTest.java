@@ -154,7 +154,7 @@ class ChartScopeGuardTest {
         @DisplayName("空条件的口径回显是「全院（未设筛选）」，不能是空串")
         void emptyScopeLabelIsExplicit() throws Exception {
             // Scope 是包级可见的 record，同包测试可直接引用（无需反射）
-            ChartService.Scope scope = ChartService.Scope.of(CohortFilter.empty(), "db", true);
+            ChartService.Scope scope = ChartService.Scope.of(CohortFilter.empty(), "db", true, null);
             assertEquals("全院（未设筛选）", scope.describe(),
                     "空条件的回显必须明确写「未设筛选」，否则图注里是空白");
             assertTrue(scope.isEmpty(), "空条件必须被判为空");
@@ -176,7 +176,7 @@ class ChartScopeGuardTest {
         void nonEmptyScopeIsParenthesised() throws Exception {
             // 直接用解析器构造，与前端真实传入的形态一致（JSON 字符串）
             CohortFilter f = CohortFilterParser.parse("{\"losDaysMin\":3}");
-            ChartService.Scope scope = ChartService.Scope.of(f, "db", true);
+            ChartService.Scope scope = ChartService.Scope.of(f, "db", true, null);
             assertFalse(scope.isEmpty(), "有条件时 isEmpty 应为 false");
             assertTrue(scope.andClause().startsWith(" AND ("),
                     "WHERE 追加片段必须以「 AND (」开头，实际：" + scope.andClause());
@@ -215,7 +215,7 @@ class ChartScopeGuardTest {
 
             // 全院口径：cohortTotal / figTotal 都是 6,623
             String whole = (String) losNote.invoke(null,
-                    ChartService.Scope.of(CohortFilter.empty(), "db", true),
+                    ChartService.Scope.of(CohortFilter.empty(), "db", true, null),
                     6623L, 6623L, 6515L, 103L, 5L, 118L);
             assertTrue(whole.contains("99.6%"),
                     "全院口径的图注必须保留 99.6% 这句实测比例——它是"
@@ -225,7 +225,7 @@ class ChartScopeGuardTest {
             // 队列口径：停留 ≥3 天
             CohortFilter f = CohortFilterParser.parse("{\"losDaysMin\":3}");
             String cohort = (String) losNote.invoke(null,
-                    ChartService.Scope.of(f, "db", true),
+                    ChartService.Scope.of(f, "db", true, null),
                     3849L, 3849L, 3849L, 0L, 0L, 118L);
             assertFalse(cohort.contains("99.6%"),
                     "队列口径的图注里绝不能出现 99.6%——那是全院 6,515 例的实测值，"
@@ -259,7 +259,7 @@ class ChartScopeGuardTest {
             scoreNote.setAccessible(true);
 
             CohortFilter f = CohortFilterParser.parse("{\"losDaysMin\":3}");
-            ChartService.Scope scope = ChartService.Scope.of(f, "db", true);
+            ChartService.Scope scope = ChartService.Scope.of(f, "db", true, null);
 
             // 差额为 0：队列 = 图分母 = 3,849
             String losEqual = (String) losNote.invoke(null, scope,

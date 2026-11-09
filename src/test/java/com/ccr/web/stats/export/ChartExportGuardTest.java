@@ -768,18 +768,22 @@ class ChartExportGuardTest {
     static ChartExportService stubService() {
         DataSourceProperties props = new DataSourceProperties();
         ChartService charts = new ChartService(new DataSourceRegistry(props), props) {
+            // 【必须覆盖带 batch 的两参入口，而不是单参入口】
+            // 单参入口现在只是 `xxx(filter, null)` 的转调，覆盖它不会拦到
+            // 实际调用（三参 build 走的就是两参那个）。只覆盖单参的后果不是红，
+            // 而是静默去连库——测试变成"能通过但依赖环境"。
             @Override
-            public Map<String, Object> losDistribution(CohortFilter filter) {
+            public Map<String, Object> losDistribution(CohortFilter filter, String batch) {
                 return losSource();
             }
 
             @Override
-            public Map<String, Object> outcomeMix(CohortFilter filter) {
+            public Map<String, Object> outcomeMix(CohortFilter filter, String batch) {
                 return outcomeSource();
             }
 
             @Override
-            public Map<String, Object> scoreCompare(CohortFilter filter) {
+            public Map<String, Object> scoreCompare(CohortFilter filter, String batch) {
                 return scoreSource();
             }
         };
@@ -792,6 +796,11 @@ class ChartExportGuardTest {
      * <p>不用 Mockito：本项目的替身必须一眼看出「它没有能力取数」，
      * 而 {@code when(...).thenThrow(...)} 的写法要求读者先相信 Spring 的代理链
      * 不会漏掉某个默认方法。一个显式覆盖、显式抛的子类没有这个歧义。
+     *
+     * <p><b>单参与两参入口都要覆盖</b>：两参版是实际被调用的那个，
+     * 单参版只是转调。只覆盖其一，漏掉的那条路径会真的去连库，
+     * 于是「restamp 零取数」这条守卫会在一个没有数据库的环境里
+     * 因为另一个原因（连不上）而变绿或变红——两种都不是它想测的东西。
      */
     static final class BoumService extends ChartService {
         private final AtomicInteger touched;
@@ -809,6 +818,13 @@ class ChartExportGuardTest {
         }
 
         @Override
+        public Map<String, Object> losDistribution(CohortFilter filter, String batch) {
+            touched.incrementAndGet();
+            throw new IllegalStateException(
+                    "restamp 不得取数：losDistribution(filter, batch) 被调用了");
+        }
+
+        @Override
         public Map<String, Object> losDistribution() {
             touched.incrementAndGet();
             throw new IllegalStateException("restamp 不得取数：losDistribution() 被调用了");
@@ -821,6 +837,13 @@ class ChartExportGuardTest {
         }
 
         @Override
+        public Map<String, Object> outcomeMix(CohortFilter filter, String batch) {
+            touched.incrementAndGet();
+            throw new IllegalStateException(
+                    "restamp 不得取数：outcomeMix(filter, batch) 被调用了");
+        }
+
+        @Override
         public Map<String, Object> outcomeMix() {
             touched.incrementAndGet();
             throw new IllegalStateException("restamp 不得取数：outcomeMix() 被调用了");
@@ -830,6 +853,13 @@ class ChartExportGuardTest {
         public Map<String, Object> scoreCompare(CohortFilter filter) {
             touched.incrementAndGet();
             throw new IllegalStateException("restamp 不得取数：scoreCompare 被调用了");
+        }
+
+        @Override
+        public Map<String, Object> scoreCompare(CohortFilter filter, String batch) {
+            touched.incrementAndGet();
+            throw new IllegalStateException(
+                    "restamp 不得取数：scoreCompare(filter, batch) 被调用了");
         }
 
         @Override

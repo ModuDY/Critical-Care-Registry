@@ -114,13 +114,14 @@ public class PackConsistencyChecker {
         requireManifest(manifest);
 
         CohortFilter filter = spec.filter();
-        CohortFilterSql.Compiled compiled = compile(filter);
+        String batch = meta.snapshotBatch();
+        CohortFilterSql.Compiled compiled = compile(filter, batch);
 
-        long table1Total = countTable1(filter);
-        Map<String, Object> funnel = queries.funnel(filter);
-        ChartExportService.Built los = charts.build("los", filter);
-        ChartExportService.Built outcome = charts.build("outcome", filter);
-        ChartExportService.Built score = charts.build("score", filter);
+        long table1Total = countTable1(filter, batch);
+        Map<String, Object> funnel = queries.funnel(filter, batch);
+        ChartExportService.Built los = charts.build("los", filter, batch);
+        ChartExportService.Built outcome = charts.build("outcome", filter, batch);
+        ChartExportService.Built score = charts.build("score", filter, batch);
 
         List<Map<String, Object>> dictRows = variables.listRowsUncapped();
         Map<String, Long> dictCounts = variables.moduleCountsUncapped();
@@ -158,13 +159,14 @@ public class PackConsistencyChecker {
         requireManifest(manifest);
 
         CohortFilter filter = spec.filter();
-        CohortFilterSql.Compiled compiled = compile(filter);
+        String batch = meta.snapshotBatch();
+        CohortFilterSql.Compiled compiled = compile(filter, batch);
 
-        Map<String, Object> t1 = table1.build(filter, spec.groupKey());
-        Map<String, Object> funnel = queries.funnel(filter);
-        ChartExportService.Built los = charts.build("los", filter);
-        ChartExportService.Built outcome = charts.build("outcome", filter);
-        ChartExportService.Built score = charts.build("score", filter);
+        Map<String, Object> t1 = table1.build(filter, spec.groupKey(), batch);
+        Map<String, Object> funnel = queries.funnel(filter, batch);
+        ChartExportService.Built los = charts.build("los", filter, batch);
+        ChartExportService.Built outcome = charts.build("outcome", filter, batch);
+        ChartExportService.Built score = charts.build("score", filter, batch);
         List<Map<String, Object>> dictRows = variables.listRowsUncapped();
         Map<String, Long> dictCounts = variables.moduleCountsUncapped();
 
@@ -761,9 +763,18 @@ public class PackConsistencyChecker {
     // 前置检查
     // ================================================================
 
-    /** 数据集元信息。{@code row_count} 与 {@code build_status} 都从这里来，不另查一遍 */
+    /**
+     * 数据集元信息。{@code row_count} 与 {@code build_status} 都从这里来，不另查一遍。
+     *
+     * @param snapshotBatch 该数据集冻结时的派生层批次（{@code research_dataset.snapshot_batch}）。
+     *        <b>出包的所有派生读取都用它</b>，而不是在出包时重新解析当前的"最新公共批次"——
+     *        后者会让同一份数据集在不同日子出包得到不同数字，而那正是"不可复现"的定义。
+     *        {@code null} 表示该数据集建于 023 脚本之前、没有记录批次，
+     *        此时由下游各读取点实时解析，并在包的证据里显式声明这一点。
+     */
     public record DatasetMeta(String datasetCode, String tableName, String buildStatus,
-                              long rowCount, long columnCount, String cohortFilter) {
+                              long rowCount, long columnCount, String cohortFilter,
+                              String snapshotBatch) {
     }
 
     /**
@@ -802,7 +813,8 @@ public class PackConsistencyChecker {
                     throw new PackRefused("数据集标记为构建完成，但没有关联的物化宽表。",
                             List.of("research_dataset.table_name 为空而 build_status='ready'"));
                 }
-                return new DatasetMeta(datasetCode, tableName, status, rowCount, colCount, cohortFilter);
+                return new DatasetMeta(datasetCode, tableName, status, rowCount, colCount,
+                        cohortFilter, snapshotBatch(c, datasetCode, tableName));
             }
         } catch (SQLException e) {
             throw new PackBuildException("requireDataset",
@@ -810,8 +822,37 @@ public class PackConsistencyChecker {
         }
     }
 
-    private static String statusLabel(String status) {
-        return switch (status == null ? "" : status) {
+    /**
+     * 读数据集记录里的派生快照批次（{@code research_dataset.snapshot_batch}）。
+     *
+     * <p><b>为什么单独一条查询、而不是并进上面那条 SELECT：</b>023 脚本未执行时这一列
+     * 根本不存在，并进主查询会让整条 {@code requireDataset} 抛 SQLException，
+     * 用户看到的是「读取数据集登记信息失败」——而那与「数据集不存在」在界面上无法区分，
+     * 真正该做的事（跑一个 ALTER）完全不会出现在他的选项里。
+     * 单独查、只在本列上降级，故障面就止步于「按当前批次解析」。
+     *
+     * <p><b>降级不等于无害：</b>列缺失与值为 NULL 对出包的含义相同（都没记录批次），
+     * 处置也相同，但必须打日志——「这份数据集没有记录批次」是复现性的缺口，
+     * 不是可以默默接受的默认。
+     *
+     * @param tableName 仅用于日志，便于把告警与具体数据集对上
+     */
+    private String snapshotBatch(Connection c, String datasetCode, String tableName) {
+        String sql = "SELECT snapshot_batch FROM " + db + ".research_dataset"
+                + " WHERE dataset_code = ? AND del_flag = '0'";
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, datasetCode);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getString(1) : null;
+            }
+        } catch (SQLException e) {
+            log.warn("读取数据集 {} 的 snapshot_batch 失败（023 脚本可能未执行），"
+                    + "本次按当前派生批次实时解析：table={}", datasetCode, tableName, e);
+            return null;
+        }
+    }
+
+    private static String statusLabel(String status) {        return switch (status == null ? "" : status) {
             case "building" -> "构建中";
             case "failed" -> "构建失败";
             case "pending" -> "待构建";
@@ -839,18 +880,18 @@ public class PackConsistencyChecker {
      * 而那种错误在比对阶段表现成「条件不一致」——真因是连不上库，
      * 用户会去重建数据集。故这里抛技术异常而不是猜。
      */
-    private CohortFilterSql.Compiled compile(CohortFilter filter) {
+    private CohortFilterSql.Compiled compile(CohortFilter filter, String batch) {
         try (Connection c = registry.getResearch().getConnection()) {
-            return CohortFilterSql.compile(filter, db, QueryDialect.isMysql(c));
+            return CohortFilterSql.compile(filter, db, QueryDialect.isMysql(c), batch);
         } catch (SQLException e) {
             throw new PackBuildException("compile",
                     "无法判定方言，条件编译失败：" + e.getMessage(), e);
         }
     }
 
-    private long countTable1(CohortFilter filter) {
+    private long countTable1(CohortFilter filter, String batch) {
         try {
-            return table1.total(filter);
+            return table1.total(filter, batch);
         } catch (SQLException e) {
             throw new PackBuildException("table1Total",
                     "Table 1 分母查询失败：" + e.getMessage(), e);

@@ -415,11 +415,21 @@ class ManifestGuardTest {
         @DisplayName("必须逐表循环并带装载时刻，且不能漏掉 fluid")
         void iteratesMetricsWithLoadTime() {
             String body = methodBody("loadBatches");
-            String src = source("ManifestService");
+            String snapshot = stripComments(file(
+                    "src/main/java/com/ccr/web/cohort/DerivedSnapshot.java"));
             assertAll(
-                    () -> assertTrue(body.contains("DERIVED_TABLES"),
-                            "必须遍历取证清单：新增派生表自动进入证据，不在方法里硬编码表名"),
-                    () -> assertTrue(body.contains("t.key()"),
+                    // 【清单只有一个来源】
+                    // 本轮之前 ManifestService 自己维护一份 DERIVED_TABLES、读取侧
+                    // （Table1Service / CohortFilterSql / DatasetBuilderService）各自
+                    // 硬编码表名。两份清单的失败模式不是「漏一张表就报错」，
+                    // 而是「证据说四张表同批、读取只钉三张」——两边都能跑通。
+                    // 故收口到 DerivedSnapshot.keyToTable()，读取侧的批次解析也用它。
+                    () -> assertTrue(body.contains("DerivedSnapshot.keyToTable()"),
+                            "取证清单必须取自 DerivedSnapshot.keyToTable()："
+                                    + "自建一份清单会与读取侧的批次解析慢慢分叉"),
+                    () -> assertFalse(body.contains("new DerivedTable("),
+                            "不得再在 ManifestService 里自建派生表清单"),
+                    () -> assertTrue(body.contains("t.getKey()"),
                             "每张表必须带 key，否则读者无法把批次对应到表"),
                     () -> assertTrue(body.contains("formatTime("),
                             "必须记装载时刻：只给批次号无法判断这批数据有多旧；"
@@ -428,8 +438,8 @@ class ManifestGuardTest {
                     // derived_fluid 不在 MetricRegistry 里（那张表收的是可筛选指标），
                     // 而实测分叉恰恰是「三张 registry 表 vs fluid」。
                     // 只遍历 registry 会让 manifest 看起来「各表同批」——正是要防的假象。
-                    () -> assertTrue(src.contains("new DerivedTable(\"fluid\", \"derived_fluid\")"),
-                            "取证清单必须显式登记 derived_fluid：它不在 MetricRegistry 里，"
+                    () -> assertTrue(snapshot.contains("m.put(\"fluid\", \"derived_fluid\")"),
+                            "共享清单必须显式登记 derived_fluid：它不在 MetricRegistry 里，"
                                     + "漏掉它等于把 vintage 分叉的另一半藏起来"));
         }
     }

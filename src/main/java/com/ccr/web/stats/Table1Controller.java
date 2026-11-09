@@ -47,7 +47,10 @@ public class Table1Controller {
                                       @RequestParam(defaultValue = "") String groupBy) {
         try {
             CohortFilter parsed = CohortFilterParser.parse(filter);
-            return service.build(parsed.withKeyword(q), groupBy.isBlank() ? null : groupBy);
+            // 批次传 null = 由服务按当前派生层解析「最新的公共批次」。
+            // 页面不接受批次参数：手动指定批次会造出一份没有登记记录的"快照"，
+            // 而本平台的全部可复现性承诺都建立在「批次有据可查」上。
+            return service.build(parsed.withKeyword(q), groupBy.isBlank() ? null : groupBy, null);
         } catch (CohortFilterParser.InvalidFilterException e) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "筛选条件不合法：" + e.getMessage(), e);

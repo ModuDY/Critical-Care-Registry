@@ -96,7 +96,7 @@ public class ApiController {
         try {
             com.ccr.web.cohort.CohortFilter parsed =
                     com.ccr.web.cohort.CohortFilterParser.parse(filter);
-            return query.cohort(parsed.withKeyword(q), limit);
+            return query.cohort(parsed.withKeyword(q), limit, null);
         } catch (com.ccr.web.cohort.CohortFilterParser.InvalidFilterException e) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "筛选条件不合法：" + e.getMessage(), e);
@@ -119,7 +119,10 @@ public class ApiController {
         try {
             com.ccr.web.cohort.CohortFilter parsed =
                     com.ccr.web.cohort.CohortFilterParser.parse(filter);
-            return query.funnel(parsed.withKeyword(q));
+            // 批次传 null = 由服务自己按当前派生层解析「最新的公共批次」。
+            // 页面不暴露 batch 参数：「复现某一批」是数据集/出包的职责，
+            // 让页面也能指定批次，等于允许用户手动拼出一份没有登记记录的"快照"。
+            return query.funnel(parsed.withKeyword(q), null);
         } catch (com.ccr.web.cohort.CohortFilterParser.InvalidFilterException e) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "筛选条件不合法：" + e.getMessage(), e);

@@ -1,6 +1,7 @@
 package com.ccr.web.cohort;
 
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -350,5 +351,98 @@ class CohortFilterTest {
         // 停留天数：MySQL 用 TIMESTAMPDIFF，DM 用 DATEDIFF
         assertTrue(CohortFilterSql.losDaysExpr(true).contains("TIMESTAMPDIFF"));
         assertTrue(CohortFilterSql.losDaysExpr(false).contains("DATEDIFF(HOUR"));
+    }
+
+    // ================================================================
+    @Nested
+    @DisplayName("派生批次必须下推进评分条件的相关子查询")
+    class BatchPinning {
+
+        private static final String DB = "zing_ccr_db_prod";
+
+        /**
+         * <p><b>这条守的是本轮最容易被"顺手优化"掉的一处。</b>
+         * 评分条件编译出来的是
+         * {@code (SELECT MAX(d.sofa_total) FROM db.derived_sofa d
+         *   WHERE d.stay_id = s.id AND d.del_flag='0')}，
+         * 而派生表按批次累积（装载器只删本批）——实测某院同表 3 批、
+         * 每批 6,623 行、每个 stay 三批都有行。
+         *
+         * <p>那个 {@code MAX} 的本意是防扇出，多批共存后它实际在
+         * 「跨三次装载取最大」。于是「按 SOFA≥8 筛」筛的不是任何一次真实快照，
+         * 而是三批的包络：把只在某一批里出现过的高分也算了进来。
+         * 数字看起来完全正常，患者名单却谁也没定义过。
+         */
+        @Test
+        @DisplayName("带批次时，SOFA 子查询必须带 load_batch 谓词")
+        void scoreSubqueryCarriesBatch() {
+            CohortFilter f = CohortFilterParser.parse("{\"sofaMin\":8}");
+            String sql = CohortFilterSql.compile(f, DB, true, "20261109").whereClause();
+            assertAll(
+                    () -> assertTrue(sql.contains("d.load_batch = '20261109'"),
+                            "评分条件的子查询必须钉批次，实际：" + sql),
+                    () -> assertTrue(sql.contains("MAX(d.sofa_total)"),
+                            "MAX 仍要保留：同一批次内仍可能因算法版本多行，"
+                                    + "它是防扇出的正确手段，本轮只是把「取哪一批」前置"),
+                    () -> assertTrue(sql.contains("d.stay_id = s.id")));
+        }
+
+        @Test
+        @DisplayName("三个派生指标都要钉批次，漏一个就等于那一项跨批取 MAX")
+        void allMetricsPinned() {
+            // 只给 SOFA 加批次、漏掉 APACHE II 的后果：同一份 Table 1 里
+            // 两列分别来自三批包络与单批值，读者无从判断哪一列是可信的
+            String sql = CohortFilterSql.compile(CohortFilterParser.parse(
+                    "{\"sofaMin\":2,\"apache2Min\":10,\"kdigoMin\":1}"), DB, true, "B1")
+                    .whereClause();
+            long pinned = java.util.regex.Pattern
+                    .compile("load_batch = 'B1'").matcher(sql).results().count();
+            assertEquals(3, pinned,
+                    "三个派生指标应各带一次批次谓词，实际 " + pinned + " 次：" + sql);
+        }
+
+        @Test
+        @DisplayName("批次谓词内联字面量，绝不新增占位符——否则参数会整体错位")
+        void batchPredicateAddsNoPlaceholder() {
+            // 【这条是整个改动里最危险的一处】
+            // 条件编译的结果靠"参数按出现顺序绑定"（见 CohortFilterSql 类注释）。
+            // 若批次也走 `?`，调用方必须精确知道它插在第几个 —— 而 bindAll 是按
+            // 列表顺序绑的，任何一处漏绑都不会报错，只会让后续条件绑到别的列上。
+            // 症状是「筛选条件莫名不生效」，且只在含评分条件时出现。
+            CohortFilter f = CohortFilterParser.parse("{\"sofaMin\":2,\"ageMin\":18}");
+            CohortFilterSql.Compiled with = CohortFilterSql.compile(f, DB, true, "B1");
+            CohortFilterSql.Compiled without = CohortFilterSql.compile(f, DB, true);
+            long q = with.whereClause().chars().filter(ch -> ch == '?').count();
+            assertAll(
+                    () -> assertEquals(without.whereClause().chars()
+                                    .filter(ch -> ch == '?').count(), q,
+                            "加了批次谓词后占位符个数不得变化"),
+                    () -> assertEquals(q, with.params().size(),
+                            "占位符与参数个数必须仍然一致"));
+        }
+
+        @Test
+        @DisplayName("不带批次时不加谓词——这条退化路径必须显式留痕，不能悄悄成为默认")
+        void noBatchMeansNoPin() {
+            // 保留 3 参 compile 是给"没有连接、拿不到批次"的纯字符串单测用的。
+            // 它产出的是跨批口径，任何生产路径调它就是错的 —— 故这里把它的行为
+            // 钉成"确实不加谓词"，让"某处误用 3 参版本"至少能被本用例指出来的行为差异发现
+            String sql = CohortFilterSql.compile(
+                    CohortFilterParser.parse("{\"sofaMin\":8}"), DB, true).whereClause();
+            assertFalse(sql.contains("load_batch"), "不带批次时不应出现批次谓词：" + sql);
+        }
+
+        @Test
+        @DisplayName("按评分排序同样要钉批次，否则顺序与显示值对不上")
+        void orderByPinsBatch() {
+            // 排序用的是同一个 scoreSub。若筛选按 A 批、排序按跨批 MAX，
+            // 用户会看到「按 SOFA 降序」的列表里排第一的那位显示 SOFA=6，
+            // 而真正 6 分的排在第 20 位——两边都不报错。
+            String order = CohortFilterSql.orderBy(
+                    CohortFilterParser.parse("{\"sortBy\":\"sofa\",\"sortDesc\":true}"),
+                    DB, true, "B1");
+            assertTrue(order.contains("load_batch = 'B1'"),
+                    "按评分排序时子查询必须带批次，实际：" + order);
+        }
     }
 }

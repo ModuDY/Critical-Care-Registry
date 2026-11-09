@@ -469,10 +469,10 @@ fi
 #    只改其中一处会出现「脚本执行了但复核不查」或「打包时判定缺脚本」两种不一致。
 KEY_TABLES="map_patient,job_etl_task,dim_stay,fact_observation,derived_sofa,stg_observe_module_item_record,stg_patient_info_lis_item,stg_advice_execute,stg_doc_record_score,job_etl_checkpoint,job_table_stat,fact_medication,job_sys_user,fact_observation_revision,research_project,research_dataset,research_export,job_etl_watermark,derived_fluid,research_dataset_manifest,research_pack_task"
 KEY_TOTAL=21
-# 19 份建表脚本，按编号顺序执行（顺序 = 依赖顺序，不要随意调整）
+# 20 份建表脚本，按编号顺序执行（顺序 = 依赖顺序，不要随意调整）
 # ⚠️ 这个数字由 SqlManifestTest 断言与数组实际长度一致——新增脚本时忘了改它就会红。
 #    写死数字而不是让它只存在于 ${#SQL_FILES[@]} 里，是因为现场断电中断后运维要靠
-#    「应该跑了 19 份」和日志里「已跑 12 份」对账；文档里搜不到的数字没法对账。
+#    「应该跑了 20 份」和日志里「已跑 12 份」对账；文档里搜不到的数字没法对账。
 SQL_FILES=(
   "001_schemas.sql"
   "002_p1_identity.sql"
@@ -507,6 +507,14 @@ SQL_FILES=(
   # 而库里连一条可重新生成的任务记录都没有。
   # 纯建表、不重建任何既有表、不改数据，故延迟执行没有任何好处。
   "022_research_pack_task.sql"
+  # 023 给 research_dataset / research_dataset_manifest 加 snapshot_batch。
+  # **必须自动执行**，理由与 021/022 不同，更硬：
+  # 加列之后 DatasetBuilderService 的 INSERT 会显式写这一列，
+  # 不跑 023 则建数据集直接失败（列不存在）——不是证据缺失，是功能不可用。
+  # 反向的代价也同样存在：跑 023 而不升应用，旧代码的 SELECT * 不受影响，
+  # 故这是一次**可以先行**的加列迁移，唯一要求是别把顺序反过来。
+  # 重复执行安全：DbInit 对 ADD COLUMN 先查列存在再执行（见文件头第 32 行的幂等说明）。
+  "023_dataset_snapshot_batch.sql"
 )
 # 可选脚本：**刻意不放进 SQL_FILES**，部署时绝不自动执行。
 #

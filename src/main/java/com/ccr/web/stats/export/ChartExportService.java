@@ -80,14 +80,44 @@ public class ChartExportService {
      * 需要标识行（包内 12 件图件）时走 {@link #build(String, CohortFilter, Stamp)}
      * 或 {@link #restamp}。
      *
+     * <p><b>本入口固定等价于 {@code build(key, filter, null)}：按<b>当前</b>派生批次取数。</b>
+     * {@code null} 不是「不按批次过滤」，而是「批号现在还不知道」——批号只能从
+     * 研究库里读出（{@code DerivedSnapshot.resolve} 要开连接、要跨四张派生表求交集），
+     * 导出层在拿不到连接时无法确定它，故把解析推迟到 {@code ChartService} 内。
+     *
+     * <p>第三参转型 {@code (String)} 是必需的：本类的三参重载有两个
+     * （{@code Stamp} 与 {@code String}），第三参传 {@code null} 时不转型无法确定目标。
+     *
      * @param key    {@code los / outcome / score}
      * @param filter 队列筛选条件；{@code null} 或空条件等于全院口径
      */
     public Built build(String key, CohortFilter filter) {
+        return build(key, filter, (String) null);
+    }
+
+    /**
+     * 构建一张图，并<b>固定到指定的派生快照批次</b>。研究包重建路径用这条。
+     *
+     * <p><b>为什么需要显式批次：</b>派生表按批次累积（{@code DerivedLoadTemplate}
+     * 每次只删本批），实测 {@code derived_sofa} 同表并存 3 个批次、每批 6,623 行，
+     * 且每个 stay 在三批里都有行。包一旦生成，里面的图与数就是「某一批」的快照；
+     * 事后重算派生表会新增批次，若重建时按「当前批次」取数，同一份包重跑两次
+     * 会得到两份不同的数——那样 {@code compute_fingerprint} 就失去了意义。
+     * 故出包侧必须把 {@code research_dataset.snapshot_batch} 原样传进来。
+     *
+     * <p><b>{@code batch} 的取值：</b>来自 {@code research_dataset.snapshot_batch}
+     * （出包侧写进数据集快照的那个批号）；{@code null} 表示「按当前批次实时解析」，
+     * 即页面导出这类没有冻结版本可依的调用。
+     *
+     * @param key    {@code los / outcome / score}
+     * @param filter 队列筛选条件；{@code null} 或空条件等于全院口径
+     * @param batch  派生快照批次；{@code null} 表示按当前批次实时解析
+     */
+    public Built build(String key, CohortFilter filter, String batch) {
         return switch (key) {
-            case "los" -> buildLos(filter);
-            case "outcome" -> buildOutcome(filter);
-            case "score" -> buildScore(filter);
+            case "los" -> buildLos(filter, batch);
+            case "outcome" -> buildOutcome(filter, batch);
+            case "score" -> buildScore(filter, batch);
             default -> throw new ExportRefused(
                     "不支持的图表「" + key + "」，可选：" + String.join(" / ", KEYS));
         };
@@ -146,9 +176,13 @@ public class ChartExportService {
 
     // ------------------------------------------------------------ 停留时长分布
 
-    /** 取数那一步。画图在 {@link #renderLos}，两者分开的理由见 {@link #restamp} */
-    private Built buildLos(CohortFilter filter) {
-        Map<String, Object> r = charts.losDistribution(filter);
+    /**
+     * 取数那一步。画图在 {@link #renderLos}，两者分开的理由见 {@link #restamp}。
+     *
+     * @param batch 派生快照批次；{@code null} 交给 {@code ChartService} 按当前批次解析
+     */
+    private Built buildLos(CohortFilter filter, String batch) {
+        Map<String, Object> r = charts.losDistribution(filter, batch);
         requireNoError(r, "停留时长分布");
         return renderLos(r, null, null);
     }
@@ -270,9 +304,13 @@ public class ChartExportService {
 
     // ------------------------------------------------------------ 结局构成
 
-    /** 取数那一步。画图在 {@link #renderOutcome} */
-    private Built buildOutcome(CohortFilter filter) {
-        Map<String, Object> r = charts.outcomeMix(filter);
+    /**
+     * 取数那一步。画图在 {@link #renderOutcome}。
+     *
+     * @param batch 派生快照批次；{@code null} 交给 {@code ChartService} 按当前批次解析
+     */
+    private Built buildOutcome(CohortFilter filter, String batch) {
+        Map<String, Object> r = charts.outcomeMix(filter, batch);
         requireNoError(r, "结局构成");
         return renderOutcome(r, null, null);
     }
@@ -337,9 +375,16 @@ public class ChartExportService {
 
     // ------------------------------------------------------------ SOFA 子分
 
-    /** 取数那一步。画图在 {@link #renderScore} */
-    private Built buildScore(CohortFilter filter) {
-        Map<String, Object> r = charts.scoreCompare(filter);
+    /**
+     * 取数那一步。画图在 {@link #renderScore}。
+     *
+     * <p>本图的取数最依赖批次：{@code derived_sofa} 多批次并存时，
+     * 「每停留取最重一次」的 {@code MAX} 会跨批次取值。批次由这里传下去。
+     *
+     * @param batch 派生快照批次；{@code null} 交给 {@code ChartService} 按当前批次解析
+     */
+    private Built buildScore(CohortFilter filter, String batch) {
+        Map<String, Object> r = charts.scoreCompare(filter, batch);
         requireNoError(r, "评分分项");
         return renderScore(r, null, null);
     }

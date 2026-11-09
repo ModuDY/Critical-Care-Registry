@@ -37,8 +37,11 @@ class CohortApiTest {
         ResearchQueryService query = new ResearchQueryService(new DataSourceRegistry(ds), ds) {
             @Override
             public java.util.Map<String, Object> cohort(
-                    com.ccr.web.cohort.CohortFilter filter, int limit) {
-                // 不连库：只把「解析后的条件」回显出来，让用例断言解析结果
+                    com.ccr.web.cohort.CohortFilter filter, int limit, String batch) {
+                // 不连库：只把「解析后的条件」回显出来，让用例断言解析结果。
+                // 【必须覆盖三参版本】二参版本已不存在；只覆盖二参会变成
+                // 「声明了一个不被任何人调用的方法」，于是这条用例会真的去连库，
+                // 在没有数据库的环境里因为连不上而红 —— 而它想验的是参数解析。
                 java.util.Map<String, Object> m = new java.util.LinkedHashMap<>();
                 m.put("placeholder", false);
                 m.put("rows", java.util.List.of());

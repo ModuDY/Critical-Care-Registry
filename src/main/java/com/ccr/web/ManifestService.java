@@ -3,6 +3,7 @@ package com.ccr.web;
 import com.ccr.config.DataSourceProperties;
 import com.ccr.db.DataSourceRegistry;
 import com.ccr.web.cohort.CohortFilterSql;
+import com.ccr.web.cohort.DerivedSnapshot;
 import com.ccr.web.cohort.MetricRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -156,6 +157,10 @@ public class ManifestService {
     /**
      * 一次构建的取证结果。
      *
+     * @param snapshotBatch 本次构建冻在哪个派生批次上（{@link DerivedSnapshot#resolve}）。
+     *                      与 {@code load_batches} 不是一回事：后者列「表里有哪几批」，
+     *                      本字段答「读取时钉的是哪一批」。两者都缺失时，
+     *                      「这份包能不能复现」就无从回答。
      * @param missing 取不到的项，逗号分隔后写入 {@code missing_evidence}
      */
     record Evidence(String cohortFilter,
@@ -173,6 +178,7 @@ public class ManifestService {
                     String hashAlgorithm,
                     String buildTimezone,
                     String buildBy,
+                    String snapshotBatch,
                     List<String> missing,
                     String note) {
 
@@ -197,10 +203,16 @@ public class ManifestService {
      * @param filterJson 原始筛选条件 JSON
      * @param where     编译后的条件（取其 WHERE 文本与参数）
      * @param wideColumns 宽表的全部列名（按 information_schema 顺序）
+     * @param snapshotBatch 本次构建冻在哪个派生批次上。<b>由调用方解析后传入，不在本方法内解析</b>：
+     *        建宽表与取证必须用同一个批号，若两处各解析一次，
+     *        中间恰好落地一批新数据，就会出现「宽表的列取自 A 批、证据说 B 批」——
+     *        而两边各自都自洽。
      */
     void record(Connection c, String code, String tableName, String filterJson,
-                CohortFilterSql.Compiled where, List<String> wideColumns, String buildBy) {
-        Evidence ev = collect(c, tableName, filterJson, where, wideColumns, buildBy);
+                CohortFilterSql.Compiled where, List<String> wideColumns, String buildBy,
+                String snapshotBatch) {
+        Evidence ev = collect(c, tableName, filterJson, where, wideColumns, buildBy,
+                snapshotBatch);
         persist(c, code, tableName, ev);
         if (!ev.complete()) {
             // 缺失必须留在服务日志里：数据集的证据缺口不是「构建细节」，
@@ -213,7 +225,8 @@ public class ManifestService {
     // ---------- 取证 ----------
 
     private Evidence collect(Connection c, String tableName, String filterJson,
-                             CohortFilterSql.Compiled where, List<String> wideColumns, String buildBy) {
+                             CohortFilterSql.Compiled where, List<String> wideColumns,
+                             String buildBy, String snapshotBatch) {
         List<String> missing = new ArrayList<>();
 
         String whereSql = where == null ? null : clip(where.whereClause(), CLIP_COHORT_TEXT);
@@ -240,6 +253,14 @@ public class ManifestService {
         String batches = loadBatches(c, tableName);
         if (batches == null) {
             missing.add("load_batches");
+        }
+
+        // 快照批次缺失是「无法声明读取口径」，与 load_batches 缺失同级：
+        // 派生表里三批并存时，不知道钉的是哪一批，就无法重建论文里的数字。
+        // 注意 resolve 返回 null 有两种成因 —— 四表批次无交集，或某表一行都没有 ——
+        // 两种都必须留痕，不能填一个看起来合理的默认批号。
+        if (snapshotBatch == null) {
+            missing.add("snapshot_batch");
         }
 
         String algorithms = algorithmVersions(c, tableName);
@@ -276,7 +297,7 @@ public class ManifestService {
                 watermark, batches, algorithms,
                 appVersion, gitCommit, dictVersion,
                 hash, clip(String.join(",", wideColumns), CLIP_SHORT_COL), HASH_ALGORITHM,
-                tz, buildBy,
+                tz, buildBy, snapshotBatch,
                 List.copyOf(missing),
                 note(missing));
     }
@@ -345,37 +366,6 @@ public class ManifestService {
     }
 
     /**
-     * 取证用的派生表条目：{@code key} 是证据串里的标签，{@code table} 是物理表名。
-     */
-    private record DerivedTable(String key, String table) {
-    }
-
-    /**
-     * 参与取证的派生表清单。
-     *
-     * <p><b>为什么不能只遍历 {@link MetricRegistry#all()}：</b>那张登记表收的是
-     * 「可作为<b>筛选轴</b>的指标」（有 min/max 取值域、可排序），而
-     * {@code derived_fluid} 产出的是 Table 1 的累积平衡列，不是筛选轴，故不在其中。
-     * 但它的 vintage 同样必须进证据 —— <b>实测的分叉恰恰发生在「三张 registry 表
-     * vs fluid」之间</b>，只遍历 registry 会把分叉的另一半整个漏掉，
-     * 于是 manifest 看起来"各表同批"，而实际情况正相反。
-     *
-     * <p>换句话说：这份清单的判据是「哪些派生表的数据进入了本次数据集」，
-     * 与 registry 的判据「哪些指标可以拿来筛人」是两件事。
-     * 两者当前只在 fluid 上分叉，但分叉的原因不会消失。
-     */
-    private static final List<DerivedTable> DERIVED_TABLES = derivedTables();
-
-    private static List<DerivedTable> derivedTables() {
-        List<DerivedTable> t = new ArrayList<>();
-        for (MetricRegistry.Metric m : MetricRegistry.all()) {
-            t.add(new DerivedTable(m.key(), m.table()));
-        }
-        t.add(new DerivedTable("fluid", "derived_fluid"));
-        return List.copyOf(t);
-    }
-
-    /**
      * 逐指标记录「这几列的数据来自哪一次装载」，含装载时刻。
      *
      * <p><b>为什么不能是全库批次清单（这是原实现的缺陷）：</b>原 SQL 是
@@ -403,14 +393,23 @@ public class ManifestService {
      * {@code Instant.now()} 绑给全部行的，所以它记的是<b>装载起点</b>，不是耗时；
      * 看到同一表的两批时刻只差几秒时，要想到这是"起点"而非"跨度"。
      *
+     * <p><b>本方法列的是"哪几批在表里"，不回答"该读哪一批"。</b>这两个问题必须分开：
+     * 在多批共存的库上，一份数据集只能冻在其中一批上，而"该哪批"由
+     * {@link DerivedSnapshot#resolve} 决定、由 {@code research_dataset.snapshot_batch}
+     * 记录。把本方法的结果当成"读取口径"是本轮修复的那个 bug 的近亲 ——
+     * 清单看起来齐全、数字照样跨批。
+     *
      * <p>某张派生表读不到时整项记缺失（返回 {@code null}），不返回部分结果：
      * 只报部分指标会让读者以为「这份清单覆盖了全部派生层」。
      */
     private String loadBatches(Connection c, String tableName) {
         StringBuilder sb = new StringBuilder();
-        for (DerivedTable t : DERIVED_TABLES) {
+        // 表清单只从 DerivedSnapshot 取：那张映射同时被读取侧的批次解析使用。
+        // 两处各维护一份表名列表的失败模式是「证据说四张表同批、读取只钉三张」，
+        // 而两边都能跑通，只能靠人工对字符串才发现。
+        for (Map.Entry<String, String> t : DerivedSnapshot.keyToTable().entrySet()) {
             String sql = "SELECT d.load_batch, MIN(d.create_time)"
-                    + " FROM " + db + "." + t.table() + " d"
+                    + " FROM " + db + "." + t.getValue() + " d"
                     + " WHERE d.del_flag = '0' AND d.stay_id IN (SELECT stay_id_key FROM "
                     + db + "." + tableName + ")"
                     + " GROUP BY d.load_batch ORDER BY d.load_batch";
@@ -427,10 +426,10 @@ public class ManifestService {
                     if (sb.length() > 0) {
                         sb.append(';');
                     }
-                    sb.append(t.key()).append('=').append(per);
+                    sb.append(t.getKey()).append('=').append(per);
                 }
             } catch (SQLException e) {
-                log.warn("读取 {} 的装载批次失败，manifest 记该证据缺失", t.table(), e);
+                log.warn("读取 {} 的装载批次失败，manifest 记该证据缺失", t.getValue(), e);
                 return null;
             }
         }
@@ -631,13 +630,17 @@ public class ManifestService {
     // ---------- 落库 ----------
 
     private void persist(Connection c, String code, String tableName, Evidence ev) {
+        // snapshot_batch 追加在列清单末尾而不是插在中间：本方法靠<b>位置</b>绑定 23 个参数，
+        // 插在中间会让后面每个 setString 的下标整体错一位，而错位不报错——
+        // 表现是「证据串写到了隔壁列」，只能靠逐列比对才能发现。
         String sql = "INSERT INTO " + db + ".research_dataset_manifest"
                 + " (dataset_code, table_name, cohort_filter, cohort_where_sql, cohort_params,"
                 + "  base_row_count, source_watermark, load_batches, algorithm_versions,"
                 + "  app_version, git_commit, dictionary_version, content_hash, hash_columns,"
                 + "  hash_algorithm, build_timezone, build_time, build_by, evidence_status,"
-                + "  missing_evidence, evidence_note, del_flag, create_by, create_time)"
-                + " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, '0',?,?)";
+                + "  missing_evidence, evidence_note, del_flag, create_by, create_time,"
+                + "  snapshot_batch)"
+                + " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, '0',?,?,?)";
         try (PreparedStatement ps = c.prepareStatement(sql)) {
             Timestamp now = Timestamp.from(Instant.now());
             ps.setString(1, code);
@@ -663,6 +666,7 @@ public class ManifestService {
             ps.setString(21, clip(ev.note(), CLIP_NOTE));
             ps.setString(22, ev.buildBy());
             ps.setTimestamp(23, now);
+            ps.setString(24, ev.snapshotBatch());
             ps.executeUpdate();
         } catch (SQLException e) {
             // manifest 写不进去时不能让数据集变不可用：数据本身已建成。
@@ -851,6 +855,7 @@ public class ManifestService {
                 m.put("baseRowCount", rs.getObject("base_row_count"));
                 m.put("sourceWatermark", rs.getString("source_watermark"));
                 m.put("loadBatches", rs.getString("load_batches"));
+                m.put("snapshotBatch", optionalString(rs, "snapshot_batch"));
                 m.put("algorithmVersions", rs.getString("algorithm_versions"));
                 m.put("appVersion", rs.getString("app_version"));
                 m.put("gitCommit", rs.getString("git_commit"));
@@ -882,6 +887,27 @@ public class ManifestService {
         return t == null ? null
                 : DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
                 .withZone(ZoneId.systemDefault()).format(t.toInstant());
+    }
+
+    /**
+     * 读一个「可能尚未加」的列：列不存在时返回 {@code null} 而不是抛出。
+     *
+     * <p><b>为什么必须这样读：</b>{@link #load} 用 {@code SELECT *}，本方法外层的
+     * catch 会把任何 {@code SQLException} 折成 {@code available=false}。023 脚本
+     * 未执行时 {@code snapshot_batch} 这一列并不存在，{@code rs.getString("snapshot_batch")}
+     * 会抛「无效的列名」，于是<b>少一列表现为「这份数据集没有证据链」</b>——
+     * 用户会被引导去重建数据集，而真正的修法是跑一个 ALTER。
+     *
+     * <p>代价是「列存在但值为 NULL」与「列不存在」在这里不可区分。这个代价可以接受：
+     * 两种情况对调用方的含义都是「该数据集没有记录快照批次」，
+     * 处置也相同（按当前批次重建，并在包的证据里声明）。
+     */
+    private static String optionalString(ResultSet rs, String column) {
+        try {
+            return rs.getString(column);
+        } catch (SQLException e) {
+            return null;
+        }
     }
 
     /**

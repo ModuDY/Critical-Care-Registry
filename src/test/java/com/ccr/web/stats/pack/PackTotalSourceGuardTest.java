@@ -175,18 +175,35 @@ class PackTotalSourceGuardTest {
         }
 
         @Test
-        @DisplayName("total 不带 groupKey —— total 与怎么分组无关")
+        @DisplayName("total 只接 filter 与派生批次 —— 绝不带 groupKey")
         void totalHasNoGroupKey() throws IOException {
             // 带上分组键会让「分组变量有缺失」时多出一个「（缺失）」组，
             // 于是 total 变成一个不该存在的量。方法签名层面就该挡住
+            //
+            // 【本用例从"恰好 1 个参数"改成"恰好 2 个参数"】
+            // 第 2 个参数是派生快照批次（research_dataset.snapshot_batch），不是分组键。
+            // 原有的判据 `参数类型里不得出现 String` 现在不能再用了 —— 批次也是 String。
+            // 换成「恰好 2 个 + 第 2 参是 String + 方法体里必须真的把它用掉」：
+            // 只数个数会被"加了个没用上的参数"满足，而本轮真正要防的是
+            // 「收了批次却不传进条件编译」——那样 total 仍按跨批次口径数人，
+            // 与 Table 1 的分母各说一个数，两边都不报错。
             Method total = onlyMethodNamed(Table1Service.class, "total");
+            String body = methodBody(sansComments(), "total");
             assertAll(
-                    () -> assertEquals(1, total.getParameterCount(),
-                            "total 只接一个 filter 参数"),
+                    () -> assertEquals(2, total.getParameterCount(),
+                            "total 只接 filter 与 batch 两个参数"),
                     () -> assertEquals(com.ccr.web.cohort.CohortFilter.class,
                             total.getParameterTypes()[0]),
-                    () -> assertFalse(List.of(total.getParameterTypes()).contains(String.class),
-                            "不得出现 groupKey 参数"));
+                    () -> assertEquals(String.class, total.getParameterTypes()[1],
+                            "第 2 参必须是派生批次（String）"),
+                    () -> assertTrue(body.contains("DerivedSnapshot.resolve"),
+                            "batch 为 null 时必须自己解析当前批次，"
+                                    + "而不是退化成跨批次取 MAX"),
+                    () -> assertTrue(body.contains("CohortFilterSql.compile(f, db, mysql, b)"),
+                            "解析出的批次必须真的传进条件编译："
+                                    + "否则 SOFA 区间仍按跨批 MAX 筛人，分母与 Table 1 分叉"),
+                    () -> assertFalse(body.contains("groupVar"),
+                            "不得出现分组变量参数"));
         }
 
         @Test
@@ -220,8 +237,19 @@ class PackTotalSourceGuardTest {
                     () -> assertTrue(full.contains("MAX(sofa_total)")),
                     () -> assertTrue(full.contains("GROUP BY stay_id"),
                             "派生子查询必须按 stay_id 取 MAX 去扇出"),
-                    () -> assertEquals(4, countOf(full, "derived_"),
-                            "四个派生表一个不能少：SOFA / APACHE2 / KDIGO / fluid"));
+                    // 【数"左连接了几张表"而不是数 "derived_" 出现几次】
+                    // 本轮给每段子查询加了批次谓词 `DerivedSnapshot.filter(db + ".derived_sofa", batch)`，
+                    // 于是 "derived_" 在源码里出现 8 次（FROM 一次 + 谓词一次 ×4）。
+                    // 原来的 assertEquals(4, countOf(full, "derived_")) 会因此变红，
+                    // 而它要守的是「四张表一张不少」——按 JOIN 数来数才是那条判据本身。
+                    () -> assertEquals(4, countOf(full, "LEFT JOIN (SELECT stay_id"),
+                            "四个派生表一个不能少：SOFA / APACHE2 / KDIGO / fluid"),
+                    // 【每段子查询都必须带批次谓词】
+                    // 只改其中三处、漏一处不会有任何报错：漏的那张表会把该列的值
+                    // 跨批次取 MAX，其余三列是单批值——于是同一张 Table 1 里
+                    // 各列分别来自不同的数据快照，而这从数字上完全看不出来。
+                    () -> assertEquals(4, countOf(full, "DerivedSnapshot.filter("),
+                            "四段子查询必须各自钉批次，漏一段就等于那一列跨批取 MAX"));
         }
     }
 
@@ -359,14 +387,17 @@ class PackTotalSourceGuardTest {
 
         long total(com.ccr.web.cohort.CohortFilter f) {
             try {
-                return delegate.total(f);
+                // 批次传 null：这条等价守卫比的是「两个入口在同一份数据上是否同数」，
+                // 让两端各自解析当前批次即可 —— 真库上若解析出错，
+                // 两边会一起错，不会把错误伪装成"两处不一致"
+                return delegate.total(f, null);
             } catch (java.sql.SQLException e) {
                 throw new IllegalStateException("total 读库失败", e);
             }
         }
 
         java.util.Map<String, Object> build(com.ccr.web.cohort.CohortFilter f, String groupKey) {
-            return delegate.build(f, groupKey);
+            return delegate.build(f, groupKey, null);
         }
     }
 

@@ -1,6 +1,7 @@
 package com.ccr.web;
 
 import com.ccr.db.DataSourceRegistry;
+import com.ccr.web.cohort.DerivedSnapshot;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -84,6 +85,19 @@ public class ResearchQueryService {
         List<Map<String, Object>> items = new ArrayList<>();
 
         try (Connection c = registry.getResearch().getConnection()) {
+            // 【先钉批次，再谈去重】本方法有 3 条语句读派生表（sofa / kdigo / apache2）。
+            // 派生表按批次累积：DerivedLoadTemplate 重装只删本批
+            // （DELETE ... WHERE load_batch = ?），历次装载的行同时留在表里 ——
+            // 实测某院四张派生表各有 3 个批次、每批 6,623 行，且每个 stay 三批都有行。
+            //
+            // COUNT(DISTINCT stay_id) 收得住「数了几个人」，收不住「这个人的值取自哪一次装载」。
+            // 同一 stay 在 A 批 missing_item_count=3、在 B 批=2 时，跨批的 DISTINCT 会把
+            // 「某一批里存在齐全行」这件事合并成「该 stay 齐全」，而单批口径下它并不齐全；
+            // 实测 derived_apache2.total_score 有 1,663/6,623（25%）例跨批取值不一致，
+            // sofa 231 例、kdigo 133 例。故批次必须前置成读取条件，
+            // COUNT(DISTINCT) 才退回它本来的职责（同一批内防同停留多行）。
+            String b = DerivedSnapshot.resolve(c, db);
+
             // 【本方法原先一次请求发 19 条 SQL，现压到 6 条】
             //
             // 合并的依据是「同一张表、同一 WHERE」：dim_stay 的 COUNT(*) 与
@@ -114,12 +128,16 @@ public class ResearchQueryService {
             // 【不能用 SUM(CASE WHEN ...) 替代第二个 COUNT(DISTINCT)】六项齐全的停留
             // 可能有多个批次行，SUM 会把同一停留数两次，而 DISTINCT 不会。
             // 这正是本轮最容易写错的地方，故保留两个独立的 COUNT(DISTINCT)。
+            //
+            // 【钉批次】missing_item_count 是逐行取值，跨批被 DISTINCT 合并后
+            // 判定会偏向「齐全」；加批次谓词后两个计数都只看同一批装载。
             Map<String, Number> sofaStat = ScalarQuery.values(c,
                     "SELECT COUNT(DISTINCT stay_id) AS sofa,"
                             + " COUNT(DISTINCT CASE WHEN missing_item_count = "
                             + SOFA_COMPLETE_MISSING
                             + " THEN stay_id END) AS sofaComplete"
-                            + " FROM " + db + ".derived_sofa",
+                            + " FROM " + db + ".derived_sofa"
+                            + derivedBatchPredicate("derived_sofa", b),
                     "sofa", "sofaComplete");
 
             long stays = ScalarQuery.longValue(stay, "stays");
@@ -173,10 +191,13 @@ public class ResearchQueryService {
             //
             // 两个计数合成一条。这里同样不能用 SUM(CASE...) 代替 COUNT(DISTINCT)：
             // 同一停留可能有多批次行，"stage>=1 的行数" 与 "stage>=1 的停留数" 不等。
+            // 【钉批次】stage 也是逐行取值：跨批时同一 stay 可能在 A 批已分期、B 批未分期，
+            // 不钉批次的话「已分期」「AKI」两个数各自取自不同装载，彼此不可解释。
             Map<String, Number> kdigo = ScalarQuery.values(c,
                     "SELECT COUNT(DISTINCT CASE WHEN stage IS NOT NULL THEN stay_id END) AS staged,"
                             + " COUNT(DISTINCT CASE WHEN stage >= 1 THEN stay_id END) AS aki"
-                            + " FROM " + db + ".derived_kdigo",
+                            + " FROM " + db + ".derived_kdigo"
+                            + derivedBatchPredicate("derived_kdigo", b),
                     "staged", "aki");
             long kdigoStaged = ScalarQuery.longValue(kdigo, "staged");
             long kdigoAki = ScalarQuery.longValue(kdigo, "aki");
@@ -191,10 +212,17 @@ public class ResearchQueryService {
             // 原先这是两条 SQL（COUNT(DISTINCT) + AVG），合并成一条。
             // 【AVG 必须用 getObject 取成 double】用 getLong 会把 5.4 截成 5，
             // 平均缺项数这种小数指标失真且看不出来 —— ScalarQuery 内部用 getObject 规避。
+            //
+            // 【钉批次对 AVG 尤其必要】AVG(missing_item_count) 是逐行平均：
+            // 同一 stay 在 3 个批次里各占一行，跨批时它被计 3 次，
+            // 且三次取值不同（25% 的 stay 如此），于是「平均缺项数」既不是
+            // 任一单批的值、也不是按停留平均的值，无法解释。
+            // 钉死批次后 AVG 的分母才是「一批内的行数」。
             Map<String, Number> apache = ScalarQuery.values(c,
                     "SELECT COUNT(DISTINCT stay_id) AS stays,"
                             + " AVG(missing_item_count) AS avgMissing"
-                            + " FROM " + db + ".derived_apache2",
+                            + " FROM " + db + ".derived_apache2"
+                            + derivedBatchPredicate("derived_apache2", b),
                     "stays", "avgMissing");
             long apacheStays = ScalarQuery.longValue(apache, "stays");
             double apacheAvgMissing = ScalarQuery.doubleValue(apache, "avgMissing");
@@ -326,8 +354,12 @@ public class ResearchQueryService {
      *
      * @param filter 结构化筛选条件；{@code CohortFilter.empty()} 表示不筛选
      * @param limit  最多返回多少行
+     * @param batch  派生快照批次（见 {@link DerivedSnapshot#resolve}）。
+     *               {@code null} 表示由本方法自行解析「当前应读的那一批」；
+     *               显式传入用于研究包复现某一次运行的口径
      */
-    public Map<String, Object> cohort(com.ccr.web.cohort.CohortFilter filter, int limit) {
+    public Map<String, Object> cohort(com.ccr.web.cohort.CohortFilter filter, int limit,
+                                      String batch) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("placeholder", false);
         List<Map<String, Object>> rows = new ArrayList<>();
@@ -336,8 +368,15 @@ public class ResearchQueryService {
         try (Connection c = registry.getResearch().getConnection()) {
             boolean mysql = QueryDialect.isMysql(c);
 
+            // 【先定批次，再编译条件】筛选条件里可能含 SOFA / APACHE II / KDIGO 区间，
+            // 它们编译成形如 (SELECT MAX(d.col) ... WHERE d.stay_id = s.id) 的相关子查询。
+            // 那个 MAX 原本是防扇出（一个停留多行会让 JOIN 变多行），但在多批共存后
+            // 它实际是在「跨三次装载取最大值」—— 去重手段悄悄兼任了取值口径。
+            // 批号必须在这里定下来并一路传进编译，不能等聚合时再说。
+            String b = batch != null ? batch : DerivedSnapshot.resolve(c, db);
+
             com.ccr.web.cohort.CohortFilterSql.Compiled where =
-                    com.ccr.web.cohort.CohortFilterSql.compile(filter, db, mysql);
+                    com.ccr.web.cohort.CohortFilterSql.compile(filter, db, mysql, b);
 
             // 计数与取数共用同一份 FROM + WHERE，避免「算总数」和「查明细」
             // 用了不同条件——那种不一致会让「共 N 条」与列表条数永远对不上，
@@ -356,7 +395,10 @@ public class ResearchQueryService {
                     "SELECT s.id AS stay_id, s.patient_id, s.encounter_id,"
                             + " s.ward_name, s.in_depart_time, s.out_depart_time, s.los_hours,"
                             + " s.outcome, p.gender, p.birth_year, p.is_deceased" + from
-                            + com.ccr.web.cohort.CohortFilterSql.orderBy(filter, db, mysql),
+                            // 排序同样要钉批次：按 SOFA 降序时用的是同一个相关子查询，
+                            // 批次不一致会出现「筛选按 A 批、排序按跨批 MAX」，
+                            // 于是列表显示的值与排出来的顺序对不上，而两边都不报错。
+                            + com.ccr.web.cohort.CohortFilterSql.orderBy(filter, db, mysql, b),
                     safeLimit, mysql);
 
             try (PreparedStatement ps = c.prepareStatement(sql)) {
@@ -413,13 +455,27 @@ public class ResearchQueryService {
      * <p>与 {@link #cohort} 共用 {@code CohortFilterSql.compileSteps}，
      * 因此漏斗末步剩余必然等于队列 total——两处各写一遍条件，
      * 这个等式会在某个条件上悄悄失效，而两个接口单独看都正常。
+     *
+     * <p><b>批次必须与 {@link #cohort} 同源。</b>每一步的排除量都来自
+     * {@code compileSteps} 编出的条件；条件里若含 SOFA / APACHE II / KDIGO 区间，
+     * 其形态是「对每个停留取一个派生值」。派生表按批次累积时，
+     * 不钉批次的那个 {@code MAX} 就是跨批取最大 —— 于是「按 SOFA≥8 排除 120 人」
+     * 与队列页同一条件下的总数可能不同，而两个页面各自都自洽、都不报错。
+     *
+     * @param filter 结构化筛选条件；{@code CohortFilter.empty()} 表示不筛选
+     * @param batch  派生快照批次（见 {@link DerivedSnapshot#resolve}）；
+     *               {@code null} 表示由本方法自行解析「当前应读的那一批」
      */
-    public Map<String, Object> funnel(com.ccr.web.cohort.CohortFilter filter) {
+    public Map<String, Object> funnel(com.ccr.web.cohort.CohortFilter filter, String batch) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("placeholder", false);
 
         try (Connection c = registry.getResearch().getConnection()) {
             boolean mysql = QueryDialect.isMysql(c);
+
+            // 先钉批次，再编译条件：条件编出的相关子查询会把这个批号内联成
+            // load_batch 字面量（见 DerivedSnapshot.filter），故必须在 compileSteps 之前拿到。
+            String b = batch != null ? batch : DerivedSnapshot.resolve(c, db);
 
             String from = " FROM " + db + ".dim_stay s"
                     + " LEFT JOIN " + db + ".dim_patient p ON p.id = s.patient_id"
@@ -427,8 +483,10 @@ public class ResearchQueryService {
 
             long base = countCohort(c, "SELECT COUNT(*)" + from, List.of());
 
+            // 基数这一步只读 dim_stay / dim_patient（见上面的 from），不涉及派生表，
+            // 故不需要批次；但从下一步开始每条 SQL 都跑编译后的条件，必须带同一个 b。
             List<com.ccr.web.cohort.CohortFilterSql.Condition> conditions =
-                    com.ccr.web.cohort.CohortFilterSql.compileSteps(filter, db, mysql);
+                    com.ccr.web.cohort.CohortFilterSql.compileSteps(filter, db, mysql, b);
 
             List<com.ccr.web.cohort.CohortFunnel.Step> steps = new ArrayList<>();
             List<String> accumulatedFrag = new ArrayList<>();
@@ -644,6 +702,16 @@ public class ResearchQueryService {
 
         try (Connection c = registry.getResearch().getConnection()) {
             boolean mysql = QueryDialect.isMysql(c);
+
+            // 【先钉批次，再谈通过/不通过】本方法有 2 条规则读派生表（SOFA、APACHE II）。
+            // 派生表按批次累积（DerivedLoadTemplate 只删本批），同一 stay 在历次装载里
+            // 各有一行、取值可能不同。不钉批次时：
+            //   · COUNT(DISTINCT stay_id) 的分母是对的（收得住人数），
+            //   · 但「齐全 / 体征全取到」的分子是「任意一批里成立过」，
+            // 于是通过率被系统性抬高，而失败数 = 分母 − 分子 仍然算得出来、
+            // 看起来完全合理。这就是「去重手段兼任了取值口径」的具体后果。
+            String b = DerivedSnapshot.resolve(c, db);
+
             // 1. 评分解析成功率。
             //
             // 【实测纠正】成功取值不是单一的 'ok'，而是四种：
@@ -667,10 +735,14 @@ public class ResearchQueryService {
             // 依赖尚未装载的实验室与观测事实层。所以「≤1 项」永远是 0，
             // 那个阈值在当前数据下没有意义。改为按「六项齐全」判定，
             // 让 0 这个结果如实指向真实原因（事实层未装载），而不是阈值错觉。
+            //
+            // 【钉批次】分母(sofaTotal)与分子(sofaUsable)必须来自同一批装载，
+            // 否则分子可能来自 B 批、分母来自 A+B+C 三批，通过率既不是单批值也无法核对。
             long sofaTotal = scalar(c, "SELECT COUNT(DISTINCT stay_id) FROM " + db
-                    + ".derived_sofa");
+                    + ".derived_sofa" + derivedBatchPredicate("derived_sofa", b));
             long sofaUsable = scalar(c, "SELECT COUNT(DISTINCT stay_id) FROM " + db
-                    + ".derived_sofa WHERE missing_item_count = " + SOFA_COMPLETE_MISSING);
+                    + ".derived_sofa WHERE missing_item_count = " + SOFA_COMPLETE_MISSING
+                    + DerivedSnapshot.filter(db + ".derived_sofa", b));
             rules.add(rule("SOFA 完整性",
                     sofaUsable, sofaTotal - sofaUsable,
                     "六项齐全为通过；缺项数按 stay_id 去重统计（派生表可能存多个批次）"));
@@ -732,13 +804,18 @@ public class ResearchQueryService {
             //    用 12 项当分母会让通过数恒为 0，看起来像装载失败。
             //    四项体征是这套评分里数据可得性最好的一组，用它才能反映
             //    「观测事实层装了多少」这个真正在变的量。
+            //
+            //    【钉批次】四个 *_value 列是逐行取值，跨批时同一停留可能在一批里
+            //    四项都取到、另一批缺一项；不钉批次会让分子变成「任意一批里取全过」，
+            //    通过率被抬高而失败数依然算得出来 —— 唯一能看出问题的是去查原始批次。
             long apacheTotal = scalar(c, "SELECT COUNT(DISTINCT stay_id) FROM " + db
-                    + ".derived_apache2");
+                    + ".derived_apache2" + derivedBatchPredicate("derived_apache2", b));
             if (apacheTotal > 0) {
                 long apacheVitals = scalar(c, "SELECT COUNT(DISTINCT stay_id) FROM " + db
                         + ".derived_apache2 WHERE temp_value IS NOT NULL"
                         + " AND map_value IS NOT NULL AND hr_value IS NOT NULL"
-                        + " AND rr_value IS NOT NULL");
+                        + " AND rr_value IS NOT NULL"
+                        + DerivedSnapshot.filter(db + ".derived_apache2", b));
                 rules.add(rule("APACHE II 体征完整度",
                         apacheVitals, apacheTotal - apacheVitals,
                         "四项体征（体温/平均动脉压/心率/呼吸）全部取到为通过；"
@@ -756,7 +833,15 @@ public class ResearchQueryService {
         return m;
     }
 
-    /** 同一停留同一时点上 PaO2 与 FiO2 都存在的血气泡数 */
+    /**
+     * 同一停留同一时点上 PaO2 与 FiO2 都存在的血气泡数。
+     *
+     * <p><b>本条不读派生表</b>，只读 {@code fact_bloodgas} + {@code dim_item}，
+     * 因此不需要派生批次谓词。判断依据：SQL 里出现的表名只有这两张，
+     * 且没有任何 {@code derived_*} 字样 —— 本轮「先钉批次」只对读 {@code derived_*}
+     * 的语句生效，给事实表加批次条件会改掉完全不同的语义（事实表按批次覆盖写入，
+     * 但不能假定 load_batch 一定存在）。
+     */
     private long pairedBloodgas(Connection c) throws SQLException {
         // 注意：两个 CASE 拼串时不能有裸露的换行缩进，否则会把 SQL 拆断
         String sql = "SELECT COUNT(*) FROM ("
@@ -860,6 +945,33 @@ public class ResearchQueryService {
      */
     private static boolean mysqlDialect(Connection c) {
         return QueryDialect.isMysql(c);
+    }
+
+    /**
+     * 派生表的批次谓词，用于<b>本来没有 WHERE 子句</b>的计数语句。
+     *
+     * <p>{@link DerivedSnapshot#filter} 返回的片段以 {@code " AND "} 开头 ——
+     * 它假定调用方已经有 WHERE。而 KPI 与质量页里这几条是裸的
+     * {@code FROM <db>.derived_sofa}，直接把片段拼上去会得到
+     * {@code FROM x AND x.load_batch = '...'}，语法错。故这里补一个恒真的
+     * {@code WHERE 1 = 1} 当锚点，让 {@code " AND ..."} 有处可落。
+     *
+     * <p><b>为什么不顺手写成 {@code WHERE del_flag = '0'}</b>：那会改变这些计数的口径
+     * （首页 KPI 卡与质量页的通过/不通过数被 golden 断言盯着）。本轮只做
+     * 「先钉批次」一件事，不夹带口径变更 —— 两件事一起改，数字变了也说不清是谁导致的。
+     *
+     * <p>批号为空（{@code resolve} 找不到公共批次，或读库失败）时返回 {@code ""}，
+     * 语句退回原来的跨批口径。按 {@link DerivedSnapshot#filter} 的约定，
+     * 这种情况调用方必须知道自己读的是混合批次，而不是以为过滤生效了。
+     *
+     * @param table 物理表名（<b>不带</b>库名）；内部拼成
+     *              {@code <db>.<table>.load_batch} 三级限定 —— MySQL 与 DM8 都合法，
+     *              且因为该语句没有别名，不需要、也不允许新增别名
+     * @param batch 批号；null 或空白表示不过滤
+     */
+    private String derivedBatchPredicate(String table, String batch) {
+        String fragment = DerivedSnapshot.filter(db + "." + table, batch);
+        return fragment.isEmpty() ? "" : " WHERE 1 = 1" + fragment;
     }
 
     /**

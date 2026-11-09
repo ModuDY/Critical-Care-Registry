@@ -5,6 +5,7 @@ import com.ccr.db.DataSourceRegistry;
 import com.ccr.web.QueryDialect;
 import com.ccr.web.cohort.CohortFilter;
 import com.ccr.web.cohort.CohortFilterSql;
+import com.ccr.web.cohort.DerivedSnapshot;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -63,7 +64,7 @@ public class ChartService {
     private static final Logger log = LoggerFactory.getLogger(ChartService.class);
 
     /**
-     * 一次取数的范围：队列条件 + 编译结果。
+     * 一次取数的范围：队列条件 + 编译结果 + <b>钉住的派生快照批次</b>。
      *
      * <p><b>为什么要把「编译结果」和「条件」放在一起：</b>图的取数与队列、
      * Table 1、数据集宽表必须是<b>同一份</b> WHERE。各自编译一次也能跑通，
@@ -77,14 +78,35 @@ public class ChartService {
      * SQL 片段与参数，反推不出人话。图注要把条件原样写出来，
      * 否则导出的图离开页面后无从知道它是按哪批人算的。
      *
+     * <p><b>为什么「派生批次」是取数范围的一部分，而不是某个方法的内部分支：</b>
+     * 派生表按批次累积，{@code derived_sofa} 里同一个 stay 会有多行
+     * （每批一行）。「取哪一批」决定了每一列的值，它与「筛哪些 stay」
+     * 同属取数口径：两者任一变，图就换了一批数。把它和条件一起编译，
+     * 才能保证队列筛选（{@link CohortFilterSql} 里按 SOFA 判定的子查询）
+     * 与取数聚合（{@link #sofaSub}）读的是<b>同一批</b>派生行——
+     * 否则「按 SOFA≥8 筛出 200 人」与「图里 SOFA 均值」建立在两份数据上，
+     * 而两边各自都算得通。
+     *
      * @param filter 原条件，仅用于回显；空条件用 {@link CohortFilter#empty()}
      * @param sql    编译结果，WHERE 片段与参数
+     * @param batch  钉住的派生批次（见 {@link DerivedSnapshot#resolve}）。
+     *               {@code null} 表示<b>没有钉子</b>：{@link DerivedSnapshot#filter}
+     *               返回空串，读取会跨批次混合。这个状态必须由调用方显式选择，
+     *               不允许当成默认值悄悄发生
      */
-    record Scope(CohortFilter filter, CohortFilterSql.Compiled sql) {
+    record Scope(CohortFilter filter, CohortFilterSql.Compiled sql, String batch) {
 
-        static Scope of(CohortFilter filter, String db, boolean mysql) {
+        /**
+         * 编译一次取数范围。
+         *
+         * @param filter 队列条件；{@code null} 视为空条件（全院口径）
+         * @param db     目标库名，用于子查询里的库名限定
+         * @param mysql  目标库是否 MySQL 系
+         * @param batch  派生批次；{@code null} = 不钉批次
+         */
+        static Scope of(CohortFilter filter, String db, boolean mysql, String batch) {
             CohortFilter f = filter == null ? CohortFilter.empty() : filter;
-            return new Scope(f, CohortFilterSql.compile(f, db, mysql));
+            return new Scope(f, CohortFilterSql.compile(f, db, mysql, batch), batch);
         }
 
         /** 队列口径的额外 WHERE 片段（已带括号，可直接 AND 进任何已有的 WHERE） */
@@ -187,7 +209,19 @@ public class ChartService {
     }
 
     /**
-     * 停留时长分布（跟随队列筛选）。
+     * 停留时长分布（跟随队列筛选，按<b>当前</b>派生批次取数）。
+     *
+     * <p>保留这个单参入口是为了既有调用点（{@code ChartController}）与既有
+     * 守卫测试的签名契约：它与 {@code losDistribution(filter, null)} 完全等价，
+     * 即「不指定批次 → 进方法后按当前批次实时解析」。
+     * 需要固定到某个已发布的批次（研究包重建）时走两参入口。
+     */
+    public Map<String, Object> losDistribution(CohortFilter filter) {
+        return losDistribution(filter, null);
+    }
+
+    /**
+     * 停留时长分布（跟随队列筛选 + 指定派生批次）。
      *
      * <p><b>分母是多级递减的，每一级都要说出原因。</b>按
      * 「队列分母 → 有入科时间 → 时长可入档」逐级往下，任何一级被静默跳过，
@@ -199,15 +233,27 @@ public class ChartService {
      * （例如一键研究包里），就会出现同一个版本下「Table 1 的 n」与
      * 「图注的分母」相差数千例。研究包的全部意义是「从同一冻结版本
      * 可重建论文数字与图表」，数字对不上等于包不成立。
+     *
+     * @param filter 队列条件；{@code null} 等于全院口径
+     * @param batch  派生快照批次（出包侧传 {@code research_dataset.snapshot_batch}）；
+     *               {@code null} 表示按<b>当前</b>批次实时解析（见 {@link DerivedSnapshot#resolve}）
      */
-    public Map<String, Object> losDistribution(CohortFilter filter) {
+    public Map<String, Object> losDistribution(CohortFilter filter, String batch) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("placeholder", false);
         List<Map<String, Object>> rows = new ArrayList<>();
 
         try (Connection c = registry.getResearch().getConnection()) {
             boolean mysql = QueryDialect.isMysql(c);
-            Scope scope = Scope.of(filter, db, mysql);
+            // 【先钉批次，再谈聚合】派生表按批次累积（DerivedLoadTemplate 每次只删本批），
+            // 实测某院同表并存 3 个批次、每批 6,623 行，且每个 stay 在三批里都有行。
+            // 不钉批次时，下游的 EXISTS 子查询与 MAX 聚合会在三次装载之间取值。
+            // 入参 batch 为空 = 「取当前批次」，与队列 / Table 1 / 数据集读到的是同一批；
+            // 解析不出公共批次时 pinned 保持 null（不过滤），这个降级由 resolve 自己记日志。
+            // 【变量名不叫 b】本方法下方有 rows.sort((a, b) -> ...)，Java 禁止 lambda
+            // 形参遮蔽所在方法的局部变量，用 b 会直接编译失败。
+            String pinned = batch != null ? batch : DerivedSnapshot.resolve(c, db);
+            Scope scope = Scope.of(filter, db, mysql, pinned);
             String bucketExpr = bucketCase();
 
             // 图自身的边界（有入科时间）在前，队列条件在后。
@@ -312,14 +358,38 @@ public class ChartService {
         return outcomeMix(null);
     }
 
-    /** 结局构成（跟随队列筛选）。分母口径与 {@link #losDistribution} 同一套。 */
+    /**
+     * 结局构成（跟随队列筛选，按<b>当前</b>派生批次取数）。
+     *
+     * <p>与 {@link #outcomeMix(CohortFilter, String)} 传 {@code batch=null} 等价。
+     * 保留单参入口是为了既有调用点的签名契约。
+     */
     public Map<String, Object> outcomeMix(CohortFilter filter) {
+        return outcomeMix(filter, null);
+    }
+
+    /**
+     * 结局构成（跟随队列筛选 + 指定派生批次）。分母口径与
+     * {@link #losDistribution(CohortFilter, String)} 同一套。
+     *
+     * <p>本图本身只读 {@code dim_stay}，不读派生表；但队列条件里可能含
+     * 按 SOFA / KDIGO 等派生指标判定的子句，而这些子查询同样必须钉到
+     * 同一批次——否则「图里的 n」与「筛出这批人的 SOFA 取值」来自
+     * 两次不同的装载。
+     *
+     * @param filter 队列条件；{@code null} 等于全院口径
+     * @param batch  派生快照批次；{@code null} 表示按当前批次实时解析
+     */
+    public Map<String, Object> outcomeMix(CohortFilter filter, String batch) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("placeholder", false);
 
         try (Connection c = registry.getResearch().getConnection()) {
             boolean mysql = QueryDialect.isMysql(c);
-            Scope scope = Scope.of(filter, db, mysql);
+            // 【先钉批次，再谈聚合】理由见 losDistribution：派生表多批次并存，
+            // 不钉批次会让队列条件里的派生指标子查询跨三次装载取值。
+            String pinned = batch != null ? batch : DerivedSnapshot.resolve(c, db);
+            Scope scope = Scope.of(filter, db, mysql, pinned);
             List<Map<String, Object>> rows = new ArrayList<>();
 
             String figBase = " FROM " + db + ".dim_stay s"
@@ -429,7 +499,17 @@ public class ChartService {
     }
 
     /**
-     * 评分对比（跟随队列筛选）。
+     * 评分对比（跟随队列筛选，按<b>当前</b>派生批次取数）。
+     *
+     * <p>与 {@link #scoreCompare(CohortFilter, String)} 传 {@code batch=null} 等价。
+     * 保留单参入口是为了既有调用点的签名契约。
+     */
+    public Map<String, Object> scoreCompare(CohortFilter filter) {
+        return scoreCompare(filter, null);
+    }
+
+    /**
+     * 评分对比（跟随队列筛选 + 指定派生批次）。
      *
      * <p><b>这里有一处必须用子查询而不能直接 JOIN 的理由。</b>
      * {@code derived_sofa} 的唯一键含 {@code algorithm_version} /
@@ -442,19 +522,46 @@ public class ChartService {
      *   <li>{@code AVG} 把旧版本的分也算进去，均值被历史版本稀释；</li>
      *   <li>两者都<b>不会报错</b>，图照常画出来。</li>
      * </ul>
-     * 实测当前库只有 1 个版本、1 个批次，扇出尚未发生；
-     * 但这是 DDL 明确允许的状态，不能靠「本库刚好没有」来保证正确。
      * 故队列筛选作用在「每个停留取最重的一次」的子查询上，
      * 与 {@code Table1Service.selectSql} / {@code DatasetBuilderService.scoreSub}
      * 同一形态。
+     *
+     * <p><b>但子查询只是「不让一个停留变成多行」，它<b>不</b>决定「取哪一行」。</b>
+     * 上一段原本写着「实测当前库只有 1 个版本、1 个批次，扇出尚未发生」——
+     * 这句话已经过期，而且它把两类问题混成了一件：
+     * <ol>
+     *   <li><b>扇出</b>（一个停留变多行）：{@code GROUP BY s.id} 能挡住，
+     *       但它是被动的——挡的方式是让 {@code MAX} 在多个候选取一个；</li>
+     *   <li><b>取值口径</b>（从哪个批次的候选里取）：{@code MAX} 挡不住，
+     *       因为 {@code MAX} 只会告诉你「选大的那个」，不告诉你「该要哪一批」。</li>
+     * </ol>
+     * 实测（本轮取证）：{@code derived_sofa} 同表<b>并存 3 个批次、每批 6,623 行，
+     * 且每个 stay 在三批里都有行</b>；{@code sofa_total} 有 231/6,623 例
+     * 在批次间取值不一致（{@code derived_apache2} 1,663 例、{@code derived_kdigo}
+     * 133 例）。也就是说 {@code MAX(d.sofa_total)} 已经悄悄变成了
+     * <b>「跨三次装载取最大值」</b>——去重手段被拿去兼任取值口径了。
+     * 判据：<b>去重/聚合不能兼任取值口径；先钉批次，再聚合。</b>
+     *
+     * <p><b>现在的做法：</b>在 {@link #sofaSub} 的 {@code derived_sofa} 连接条件上
+     * 追加 {@link DerivedSnapshot#filter}（{@code AND d.load_batch = '<批号>'}），
+     * 把候选集先压到「一个停留一行」，{@code MAX} 于是回归它原本的唯一职责
+     * （兼容同一批次内因算法版本产生的重复行），不再跨批次做选择。
+     * 批次由本方法入口解析后经 {@link Scope#batch()} 下发，与队列条件
+     * 用的是同一个批号。
+     *
+     * @param filter 队列条件；{@code null} 等于全院口径
+     * @param batch  派生快照批次；{@code null} 表示按当前批次实时解析
      */
-    public Map<String, Object> scoreCompare(CohortFilter filter) {
+    public Map<String, Object> scoreCompare(CohortFilter filter, String batch) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("placeholder", false);
 
         try (Connection c = registry.getResearch().getConnection()) {
             boolean mysql = QueryDialect.isMysql(c);
-            Scope scope = Scope.of(filter, db, mysql);
+            // 【先钉批次，再谈聚合】本方法最依赖这一句：下面的 sofaSub 与 EXISTS
+            // 都直接读 derived_sofa，不钉批次就等于让 MAX 跨 3 个批次取值。
+            String pinned = batch != null ? batch : DerivedSnapshot.resolve(c, db);
+            Scope scope = Scope.of(filter, db, mysql, pinned);
 
             // 每个停留取最重的一次（MAX），再按子分逐项取均值。
             // 「最重的一次」与队列筛选「按最差状态判断是否入组」的临床口径一致；
@@ -544,12 +651,22 @@ public class ChartService {
             // 本类所有带参查询都靠「整体顺序绑定」，若队列条件后面再跟一个带参数的子句，
             // 参数就会错位；而错位不报错，典型症状是「筛选条件莫名不生效」。
             // 这里把 EXISTS 写在队列条件之前，正是为了守住这个约定。
+            //
+            // 【EXISTS 里的 derived_sofa 也必须钉批次】
+            // 不钉时它是「该 stay 在任一批次里有评分」，与本方法的 n（已钉批次的
+            // 缺项 ≤1 例数）不是同一个集合：note 会写成「队列 6,623 例，其中有
+            // SOFA 评分 6,623 例，缺项 ≤1 可判读 145 例」，而 6,623 那个数
+            // 由三次装载合并而来，解释不了 145 是怎么筛掉的。
+            // DerivedSnapshot.filter 内联字面量、不带占位符，
+            // 故把片段加在 d.del_flag='0' 之后不会移动任何 '?' 的位置。
             long cohortScored = scalarCount(c, "SELECT COUNT(*) AS n FROM ("
                     + "SELECT s.id FROM " + db + ".dim_stay s"
                     + " LEFT JOIN " + db + ".dim_patient p ON p.id = s.patient_id"
                     + " WHERE s.del_flag = '0'"
                     + " AND EXISTS (SELECT 1 FROM " + db + ".derived_sofa d"
-                    + " WHERE d.stay_id = s.id AND d.del_flag = '0')"
+                    + " WHERE d.stay_id = s.id AND d.del_flag = '0'"
+                    + DerivedSnapshot.filter("d", scope.batch())
+                    + ")"
                     + scope.andClause()
                     + ") t", scope);
 
@@ -754,6 +871,25 @@ public class ChartService {
      *
      * <p>别名统一为 {@code s} / {@code p}：与 {@link CohortFilterSql} 约定一致，
      * 否则编译出来的片段会引用不存在的别名，报错「未知列 s.id」。
+     *
+     * <p><b>{@code derived_sofa} 的批次钉子写在这里，而不是在子查询外面。</b>
+     * 本方法产出的是「一个停留一行」的候选集，{@code MAX} 是它的去重手段。
+     * 而 {@code derived_sofa} 按批累积（详见 {@link DerivedSnapshot} 的类注释）：
+     * 实测同表 3 个批次并存、每批 6,623 行，每个 stay 在三批里都有行。
+     * 若这里不钉批次，候选集就有 3 行/stay，{@code MAX(d.sofa_total)}
+     * 便从「去重」退化成了「跨三次装载取最大值」——实测 231/6,623 例的
+     * {@code sofa_total} 在批次间不一致，那些停留取到的值谁也没定义过。
+     * 钉批次后候选集回到 1 行/stay，{@code MAX} 只剩一个职责：
+     * 兼容同一批次内因 {@code algorithm_version} 产生的重复行。
+     *
+     * <p><b>为什么用已存在的别名 {@code d} 而不新增别名：</b>
+     * 这里 {@code derived_sofa} 已经有别名 {@code d}（{@code MAX(d.sofa_total)} 等
+     * 十处引用都靠它），再加一层别名会让这些引用全部失效；
+     * {@link DerivedSnapshot#filter(String, String)} 只拼
+     * {@code " AND d.load_batch = 'X'"}，插在既有 {@code d.del_flag = '0'}
+     * 之后即可生效，不引入第二个表别名、也不新增占位符
+     * （本类所有查询依赖「参数按整体顺序绑定」，加一个 {@code ?} 会让
+     * 后面的队列条件参数全部错位，而错位不报错）。
      */
     private String sofaSub(Scope scope) {
         return "SELECT s.id AS stay_id,"
@@ -768,7 +904,10 @@ public class ChartService {
                 + " MAX(d.renal_score) AS renal_score"
                 + " FROM " + db + ".dim_stay s"
                 + " LEFT JOIN " + db + ".dim_patient p ON p.id = s.patient_id"
+                // 【先钉批次，再聚合】把批次过滤加在 JOIN 的连接条件里：
+                // 候选行在进入 GROUP BY 之前就已被压到单批次，MAX 不再跨批选择。
                 + " JOIN " + db + ".derived_sofa d ON d.stay_id = s.id AND d.del_flag = '0'"
+                + DerivedSnapshot.filter("d", scope.batch())
                 + " WHERE s.del_flag = '0'" + scope.andClause()
                 + " GROUP BY s.id";
     }
