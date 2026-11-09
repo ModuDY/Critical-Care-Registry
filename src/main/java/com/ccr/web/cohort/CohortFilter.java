@@ -62,7 +62,33 @@ public record CohortFilter(
          * 而编译器只在类型不匹配时才报错——两个同为 {@code Integer} 的字段
          * 换位是静默的。追加到末尾，错位只会表现为「少传一个参数」这种必然报错。
          */
-        String drugKeyword
+        String drugKeyword,
+        /**
+         * 诊断名称关键词（<b>不是</b>编码）。
+         *
+         * <p><b>为什么是名称而不是编码</b>：医生记得住「脓毒症」，记不住 ICD 编码
+         * 目录里那一串 {@code A41.900}。编码留给将来的精确多选（那时前端要诊断选择器），
+         * 关键词解决「我现在就要找诊断过这个病的病人」。这与 {@code drugKeyword}
+         * 的理由同源——两个字段都遵循「医生按记得住的东西检索」。
+         *
+         * <p><b>匹配范围是该住院的<b>全部</b>诊断类型</b>，不是只匹配主要诊断。
+         * 源侧的诊断类别至少有 主要诊断 / 其它诊断 / 门诊诊断 / 入院初诊 四种，
+         * 而「查用过某诊断的病人」与「看这个病人主要诊断是什么」是两个不同的问题：
+         * 前者要覆盖全部，后者只要那一条。若这里限定主要诊断，
+         * 「查糖尿病患者的 ICU 队列」会漏掉所有把糖尿病写在「其它诊断」里的病人——
+         * 而这恰恰是多数——漏得毫无迹象，队列人数看起来完全正常。
+         *
+         * <p><b>行粒度是住院（{@code encounter_id}），不是停留。</b>
+         * 诊断是住院级概念：实测源侧 69,974 条诊断里只有 16,880 条（24.5%）
+         * 落在该次 ICU 停留的时间窗内，其余是出院诊断、他科会诊、入院前门诊诊断。
+         * 按停留关联只能覆盖 9.3% 的停留，那不是「更严谨的子集」，
+         * 是把 91% 的真实诊断当噪声扔掉。
+         *
+         * <p><b>追加在末尾，理由同 {@code drugKeyword}</b>：本 record 靠位置构造，
+         * 插在中间会让之后每个参数整体错一位；而与 {@code drugKeyword}
+         * 同为 {@code String} 的两个字段换位，编译器<b>不会</b>报错。
+         */
+        String diagnosisKeyword
 ) {
 
     /**
@@ -86,12 +112,14 @@ public record CohortFilter(
         sortBy = sortBy == null || sortBy.isBlank() ? DEFAULT_SORT : sortBy.trim();
         keyword = keyword == null || keyword.isBlank() ? null : keyword.trim();
         drugKeyword = drugKeyword == null || drugKeyword.isBlank() ? null : drugKeyword.trim();
+        diagnosisKeyword = diagnosisKeyword == null || diagnosisKeyword.isBlank()
+                ? null : diagnosisKeyword.trim();
     }
 
     /** 全空条件：不筛选 */
     public static CohortFilter empty() {
         return new CohortFilter(null, null, null, Set.of(), null, null, null, null,
-                null, null, null, null, null, null, false, DEFAULT_SORT, true, null);
+                null, null, null, null, null, null, false, DEFAULT_SORT, true, null, null);
     }
 
     /**
@@ -112,7 +140,8 @@ public record CohortFilter(
         return new CohortFilter(q.trim(), ageMin, ageMax, genders,
                 sofaMin, sofaMax, apache2Min, apache2Max,
                 kdigoMin, kdigoMax, inDepartFrom, inDepartTo,
-                losDaysMin, losDaysMax, onlyDeceased, sortBy, sortDesc, drugKeyword);
+                losDaysMin, losDaysMax, onlyDeceased, sortBy, sortDesc, drugKeyword,
+                diagnosisKeyword);
     }
 
     /** 条件是否全部为空——用于区分「没筛选」与「筛出 0 条」 */
@@ -124,7 +153,10 @@ public record CohortFilter(
                 && losDaysMin == null && losDaysMax == null && !onlyDeceased
                 // drugKeyword 也要算进来：漏了它，只按药筛的查询会被 isEmpty()
                 // 判成「没筛选」，某些按空条件短路取全量的路径就会绕开这个条件
-                && drugKeyword == null;
+                && drugKeyword == null
+                // 同理：只按诊断筛的查询若被 isEmpty() 判成「没筛选」，
+                // 返回的会是全部停留，而页面看不出任何异常
+                && diagnosisKeyword == null;
     }
 
     /**
@@ -181,6 +213,18 @@ public record CohortFilter(
         List<String> out = new ArrayList<>();
         if (keyword != null) {
             out.add("关键词：" + keyword);
+        }
+        // 【这里补的是两个既有缺陷，不是新功能】
+        // 此前 describe() 只回显 keyword，用药与诊断两个条件各在 CohortFilterSql 里
+        // 编进了 WHERE，却在回显里一行都没有。回显漏项的后果与「条件丢失」完全一样：
+        // 用户看到「系统认为我筛了什么」少了一条，唯一的合理解释就是系统没筛它。
+        // 于是他会把条件再填一遍、或者干脆认为这个筛选坏了——而实际一直是生效的。
+        // 用药与诊断同属「加了筛选但回显漏了」，故一并补上。
+        if (drugKeyword != null) {
+            out.add("用药：" + drugKeyword);
+        }
+        if (diagnosisKeyword != null) {
+            out.add("诊断：" + diagnosisKeyword);
         }
         if (ageMin != null || ageMax != null) {
             // 与评分区间用同一套口径：只填一侧就只说那一侧。

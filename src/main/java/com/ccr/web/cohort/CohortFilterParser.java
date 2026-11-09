@@ -39,7 +39,7 @@ public final class CohortFilterParser {
             "sofaMin", "sofaMax", "apache2Min", "apache2Max",
             "kdigoMin", "kdigoMax",
             "inDepartFrom", "inDepartTo", "losDaysMin", "losDaysMax",
-            "onlyDeceased", "sortBy", "sortDesc", "drugKeyword");
+            "onlyDeceased", "sortBy", "sortDesc", "drugKeyword", "diagnosisKeyword");
 
     /** 明确的拒绝原因，供 Controller 转成 400 */
     public static class InvalidFilterException extends RuntimeException {
@@ -181,10 +181,18 @@ public final class CohortFilterParser {
                     "药名关键词至少 2 个字符：「" + drugKeyword + "」会匹配过多药品");
         }
 
+        // 诊断名关键词：与 drugKeyword 同一族（按名称反查病人），但**刻意不设最短长度**。
+        // drugKeyword 拒绝单字符，是因为「素」「酸」「钠」能匹配近千种药，
+        // 查出来等于没筛；诊断名不同：单字诊断「癌」是有意义的检索，
+        // 设下限会让合法查询被拒——而研究者拿到的是一句「关键词太短」的 400，
+        // 他无从知道该补什么字。空串已由 textField 与 CohortFilter 归一成 null，
+        // 空条件天然等于不筛选，不需要在这里再加一层。
+        String diagnosisKeyword = textField(root, "diagnosisKeyword");
+
         return new CohortFilter(textField(root, "keyword"), ageMin, ageMax, genders,
                 sofaMin, sofaMax, apacheMin, apacheMax, kdigoMin, kdigoMax,
                 from, to, losMin, losMax, onlyDeceased,
-                sortBy, Boolean.TRUE.equals(sortDesc), drugKeyword);
+                sortBy, Boolean.TRUE.equals(sortDesc), drugKeyword, diagnosisKeyword);
     }
 
     // ---------- 取值辅助：类型与取值域统一在这里拒绝 ----------

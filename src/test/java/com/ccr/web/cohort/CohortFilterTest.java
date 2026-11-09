@@ -546,4 +546,119 @@ class CohortFilterTest {
                     "按评分排序时子查询必须带批次，实际：" + order);
         }
     }
+
+    // ================================================================
+    /**
+     * 诊断维度。
+     *
+     * <p><b>这组守的是三件「改坏也不会报错」的事：</b>
+     * <ol>
+     *   <li>条件被 isEmpty() 吞掉 → 只按诊断筛的查询返回全部病人；</li>
+     *   <li>关键词被拼进 SQL → 注入面；</li>
+     *   <li>关联键从 encounter_id 被「顺手统一」成 stay_id → 覆盖率从 24.5% 掉到 9.3%，
+     *       而队列人数看起来完全正常。这一条尤其容易被后来的重构改坏，
+     *       因为 {@code dim_stay} 的主键就叫 {@code id}，看上去更自然。</li>
+     * </ol>
+     */
+    @Nested
+    @DisplayName("诊断维度")
+    class DiagnosisFilter {
+
+        private static final String DB = "zing_ccr_db_prod";
+
+        @Test
+        @DisplayName("诊断名关键词应被解析出来")
+        void parsesDiagnosisKeyword() {
+            CohortFilter f = CohortFilterParser.parse("{\"diagnosisKeyword\":\"脓毒症\"}");
+            assertEquals("脓毒症", f.diagnosisKeyword());
+        }
+
+        @Test
+        @DisplayName("单字诊断「癌」必须被接受——诊断名不像药名，单字是有意义的检索")
+        void singleCharDiagnosisAccepted() {
+            // drugKeyword 拒绝单字符，是因为「素」「酸」「钠」能匹配近千种药；
+            // 诊断名不同：用户输入「癌」是想找肿瘤病人，这是合法查询。
+            // 若照抄 drugKeyword 的 length() < 2 下限，这条会被 400 拒掉，
+            // 而用户拿到的是一句「关键词太短」，他无从知道该补什么字。
+            CohortFilter f = CohortFilterParser.parse("{\"diagnosisKeyword\":\"癌\"}");
+            assertEquals("癌", f.diagnosisKeyword(),
+                    "单字诊断关键词必须原样保留，不能被拒绝或被丢弃");
+        }
+
+        @Test
+        @DisplayName("只看诊断的条件不得被 isEmpty() 判成「没筛选」")
+        void diagnosisOnlyFilterIsNotEmpty() {
+            // isEmpty() 为真时，按空条件短路取全量的路径会绕开这个条件，
+            // 结果是「筛了诊断却返回全部病人」——页面看不出任何异常。
+            CohortFilter f = CohortFilterParser.parse("{\"diagnosisKeyword\":\"脓毒症\"}");
+            assertFalse(f.isEmpty(), "只有诊断条件时 isEmpty() 必须为 false");
+        }
+
+        @Test
+        @DisplayName("诊断条件必须按 encounter_id 关联且用 EXISTS，关键词不得进 SQL")
+        void diagnosisUsesExistsOnEncounter() {
+            // 【三条断言各守一个已定稿的口径，改坏任何一条都不会报错】
+            // ① 关联 encounter_id：诊断是住院级概念。实测源侧 69,974 条诊断里
+            //    只有 16,880 条（24.5%）落在该次 ICU 停留的时间窗内；按 stay_id
+            //    关联只剩 9.3% 的停留，那不是「更严谨的子集」，是把 91% 的诊断扔掉。
+            // ② EXISTS 而不是 JOIN：一次住院多个诊断（「其它诊断」56,002 条），
+            //    JOIN 会让队列按诊断条数膨胀，「共 N 条」与列表条数对不上。
+            // ③ 关键词必须走参数：LIKE 的值拼进字符串就是一个注入面。
+            CohortFilter f = CohortFilterParser.parse("{\"diagnosisKeyword\":\"脓毒症\"}");
+            CohortFilterSql.Compiled c = CohortFilterSql.compile(f, DB, true);
+            String sql = c.whereClause();
+
+            assertAll(
+                    () -> assertTrue(sql.contains("fact_diagnosis"),
+                            "必须查诊断事实表：" + sql),
+                    () -> assertTrue(sql.contains("dg.encounter_id = s.encounter_id"),
+                            "必须按住院（encounter_id）关联。改成 s.id / stay_id 会把"
+                                    + "75.5% 的诊断（出院诊断、他科会诊、门诊诊断）整段丢掉：" + sql),
+                    () -> assertFalse(sql.contains("dg.stay_id"),
+                            "不得按停留关联：" + sql),
+                    () -> assertTrue(sql.contains("EXISTS"),
+                            "必须用 EXISTS：一次住院多个诊断，JOIN 会让队列按诊断条数膨胀：" + sql),
+                    () -> assertFalse(sql.contains("JOIN"),
+                            "不得 JOIN fact_diagnosis：" + sql),
+                    () -> assertFalse(sql.contains("脓毒症"),
+                            "诊断名不得拼进 SQL（注入面）：" + sql),
+                    () -> assertTrue(c.params().contains("%脓毒症%"),
+                            "诊断名应以参数形式模糊匹配，实际参数：" + c.params()));
+        }
+
+        @Test
+        @DisplayName("占位符个数必须与参数个数一致，参数值是两侧加 % 的形态")
+        void diagnosisPlaceholderMatchesParams() {
+            CohortFilter f = CohortFilterParser.parse(
+                    "{\"diagnosisKeyword\":\"脓毒症\",\"ageMin\":18}");
+            CohortFilterSql.Compiled c = CohortFilterSql.compile(f, DB, true);
+            long q = c.whereClause().chars().filter(ch -> ch == '?').count();
+            assertAll(
+                    () -> assertEquals(q, c.params().size(),
+                            "占位符 " + q + " 个但参数 " + c.params().size() + " 个，"
+                                    + "错位会把条件绑到别的列上且不报错：" + c.whereClause()),
+                    () -> assertTrue(c.params().contains("%脓毒症%"),
+                            "LIKE 的通配符应加在参数值上，而不是写进 SQL 文本："
+                                    + c.params()));
+        }
+
+        @Test
+        @DisplayName("describe() 必须同时回显「诊断」与「用药」——两处都是曾经的漏项")
+        void describeEchoesDiagnosisAndDrug() {
+            // 「按药筛过」此前在回显里完全看不见：条件编进了 WHERE，回显里一行没有。
+            // 用户看到「系统认为我筛了什么」少一条，唯一合理的解释就是系统没筛它——
+            // 于是他会重填一遍，或认为这个筛选坏了。诊断字段落地时同属这一类，
+            // 故两条一起钉死。
+            CohortFilter f = CohortFilterParser.parse(
+                    "{\"drugKeyword\":\"万古霉素\",\"diagnosisKeyword\":\"脓毒症\"}");
+            List<String> d = f.describe();
+            String joined = String.join(" | ", d);
+
+            assertAll(
+                    () -> assertTrue(joined.contains("用药：万古霉素"),
+                            "用药条件必须回显，否则用户以为没筛：" + joined),
+                    () -> assertTrue(joined.contains("诊断：脓毒症"),
+                            "诊断条件必须回显：" + joined));
+        }
+    }
 }

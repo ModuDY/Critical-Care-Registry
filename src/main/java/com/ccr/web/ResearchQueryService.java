@@ -341,8 +341,10 @@ public class ResearchQueryService {
      * 真实队列表（支持结构化条件筛选，T5.2）。
      *
      * <p><b>只列出有真实停留的患者，不做任何编造。</b>
-     * 诊断与结局当前事实层无来源，返回 null 而不是「重症肺炎」「存活」这类
-     * 看起来合理的假值。
+     * 取不到值就返回 null，不返回「重症肺炎」「存活」这类看起来合理的假值。
+     * 诊断已接事实层（{@code fact_diagnosis}，行粒度=住院），
+     * 每次住院取唯一一条主要诊断；源系统 2025 年才上线诊断，
+     * 早年入院者本就为空——响应里的 {@code diagnosisCoverage} 就是这个缺口的大小。
      *
      * <p><b>筛选走 {@link com.ccr.web.cohort.CohortFilterSql} 编译的参数化 SQL。</b>
      * 不接收任何 SQL 片段：方案 §14.6 要求「仅生成受控 filter_json，禁止自由 SQL」。
@@ -391,10 +393,46 @@ public class ResearchQueryService {
 
             long total = countCohort(c, "SELECT COUNT(*)" + from, where.params());
 
+            // 【诊断覆盖率：为什么必须连着人数一起给，而不是等用户自己发现「怎么一半是 —」】
+            // 源系统 2025 年才上线诊断：2020–2023 年入院的病人在源库就没有诊断记录，
+            // 2024 年仅 13 例，2025 年 39%，2026 年 91.8%。于是「同样的筛选条件，
+            // 换个年份区间，诊断列一半是空」会让研究者以为平台在丢数据。
+            // 覆盖率把这个「年份断层」变成页面上一个可读的数字。
+            //
+            // from 里已经带了 WHERE s.del_flag = '0'，故这里用 AND 直接拼，
+            // 不能写第二个 WHERE（那会变成语法错误，且只在含筛选条件时才出现）。
+            long diagCovered = countCohort(c,
+                    "SELECT COUNT(*)" + from
+                            + " AND EXISTS (SELECT 1 FROM " + db + ".fact_diagnosis dg"
+                            + "  WHERE dg.encounter_id = s.encounter_id AND dg.del_flag = '0'"
+                            + "    AND dg.is_primary_final = '1')",
+                    where.params());
+
+            Map<String, Object> diag = new LinkedHashMap<>();
+            diag.put("covered", diagCovered);
+            diag.put("total", total);
+            // 一位小数：覆盖率是给人看的判断依据，写成 0.91789… 只会让人去数小数位
+            diag.put("percent", total == 0 ? 0 : Math.round(diagCovered * 1000.0 / total) / 10.0);
+            m.put("diagnosisCoverage", diag);
+
             String sql = QueryDialect.limit(
                     "SELECT s.id AS stay_id, s.patient_id, s.encounter_id,"
                             + " s.ward_name, s.in_depart_time, s.out_depart_time, s.los_hours,"
-                            + " s.outcome, p.gender, p.birth_year, p.is_deceased" + from
+                            + " s.outcome, p.gender, p.birth_year, p.is_deceased"
+                            // 【主要诊断】这一列此前在 cohortRow 里硬编码 null，
+                            // 页面显示「—」，医生会读成「这个病人没有诊断」——
+                            // 而源库有 69,974 条诊断，只是从没接进来。
+                            //
+                            // is_primary_final='1' 在**每次住院内至多一行**（见
+                            // deploy/sql/mysql/026 的表头），故外层 MAX 只是「取那个值」，
+                            // 不是聚合口径，不会改变行数。
+                            //
+                            // 用 MAX 而不是 LIMIT 1：DM8 不支持 LIMIT，而 MySQL 的相关子查询里
+                            // 写 LIMIT 极易写成扇出（把外层行按子查询行数放大），
+                            // 且两种方言各写一套等于两份口径。
+                            + ", (SELECT MAX(dg.diag_name) FROM " + db + ".fact_diagnosis dg"
+                            + " WHERE dg.encounter_id = s.encounter_id AND dg.del_flag = '0'"
+                            + "    AND dg.is_primary_final = '1') AS diagnosis" + from
                             // 排序同样要钉批次：按 SOFA 降序时用的是同一个相关子查询，
                             // 批次不一致会出现「筛选按 A 批、排序按跨批 MAX」，
                             // 于是列表显示的值与排出来的顺序对不上，而两边都不报错。
@@ -416,7 +454,7 @@ public class ResearchQueryService {
             m.put("limit", safeLimit);
             m.put("filter", filter.describe());
             m.put("filterEmpty", filter.isEmpty());
-            m.put("note", cohortNote(total, rows.size(), filter));
+            m.put("note", cohortNote(total, rows.size(), filter, diagCovered));
         } catch (SQLException e) {
             log.error("队列查询失败", e);
             m.put("error", "数据库查询失败：" + e.getMessage());
@@ -592,21 +630,51 @@ public class ResearchQueryService {
      *   <li>筛出 0 条 → 是条件太严，不是库是空的；</li>
      *   <li>命中数超过返回上限 → 只给了前 N 条，总数在 total 里。</li>
      * </ol>
+     *
+     * <p><b>诊断覆盖率偏低时要主动解释年份断层</b>（{@code diagCovered < total}）：
+     * 只给一个「覆盖 412/1,306 例（31.5%）」的数字，读者会以为是本平台在丢数据，
+     * 或者去查自己的筛选条件。真实原因是源系统 2025 年才上线诊断。
+     * 而覆盖率低于 50% 时这句话尤其要紧：**按诊断筛选会把早年病人整段排除**，
+     * 纳排流程里必须写明时间窗，否则这篇论文的队列定义无法被复现。
+     *
+     * @param diagCovered 本次队列里带主要诊断的停留数（见 {@link #cohort}）
      */
-    private static String cohortNote(long total, int returned, com.ccr.web.cohort.CohortFilter f) {
+    private static String cohortNote(long total, int returned, com.ccr.web.cohort.CohortFilter f,
+                                     long diagCovered) {
+        // 覆盖率提示单独成段，拼在统一的出口，而不是在下面每个 return 里各抄一遍
+        // （漏抄一处就少一句解释，而且不报错）
+        StringBuilder sb = new StringBuilder();
         if (!f.isEmpty() && total == 0) {
             return "当前条件下没有匹配的停留。条件可能过严，或该指标尚未装载；"
                     + "请放宽条件后重试，不要据此判断库中没有这类患者";
         }
         if (f.isEmpty()) {
-            return "未设置筛选条件，列出的是全部「未逻辑删除」的 ICU 停留；"
-                    + "诊断与结局当前事实层无来源，故留空而不是填示例值";
+            sb.append("未设置筛选条件，列出的是全部「未逻辑删除」的 ICU 停留；")
+                    // 【这句话此前写错了，必须说清现状】
+                    // 原文是「诊断与结局当前事实层无来源，故留空而不是填示例值」——
+                    // 诊断已经有来源了（fact_diagnosis，6.9 万行）。留着那句话，
+                    // 页面会在诊断列明明有值的时候告诉用户「没有来源」，自相矛盾。
+                    .append("结局列在未结算时为空（is_finalized=0 时 outcome 是 unknown）；")
+                    .append("诊断为空表示该次住院在源库没有诊断记录")
+                    .append("（源系统 2025 年才上线诊断，2020–2023 年普遍为空），")
+                    .append("不是本平台丢弃");
+        } else if (total > returned) {
+            sb.append("符合条件共 ").append(total).append(" 条，已按排序返回前 ")
+                    .append(returned).append(" 条；调整上限或加严条件可缩小范围");
+        } else {
+            sb.append("符合条件共 ").append(total).append(" 条，已全部返回");
         }
-        if (total > returned) {
-            return "符合条件共 " + total + " 条，已按排序返回前 " + returned
-                    + " 条；调整上限或加严条件可缩小范围";
+        if (total > 0 && diagCovered < total) {
+            double percent = Math.round(diagCovered * 1000.0 / total) / 10.0;
+            sb.append("本队列主要诊断覆盖 ").append(diagCovered).append("/").append(total)
+                    .append(" 例（").append(percent).append("%）。");
+            if (percent < 50.0) {
+                sb.append("覆盖率偏低主要来自源系统的上线时间：2020–2023 年为 0，")
+                        .append("2024 年仅 13 例，2025 年 39%，2026 年 91.8%。")
+                        .append("按诊断筛选会把早年病人整段排除，纳排流程里必须写明时间窗。");
+            }
         }
-        return "符合条件共 " + total + " 条，已全部返回";
+        return sb.toString();
     }
 
     private Map<String, Object> cohortRow(ResultSet rs) throws SQLException {
@@ -654,8 +722,19 @@ public class ResearchQueryService {
         // 未结算时 is_finalized=0，outcome 会是 unknown —— 原样返回，不美化成「存活」。
         row.put("outcome", rs.getString("outcome"));
 
-        // 这一项确实没有数据来源：留 null 让页面显示「—」，不填假值
-        row.put("diagnosis", null);
+        // 【这一列此前是硬编码 null，理由还是「没有数据来源」——现在有了】
+        // 取的是**该次住院**的主要诊断（fact_diagnosis.is_primary_final='1'）。
+        // 两条必须让读的人知道的边界：
+        // ① 行粒度是住院，不是停留。一次住院有两次 ICU 停留时，两条停留会显示
+        //    同一个主要诊断——临床上这是对的（同一个病、同一次住院），
+        //    但按停留计数做例数统计时必须知道这一点，否则同一个诊断会被数两次。
+        // ② 源系统 2025 年才上线诊断，2020–2023 年入院的病人在源库就没有诊断记录，
+        //    不是本平台丢的。覆盖率见响应里的 diagnosisCoverage。
+        //
+        // 取不到值时**保持 null**，不填「未知」「无」之类的字符串：
+        // null 让页面显示「—」，而「—」在中文界面里读作「没数据」，正好；
+        // 填「无」则是一句断言——断言这个病人没有诊断，而我们并不知道。
+        row.put("diagnosis", rs.getString("diagnosis"));
         return row;
     }
 
