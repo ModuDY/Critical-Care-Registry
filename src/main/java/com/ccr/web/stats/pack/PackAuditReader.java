@@ -106,7 +106,10 @@ public class PackAuditReader {
         }
 
         String sql = "SELECT e.export_code, e.dataset_code, e.recipient, e.purpose, "
-                + "       e.export_by, e.create_time, e.file_size, e.desensitize_note, "
+                // row_count 必须出现在这里：readRow 要读它，漏选时 rs.getLong("row_count")
+                // 直接抛「Unknown label」，整个审计列表 500，而 SQL 本身语法完全正确——
+                // 这种错不会在编译期暴露，只能靠端点测试发现。
+                + "       e.export_by, e.row_count, e.create_time, e.file_size, e.desensitize_note, "
                 + "       t.id AS task_id, t.pack_id, t.zip_path, t.run_status "
                 + "FROM " + db + ".research_export e "
                 + "LEFT JOIN " + db + ".research_pack_task t ON t.export_code = e.export_code "
