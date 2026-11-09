@@ -333,6 +333,26 @@ function inlineScripts(html) {
     ok('详情页至少有一个页面链接到它', unreachableDetail.length === 0,
         '无任何入口: ' + unreachableDetail.join(','));
 
+    // 步骤页与工作台之间要闭得上环。
+    //
+    // 只要求「有个链接指向工作台」是不够的——队列/变量/基线/出包四页的页头
+    // 本来就有返回链接（面包屑），那条解决的是「怎么回去」，不解决「回去然后呢」。
+    // 真正的缺口在动作完成之后：用户在基线页出完 Table 1、记下这一步，
+    // 第 5 步「出包」的入口在工作台那张卡上，而页面没告诉他。
+    // 这与最初「新建课题后下一步没有操作」是同型缺陷，只是发生在更靠后的位置。
+    //
+    // 所以前三个步骤页要求出现「回工作台，继续第 N 步」这种前进引导；
+    // 出包是最后一步，后面没有下一步，只要求能回去看五步是否已齐。
+    const backTrack = { cohort: '第 3 步', variables: '第 4 步', baseline: '第 5 步' };
+    const noForward = Object.keys(backTrack).filter((p) => {
+        const s = fs.readFileSync(path.join(appDir, p + '.html'), 'utf8');
+        return s.indexOf('回工作台，继续' + backTrack[p]) < 0;
+    });
+    ok('步骤页记下之后给了继续下一步的入口', noForward.length === 0,
+        '缺前进引导: ' + noForward.join(','));
+    ok('出包页能回到工作台', fs.readFileSync(path.join(appDir, 'pack.html'), 'utf8')
+        .indexOf('/app/workspace?code=') >= 0);
+
     // 品牌下沿不得用渐变：1px 高度上的渐变读作"线断了"，不是"渐隐"
     const brandAfter = (cssCode.match(/\.side-brand::after\s*\{[^}]*\}/g) || []).join('\n');
     ok('品牌下沿铜线不用渐变', !/gradient/.test(brandAfter),

@@ -511,6 +511,14 @@
                         throw new Error(r.error);
                     }
                     btn.textContent = '已记下';
+                    // 记完就该回工作台：第 4 步「出表」的入口在工作台那张卡上，
+                    // 不引导的话用户会停在这个字典页，以为下一步还得在这里点。
+                    // 标签写「继续第 4 步」而不是「返回」——回退是动作，前进是目的。
+                    var back = document.createElement('a');
+                    back.className = 'btn btn-sm';
+                    back.href = '/app/workspace?code=' + encodeURIComponent(projectCode);
+                    back.textContent = '回工作台，继续第 4 步';
+                    btn.parentNode.appendChild(back);
                 } catch (e) {
                     btn.disabled = false;
                     btn.textContent = '记下这一步';

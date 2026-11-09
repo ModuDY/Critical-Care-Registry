@@ -647,6 +647,12 @@
                         throw new Error(r.error);
                     }
                     btn.textContent = '已记下';
+                    // 同上一步：第 5 步「出包」的入口在工作台上，不在这里。
+                    var back = document.createElement('a');
+                    back.className = 'btn btn-sm';
+                    back.href = '/app/workspace?code=' + encodeURIComponent(projectCode);
+                    back.textContent = '回工作台，继续第 5 步';
+                    btn.parentNode.appendChild(back);
                 } catch (e) {
                     btn.disabled = false;
                     btn.textContent = '记下这一步';
