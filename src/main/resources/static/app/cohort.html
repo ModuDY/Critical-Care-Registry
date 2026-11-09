@@ -656,6 +656,40 @@
                 '命中依据不是「主要诊断」这一列：表中的诊断名可能不是所筛的词，也可能为空。'));
         }
 
+        /**
+         * 结果标题旁的两个计数：「1,306 条停留 · 1,183 例患者」。
+         *
+         * <p><b>为什么两个数都要说：</b>一次住院可能有多条 ICU 停留，所以
+         * `total`（dim_stay 行数）与 `patientTotal`（去重患者数）不是同一个量。
+         * 只说「条停留」，读者会去别处找人数；只留「例患者」，就等于把停留数
+         * 谎报成人数——论文方法学部分的「共纳入 N 例患者」会照着抄走。
+         * 两个数出自后端同一条 SQL 的两个聚合，「停留数 &lt; 患者数」这种组合
+         * 结构上不可能出现，故前端不做一致性校验。
+         *
+         * <p><b>不要用 rows 在客户端去重算人数：</b>rows 只是当前页（默认 50 条），
+         * 算出来是「本页有几个人」。它和真实患者数在数值接近时最难发现——
+         * 47 与 1,183 摆在一起，没人会看出前者是错的，但论文里写的就是 47。
+         *
+         * <p><b>patientTotal 缺失时只显示停留数：</b>这个字段是后加的，旧前端配新
+         * 后端、或反向，都可能拿不到。既不能显示「0 例患者」（`Number(null) === 0`
+         * 会把它变成 0），也不能显示「— 例患者」（「—」在本站表示「查不到」，
+         * 而这里只是「这一版响应没有这个字段」）。
+         *
+         * @param {?{total:number, patientTotal:?(number|string)}} d 队列响应顶层
+         * @returns {string} 已格式化的计数文本；`total` 缺失或为 0 时返回空串
+         */
+        function countText(d) {
+            // 0 与缺失同样不显示：与改动前一致（0 条时表区自己会说「没有匹配的记录」）
+            if (!d || !d.total) return '';
+            var stayText = CCR.n(d.total) + ' 条停留';
+            var p = d.patientTotal;
+            // 只认真正给了数的情形：null / undefined / '' / 非数字 一律视为「没有」
+            if (p === null || p === undefined || p === '' || !isFinite(Number(p))) {
+                return stayText;
+            }
+            return stayText + ' · ' + CCR.n(p) + ' 例患者';
+        }
+
         async function render() {
             var f = collect();
             var qs = Object.keys(f).length
@@ -684,10 +718,7 @@
             }
 
             renderEcho(data.filter, data.filterEmpty);
-            // 与覆盖率、漏斗统一叫「条停留」：data.total 是 dim_stay 行数，
-            // 同一屏里「条记录 / 条停留 / 例」三种叫法会让人以为说的是三件事。
-            document.getElementById('total').textContent =
-                data.total ? CCR.n(data.total) + ' 条停留' : '';
+            document.getElementById('total').textContent = countText(data);
             document.getElementById('resultNote').innerHTML =
                 data.note ? CCR.caption(CCR.escape(data.note)) : '';
 
