@@ -1114,8 +1114,12 @@
         function renderItemCoverage(cov, f) {
             var slot = document.getElementById('itemCoverageNote');
             if (!slot) return;
-            // 队列为空时后端不给 total，这里也就没什么可说的（理由同 renderCoverage）
-            if (!cov || !cov.total) {
+            // 【守卫不能写成 cov.total】后端 itemCoverage 的形状是
+            // {observations:{covered,total,percent}, labs:{...}}——**顶层没有 total**，
+            // 分母在两块各自里面。写成 `!cov.total` 会恒真，于是整块提示永远不显示，
+            // 而「不显示」在页面上和「本次不需要提示」长得一模一样，
+            // 没有任何现象能暴露它（这一条是被 tools/cohort-render-check.js 抓出来的）。
+            if (!cov) {
                 slot.innerHTML = '';
                 return;
             }
@@ -1126,17 +1130,16 @@
                 return;
             }
 
-            var total = Number(cov.total);
             var html = '';
 
             if (hasObs) {
-                html += itemCoverageLine(cov.observations, total, '观察项',
+                html += itemCoverageLine(cov.observations, '观察项',
                     '观察项来自监护记录，目前尚未装载到全部停留（补数批次未跑完）；'
                     + '按观察项筛选时，没有记录的停留会被排除——那是数据缺口，'
                     + '不是「这些病人没监测过」。');
             }
             if (hasLab) {
-                html += itemCoverageLine(cov.labs, total, '检验',
+                html += itemCoverageLine(cov.labs, '检验',
                     '检验记录只覆盖部分住院，且源系统目前接入的检验项目很少；'
                     + '按检验筛选时，没接进来的项目表现为「查不到」，'
                     + '同样不能读成「病人没做这项检验」。');
@@ -1147,17 +1150,23 @@
         /**
          * 一条覆盖率提示。分子分母都来自后端，这里只负责措辞与百分比兜底。
          *
+         * <p>分母用<b>各块自己的</b> total，不在外面共用一个：观察项与检验的分母
+         * 今天都是停留数，但那是巧合而不是约束。共用会掩盖「有一天两者口径不同」
+         * 这件事——而那种错算出来的百分比看起来完全正常。
+         *
          * <p>percent 必须先判 null / ''：{@code Number(null) === 0}，
          * 直接转换会把「没给百分比」变成「覆盖 0%」，进而误报一条数据缺口说明。
          */
-        function itemCoverageLine(cov, total, label, cause) {
-            if (!cov) return '';
+        function itemCoverageLine(cov, label, cause) {
+            if (!cov || !cov.total) return '';
+            var total = Number(cov.total);
+            if (!isFinite(total) || total <= 0) return '';
             var covered = Number(cov.covered);
             if (!isFinite(covered)) covered = 0;
             var pct = (cov.percent === null || cov.percent === undefined || cov.percent === '')
                 ? NaN
                 : Number(cov.percent);
-            if (!isFinite(pct)) pct = total > 0 ? (covered / total) * 100 : 0;
+            if (!isFinite(pct)) pct = (covered / total) * 100;
             var pctText = pct.toFixed(1).replace(/\.0$/, '') + '%';
 
             var html = CCR.caption('本队列 <b>' + CCR.n(covered) + '/' + CCR.n(total)
