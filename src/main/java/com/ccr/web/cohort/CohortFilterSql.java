@@ -107,33 +107,8 @@ public final class CohortFilterSql {
         // 【诊断维度】诊断名反查病人。此前 19 个条件里没有任何一项碰得到诊断——
         // 而 fact_diagnosis 有 6.9 万行、diag_name 非空，数据一直在建，
         // 队列页那一列却一直硬编码 null。
-        if (f.diagnosisKeyword() != null) {
-            // 【为什么关联 encounter_id 而不是 stay_id】诊断是**住院级**概念。
-            // 实测源表 69,974 条诊断里只有 16,880 条（24.5%）落在该次 ICU 停留的
-            // 时间窗内；其余 75.5% 是出院诊断、他科会诊、入院前门诊诊断、损伤与死亡原因，
-            // 它们都属于这次住院，只是不落在 ICU 那段日子里。
-            // 按 stay_id 关联只能覆盖 9.3% 的停留——那不是「更严谨的子集」，
-            // 是把 91% 的真实诊断当噪声扔掉，而队列人数看起来完全正常。
-            //
-            // 【为什么用 EXISTS 而不是 JOIN】一次住院有多个诊断
-            // （实测「其它诊断」就有 56,002 条）。JOIN 会让队列按诊断条数膨胀，
-            // 「共 N 条」与列表条数对不上、而且一句错都不报。EXISTS 只判存在性。
-            //
-            // 【为什么不匹配 is_primary】按诊断名反查要覆盖**全部**诊断类型：
-            // 「查糖尿病患者的 ICU 队列」若只匹配主要诊断，会漏掉所有把糖尿病
-            // 写在「其它诊断」里的病人——而那恰恰是多数。主要诊断只用于**展示**
-            // （见 ResearchQueryService 里 is_primary_final 那一列），两件事不能混。
-            //
-            // 【性能：为什么 LIKE '%x%' 用不上索引也不用改】
-            // diag_name 上有 idx_fact_diagnosis_name，但前导通配的 LIKE 无法用它，
-            // 这里是有意接受全表扫：表只有 7 万行级，全表扫在毫秒级。
-            // 写清这一条，是为了别让后来的人以为「漏了索引」而去加一个
-            // 永远不会被用到的索引，或者更糟——把 LIKE 改成等值匹配以「用上索引」。
-            steps.add(new Condition("诊断「" + f.diagnosisKeyword() + "」",
-                    List.of("EXISTS (SELECT 1 FROM " + db + ".fact_diagnosis dg"
-                            + "  WHERE dg.encounter_id = s.encounter_id AND dg.del_flag = '0'"
-                            + "    AND dg.diag_name LIKE ?)"),
-                    List.of("%" + f.diagnosisKeyword() + "%")));
+        if (!f.diagnosisKeywords().isEmpty()) {
+            steps.add(diagnosisStep(f, db));
         }
 
         if (f.keyword() != null) {
@@ -254,6 +229,83 @@ public final class CohortFilterSql {
         }
 
         return steps;
+    }
+
+    /**
+     * 诊断条件：多关键词 × 两种连接方式。
+     *
+     * <p><b>为什么关联 encounter_id 而不是 stay_id：</b>诊断是<b>住院级</b>概念。
+     * 实测源表 69,974 条诊断里只有 16,880 条（24.5%）落在该次 ICU 停留的
+     * 时间窗内；其余 75.5% 是出院诊断、他科会诊、入院前门诊诊断、损伤与死亡原因，
+     * 它们都属于这次住院，只是不落在 ICU 那段日子里。
+     * 按 stay_id 关联只能覆盖 9.3% 的停留——那不是「更严谨的子集」，
+     * 是把 91% 的真实诊断当噪声扔掉，而队列人数看起来完全正常。
+     *
+     * <p><b>为什么用 EXISTS 而不是 JOIN：</b>一次住院有多个诊断
+     * （实测「其它诊断」就有 56,002 条）。JOIN 会让队列按诊断条数膨胀，
+     * 「共 N 条」与列表条数对不上、而且一句错都不报。EXISTS 只判存在性。
+     *
+     * <p><b>为什么不匹配 is_primary：</b>按诊断名反查要覆盖<b>全部</b>诊断类型：
+     * 「查糖尿病患者的 ICU 队列」若只匹配主要诊断，会漏掉所有把糖尿病
+     * 写在「其它诊断」里的病人——而那恰恰是多数。主要诊断只用于<b>展示</b>
+     * （见 ResearchQueryService 里 is_primary_final 那一列），两件事不能混。
+     *
+     * <p><b>【ALL 必须生成 N 个独立的 EXISTS，这是本方法最要紧的一句】</b>
+     * 一行诊断只有一个 {@code diag_name}。若为了「省一个子查询」把「且」写成
+     * 一个 EXISTS 里的两个 LIKE 相 AND：
+     * <pre>EXISTS (… AND diag_name LIKE '%脓毒症%' AND diag_name LIKE '%肾损伤%')</pre>
+     * 这个条件是<b>恒假</b>的——没有任何一行的 diag_name 能同时包含两个不同的病名。
+     * 于是「脓毒症合并急性肾损伤」永远查出 0 人。更糟的是它<b>不报错</b>：
+     * 研究者看到「共 0 条」，第一反应是「我们院没有这样的病人」，
+     * 而不是「查询写错了」。要「且」，就必须让每个诊断各自命中一行——即 N 个子查询。
+     *
+     * <p><b>ANY 则正好相反，必须合成一个 EXISTS：</b>写成 N 个 EXISTS 再用 OR 连，
+     * 语义上也对（同一批人），但数据库要跑 N 次子查询。合成一个带 OR 的 EXISTS，
+     * 一次扫描就能判定，且语义完全等价（命中任一行即成立）。
+     *
+     * <p><b>性能：为什么 LIKE '%x%' 用不上索引也不用改。</b>
+     * diag_name 上有 idx_fact_diagnosis_name，但前导通配的 LIKE 无法用它，
+     * 这里是有意接受全表扫：表只有 7 万行级，全表扫在毫秒级。
+     * 写清这一条，是为了别让后来的人以为「漏了索引」而去加一个
+     * 永远不会被用到的索引，或者更糟——把 LIKE 改成等值匹配以「用上索引」。
+     */
+    private static Condition diagnosisStep(CohortFilter f, String db) {
+        List<String> kws = f.diagnosisKeywords();
+        // 公共前缀：连表条件与过滤条件都在里面，只有 LIKE 部分随模式变化
+        String head = "EXISTS (SELECT 1 FROM " + db + ".fact_diagnosis dg"
+                + "  WHERE dg.encounter_id = s.encounter_id AND dg.del_flag = '0'"
+                + "    AND ";
+        List<String> frags = new ArrayList<>();
+        List<Object> params = new ArrayList<>();
+
+        if (f.diagnosisMode() == CohortFilter.DiagMode.ANY) {
+            List<String> likes = new ArrayList<>(kws.size());
+            for (String kw : kws) {
+                likes.add("dg.diag_name LIKE ?");
+                params.add("%" + kw + "%");
+            }
+            frags.add(head + "(" + String.join(" OR ", likes) + "))");
+        } else {
+            // 每个关键词一个独立子查询，可分别命中不同的诊断行（见方法注释）
+            for (String kw : kws) {
+                frags.add(head + "dg.diag_name LIKE ?)");
+                params.add("%" + kw + "%");
+            }
+        }
+
+        // 步骤名带上连接方式：漏斗图上「诊断 2 项」看不出是且还是或，
+        // 而这两者的人数一增一减，正是研究者最需要当场核对的地方。
+        // 【连接词两侧不留空格】这是漏斗图例与 STROBE 流程图上的标签，
+        // 宽度有限；「」本身已经起了分隔作用，再加空格等于同一件事做两遍，
+        // 在窄图例里会长到被截断——而截断恰好会截掉「或」这个关键信息。
+        List<String> quoted = new ArrayList<>(kws.size());
+        for (String kw : kws) {
+            quoted.add("「" + kw + "」");
+        }
+        String label = kws.size() == 1
+                ? "诊断" + quoted.get(0)
+                : "诊断" + String.join(f.diagnosisMode().label(), quoted);
+        return new Condition(label, frags, params);
     }
 
     /** 区间的中文回显：两端都空时为"不限"，只有一端时写开区间 */

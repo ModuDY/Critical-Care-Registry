@@ -3,8 +3,10 @@ package com.ccr.web.cohort;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -39,7 +41,23 @@ public final class CohortFilterParser {
             "sofaMin", "sofaMax", "apache2Min", "apache2Max",
             "kdigoMin", "kdigoMax",
             "inDepartFrom", "inDepartTo", "losDaysMin", "losDaysMax",
-            "onlyDeceased", "sortBy", "sortDesc", "drugKeyword", "diagnosisKeyword");
+            "onlyDeceased", "sortBy", "sortDesc", "drugKeyword",
+            // 【diagnosisKeyword 是旧写法，必须继续认】
+            // filter_json 会被原样存进 research_dataset（DatasetBuilderService:109），
+            // 老数据集重建时会原样拿它再过一次 parser。若不认这个字段，
+            // 那些数据集在重建时直接 400 —— 数据一行没坏，却从此打不开。
+            "diagnosisKeyword", "diagnosisKeywords", "diagnosisMode");
+
+    /**
+     * 诊断关键词个数上限。
+     *
+     * <p><b>为什么要有上限：</b>一个研究队列的诊断纳排条件设到第 9 个，
+     * 通常意味着研究者真正想要的是「这几个病的合集」，那应该用 ANY 或换一种
+     * 分组方式，而不是在这里继续叠 AND。不设上限还有一层现实风险：
+     * 每个诊断一个 EXISTS 子查询，几十个叠上去的 SQL 不会报错，只会变慢，
+     * 而「慢了」在页面上表现为超时，排查方向会跑到数据库负载上。
+     */
+    private static final int MAX_DIAG_KEYWORDS = 8;
 
     /** 明确的拒绝原因，供 Controller 转成 400 */
     public static class InvalidFilterException extends RuntimeException {
@@ -185,14 +203,87 @@ public final class CohortFilterParser {
         // drugKeyword 拒绝单字符，是因为「素」「酸」「钠」能匹配近千种药，
         // 查出来等于没筛；诊断名不同：单字诊断「癌」是有意义的检索，
         // 设下限会让合法查询被拒——而研究者拿到的是一句「关键词太短」的 400，
-        // 他无从知道该补什么字。空串已由 textField 与 CohortFilter 归一成 null，
-        // 空条件天然等于不筛选，不需要在这里再加一层。
-        String diagnosisKeyword = textField(root, "diagnosisKeyword");
+        // 他无从知道该补什么字。
+        List<String> diagnosisKeywords = diagnosisKeywords(root);
+        CohortFilter.DiagMode diagnosisMode = diagnosisMode(root);
 
         return new CohortFilter(textField(root, "keyword"), ageMin, ageMax, genders,
                 sofaMin, sofaMax, apacheMin, apacheMax, kdigoMin, kdigoMax,
                 from, to, losMin, losMax, onlyDeceased,
-                sortBy, Boolean.TRUE.equals(sortDesc), drugKeyword, diagnosisKeyword);
+                sortBy, Boolean.TRUE.equals(sortDesc), drugKeyword,
+                diagnosisKeywords, diagnosisMode);
+    }
+
+    /**
+     * 读多诊断关键词：新字段 {@code diagnosisKeywords} 优先，旧字段作兼容。
+     *
+     * <p><b>两个字段同时出现时报错，不猜。</b>旧客户端只会发单数、新客户端只会发复数，
+     * 两个一起发意味着某处客户端有 bug。此时若静默取其一，用户会看到一份
+     * 「筛出来的队列」，而他并不知道系统选了哪个条件——本类开篇第一条
+     * 「任何看不懂的输入一律报错，绝不猜测」正是为此。
+     *
+     * <p><b>空项与重复项交给 {@link CohortFilter} 的紧凑构造器处理</b>，
+     * 不在这里 trim/去重：本类有三个入口（parser / empty / withKeyword），
+     * 只在 parser 里归一，另外两个入口就会把「脓毒症 且 脓毒症」这种
+     * 重复项一路带进研究包的 filter 回显。
+     */
+    private static List<String> diagnosisKeywords(JsonNode root) {
+        JsonNode n = root.get("diagnosisKeywords");
+        boolean hasNew = n != null && !n.isNull();
+        boolean hasOld = root.hasNonNull("diagnosisKeyword");
+        if (hasNew && hasOld) {
+            throw new InvalidFilterException("字段「diagnosisKeyword」与「diagnosisKeywords」"
+                    + "不能同时出现：前者是单个关键词的旧写法，后者是数组。"
+                    + "请只传「diagnosisKeywords」——系统无法判断该听哪一个");
+        }
+        if (!hasNew) {
+            // 旧写法：一个字符串即一项；空串由 textField 归一成 null，等于不筛选
+            String single = textField(root, "diagnosisKeyword");
+            return single == null ? List.of() : List.of(single);
+        }
+        if (!n.isArray()) {
+            // 只说「应为数组」会让只筛一个诊断的人反复试错，所以给出示例
+            throw new InvalidFilterException("字段「diagnosisKeywords」应为字符串数组"
+                    + "（只筛一个诊断也请传数组，如 [\"脓毒症\"]），实际是 " + n.getNodeType());
+        }
+        // 上限先于遍历判断：一是报文可预测（说清「最多 8 个」而不是只说参数错），
+        // 二是别让人用一个十万元素的数组先把内存撑起来，再被告知「太多了」
+        if (n.size() > MAX_DIAG_KEYWORDS) {
+            throw new InvalidFilterException("诊断最多 " + MAX_DIAG_KEYWORDS + " 个，实际 "
+                    + n.size() + " 个。若要查「这几个病任意一个」，请把连接方式改成「或」");
+        }
+        List<String> out = new ArrayList<>(n.size());
+        for (JsonNode e : n) {
+            if (!e.isTextual()) {
+                throw new InvalidFilterException("字段「diagnosisKeywords」的元素应为字符串，实际是 "
+                        + e.getNodeType());
+            }
+            out.add(e.asText());
+        }
+        return out;
+    }
+
+    /**
+     * 读连接方式：{@code ALL}（且）或 {@code ANY}（或），缺省「且」。
+     *
+     * <p><b>由枚举的 {@code name()} 反查，不在本类里另写一份字符串常量。</b>
+     * 两份常量就有分叉的可能：将来枚举加一个 {@code NOT}，
+     * 这里若没跟着加，用户传 {@code NOT} 会被报「不支持」——而它在别处是支持的。
+     */
+    private static CohortFilter.DiagMode diagnosisMode(JsonNode root) {
+        String v = textField(root, "diagnosisMode");
+        if (v == null) {
+            return CohortFilter.DiagMode.ALL;
+        }
+        for (CohortFilter.DiagMode m : CohortFilter.DiagMode.values()) {
+            if (m.name().equalsIgnoreCase(v)) {
+                return m;
+            }
+        }
+        // 报错时把两个取值连同它们的中文含义一起给出：
+        // 「且」与「或」的差别会让队列人数一增一减，用户必须当场看懂自己选了什么
+        throw new InvalidFilterException("字段「diagnosisMode」只能是 ALL（且，全部命中）"
+                + "或 ANY（或，命中任一），实际「" + v + "」");
     }
 
     // ---------- 取值辅助：类型与取值域统一在这里拒绝 ----------

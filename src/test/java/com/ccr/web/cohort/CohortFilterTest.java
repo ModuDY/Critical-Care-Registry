@@ -570,7 +570,9 @@ class CohortFilterTest {
         @DisplayName("诊断名关键词应被解析出来")
         void parsesDiagnosisKeyword() {
             CohortFilter f = CohortFilterParser.parse("{\"diagnosisKeyword\":\"脓毒症\"}");
-            assertEquals("脓毒症", f.diagnosisKeyword());
+            assertEquals(List.of("脓毒症"), f.diagnosisKeywords(),
+                    "旧写法 diagnosisKeyword 必须继续被接受：research_dataset 里存着老数据集，"
+                            + "重建时会原样再过一次 parser，不认它等于老数据集从此打不开");
         }
 
         @Test
@@ -581,7 +583,7 @@ class CohortFilterTest {
             // 若照抄 drugKeyword 的 length() < 2 下限，这条会被 400 拒掉，
             // 而用户拿到的是一句「关键词太短」，他无从知道该补什么字。
             CohortFilter f = CohortFilterParser.parse("{\"diagnosisKeyword\":\"癌\"}");
-            assertEquals("癌", f.diagnosisKeyword(),
+            assertEquals(List.of("癌"), f.diagnosisKeywords(),
                     "单字诊断关键词必须原样保留，不能被拒绝或被丢弃");
         }
 
@@ -659,6 +661,249 @@ class CohortFilterTest {
                             "用药条件必须回显，否则用户以为没筛：" + joined),
                     () -> assertTrue(joined.contains("诊断：脓毒症"),
                             "诊断条件必须回显：" + joined));
+        }
+
+        // ---------------------------------------------------------------- 多诊断组合
+
+        @Test
+        @DisplayName("「且」必须生成 N 个独立 EXISTS——合成一个会恒假，而且不报错")
+        void allModeUsesSeparateExistsPerKeyword() {
+            // 【这是本功能最容易写错的一处，也是唯一「写错了不报错」的一处】
+            // 一行诊断只有一个 diag_name。若把「且」实现成同一个 EXISTS 里
+            // 两个 LIKE 相 AND：
+            //     EXISTS (… AND diag_name LIKE '%脓毒症%' AND diag_name LIKE '%急性肾损伤%')
+            // 这个条件**恒假**——没有任何一行的 diag_name 能同时是两个不同的病名。
+            // 于是「脓毒症合并急性肾损伤」这个队列永远查出 0 人，而页面显示「共 0 条」；
+            // 研究者的第一反应会是「我们院没有这样的病人」，而不是「查询写错了」。
+            // 下面数的是「出现几次 fact_diagnosis」——它等于子查询个数，
+            // 是「每个诊断各自命中一行」这件事唯一能在字符串层面被断言的证据。
+            CohortFilter f = CohortFilterParser.parse(
+                    "{\"diagnosisKeywords\":[\"脓毒症\",\"急性肾损伤\"]}");
+            String sql = CohortFilterSql.compile(f, DB, true).whereClause();
+
+            assertAll(
+                    () -> assertEquals(CohortFilter.DiagMode.ALL, f.diagnosisMode(),
+                            "缺省连接方式必须是「且」：本页其余条件都是「加一条就更窄」，"
+                                    + "若默认「或」，用户填第二个诊断却发现人数变多，"
+                                    + "第一反应会是「筛选坏了」"),
+                    () -> assertEquals(2, count(sql, "fact_diagnosis"),
+                            "两个诊断必须各自开一个子查询，实际只有 "
+                                    + count(sql, "fact_diagnosis") + " 个：" + sql),
+                    () -> assertEquals(2, count(sql, "dg.diag_name LIKE ?"),
+                            "两个诊断各需一条 LIKE：" + sql),
+                    () -> assertFalse(sql.contains(" OR "),
+                            "「且」的 SQL 里不得出现 OR：" + sql));
+        }
+
+        @Test
+        @DisplayName("「或」只需一个 EXISTS，内部用 OR 连——语义等价且少扫一遍")
+        void anyModeUsesSingleExistsWithOr() {
+            // ANY 若也写成 N 个 EXISTS 再用 OR 连，语义上对（同一批人），
+            // 但数据库要跑 N 次子查询。合成一个带 OR 的 EXISTS 一次扫描即可判定。
+            CohortFilter f = CohortFilterParser.parse(
+                    "{\"diagnosisKeywords\":[\"脓毒症\",\"急性肾损伤\"],\"diagnosisMode\":\"ANY\"}");
+            String sql = CohortFilterSql.compile(f, DB, true).whereClause();
+
+            assertAll(
+                    () -> assertEquals(CohortFilter.DiagMode.ANY, f.diagnosisMode()),
+                    () -> assertEquals(1, count(sql, "fact_diagnosis"),
+                            "「或」应合成一个子查询：" + sql),
+                    () -> assertEquals(2, count(sql, "dg.diag_name LIKE ?"),
+                            "两个关键词仍各需一条 LIKE：" + sql),
+                    () -> assertTrue(sql.contains(" OR "),
+                            "「或」必须用 OR 连接两个 LIKE：" + sql));
+        }
+
+        @Test
+        @DisplayName("占位符与参数个数必须一致（两种模式都是）")
+        void bothModesKeepPlaceholdersAligned() {
+            // 参数错位不会抛异常，只会把条件绑到别的列上——查出来的人数不对，
+            // 而且没有任何报错可循。
+            for (String mode : new String[]{"ALL", "ANY"}) {
+                CohortFilter f = CohortFilterParser.parse(
+                        "{\"diagnosisKeywords\":[\"脓毒症\",\"急性肾损伤\",\"脓毒性休克\"],"
+                                + "\"diagnosisMode\":\"" + mode + "\"}");
+                CohortFilterSql.Compiled c = CohortFilterSql.compile(f, DB, true);
+                long q = c.whereClause().chars().filter(ch -> ch == '?').count();
+                assertEquals(3, q, mode + " 模式下应恰好 3 个占位符：" + c.whereClause());
+                assertEquals(q, c.params().size(),
+                        mode + " 模式占位符 " + q + " 个但参数 " + c.params().size() + " 个");
+                assertEquals(List.of("%脓毒症%", "%急性肾损伤%", "%脓毒性休克%"), c.params(),
+                        mode + " 模式参数顺序必须与关键词顺序一致，否则条件会绑到别的诊断上");
+            }
+        }
+
+        @Test
+        @DisplayName("空项丢弃、重复项去重（保序）——重复项会让回显出现「脓毒症 且 脓毒症」")
+        void normalizesBlankAndDuplicate() {
+            // 用户把「脓毒症」粘两遍是常事。不去重时 describe() 会写出
+            // 「脓毒症 且 脓毒症」，物理上等价于一个条件，但读的人会以为漏了逻辑；
+            // 更麻烦的是研究包里的 filter 回显会与别人的同一队列不一致——
+            // 两份包看起来筛的不一样，实际一样。
+            CohortFilter f = CohortFilterParser.parse(
+                    "{\"diagnosisKeywords\":[\" 脓毒症 \",\"\",\"   \",\"脓毒症\",\"急性肾损伤\"]}");
+            assertEquals(List.of("脓毒症", "急性肾损伤"), f.diagnosisKeywords(),
+                    "空项应丢弃、重复项应去重，且保留首次出现的顺序");
+        }
+
+        @Test
+        @DisplayName("顺序只取决于用户输入，不取决于哈希")
+        void orderFollowsUserInput() {
+            // describe() 的输出会进研究包的 filterEcho 与 manifest（PackBuilder），
+            // 即进产物字节。顺序若来自 HashSet 的迭代顺序，同一份条件在不同 JVM 上
+            // 会产出字节不同的包——而「同一快照重建出相同的包」正是本模块存在的理由。
+            String a = CohortFilterParser.parse(
+                    "{\"diagnosisKeywords\":[\"乙\",\"甲\",\"丙\"]}").describe().toString();
+            String b = CohortFilterParser.parse(
+                    "{\"diagnosisKeywords\":[\"丙\",\"乙\",\"甲\"]}").describe().toString();
+            assertTrue(a.contains("乙 且 甲 且 丙"), "应按输入顺序回显，实际：" + a);
+            assertTrue(b.contains("丙 且 乙 且 甲"), "应按输入顺序回显，实际：" + b);
+        }
+
+        @Test
+        @DisplayName("describe() 三种文案：单项不带连接词，多项带且/或")
+        void describeTextForOneAndMany() {
+            // 单项不写连接词：只有一个诊断时，「诊断：脓毒症 且 …」里那个连接词
+            // 后面什么都没有，读起来像漏了一项；而单项本来也不存在连接方式。
+            String one = String.join(" | ", CohortFilterParser.parse(
+                    "{\"diagnosisKeywords\":[\"脓毒症\"]}").describe());
+            String all = String.join(" | ", CohortFilterParser.parse(
+                    "{\"diagnosisKeywords\":[\"脓毒症\",\"急性肾损伤\"]}").describe());
+            String any = String.join(" | ", CohortFilterParser.parse(
+                    "{\"diagnosisKeywords\":[\"脓毒症\",\"急性肾损伤\"],"
+                            + "\"diagnosisMode\":\"ANY\"}").describe());
+
+            assertAll(
+                    () -> assertEquals("诊断：脓毒症", one, "单项不应出现连接词：" + one),
+                    () -> assertEquals("诊断：脓毒症 且 急性肾损伤", all, "「且」的回显：" + all),
+                    () -> assertEquals("诊断：脓毒症 或 急性肾损伤", any, "「或」的回显：" + any));
+        }
+
+        @Test
+        @DisplayName("漏斗步骤名带连接方式——「诊断 2 项」看不出是且还是或")
+        void stepLabelCarriesMode() {
+            // 且/或的人数一增一减，正是研究者最需要当场核对的地方；
+            // 标签若只写「诊断」两个字，漏斗图上没有任何线索说明用的是哪一种。
+            List<String> all = CohortFilterSql.compileSteps(CohortFilterParser.parse(
+                            "{\"diagnosisKeywords\":[\"脓毒症\",\"急性肾损伤\"]}"), DB, true)
+                    .stream().map(CohortFilterSql.Condition::label).toList();
+            List<String> any = CohortFilterSql.compileSteps(CohortFilterParser.parse(
+                            "{\"diagnosisKeywords\":[\"脓毒症\",\"急性肾损伤\"],"
+                                    + "\"diagnosisMode\":\"ANY\"}"), DB, true)
+                    .stream().map(CohortFilterSql.Condition::label).toList();
+
+            assertAll(
+                    () -> assertTrue(all.contains("诊断「脓毒症」且「急性肾损伤」"),
+                            "「且」的步骤名：" + all),
+                    () -> assertTrue(any.contains("诊断「脓毒症」或「急性肾损伤」"),
+                            "「或」的步骤名：" + any));
+        }
+
+        @Test
+        @DisplayName("N 个 EXISTS 必须仍算作同一个漏斗步骤")
+        void allModeIsOneFunnelStep() {
+            // 一个条件可能编译成多个片段（年龄区间是两条）。若把 3 个诊断的
+            // 3 个 EXISTS 各算一步，漏斗图上会出现「脓毒症排除 800 人 →
+            // 急性肾损伤又排除 300 人」这类无意义的中转数字，
+            // 而纳排流程图要的是「加了这条合并症条件一共排除多少人」。
+            long diagSteps = CohortFilterSql.compileSteps(CohortFilterParser.parse(
+                            "{\"diagnosisKeywords\":[\"脓毒症\",\"急性肾损伤\",\"脓毒性休克\"]}"),
+                    DB, true).stream().filter(c -> c.label().startsWith("诊断")).count();
+            assertEquals(1, diagSteps, "三个诊断的「且」只能是漏斗上的一步");
+        }
+
+        @Test
+        @DisplayName("超过 8 个诊断必须被拒，且报文要说清「最多 8 个」")
+        void rejectsMoreThanEight() {
+            StringBuilder sb = new StringBuilder("{\"diagnosisKeywords\":[");
+            for (int i = 0; i < 9; i++) {
+                sb.append(i == 0 ? "" : ",").append("\"病").append(i).append("\"");
+            }
+            sb.append("]}");
+            String json = sb.toString();
+
+            CohortFilterParser.InvalidFilterException e = assertThrows(
+                    CohortFilterParser.InvalidFilterException.class,
+                    () -> CohortFilterParser.parse(json),
+                    "9 个诊断必须被拒：每个诊断一个 EXISTS，几十个叠上去不会报错、只会变慢，"
+                            + "而「变慢」在页面上表现为超时，排查方向会跑到数据库负载上");
+            assertTrue(e.getMessage().contains("最多 8 个"),
+                    "报文必须说清上限是多少，只说「参数错误」用户不知道该删几个：" + e.getMessage());
+            assertTrue(e.getMessage().contains("9"),
+                    "报文应给出实际个数，让用户知道要删几个：" + e.getMessage());
+        }
+
+        @Test
+        @DisplayName("恰好 8 个必须通过——上限是「最多 8」不是「少于 8」")
+        void acceptsExactlyEight() {
+            StringBuilder sb = new StringBuilder("{\"diagnosisKeywords\":[");
+            for (int i = 0; i < 8; i++) {
+                sb.append(i == 0 ? "" : ",").append("\"病").append(i).append("\"");
+            }
+            sb.append("]}");
+            assertEquals(8, CohortFilterParser.parse(sb.toString()).diagnosisKeywords().size());
+        }
+
+        @Test
+        @DisplayName("新旧字段同时出现必须报错，不能替用户选一个")
+        void rejectsBothOldAndNewField() {
+            // 旧客户端只发单数、新客户端只发复数；两个一起发意味着某处客户端有 bug。
+            // 静默取其一的结果是「筛出来的队列」看起来完全正常，
+            // 而用户并不知道系统选了哪个条件——这正是本类开篇第一条要消灭的东西。
+            CohortFilterParser.InvalidFilterException e = assertThrows(
+                    CohortFilterParser.InvalidFilterException.class,
+                    () -> CohortFilterParser.parse(
+                            "{\"diagnosisKeyword\":\"脓毒症\",\"diagnosisKeywords\":[\"急性肾损伤\"]}"));
+            assertTrue(e.getMessage().contains("不能同时出现"), "报文：" + e.getMessage());
+        }
+
+        @Test
+        @DisplayName("diagnosisMode 只认 ALL/ANY（大小写不敏感），其余报错并说明二者含义")
+        void rejectsUnknownMode() {
+            assertEquals(CohortFilter.DiagMode.ANY, CohortFilterParser.parse(
+                    "{\"diagnosisKeywords\":[\"a\"],\"diagnosisMode\":\"any\"}").diagnosisMode(),
+                    "小写 any 应被接受，否则前端改个大小写就静默退回「且」");
+
+            CohortFilterParser.InvalidFilterException e = assertThrows(
+                    CohortFilterParser.InvalidFilterException.class,
+                    () -> CohortFilterParser.parse(
+                            "{\"diagnosisKeywords\":[\"a\"],\"diagnosisMode\":\"OR\"}"));
+            // 「且」与「或」的人数一增一减，报错时必须把两者的含义一并给出，
+            // 否则用户不知道正确的取值该写什么
+            assertAll(
+                    () -> assertTrue(e.getMessage().contains("ALL"), "报文：" + e.getMessage()),
+                    () -> assertTrue(e.getMessage().contains("ANY"), "报文：" + e.getMessage()));
+        }
+
+        @Test
+        @DisplayName("diagnosisKeywords 不是数组时报错，并给出单元素写法")
+        void rejectsNonArray() {
+            // 只说「应为数组」会让只筛一个诊断的人反复试错——他手里就是「脓毒症」
+            // 四个字，不知道要包成 [""]。给出示例才叫说清了。
+            CohortFilterParser.InvalidFilterException e = assertThrows(
+                    CohortFilterParser.InvalidFilterException.class,
+                    () -> CohortFilterParser.parse("{\"diagnosisKeywords\":\"脓毒症\"}"));
+            assertTrue(e.getMessage().contains("[\"脓毒症\"]"),
+                    "报文应给出单诊断的数组写法：" + e.getMessage());
+        }
+
+        @Test
+        @DisplayName("数组元素不是字符串时报错，并指出实际类型")
+        void rejectsNonTextElement() {
+            CohortFilterParser.InvalidFilterException e = assertThrows(
+                    CohortFilterParser.InvalidFilterException.class,
+                    () -> CohortFilterParser.parse("{\"diagnosisKeywords\":[\"脓毒症\",42]}"));
+            assertTrue(e.getMessage().contains("42") || e.getMessage().contains("NUMBER"),
+                    "报文应指出是哪个元素、什么类型：" + e.getMessage());
+        }
+
+        /** 子串出现次数，用于数「有几个子查询 / 几个占位符」 */
+        private static int count(String hay, String needle) {
+            int n = 0;
+            for (int i = hay.indexOf(needle); i >= 0; i = hay.indexOf(needle, i + needle.length())) {
+                n++;
+            }
+            return n;
         }
     }
 }

@@ -84,11 +84,31 @@ public record CohortFilter(
          * 按停留关联只能覆盖 9.3% 的停留，那不是「更严谨的子集」，
          * 是把 91% 的真实诊断当噪声扔掉。
          *
-         * <p><b>追加在末尾，理由同 {@code drugKeyword}</b>：本 record 靠位置构造，
-         * 插在中间会让之后每个参数整体错一位；而与 {@code drugKeyword}
-         * 同为 {@code String} 的两个字段换位，编译器<b>不会</b>报错。
+         * <p><b>为什么是列表而不是单个关键词</b>：真实研究问题大多是合并症——
+         * 「脓毒症合并急性肾损伤」这种队列用单个关键词提不出来：要么只提脓毒症、
+         * 把肾功能正常的一起带进来，要么分两次查再手工求交。而手工求交在论文
+         * 方法学里没法交代——交集的产生过程不在可复现链路上。
+         *
+         * <p><b>顺序本身是语义的一部分</b>：去重时保留用户输入顺序，因为
+         * {@link #describe()} 会按这个顺序拼进研究包的 filter 回显
+         * （{@code PackBuilder} 的 filterEcho / manifest）。顺序若来自
+         * {@code HashSet} 的迭代顺序，同一份条件在不同 JVM 上会产出字节不同的包——
+         * 而「同一快照重建出相同的包」正是本模块存在的理由。
          */
-        String diagnosisKeyword
+        List<String> diagnosisKeywords,
+        /**
+         * 多个诊断之间的连接方式：{@link DiagMode#ALL}（且）或 {@link DiagMode#ANY}（或）。
+         *
+         * <p><b>默认「且」</b>：本页其余每个条件都是「加一条就更窄」。若默认「或」，
+         * 研究者填了第二个诊断却发现人数变多，第一反应会是「筛选坏了」——
+         * 而这个怀疑一旦产生，他之后看到的任何一个数都不可信。
+         *
+         * <p><b>追加在末尾</b>，理由同 {@code drugKeyword}：本 record 靠位置构造。
+         * 用枚举而不是 {@code String}，是因为在本类这种「同类型字段挨着排」的
+         * record 里，两个 {@code String} 换位编译器不会报错；换成枚举后
+         * 一旦有人插错位置就是编译错误。
+         */
+        DiagMode diagnosisMode
 ) {
 
     /**
@@ -107,19 +127,86 @@ public record CohortFilter(
 
     public static final String DEFAULT_SORT = "inDepart";
 
+    /**
+     * 多个诊断之间的连接方式。
+     *
+     * <p><b>为什么要有 {@link #label()}</b>：这个枚举有两个消费者，语义必须一致——
+     * 一个是 SQL 编译器（拼 WHERE），一个是 {@link #describe()}（拼给研究者看的
+     * 条件回显，并原样进研究包）。让两处各自写「且」「或」，就有分叉的可能：
+     * 包里的回显写「或」而实际按「且」筛，是这个模块最不愿发生的那类错误——
+     * 产物看起来完全正常，复核的人按它重跑会得到一个不同的队列。
+     */
+    public enum DiagMode {
+        /** 且：几个诊断必须都出现在该次住院的诊断里（可以来自不同诊断条目） */
+        ALL("且"),
+        /** 或：命中其中任意一个即可 */
+        ANY("或");
+
+        private final String label;
+
+        DiagMode(String label) {
+            this.label = label;
+        }
+
+        /** 中文连接词，用于条件回显 */
+        public String label() {
+            return label;
+        }
+    }
+
     public CohortFilter {
         genders = genders == null ? Set.of() : Set.copyOf(genders);
         sortBy = sortBy == null || sortBy.isBlank() ? DEFAULT_SORT : sortBy.trim();
         keyword = keyword == null || keyword.isBlank() ? null : keyword.trim();
         drugKeyword = drugKeyword == null || drugKeyword.isBlank() ? null : drugKeyword.trim();
-        diagnosisKeyword = diagnosisKeyword == null || diagnosisKeyword.isBlank()
-                ? null : diagnosisKeyword.trim();
+        // 【诊断关键词在构造器里归一，不在 parser 里归一】
+        // CohortFilter 有三个入口：parser、empty()、withKeyword()，还有测试直接 new。
+        // 只在 parser 里做 trim/去重，其余入口就会把带空白的、重复的关键词
+        // 一路带进 describe()，再带进研究包的 filter 回显——包里写「脓毒症 且 脓毒症」
+        // 而实际条件只有一个，复核的人按它重跑会开始怀疑自己的实现。
+        // 归一放在唯一的必经之路（紧凑构造器）上，才对所有入口成立。
+        diagnosisKeywords = normalizeDiagKeywords(diagnosisKeywords);
+        // 列表为空时这个字段无害；但为 null 会让 describe() / 研究包回显里出现 null，
+        // 所以一律落到 ALL，让「没有诊断条件」只有一种表示。
+        diagnosisMode = diagnosisMode == null ? DiagMode.ALL : diagnosisMode;
+    }
+
+    /**
+     * 诊断关键词归一：trim、丢空、去重（保序）、返回不可变列表。
+     *
+     * <p><b>为什么去重而不是原样保留</b>：用户把「脓毒症，脓毒症」粘两遍是常事。
+     * 不去重时 describe() 会写出「脓毒症 且 脓毒症」，物理上等价于一个条件，
+     * 但读的人会以为漏了一半逻辑；更麻烦的是研究包里的 filter 回显会与
+     * 别人的同一队列不一致——两份包看起来筛的不一样，实际一样。
+     *
+     * <p><b>为什么保序</b>：见 {@link #describe()} 的说明，顺序会进产物的字节。
+     * 用 {@link LinkedHashSet} 而不是 {@code HashSet}，正是为了让顺序
+     * 只取决于用户输入，而不取决于哈希。
+     */
+    private static List<String> normalizeDiagKeywords(List<String> raw) {
+        if (raw == null || raw.isEmpty()) {
+            return List.of();
+        }
+        Set<String> seen = new LinkedHashSet<>();
+        for (String s : raw) {
+            if (s == null) {
+                continue;
+            }
+            String t = s.trim();
+            if (!t.isEmpty()) {
+                seen.add(t);
+            }
+        }
+        return seen.isEmpty() ? List.of() : List.copyOf(seen);
     }
 
     /** 全空条件：不筛选 */
     public static CohortFilter empty() {
+        // 末尾两个 null 是 diagnosisKeywords 与 diagnosisMode：
+        // 构造器把它们归一成「空列表 + ALL」，即「没有诊断条件」。
         return new CohortFilter(null, null, null, Set.of(), null, null, null, null,
-                null, null, null, null, null, null, false, DEFAULT_SORT, true, null, null);
+                null, null, null, null, null, null, false, DEFAULT_SORT, true, null,
+                null, null);
     }
 
     /**
@@ -141,7 +228,11 @@ public record CohortFilter(
                 sofaMin, sofaMax, apache2Min, apache2Max,
                 kdigoMin, kdigoMax, inDepartFrom, inDepartTo,
                 losDaysMin, losDaysMax, onlyDeceased, sortBy, sortDesc, drugKeyword,
-                diagnosisKeyword);
+                // 【这两个必须原样带上】withKeyword 是重排整个参数表的地方，
+                // 漏一个字段不会报错（编译器只查 arity），只会让「按诊断筛」的
+                // 条件在带 URL 关键词时静默消失——而那正是本方法注释里
+                // 说过的、把它从控制器里提出来要防的事。
+                diagnosisKeywords, diagnosisMode);
     }
 
     /** 条件是否全部为空——用于区分「没筛选」与「筛出 0 条」 */
@@ -156,7 +247,7 @@ public record CohortFilter(
                 && drugKeyword == null
                 // 同理：只按诊断筛的查询若被 isEmpty() 判成「没筛选」，
                 // 返回的会是全部停留，而页面看不出任何异常
-                && diagnosisKeyword == null;
+                && diagnosisKeywords.isEmpty();
     }
 
     /**
@@ -223,8 +314,14 @@ public record CohortFilter(
         if (drugKeyword != null) {
             out.add("用药：" + drugKeyword);
         }
-        if (diagnosisKeyword != null) {
-            out.add("诊断：" + diagnosisKeyword);
+        // 【单项不写「且/或」】只有一个诊断时，「诊断：脓毒症 且 …」里那个连接词
+        // 后面什么都没有，读起来像漏了一项；而单项本来也不存在连接方式。
+        // 所以只在 ≥2 项时才出现连接词，且用的就是 SQL 编译器用的那个 label()，
+        // 保证「回显怎么写」与「实际怎么筛」同源。
+        if (diagnosisKeywords.size() == 1) {
+            out.add("诊断：" + diagnosisKeywords.get(0));
+        } else if (!diagnosisKeywords.isEmpty()) {
+            out.add("诊断：" + String.join(" " + diagnosisMode.label() + " ", diagnosisKeywords));
         }
         if (ageMin != null || ageMax != null) {
             // 与评分区间用同一套口径：只填一侧就只说那一侧。

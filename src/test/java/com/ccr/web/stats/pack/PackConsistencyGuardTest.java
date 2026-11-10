@@ -653,7 +653,7 @@ class PackConsistencyGuardTest {
     private static com.ccr.web.cohort.CohortFilter filter(String keyword) {
         return new com.ccr.web.cohort.CohortFilter(keyword, null, null, java.util.Set.of(),
                 null, null, null, null, null, null, null, null, null, null, false,
-                com.ccr.web.cohort.CohortFilter.DEFAULT_SORT, true, null, null);
+                com.ccr.web.cohort.CohortFilter.DEFAULT_SORT, true, null, null, null);
     }
 
     private static com.ccr.web.cohort.CohortFilterSql.Compiled compiled(String where, List<Object> p) {

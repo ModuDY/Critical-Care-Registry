@@ -51,14 +51,36 @@
               收窄用药、评分与时间窗。因此它排在「用药」之前：先定人群，再定暴露。
 
               与用药一样只匹配名称不匹配编码：医生记得住「脓毒症」，记不住
-              A41.900。诊断名取该次住院的主要诊断，源系统 2025 年才上线，
+              A41.900。诊断名覆盖该次住院的主要诊断，源系统 2025 年才上线，
               2020–2023 年普遍为空 —— 按诊断筛选会排除早年病人，这一点在
               结果区的覆盖率提示里显式说明，不能让「筛完只剩几百例」无从解释。
+
+              【为什么是一个框装多个词，而不是「多个输入框」或标签选择器】
+              真实研究问题大多是合并症：脓毒症合并急性肾损伤。研究者的动作是
+              从方案文档里把两个病名一起粘过来，而不是一个一个敲、再点「添加」。
+              所以这里按分隔符拆，粘贴即可得到多个条件。
+
+              【分隔符只认逗号/顿号/分号/换行，不认空格】
+              诊断名里可能出现空格（如「COVID-19 肺炎」）。若把空格当分隔符，
+              它会被劈成两个词；而两个词相「且」是恒假的（一行诊断只有一个
+              诊断名），结果永远是 0 条且不报错 —— 看起来就像「我们院没有这种病人」。
+              所以宁可少拆，并把拆出来的结果明写在输入框下面让人核对。
             -->
             <div class="field">
-                <label for="diagnosisKeyword">诊断</label>
-                <input id="diagnosisKeyword" type="text"
-                       placeholder="诊断名称，如 脓毒症 / 呼吸衰竭">
+                <label for="diagnosisKeywords">诊断</label>
+                <input id="diagnosisKeywords" type="text"
+                       placeholder="诊断名称，多个用逗号隔开：脓毒症，急性肾损伤">
+                <!-- 只在识别到 ≥2 个诊断时出现：单项下不存在「且/或」，
+                     摆一个不起作用的控件只会让人怀疑它其实起了作用。 -->
+                <div id="diagHint" class="muted"
+                     style="font-size:12px;margin-top:4px;line-height:1.6" hidden>
+                    <div id="diagParsed"></div>
+                    <label for="diagnosisMode" style="margin-right:4px">多个诊断之间</label>
+                    <select id="diagnosisMode" style="font-size:12px;padding:2px 4px">
+                        <option value="ALL">须同时都有（且）</option>
+                        <option value="ANY">有任一个即可（或）</option>
+                    </select>
+                </div>
             </div>
 
             <!--
@@ -364,6 +386,58 @@
         };
 
         /**
+         * 诊断输入框 → 关键词数组。
+         *
+         * <p><b>分隔符里没有空格，这是刻意的。</b>诊断名可以含空格
+         * （如「COVID-19 肺炎」），把空格当分隔符会把它劈成两个词；
+         * 而两个词相「且」是恒假的（一行诊断只有一个诊断名），
+         * 结果永远是 0 条，且不报错——读者只会以为「我们院没有这种病人」。
+         * 宁可少拆一种，也不要多拆一种把条件拆坏。
+         *
+         * <p>去重在这里也做一遍：后端会再去一次（那是权威），
+         * 但输入框下面的「已识别 N 个」若与后端实际用的个数不一致，
+         * 用户会以为自己填错了——两个数字都「没错」，只是不同。
+         */
+        function diagList() {
+            var raw = document.getElementById('diagnosisKeywords').value;
+            var out = [];
+            raw.split(/[,，、;；\n\r]+/).forEach(function (s) {
+                var t = s.trim();
+                if (t !== '' && out.indexOf(t) < 0) out.push(t);
+            });
+            return out;
+        }
+
+        /** 诊断上限，与后端 CohortFilterParser.MAX_DIAG_KEYWORDS 同一个数 */
+        var DIAG_MAX = 8;
+
+        /**
+         * 把拆出来的诊断结果明写在输入框下面。
+         *
+         * <p>为什么必须写：用户粘一段文字进来时，他不知道系统怎么切的。
+         * 若切错了（比如把「COVID-19 肺炎」当成一个词），查询会返回 0 条，
+         * 而他只会认为「库里没有」。把「已识别 N 个」摆在眼前，
+         * 他能立刻看出是切分的问题，而不是数据的问题。
+         */
+        function refreshDiagHint() {
+            var hint = document.getElementById('diagHint');
+            var parsed = document.getElementById('diagParsed');
+            var list = diagList();
+            if (list.length < 2) {
+                hint.hidden = true;
+                parsed.textContent = '';
+                return;
+            }
+            hint.hidden = false;
+            // 超上限不在这里拦：后端会返回 400 并说清「最多 8 个，实际 N 个」，
+            // 两个地方各写一句上限文案，迟早会有一处忘了改。
+            // 这里只负责让人提前看见个数。
+            parsed.textContent = '已识别 ' + list.length + ' 个诊断：'
+                + list.join('、')
+                + (list.length > DIAG_MAX ? '（最多 ' + DIAG_MAX + ' 个，请删减）' : '');
+        }
+
+        /**
          * 收集成结构化 filter_json。
          * 空值一律不放进对象——后端把「没填」与「填了 0」当作两件不同的事，
          * 混在一起会让「不限年龄」被当成「年龄 ≥ 0」。
@@ -373,11 +447,20 @@
             var q = document.getElementById('q').value.trim();
             if (q) f.keyword = q;
 
-            // 诊断名关键词：和 keyword 也不是同一件事 —— keyword 找的是
-            // 「这次停留」，diagnosisKeyword 找的是「主要诊断是这个病的停留」，
+            // 诊断名关键词：和 keyword 不是同一件事 —— keyword 找的是
+            // 「这次停留」，诊断找的是「这次住院诊断过这个病的停留」，
             // 即从病种反查人群，决定的是纳入谁，而不是查某一条记录。
-            var diag = document.getElementById('diagnosisKeyword').value.trim();
-            if (diag) f.diagnosisKeyword = diag;
+            //
+            // 单项不传 diagnosisMode：后端缺省就是「且」，而单项下这个字段
+            // 没有任何作用。传一个不起作用的字段，等于在 filter_json 里留下
+            // 一条与结果无关的东西 —— 而 filter_json 会原样进研究包的回显。
+            var diags = diagList();
+            if (diags.length) {
+                f.diagnosisKeywords = diags;
+                if (diags.length > 1) {
+                    f.diagnosisMode = document.getElementById('diagnosisMode').value;
+                }
+            }
 
             // 药名关键词单独一个字段，不和 keyword 合并：
             // keyword 找的是「这次停留」，drugKeyword 找的是「用过这个药的停留」。
@@ -657,26 +740,43 @@
         /**
          * 按诊断筛选时，表格下方补一句命中口径。
          *
-         * <p>为什么必须写：diagnosisKeyword 匹配的是该次住院的<b>全部</b>诊断类型
+         * <p>为什么必须写：诊断条件匹配的是该次住院的<b>全部</b>诊断类型
          * （主要 / 其它 / 门诊 / 入院初诊），而表里那一列只显示<b>主要</b>诊断。
          * 于是筛「脓毒症」时，列表里会正常出现主要诊断为「呼吸衰竭」甚至「—」的行。
          * 不解释，读者只有两种理解：筛选坏了，或者平台把诊断接错了 —— 两种都会让他
          * 回去逐条核对病历，等于把这个筛选白做一遍。
          *
+         * <p>多个诊断用「且」时还要多说一句：这里的「且」<b>不要求同一个诊断条目</b>，
+         * 只要求该次住院的诊断列表里同时出现过这几个词。不讲这一句，读者会以为
+         * 系统要求「一条诊断记录同时写着两个病名」——那在物理上不可能，
+         * 于是他会怀疑这个功能根本没有实现。
+         *
          * <p>没有按诊断筛选时不显示：空表单下这句话没有对象，只是一条噪声。
          *
-         * @param {?string} keyword 本次生效的诊断关键词
+         * @param {?Array<string>} keywords 本次生效的诊断关键词
+         * @param {?string} mode ALL / ANY
          */
-        function renderTableNote(keyword) {
+        function renderTableNote(keywords, mode) {
             var slot = document.getElementById('tableNote');
             if (!slot) return;
-            if (!keyword) {
+            if (!keywords || !keywords.length) {
                 slot.innerHTML = '';
                 return;
             }
-            slot.innerHTML = CCR.caption(CCR.escape(
-                '「' + keyword + '」按住院匹配全部诊断类型（主要 / 其它 / 门诊 / 入院初诊），' +
-                '命中依据不是「主要诊断」这一列：表中的诊断名可能不是所筛的词，也可能为空。'));
+            var list = keywords.map(function (k) {
+                return '「' + k + '」';
+            });
+            var any = mode === 'ANY';
+            var what = list.length === 1
+                ? list[0]
+                : list.join(any ? ' 或 ' : ' 且 ');
+            var text = what + '按住院匹配全部诊断类型（主要 / 其它 / 门诊 / 入院初诊），'
+                + '命中依据不是「主要诊断」这一列：表中的诊断名可能不是所筛的词，也可能为空。';
+            if (list.length > 1 && !any) {
+                text += '「且」要求这几个词都出现在该次住院的诊断列表里，'
+                    + '可以来自不同的诊断条目，不要求写在同一条诊断上。';
+            }
+            slot.innerHTML = CCR.caption(CCR.escape(text));
         }
 
         /**
@@ -827,12 +927,21 @@
             slot.innerHTML = '';
 
             if (!data.rows.length) {
+                var emptyText = data.filterEmpty
+                    ? '队列为空，可能尚未装载数据。'
+                    : '条件可能过严，放宽后重试。';
+                // 多个诊断用「且」时，0 条是最容易被误读的一次：它既可能是
+                // 「确实没有这种合并症的病人」，也可能是「这几个词没有同时出现过」。
+                // 必须把出路（换成「或」）当场说出来，否则读者只会去怀疑数据。
+                if (f.diagnosisKeywords && f.diagnosisKeywords.length > 1
+                        && f.diagnosisMode !== 'ANY') {
+                    emptyText += '当前 ' + f.diagnosisKeywords.length
+                        + ' 个诊断要求「同时都有」，可把连接方式改为「有任一个即可」再查一次。';
+                }
                 slot.innerHTML =
                     '<div class="empty">' +
                     '<div class="t">没有匹配的记录</div>' +
-                    '<div class="d">' +
-                    (data.filterEmpty ? '队列为空，可能尚未装载数据。' : '条件可能过严，放宽后重试。') +
-                    '</div></div>';
+                    '<div class="d">' + CCR.escape(emptyText) + '</div></div>';
                 return;
             }
 
@@ -914,7 +1023,7 @@
 
             // 表注只在按诊断筛选时出现：它解释的是「为什么命中行的主要诊断
             // 不是所筛的词」，没有这句筛选时它没有对象。
-            renderTableNote(f.diagnosisKeyword);
+            renderTableNote(f.diagnosisKeywords, f.diagnosisMode);
         }
 
         /**
@@ -978,6 +1087,15 @@
                 document.getElementById('bindCohort').addEventListener('click', bindCohort);
             }
 
+            // 诊断框随时反映「系统把这段文字切成了几个」。
+            // 输入时实时更新：切分结果若不摆出来，用户粘一段话进来后
+            // 只会看到「共 0 条」，无从判断是自己填错了还是库里没有。
+            document.getElementById('diagnosisKeywords')
+                .addEventListener('input', refreshDiagHint);
+            // 初始化时也调一次：浏览器回填表单（前进后退、刷新）不会触发 input，
+            // 不调这一下，回填后的多个诊断会「生效但看不见连接方式控件」。
+            refreshDiagHint();
+
             await render();
 
             form.addEventListener('submit', async function (e) {
@@ -987,6 +1105,9 @@
 
             document.getElementById('resetBtn').addEventListener('click', async function () {
                 form.reset();
+                // reset() 不触发 input 事件，提示块会停在重置前的状态——
+                // 显示着「已识别 2 个诊断」而输入框已经空了。
+                refreshDiagHint();
                 await render();
             });
         })();
