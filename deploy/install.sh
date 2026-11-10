@@ -467,7 +467,7 @@ fi
 # 而这里每项都绑定了具体脚本，将来脚本变动只需同步这份清单。
 # ⚠️ 新增脚本时必须同时改三处：这里、下面的 SQL_FILES、以及 tools/pack.js 的 expected。
 #    只改其中一处会出现「脚本执行了但复核不查」或「打包时判定缺脚本」两种不一致。
-KEY_TABLES="map_patient,job_etl_task,dim_stay,fact_observation,derived_sofa,stg_observe_module_item_record,stg_patient_info_lis_item,stg_advice_execute,stg_doc_record_score,job_etl_checkpoint,job_table_stat,fact_medication,job_sys_user,fact_observation_revision,research_project,research_dataset,research_export,job_etl_watermark,derived_fluid,research_dataset_manifest,research_pack_task,research_project_member,research_dataset_acl,job_audit_log,stg_diagnosis,fact_diagnosis,research_project_step,research_topic,research_topic_tag,research_topic_tag_rel,research_topic_project,research_topic_achievement,job_notify_message,job_notify_rule,job_notify_channel,cfg_datasource"
+KEY_TABLES="map_patient,job_etl_task,dim_stay,fact_observation,derived_sofa,stg_observe_module_item_record,stg_patient_info_lis_item,stg_advice_execute,stg_doc_record_score,job_etl_checkpoint,job_table_stat,fact_medication,job_sys_user,fact_observation_revision,research_project,research_dataset,research_export,job_etl_watermark,derived_fluid,research_dataset_manifest,research_pack_task,research_project_member,research_dataset_acl,job_audit_log,stg_diagnosis,fact_diagnosis,research_project_step,research_topic,research_topic_tag,research_topic_tag_rel,research_topic_project,research_topic_achievement,job_notify_message,job_notify_rule,job_notify_channel,job_datasource"
 KEY_TOTAL=36
 # 27 份建表脚本，按编号顺序执行（顺序 = 依赖顺序，不要随意调整）
 # ⚠️ 这个数字由 SqlManifestTest 断言与数组实际长度一致——新增脚本时忘了改它就会红。
@@ -557,7 +557,7 @@ SQL_FILES=(
   # 种子含站内/短信/邮件三条通道与四条常用规则；短信通道 dry_run=1（演练），
   # 不配 endpoint 就不会有任何外发，所以默认建出来是安全的。
   "030_notify.sql"
-  # 031 是多数据库连接配置的登记表（cfg_datasource）。
+  # 031 是多数据库连接配置的登记表（job_datasource）。
   # **必须自动建**：设置页的「数据源配置」区块一进页面就查这张表。
   # 缺表时该区块显示「配置表不可读」，而运行态与部署约束照常显示 ——
   # 一条局部错误出现在一个看起来正常运行的页面上，最容易被当成小问题搁置。

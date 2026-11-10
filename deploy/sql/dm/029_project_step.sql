@@ -34,3 +34,16 @@ COMMENT ON COLUMN zing_ccr_db_prod.research_project_step.step_key IS 'pico/cohor
 COMMENT ON COLUMN zing_ccr_db_prod.research_project_step.evidence_json IS '页面当时的实测事实，非权威数据源，不得当作质量指标';
 COMMENT ON COLUMN zing_ccr_db_prod.research_project_step.note IS '人工说明：为什么现在可以认为这步成立';
 COMMENT ON COLUMN zing_ccr_db_prod.research_project_step.done_time IS '确认时间；查询以它为准，不用 create_time';
+
+-- 字段注释（本批补齐）：DM8 里 -- 行注释不进 information_schema，
+-- 现场查字段含义只认 COMMENT ON COLUMN。文案与 mysql 版逐字一致。
+COMMENT ON COLUMN zing_ccr_db_prod.research_project_step.id IS '自增主键';
+COMMENT ON COLUMN zing_ccr_db_prod.research_project_step.done_by IS '确认人登录名：回答「谁在什么时候说这一步成立」';
+COMMENT ON COLUMN zing_ccr_db_prod.research_project_step.del_flag IS '删除标志：0 未删除，1 已撤销；撤销后再确认是恢复本行，不插新行';
+COMMENT ON COLUMN zing_ccr_db_prod.research_project_step.del_by IS '删除人（撤销完成的人）';
+COMMENT ON COLUMN zing_ccr_db_prod.research_project_step.del_time IS '删除时间';
+COMMENT ON COLUMN zing_ccr_db_prod.research_project_step.create_by IS '创建人';
+COMMENT ON COLUMN zing_ccr_db_prod.research_project_step.create_time IS '创建时间';
+COMMENT ON COLUMN zing_ccr_db_prod.research_project_step.update_by IS '更新人';
+COMMENT ON COLUMN zing_ccr_db_prod.research_project_step.update_time IS '更新时间';
+

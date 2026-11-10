@@ -176,6 +176,58 @@ COMMENT ON COLUMN zing_ccr_db_prod.research_topic_achievement.doi           IS '
 COMMENT ON COLUMN zing_ccr_db_prod.research_topic_achievement.impact_factor IS '影响因子（论文类）；其他类型留空，不要填 0';
 COMMENT ON COLUMN zing_ccr_db_prod.research_topic_achievement.note          IS '备注：卷期页、分区、他引次数等';
 
+-- 字段注释（本批补齐）：DM8 里 -- 行注释不进 information_schema，
+-- 现场查字段含义只认 COMMENT ON COLUMN。文案与 mysql 版逐字一致。
+COMMENT ON COLUMN zing_ccr_db_prod.research_topic.del_by IS '删除人';
+COMMENT ON COLUMN zing_ccr_db_prod.research_topic.del_time IS '删除时间';
+COMMENT ON COLUMN zing_ccr_db_prod.research_topic.create_by IS '创建人';
+COMMENT ON COLUMN zing_ccr_db_prod.research_topic.create_time IS '创建时间';
+COMMENT ON COLUMN zing_ccr_db_prod.research_topic.update_by IS '更新人';
+COMMENT ON COLUMN zing_ccr_db_prod.research_topic.update_time IS '更新时间';
+COMMENT ON COLUMN zing_ccr_db_prod.research_topic_tag.id IS '自增主键';
+COMMENT ON COLUMN zing_ccr_db_prod.research_topic_tag.tenant_id IS '租户标识';
+COMMENT ON COLUMN zing_ccr_db_prod.research_topic_tag.del_flag IS '删除标志：0 未删除，1 已删除';
+COMMENT ON COLUMN zing_ccr_db_prod.research_topic_tag.del_by IS '删除人';
+COMMENT ON COLUMN zing_ccr_db_prod.research_topic_tag.del_time IS '删除时间';
+COMMENT ON COLUMN zing_ccr_db_prod.research_topic_tag.create_by IS '创建人';
+COMMENT ON COLUMN zing_ccr_db_prod.research_topic_tag.create_time IS '创建时间';
+COMMENT ON COLUMN zing_ccr_db_prod.research_topic_tag.update_by IS '更新人';
+COMMENT ON COLUMN zing_ccr_db_prod.research_topic_tag.update_time IS '更新时间';
+COMMENT ON COLUMN zing_ccr_db_prod.research_topic_tag.sort_no IS '排序号';
+COMMENT ON COLUMN zing_ccr_db_prod.research_topic_tag_rel.id IS '自增主键';
+COMMENT ON COLUMN zing_ccr_db_prod.research_topic_tag_rel.tenant_id IS '租户标识';
+COMMENT ON COLUMN zing_ccr_db_prod.research_topic_tag_rel.del_flag IS '删除标志：0 未删除，1 已删除';
+COMMENT ON COLUMN zing_ccr_db_prod.research_topic_tag_rel.del_by IS '删除人';
+COMMENT ON COLUMN zing_ccr_db_prod.research_topic_tag_rel.del_time IS '删除时间';
+COMMENT ON COLUMN zing_ccr_db_prod.research_topic_tag_rel.create_by IS '创建人';
+COMMENT ON COLUMN zing_ccr_db_prod.research_topic_tag_rel.create_time IS '创建时间';
+COMMENT ON COLUMN zing_ccr_db_prod.research_topic_tag_rel.update_by IS '更新人';
+COMMENT ON COLUMN zing_ccr_db_prod.research_topic_tag_rel.update_time IS '更新时间';
+COMMENT ON COLUMN zing_ccr_db_prod.research_topic_tag_rel.sort_no IS '排序号';
+COMMENT ON COLUMN zing_ccr_db_prod.research_topic_tag_rel.status IS '状态';
+COMMENT ON COLUMN zing_ccr_db_prod.research_topic_project.id IS '自增主键';
+COMMENT ON COLUMN zing_ccr_db_prod.research_topic_project.tenant_id IS '租户标识';
+COMMENT ON COLUMN zing_ccr_db_prod.research_topic_project.del_flag IS '删除标志：0 未删除，1 已删除';
+COMMENT ON COLUMN zing_ccr_db_prod.research_topic_project.del_by IS '删除人';
+COMMENT ON COLUMN zing_ccr_db_prod.research_topic_project.del_time IS '删除时间';
+COMMENT ON COLUMN zing_ccr_db_prod.research_topic_project.create_by IS '创建人';
+COMMENT ON COLUMN zing_ccr_db_prod.research_topic_project.create_time IS '创建时间';
+COMMENT ON COLUMN zing_ccr_db_prod.research_topic_project.update_by IS '更新人';
+COMMENT ON COLUMN zing_ccr_db_prod.research_topic_project.update_time IS '更新时间';
+COMMENT ON COLUMN zing_ccr_db_prod.research_topic_project.sort_no IS '排序号';
+COMMENT ON COLUMN zing_ccr_db_prod.research_topic_project.status IS '状态';
+COMMENT ON COLUMN zing_ccr_db_prod.research_topic_achievement.id IS '自增主键';
+COMMENT ON COLUMN zing_ccr_db_prod.research_topic_achievement.tenant_id IS '租户标识';
+COMMENT ON COLUMN zing_ccr_db_prod.research_topic_achievement.del_flag IS '删除标志：0 未删除，1 已删除';
+COMMENT ON COLUMN zing_ccr_db_prod.research_topic_achievement.del_by IS '删除人';
+COMMENT ON COLUMN zing_ccr_db_prod.research_topic_achievement.del_time IS '删除时间';
+COMMENT ON COLUMN zing_ccr_db_prod.research_topic_achievement.create_by IS '创建人';
+COMMENT ON COLUMN zing_ccr_db_prod.research_topic_achievement.create_time IS '创建时间';
+COMMENT ON COLUMN zing_ccr_db_prod.research_topic_achievement.update_by IS '更新人';
+COMMENT ON COLUMN zing_ccr_db_prod.research_topic_achievement.update_time IS '更新时间';
+COMMENT ON COLUMN zing_ccr_db_prod.research_topic_achievement.sort_no IS '排序号';
+COMMENT ON COLUMN zing_ccr_db_prod.research_topic_achievement.status IS '状态';
+
 -- 初始数据：一棵最小的树 + 一组常用标签。理由同 mysql 版：
 -- 不种示例课题关联与示例成果，避免被当成真实数据展示。
 INSERT INTO zing_ccr_db_prod.research_topic

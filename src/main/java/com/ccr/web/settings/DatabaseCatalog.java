@@ -28,7 +28,7 @@ public final class DatabaseCatalog {
     /**
      * 一种数据库的接入契约。
      *
-     * @param type         类型码（存入 cfg_datasource.db_type）
+     * @param type         类型码（存入 job_datasource.db_type）
      * @param label        中文名
      * @param vendor       厂商
      * @param defaultPort  默认端口；0 表示无端口概念（SQLite）

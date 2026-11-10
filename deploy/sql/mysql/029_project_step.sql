@@ -29,30 +29,30 @@
 -- 「完成了 3/5 步」是计数，可核；「进度 60%」不是，60 和 80 之间没有定义。
 
 CREATE TABLE zing_ccr_db_prod.research_project_step (
-    id            BIGINT AUTO_INCREMENT NOT NULL,
+    id            BIGINT AUTO_INCREMENT NOT NULL COMMENT '自增主键',
     -- 课题编码，与 research_project.project_code 对应。
     -- 不加外键：课题可能先被软删（del_flag=1）而步骤记录要留痕，
     -- 硬外键会让「删课题」连带删掉进度证据，与「历史课题要留痕」相悖。
-    project_code  VARCHAR(64)  NOT NULL,
+    project_code  VARCHAR(64)  NOT NULL COMMENT '课题编码，对应 research_project.project_code；不建外键——课题软删后步骤记录要留痕',
     -- 步骤键：pico（立题）/ cohort（定队列）/ vars（定变量）
     --        / table（出表）/ pack（出包）
     -- 与前端 STEPS[].key 字面一致，改一处必须改两处（Java 侧同一常量表校验）
-    step_key      VARCHAR(16)  NOT NULL,
+    step_key      VARCHAR(16)  NOT NULL COMMENT '步骤键：pico 立题 / cohort 定队列 / vars 定变量 / table 出表 / pack 出包；与前端 STEPS[].key 字面一致',
     -- 这一步依据的实测事实（页面当时的界面快照）。可为空——
     -- 空的含义是「确认了但没有可记的数字」，不是「没有证据所以不算」。
-    evidence_json TEXT,
+    evidence_json TEXT COMMENT '这一步依据的实测事实（页面当时的界面快照），可为空；不是权威数据源，任何报表不得当作质量指标',
     -- 人工说明。用来回答「为什么现在可以认为这步成立」，
     -- 一段自由文本比一个枚举更诚实：判据因人而异的部分，不要假装它统一。
-    note          VARCHAR(500),
-    done_by       VARCHAR(64),
-    done_time     TIMESTAMP    NULL,
-    del_flag      CHAR(1)      DEFAULT '0' NOT NULL,
-    del_by        VARCHAR(32),
-    del_time      TIMESTAMP    NULL,
-    create_by     VARCHAR(32),
-    create_time   TIMESTAMP    NULL,
-    update_by     VARCHAR(32),
-    update_time   TIMESTAMP    NULL,
+    note          VARCHAR(500) COMMENT '人工说明：为什么现在可以认为这步成立；判据因人而异的部分用自由文本，不假装统一',
+    done_by       VARCHAR(64) COMMENT '确认人登录名：回答「谁在什么时候说这一步成立」',
+    done_time     TIMESTAMP    NULL COMMENT '首次确认时间；内容未变时重复确认不改写它——它记的是「什么时候确认成立的」，不是「最后一次点它」',
+    del_flag      CHAR(1)      DEFAULT '0' NOT NULL COMMENT '删除标志：0 未删除，1 已撤销；撤销后再确认是恢复本行，不插新行',
+    del_by        VARCHAR(32) COMMENT '删除人（撤销完成的人）',
+    del_time      TIMESTAMP    NULL COMMENT '删除时间',
+    create_by     VARCHAR(32) COMMENT '创建人',
+    create_time   TIMESTAMP    NULL COMMENT '创建时间',
+    update_by     VARCHAR(32) COMMENT '更新人',
+    update_time   TIMESTAMP    NULL COMMENT '更新时间',
     PRIMARY KEY (id),
     -- 一步一行：同一课题的同一一步重复确认时走 UPDATE，不追加入新行。
     -- 为什么不保留历史：这里记的是「当前是否成立」，不是流水账；

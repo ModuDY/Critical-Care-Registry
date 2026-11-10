@@ -151,6 +151,44 @@ COMMENT ON COLUMN zing_ccr_db_prod.job_notify_channel.timeout_ms        IS '超�
 COMMENT ON COLUMN zing_ccr_db_prod.job_notify_channel.dry_run           IS '演练标志：1 只渲染报文并记 DRY_RUN 不真发（默认）/ 0 真发；未配置就外发是最难解释的事故';
 COMMENT ON COLUMN zing_ccr_db_prod.job_notify_channel.enabled           IS '启用标志：1 启用 0 停用';
 
+-- 字段注释（本批补齐）：DM8 里 -- 行注释不进 information_schema，
+-- 现场查字段含义只认 COMMENT ON COLUMN。文案与 mysql 版逐字一致。
+COMMENT ON COLUMN zing_ccr_db_prod.job_notify_message.id IS '自增主键';
+COMMENT ON COLUMN zing_ccr_db_prod.job_notify_message.tenant_id IS '租户标识';
+COMMENT ON COLUMN zing_ccr_db_prod.job_notify_message.del_flag IS '删除标志：0 未删除，1 已删除';
+COMMENT ON COLUMN zing_ccr_db_prod.job_notify_message.del_by IS '删除人';
+COMMENT ON COLUMN zing_ccr_db_prod.job_notify_message.del_time IS '删除时间';
+COMMENT ON COLUMN zing_ccr_db_prod.job_notify_message.create_by IS '创建人（触发者；系统触发填 system）';
+COMMENT ON COLUMN zing_ccr_db_prod.job_notify_message.create_time IS '创建时间';
+COMMENT ON COLUMN zing_ccr_db_prod.job_notify_message.update_by IS '更新人';
+COMMENT ON COLUMN zing_ccr_db_prod.job_notify_message.update_time IS '更新时间';
+COMMENT ON COLUMN zing_ccr_db_prod.job_notify_message.sort_no IS '排序号';
+COMMENT ON COLUMN zing_ccr_db_prod.job_notify_message.status IS '状态';
+COMMENT ON COLUMN zing_ccr_db_prod.job_notify_rule.id IS '自增主键';
+COMMENT ON COLUMN zing_ccr_db_prod.job_notify_rule.remark IS '备注：这条规则为什么这样配';
+COMMENT ON COLUMN zing_ccr_db_prod.job_notify_rule.tenant_id IS '租户标识';
+COMMENT ON COLUMN zing_ccr_db_prod.job_notify_rule.del_flag IS '删除标志：0 未删除，1 已删除';
+COMMENT ON COLUMN zing_ccr_db_prod.job_notify_rule.del_by IS '删除人';
+COMMENT ON COLUMN zing_ccr_db_prod.job_notify_rule.del_time IS '删除时间';
+COMMENT ON COLUMN zing_ccr_db_prod.job_notify_rule.create_by IS '创建人';
+COMMENT ON COLUMN zing_ccr_db_prod.job_notify_rule.create_time IS '创建时间';
+COMMENT ON COLUMN zing_ccr_db_prod.job_notify_rule.update_by IS '更新人';
+COMMENT ON COLUMN zing_ccr_db_prod.job_notify_rule.update_time IS '更新时间';
+COMMENT ON COLUMN zing_ccr_db_prod.job_notify_rule.sort_no IS '排序号';
+COMMENT ON COLUMN zing_ccr_db_prod.job_notify_rule.status IS '状态';
+COMMENT ON COLUMN zing_ccr_db_prod.job_notify_channel.id IS '自增主键';
+COMMENT ON COLUMN zing_ccr_db_prod.job_notify_channel.remark IS '备注：现场联系人与平台版本说明';
+COMMENT ON COLUMN zing_ccr_db_prod.job_notify_channel.tenant_id IS '租户标识';
+COMMENT ON COLUMN zing_ccr_db_prod.job_notify_channel.del_flag IS '删除标志：0 未删除，1 已删除';
+COMMENT ON COLUMN zing_ccr_db_prod.job_notify_channel.del_by IS '删除人';
+COMMENT ON COLUMN zing_ccr_db_prod.job_notify_channel.del_time IS '删除时间';
+COMMENT ON COLUMN zing_ccr_db_prod.job_notify_channel.create_by IS '创建人';
+COMMENT ON COLUMN zing_ccr_db_prod.job_notify_channel.create_time IS '创建时间';
+COMMENT ON COLUMN zing_ccr_db_prod.job_notify_channel.update_by IS '更新人';
+COMMENT ON COLUMN zing_ccr_db_prod.job_notify_channel.update_time IS '更新时间';
+COMMENT ON COLUMN zing_ccr_db_prod.job_notify_channel.sort_no IS '排序号';
+COMMENT ON COLUMN zing_ccr_db_prod.job_notify_channel.status IS '状态';
+
 -- 站内通道
 INSERT INTO zing_ccr_db_prod.job_notify_channel
     (channel_code, channel_name, channel_type, provider, timeout_ms, dry_run, enabled, remark, create_by, create_time, sort_no)

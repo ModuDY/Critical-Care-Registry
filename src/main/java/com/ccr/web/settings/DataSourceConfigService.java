@@ -72,7 +72,7 @@ public class DataSourceConfigService {
                             + " username, password_mask, driver_class, jdbc_url, extra_params,"
                             + " conn_timeout_ms, pool_max, pool_min, enabled, is_default,"
                             + " last_check_time, last_check_result, remark, create_time"
-                            + " FROM " + db + ".cfg_datasource WHERE del_flag = '0'"
+                            + " FROM " + db + ".job_datasource WHERE del_flag = '0'"
                             + " ORDER BY sort_no, ds_code")) {
                 Map<String, Object> m = new LinkedHashMap<>();
                 m.put("dsCode", r.get("ds_code"));
@@ -140,7 +140,7 @@ public class DataSourceConfigService {
         if (isDefault) {
             // 同一用途下的「默认」只能有一条：两条默认会让「取默认源库」变成
             // 一个取决于查询顺序的随机结果
-            j.update("UPDATE " + db + ".cfg_datasource SET is_default = '0' WHERE db_role = ?"
+            j.update("UPDATE " + db + ".job_datasource SET is_default = '0' WHERE db_role = ?"
                     + " AND del_flag = '0'", role);
         }
 
@@ -150,7 +150,7 @@ public class DataSourceConfigService {
 
         if (code == null || code.isEmpty()) {
             code = nextCode(j, type);
-            j.update("INSERT INTO " + db + ".cfg_datasource"
+            j.update("INSERT INTO " + db + ".job_datasource"
                             + " (ds_code, ds_name, db_type, db_role, host, port, db_name, schema_name,"
                             + " username, password_mask, driver_class, jdbc_url, extra_params,"
                             + " conn_timeout_ms, pool_max, pool_min, enabled, is_default,"
@@ -167,7 +167,7 @@ public class DataSourceConfigService {
                     now, String.valueOf(check.get("summary")),
                     trim(str(body, "remark")), actor, now, intOr(body.get("sortNo"), 100));
         } else {
-            int n = j.update("UPDATE " + db + ".cfg_datasource SET ds_name = ?, db_type = ?,"
+            int n = j.update("UPDATE " + db + ".job_datasource SET ds_name = ?, db_type = ?,"
                             + " db_role = ?, host = ?, port = ?, db_name = ?, schema_name = ?,"
                             + " username = ?, password_mask = ?, driver_class = ?, jdbc_url = ?,"
                             + " extra_params = ?, conn_timeout_ms = ?, pool_max = ?, pool_min = ?,"
@@ -194,7 +194,7 @@ public class DataSourceConfigService {
     }
 
     public Map<String, Object> delete(String dsCode) {
-        int n = jdbc().update("UPDATE " + db + ".cfg_datasource SET del_flag = '1', del_time = ?"
+        int n = jdbc().update("UPDATE " + db + ".job_datasource SET del_flag = '1', del_time = ?"
                 + " WHERE ds_code = ?", Timestamp.valueOf(LocalDateTime.now()), dsCode);
         return n > 0 ? ok("已删除：" + dsCode) : fail("配置不存在：" + dsCode);
     }
@@ -341,12 +341,12 @@ public class DataSourceConfigService {
 
     private String nextCode(JdbcTemplate j, String type) {
         String prefix = "ds-" + (type == null ? "db" : type.toLowerCase()) + "-";
-        Integer base = j.queryForObject("SELECT COUNT(*) FROM " + db + ".cfg_datasource"
+        Integer base = j.queryForObject("SELECT COUNT(*) FROM " + db + ".job_datasource"
                 + " WHERE ds_code LIKE ?", Integer.class, prefix + "%");
         int seq = (base == null ? 0 : base) + 1;
         for (int i = 0; i < 50; i++) {
             String candidate = prefix + String.format("%02d", seq);
-            Integer taken = j.queryForObject("SELECT COUNT(*) FROM " + db + ".cfg_datasource"
+            Integer taken = j.queryForObject("SELECT COUNT(*) FROM " + db + ".job_datasource"
                     + " WHERE ds_code = ?", Integer.class, candidate);
             if (taken == null || taken == 0) {
                 return candidate;

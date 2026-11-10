@@ -1,5 +1,20 @@
 -- 031：数据源配置 —— 多数据库连接配置的登记表。
 --
+-- 【为什么表名是 job_ 而不是 cfg_】
+-- 命名规范 §2.2 只认 stg_/map_/dim_/fact_/derived_/research_ 六个数据层前缀，
+-- 外加 job_ 这一个非数据层，并明令「不得据此新增其他看起来像层的前缀」。
+-- 这张表是平台自己的配置（跟科研数据无关），按库里既有惯例归入非数据层：
+-- job_sys_user、job_notify_message、job_audit_log 都是平台表，用的都是 job_。
+-- 另设 cfg_ 的代价不是多一个词，而是前缀集合不再封闭——一旦开了这个口，
+-- DBA 就无法从表名判断哪些表是正经数据，而那正是前缀存在的唯一理由。
+-- 与 job_* 同一条约束：不授予研究者（见规范 §2.2 关于授权的那段）。
+--
+-- 【旧库升级】这张表在 2026-11 之前叫 cfg_datasource。已经建过它的环境执行一次：
+--   RENAME TABLE zing_ccr_db_prod.cfg_datasource TO zing_ccr_db_prod.job_datasource;
+-- 这条迁移不写进本脚本，是因为本脚本只在「目标库内暂无业务表」时被执行
+-- （见 install.sh 的判据），而需要改名的一定不是空库 —— 写进来永远不会被跑到。
+-- 不迁移的后果不是报错，而是页面读新表读不到、旧表数据成了没人敢删的孤儿。
+--
 -- 【这张表存什么、不存什么】
 -- 存：配置项本身（类型、主机、端口、库名、账号、驱动类、连接串、池参数、启停）。
 -- 不存：口令明文。口令列只放掩码（如 AB****9f），真实口令由部署目录下的
@@ -19,7 +34,7 @@
 -- 现场遇到非标准部署（集群、代理、多实例）时不必等发版。
 -- 但保存时仍会与所选类型做一致性校验，避免「选了 MySQL 却贴了 Oracle 串」。
 
-CREATE TABLE zing_ccr_db_prod.cfg_datasource (
+CREATE TABLE zing_ccr_db_prod.job_datasource (
     id               BIGINT AUTO_INCREMENT NOT NULL COMMENT '自增主键',
     ds_code          VARCHAR(64)  NOT NULL COMMENT '数据源编码，如 ds-source-his；对外引用用它，不用自增 id',
     ds_name          VARCHAR(128) NOT NULL COMMENT '数据源名称，如「HIS 生产库（只读）」',
@@ -58,15 +73,15 @@ CREATE TABLE zing_ccr_db_prod.cfg_datasource (
     sort_no          INT          COMMENT '排序号',
     status           VARCHAR(16)  COMMENT '状态',
     PRIMARY KEY (id),
-    CONSTRAINT uq_cfg_datasource_code UNIQUE (ds_code),
-    KEY idx_cfg_datasource_role (db_role, enabled)
+    CONSTRAINT uq_job_datasource_code UNIQUE (ds_code),
+    KEY idx_job_datasource_role (db_role, enabled)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
   COMMENT='多数据库连接配置（登记与校验；口令只存掩码，本版不实际建连）';
 
 -- 一条现存记录：本实例正在用的科研库。
 -- 它由 application.yml 提供、实际连接不走本表，这里只是让页面有据可查，
 -- 备注里写清这一点，避免有人以为改了这行就能换库。
-INSERT INTO zing_ccr_db_prod.cfg_datasource
+INSERT INTO zing_ccr_db_prod.job_datasource
     (ds_code, ds_name, db_type, db_role, host, port, db_name, schema_name,
      username, password_mask, driver_class, jdbc_url, extra_params,
      conn_timeout_ms, pool_max, pool_min, enabled, is_default, remark,
