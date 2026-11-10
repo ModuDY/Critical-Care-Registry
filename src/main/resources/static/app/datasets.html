@@ -517,7 +517,18 @@
                 html = '<span class="k">条件来源</span><span class="b">'
                     + '条件与课题编码已按课题 <b>' + CCR.escape(st.code) + '</b> 的队列快照预填'
                     + '（快照 ' + CCR.n(st.size) + ' 例）。构建后这份宽表就固定在「当时那批人」上，'
-                    + '之后源数据再变也不会自动跟着变。</span>';
+                    + '之后源数据再变也不会自动跟着变。'
+                    // 批次必须在这里说：它决定宽表的指标列到底取自哪一次派生装载。
+                    // 「条件一样、人不一样」正是同一个批号之外最常见的分叉，
+                    // 而这页此前对批次一个字都没提
+                    + (st.snapshotBatch
+                        ? '<br>派生批次：<span class="num">' + CCR.escape(st.snapshotBatch)
+                          + '</span>（与课题绑定队列时所用批次一致）'
+                        : '<br><b>该课题未记录绑定批次</b>'
+                          + '（032 之前绑定的队列）。本次将按<b>当前</b>派生批次构建，'
+                          + '结果仍可用，但出包校验会标为「批次未记录」。'
+                          + '要彻底对齐：回队列页重新绑定一次，再回来构建。')
+                    + '</span>';
             } else if (from === 'url') {
                 html = '<span class="k">条件来源</span><span class="b">'
                     + '条件已按上一页带来的 URL 预填'
@@ -838,13 +849,16 @@
                     slot.innerHTML = '';
                     // 构建成功但仍要说清行数：0 行是「构建成功但没有匹配」
                     // 而不是「失败」，两者必须区分开
+                    // 批次说明一律附在后面：它是这份宽表能不能被复现的依据，
+                    // 只在成功提示里写行数，等于把最要紧的一句留在了库里
+                    var bn = r.batchNote ? ' ' + r.batchNote : '';
                     if (r.rowCount > 0) {
                         slot.appendChild(CCR.warnNotice('已生成数据集 ' + r.datasetCode
                             + '：' + Number(r.rowCount).toLocaleString('zh-CN') + ' 行，'
-                            + r.columnCount + ' 列，物理表 ' + r.tableName + '。'));
+                            + r.columnCount + ' 列，物理表 ' + r.tableName + '。' + bn));
                     } else {
                         slot.appendChild(CCR.errorNotice('数据集 ' + r.datasetCode
-                            + ' 已构建，但结果为空。' + (r.note || '')));
+                            + ' 已构建，但结果为空。' + (r.note || '') + bn));
                     }
                     await loadAll();
                 } catch (err) {

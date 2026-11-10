@@ -573,6 +573,13 @@
             // updatedAt 是「课题最后一次被修改」，不是「队列条件存档时刻」：
             // 表里没有后者这一列，字段名若叫 snapshotAt 迟早会被当成后者用。
             filterFrom: '', scope: 'all', error: null, updatedAt: '',
+            /**
+             * 课题绑定队列时所用的派生批次（research_project.snapshot_batch）。
+             * 空串 = 没有记录（032 之前的课题），<b>不是</b>「不分批次」。
+             * 页面必须把这个区别说出来：建库、出表、出图都按它取数，
+             * 没记批次时它们各自退回「当前批次」，那是一批可能已经不同的人。
+             */
+            snapshotBatch: '',
             /** 课题快照里的条件（与 state.filter 分开存：切到全库时它不能丢） */
             projectFilter: ''
         };
@@ -665,6 +672,7 @@
             state.size = null;
             state.topics = [];
             state.updatedAt = '';
+            state.snapshotBatch = '';
             state.error = null;
 
             if (params.code) {
@@ -701,6 +709,8 @@
                     // 分叉成因——「课题条件是昨天改的、数据集是上月建的」。
                     // 可用的时间线索，不能冒充成条件的确切存档时刻。
                     state.updatedAt = p.updateTime ? String(p.updateTime) : '';
+                    // 批次照实取，空就是空：调用方据此判断「要不要说这是一次退让」
+                    state.snapshotBatch = p.snapshotBatch ? String(p.snapshotBatch) : '';
                 } catch (e) {
                     // 不抛：课题上下文缺一块，页面仍要能用（退化成独立工具）
                     state.error = (e && (e.detail || e.message)) || '课题信息读取失败';
@@ -730,7 +740,8 @@
                 scope: state.scope,
                 error: state.error,
                 // 字段名与含义一致：课题最后修改时间，不是队列条件存档时刻。
-                updatedAt: state.updatedAt
+                updatedAt: state.updatedAt,
+                snapshotBatch: state.snapshotBatch
             };
         }
 

@@ -2,6 +2,7 @@ package com.ccr.web;
 
 import com.ccr.config.DataSourceProperties;
 import com.ccr.db.DataSourceRegistry;
+import com.ccr.web.cohort.DerivedSnapshot;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
@@ -232,6 +233,13 @@ public class ProjectService {
                 return fail("提供 cohortFilter 时必须同时给出非负整数的 cohortSize");
             }
         }
+        // 批次校验在开连接之前做完：下面那个 try 的单个资源里同时拿着连接和游标，
+        // 在它内部再开一次连接去查派生表，遇上连接池只有 1 条就会自己等自己
+        String batch = filter == null ? null : blankToNull(body.get("snapshotBatch"));
+        String badBatch = batchProblem(batch);
+        if (badBatch != null) {
+            return fail(badBatch);
+        }
 
         // 课题编码由名称生成：中文名不适合直接做编码，改用时间戳序号，
         // 保证唯一且可读（PRJ-20261104-001）
@@ -262,8 +270,9 @@ public class ProjectService {
                 ps.setInt(10, cohortSize);
             }
             // 批次与时刻与条件同一条 INSERT：条件为空时两者都留 NULL，
-            // 不能让「没绑队列」变成「绑过但批次未知」
-            ps.setString(11, blankToNull(body.get("snapshotBatch")));
+            // 不能让「没绑队列」变成「绑过但批次未知」。
+            // （`batch` 在上面的校验里已经和 filter 绑定了——只传批次不传条件时它必为 null）
+            ps.setString(11, batch);
             if (filter == null) {
                 ps.setNull(12, java.sql.Types.TIMESTAMP);
             } else {
@@ -366,8 +375,17 @@ public class ProjectService {
             // 允许为空：老前端、以及不依赖派生层的条件（纯年龄/性别）都不会带。
             // 空就是「当时没有记录批次」，读取侧遇到它会按当前批次取数并明说，
             // 而不是冒充成「不分批次」。
+            //
+            // 非空则先验：格式 + 这一批是否仍在派生层（见 batchProblem）。
+            // 存一个不存在的批号，等于让出表/出图/建库/出包四处各自读到一整列
+            // NULL 却都不报错——这是本轮补的坑里最难被发现的一种。
+            String batch = blankToNull(body.get("snapshotBatch"));
+            String badBatch = batchProblem(batch);
+            if (badBatch != null) {
+                return fail(badBatch);
+            }
             sql.append(", snapshot_batch = ?");
-            args.add(blankToNull(body.get("snapshotBatch")));
+            args.add(batch);
 
             // 绑定时刻一律取服务端时间。它是会被写进论文方法学的凭据，
             // 而客户端时钟、时区、缓存里的旧值都不可信；凭据一旦不可信，
@@ -560,6 +578,13 @@ public class ProjectService {
      * <p>返回 {@code null} 表示<b>没有记录</b>（032 之前绑的课题、该列不存在、
      * 或四张派生表没有公共批次）。调用方遇到 null 应退回「按当前解析的批次」，
      * 并在界面上写明这一退让——不能把「未记录」当成「不分批次」。
+     *
+     * <p><b>格式不合法的值一律当「没有记录」返回</b>，不原样交出去。
+     * 这一列是可被 {@code PUT /api/projects/{code}} 改写的，历史上可能已经存进了
+     * 脏值（写入侧现在会拒，但旧行不会自己变干净）。若原样返回，
+     * {@code DerivedSnapshot.filter} 会在拼 SQL 时抛 {@code IllegalArgumentException}，
+     * 表现成「点开表 1 报 500」——一个数据问题变成一个页面崩溃，
+     * 排查会从完全错误的一端开始。
      */
     public String cohortBatchOf(String code) {
         if (code == null || code.isBlank()) {
@@ -575,7 +600,14 @@ public class ProjectService {
                     return null;
                 }
                 String b = rs.getString(1);
-                return b == null || b.isBlank() ? null : b;
+                if (b == null || b.isBlank()) {
+                    return null;
+                }
+                if (!DerivedSnapshot.isSafeBatch(b)) {
+                    log.warn("课题 {} 记录的派生批次不合法，按「未记录」处理：{}", code, b);
+                    return null;
+                }
+                return b;
             }
         } catch (SQLException e) {
             // 032 未执行时这一列不存在。降级成「不钉批次」而不是让整个页面 500：
@@ -584,6 +616,41 @@ public class ProjectService {
             return null;
         }
     }
+
+    /**
+     * 批次写库前的校验：格式 + 这一批是否还在派生层。
+     *
+     * <p><b>为什么在写入侧校验，而不是让读取侧兜底：</b>批次一旦落库，
+     * 出表、出图、建库、出包四处都会照它取数。存一个不存在的批号进去，
+     * 这四处会各自得到「指标列整列 NULL」而都不报错——一个坏值在写入时拦下，
+     * 代价是一次报错；放过去，代价是四份看起来正常的结果。
+     *
+     * <p>单独开一次连接是刻意的：绑定队列是用户点一下才发生的事，
+     * 多一次连接远好过把建表语句块重新缩进一遍。
+     *
+     * @return 问题描述；{@code null} 表示可以写
+     */
+    private String batchProblem(String batch) {
+        if (batch == null) {
+            return null;
+        }
+        if (!DerivedSnapshot.isSafeBatch(batch)) {
+            return "派生批次格式不合法（只允许字母、数字与 ._-，长度 1–96）：" + batch;
+        }
+        try (Connection c = registry.getResearch().getConnection()) {
+            List<String> missing = DerivedSnapshot.missingFor(c, db, batch);
+            if (missing.isEmpty()) {
+                return null;
+            }
+            return "派生批次 " + batch + " 在派生层里不存在（缺少："
+                    + String.join("、", missing) + "）。"
+                    + "它可能已被清理，或页面是在一次装载之前打开的——请刷新队列页重新绑定。";
+        } catch (SQLException e) {
+            log.warn("校验派生批次失败 batch={}，拒绝写入", batch, e);
+            return "无法确认派生批次 " + batch + " 是否可用（读派生表失败）：" + e.getMessage();
+        }
+    }
+
 
     /**
      * 下游页面直接要用的两样东西：队列快照与所属主题。

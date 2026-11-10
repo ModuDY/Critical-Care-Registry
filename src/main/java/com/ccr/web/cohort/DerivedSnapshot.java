@@ -8,9 +8,11 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
 
@@ -157,6 +159,50 @@ public final class DerivedSnapshot {
             }
         }
         return m;
+    }
+
+    /**
+     * 批号是否合法（{@link #filter} 的那套字符集白名单）。
+     *
+     * <p>公开它是为了让<b>写入侧</b>能在存库之前先判一次：批号一旦进了
+     * {@code research_project.snapshot_batch}，就会被出表、出图、建库三处
+     * 拼进 SQL 字面量。等 {@link #filter} 在读取时抛 {@code IllegalArgumentException}，
+     * 表现是「点开表 1 报 500」，而根因是几天前某个请求写了脏值。
+     */
+    public static boolean isSafeBatch(String batch) {
+        return batch != null && SAFE_BATCH.matcher(batch).matches();
+    }
+
+    /**
+     * 给定批号在哪些派生表里<b>没有行</b>。
+     *
+     * <p><b>为什么需要这个判断：</b>{@link #resolve} 之所以要求「在所有表里
+     * 都存在」，是因为按一个某表没有的批号过滤，会让该表的列整列变 NULL ——
+     * 一个不一致问题被换成「数据莫名缺失」，更难发现。
+     *
+     * <p>当批号不是由 {@code resolve} 算出来的、而是从课题行里取出来的
+     * （032 之后就是这样），上面那条保证就断了：课题可能是在某批数据还在时
+     * 绑的，之后那批被清理，批号仍留在表里。此时若照着它去建库，
+     * 得到的是一张指标列全空、却「构建成功」的宽表。
+     *
+     * @return 缺失该批次的表名（顺序与 {@link #keyToTable} 一致）；
+     *         空表示四张表都有这一批，可以照此钉住
+     * @throws SQLException 读派生表失败时抛出。<b>不把「读不到」并进「缺失」</b>——
+     *         两者给用户的下一步动作不同（一个是补数据，一个是查权限/表结构），
+     *         合并成一句会让排查从一开始就走错方向
+     */
+    public static List<String> missingFor(Connection c, String db, String batch)
+            throws SQLException {
+        List<String> missing = new ArrayList<>();
+        if (batch == null || batch.isBlank()) {
+            return missing;
+        }
+        for (String table : KEY_TO_TABLE.values()) {
+            if (!batchesOf(c, db, table).containsKey(batch)) {
+                missing.add(table);
+            }
+        }
+        return missing;
     }
 
     /**

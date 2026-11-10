@@ -84,6 +84,28 @@ public class DatasetBuilderService {
      */
     public Map<String, Object> build(String datasetName, String projectCode,
                                      CohortFilter filter, String description) {
+        return build(datasetName, projectCode, filter, description, null);
+    }
+
+    /**
+     * 建库主流程，带「课题所钉的派生批次」。
+     *
+     * <p><b>为什么批次必须能由调用方传进来：</b>课题的快照（条件 + 人数 + 批次）
+     * 是一个整体。此前本方法总是自己 {@link DerivedSnapshot#resolve} 一次，
+     * 于是「课题按 A 批数出 1,807 人」与「宽表冻在 B 批」可以同时成立——
+     * 两者各自都自洽，合起来是两批人。出包侧的 {@code project.scope} 会把这种情形
+     * 判为 {@code FAIL}，但那只是事后拦截；<b>从源头让宽表就用课题那一批，
+     * 比事后拦住不让出包更彻底</b>。
+     *
+     * @param projectBatch 课题绑定时记录的派生批次（{@code research_project.snapshot_batch}）。
+     *                     {@code null} 表示没有可钉的批次（未关联课题、或 032 之前绑的老课题），
+     *                     此时退回「解析当前批次」，<b>并在返回值里说明这是一次退让</b>。
+     *                     <b>绝不接受页面手填</b>：手填的批号能造出一份分母、宽表、
+     *                     图表全都自洽却查无此据的数据集。
+     */
+    public Map<String, Object> build(String datasetName, String projectCode,
+                                     CohortFilter filter, String description,
+                                     String projectBatch) {
         Map<String, Object> m = new LinkedHashMap<>();
 
         String name = datasetName == null ? null : datasetName.trim();
@@ -92,6 +114,14 @@ public class DatasetBuilderService {
         }
         if (filter == null) {
             filter = CohortFilter.empty();
+        }
+
+        // 格式先判：批号会被拼进 SQL 字面量，而它来自课题行（一个可被 PUT 改写的列）。
+        // 等 DerivedSnapshot.filter 在 CTAS 里抛异常，用户看到的是「建库失败：非法批号」，
+        // 而真正该修的是课题行——那句话得由这里说出来。
+        String badFormat = batchFormatError(projectBatch);
+        if (badFormat != null) {
+            return fail(badFormat);
         }
 
         // 表名：只有 ASCII 与下划线。中文数据集名不能进表名——MySQL 在
@@ -115,7 +145,23 @@ public class DatasetBuilderService {
             // snapshot_batch，必须是同一个批号。若各环节各解析一次，中间恰好落地一批
             // 新数据，就会出现「宽表的 SOFA 取自 A 批、证据说 B 批、筛选又说 C 批」——
             // 三处各自自洽，合起来无法复现，而且没有任何一处会报错。
-            String batch = DerivedSnapshot.resolve(c, db);
+            String batch;
+            String batchSource;
+            if (projectBatch != null && !projectBatch.isBlank()) {
+                // 课题钉了批次：只问「这一批还在不在」，<b>不问「现在最新是哪批」</b>。
+                // 问最新会得到与课题不同的答案，而那个答案对这个数据集毫无意义——
+                // 它会让「课题的宽表」变成别人的宽表。
+                List<String> missing = DerivedSnapshot.missingFor(c, db, projectBatch);
+                String absent = batchAbsentError(projectBatch, missing);
+                if (absent != null) {
+                    return fail(absent);
+                }
+                batch = projectBatch;
+                batchSource = "project";
+            } else {
+                batch = DerivedSnapshot.resolve(c, db);
+                batchSource = batch == null ? "none" : "derived";
+            }
             CohortFilterSql.Compiled where = CohortFilterSql.compile(filter, db, mysql, batch);
 
             // 先登记为 building，成功后再改 ready。倒过来不行：
@@ -143,6 +189,11 @@ public class DatasetBuilderService {
                 ok.put("tableName", tableName);
                 ok.put("rowCount", rows);
                 ok.put("columnCount", cols);
+                // 批次与来源一并回给前端：这份宽表冻在哪一批派生数据上，
+                // 是它能不能被复现的全部依据，不该只留在库里等人去翻
+                ok.put("snapshotBatch", batch);
+                ok.put("batchSource", batchSource);
+                ok.put("batchNote", batchNote(batchSource, batch, projectCode));
                 // 把证据状态一并返回前端：研究者需要在建完当下就知道
                 // 「这份数据能不能直接写进论文」，而不是导出时才发现有缺口
                 if (manifest != null) {
@@ -168,6 +219,72 @@ public class DatasetBuilderService {
             log.error("构建数据集失败（登记阶段）", e);
             return fail("构建失败：" + e.getMessage());
         }
+    }
+
+    // ---------- 批次决策 ----------
+    //
+    // 下面三个方法都是纯函数（不碰库），故可单测。这不是为了测试方便——
+    // 是因为这三句话是「这份宽表能不能被复现」的全部说明，说错了没人看得出来。
+
+    /**
+     * 课题所钉批次的格式问题。
+     *
+     * @return 问题描述；{@code null} 表示可接受（含「本来就没钉批次」）
+     */
+    static String batchFormatError(String projectBatch) {
+        if (projectBatch == null || projectBatch.isBlank()) {
+            return null;
+        }
+        if (!DerivedSnapshot.isSafeBatch(projectBatch)) {
+            return "课题记录的派生批次不合法（只允许字母、数字与 ._-，长度 1–96）："
+                    + projectBatch + "。这个值来自课题行而不是本页输入，"
+                    + "说明队列绑定那条路写进了脏值——请回队列页重新绑定后再建库。";
+        }
+        return null;
+    }
+
+    /**
+     * 课题所钉批次在派生层是否还在。
+     *
+     * <p><b>为什么缺失时宁可失败也不退回当前批次：</b>退回会得到一张
+     * 「构建成功、指标列整列 NULL」的宽表——它看起来和正常宽表一样，
+     * 只有用它算出来的结果才会错，而那通常是几个月后的事。
+     * 失败至少指向一个能修的动作（重新绑定 / 不关联课题另建）。
+     *
+     * @param missingTables {@link DerivedSnapshot#missingFor} 的结果
+     * @return 问题描述；{@code null} 表示四张表都有这一批
+     */
+    static String batchAbsentError(String projectBatch, List<String> missingTables) {
+        if (missingTables == null || missingTables.isEmpty()) {
+            return null;
+        }
+        return "课题钉住的派生批次 " + projectBatch + " 在派生层里已经没有了"
+                + "（缺少：" + String.join("、", missingTables) + "）。"
+                + "按它建库会得到一张指标列整列 NULL 的宽表，而它仍显示「构建成功」。"
+                + "两条路：回队列页重新绑定一次（会钉住当前批次），"
+                + "或者不关联课题、另建一份数据集。";
+    }
+
+    /**
+     * 给用户看的一句话：这份宽表冻在哪一批上、凭什么。
+     *
+     * <p>「未关联课题」与「课题没记批次」必须分开说：前者是用户的选择，
+     * 后者是一次<b>退让</b>，而退让要能被看见才能被处理。
+     */
+    static String batchNote(String batchSource, String batch, String projectCode) {
+        boolean linked = projectCode != null && !projectCode.isBlank();
+        if ("project".equals(batchSource)) {
+            return "宽表已固定在课题绑定时所用的派生批次 " + batch + " 上，与课题快照同源。";
+        }
+        if ("derived".equals(batchSource)) {
+            return linked
+                    ? "该课题未记录绑定批次（032 之前绑定的队列），本次按当前解析到的批次 "
+                    + batch + " 构建。出包校验会把它标为「批次未记录」（放行但标注）；"
+                    + "要彻底对齐，请回队列页重新绑定后再建库。"
+                    : "未关联课题，按当前解析到的派生批次 " + batch + " 构建。";
+        }
+        return "未解析出派生批次（各派生表没有公共批次或尚未装载），"
+                + "指标列将跨批次取最大值——这不是可复现的口径，出包会标为「批次缺失」。";
     }
 
     /**

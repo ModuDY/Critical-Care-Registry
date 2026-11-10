@@ -504,6 +504,12 @@ public class ApiController {
      *
      * <p>限 ADMIN/RESEARCHER：构建会写物理表、消耗磁盘。
      * VIEWER 是只读角色，不该能创建数据资产。
+     *
+     * <p><b>批次只从课题行取，不从 body 取。</b>body 里已经有 {@code filter}，
+     * 再让 body 带一个 {@code snapshotBatch} 就等于「条件一处、批次另一处」——
+     * 请求方可以拼出一份分母、宽表、图表全都自洽却查无此据的数据集。
+     * 这与 {@code Table1Controller} / {@code ChartController} 的做法一致：
+     * 谁定义这批人，就用谁记下的批次。
      */
     @PostMapping("/datasets/build")
     public Map<String, Object> buildDataset(@RequestBody Map<String, Object> body,
@@ -515,7 +521,11 @@ public class ApiController {
 
         com.ccr.web.cohort.CohortFilter filter =
                 com.ccr.web.cohort.CohortFilterParser.fromBody(body.get("filter"));
-        return builder.build(name, projectCode, filter, description);
+        // 未关联课题时为 null（不是空串）：builder 用它区分「用户没选课题」
+        // 与「课题存在但没记批次」，两者的提示文案不同
+        String projectBatch = projectCode == null || projectCode.isBlank()
+                ? null : projects.cohortBatchOf(projectCode);
+        return builder.build(name, projectCode, filter, description, projectBatch);
     }
 
     /** 预览数据集前若干行，不必下载就能确认列与值是否正确 */
