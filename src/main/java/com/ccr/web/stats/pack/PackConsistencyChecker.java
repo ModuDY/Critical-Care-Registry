@@ -158,6 +158,10 @@ public class PackConsistencyChecker {
         if (scope != null) {
             items.add(scope);
         }
+        ConsistencyItem size = projectSizeItem(projectCode);
+        if (size != null) {
+            items.add(size);
+        }
         return PrecheckResult.of(items, denominators(m), dictCounts, where);
     }
 
@@ -734,6 +738,146 @@ public class PackConsistencyChecker {
                 // 分叉必然是分母类（判的是「这批人是不是同一批」，错了整个包的分母就错）；
                 // 判不了（UNKNOWN）归证据类，允许出包但须在包内标注——把它当分母类会
                 // 让一个条件文本写坏的历史课题永久出不了包，而真因并不在数据上
+                v == ConsistencyItem.Verdict.FAIL
+                        ? ConsistencyItem.ItemClass.DENOMINATOR
+                        : ConsistencyItem.ItemClass.EVIDENCE);
+    }
+
+    /**
+     * 课题记录的队列例数是否<b>现在仍然成立</b>。
+     *
+     * <p><b>这是「绑定时一次性成立」的补丁。</b>课题绑队列那一刻，条件、人数、批次
+     * 是一起落库的，自洽。但 {@code derived_*} 按批次累积、装载器只删本批——
+     * <b>重装同一个 {@code load_batch} 是完全正常的操作</b>。那批数据被重装后，
+     * 批号没变、内容换了，而课题里那个数字没有任何东西会去复算。
+     *
+     * <p>{@code project.scope} 也救不了：它比的是条件与批号，两者都相符，判 PASS。
+     * 于是包里的分母按现在的数据算（比如 1,800），论文方法学里引用的却是课题页上
+     * 那个 1,807——<b>两者从一开始就不同，且没有任何一处会报错</b>。
+     *
+     * <p>为什么只在预检里做、不进 {@code check(snapshot)}：那条路径拿不到课题编码，
+     * 而这一项的全部内容就是「去读课题行」。同样的边界见 {@code projectScopeItem}。
+     *
+     * <p>两次读课题行（本方法与 {@code projectScopeItem} 各读一次）是刻意的：
+     * 两项判的是两件事，一项读失败不该连坐另一项——合成一次读取会让一个
+     * 偶然的读错误同时吃掉「口径」与「人数」两条结论。
+     */
+    private ConsistencyItem projectSizeItem(String projectCode) {
+        if (projectCode == null || projectCode.isBlank()) {
+            return null;
+        }
+        String code = projectCode.trim();
+        String filterText;
+        Integer size;
+        String sql = "SELECT cohort_filter, cohort_size FROM " + coreDb + ".research_project "
+                + "WHERE project_code = ? AND del_flag = '0'";
+        try (Connection c = registry.getResearch().getConnection();
+             PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, code);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    return null;
+                }
+                filterText = rs.getString("cohort_filter");
+                Object sz = rs.getObject("cohort_size");
+                size = sz == null ? null : ((Number) sz).intValue();
+            }
+        } catch (SQLException e) {
+            log.warn("读取课题队列例数失败 code={}：{}", code, e.getMessage());
+            return null;
+        }
+        if (size == null) {
+            // 没记人数就没有可验证的对象。不补一条「不适用」——报告只写真正比过的东西
+            return null;
+        }
+        CohortFilter pf = parseQuietly(filterText);
+        String batch = projectBatch(code);
+
+        String blocked = null;
+        Long actual = null;
+        if (pf == null) {
+            blocked = "课题的队列条件原文无法解析，没法按它复算人数，"
+                    + "故这条记录<b>尚未被验证</b>（不代表它错，只是没验过）。";
+        } else if (batch == null) {
+            blocked = "课题没有记录派生批次（032 之前绑定的队列均无此值）。"
+                    + "复算必须钉住同一批派生数据：不钉批次算出的是跨批次取最大值的结果，"
+                    + "与记录值不可比，比出来的差额是假的。故这条记录<b>尚未被验证</b>。";
+        } else {
+            actual = recountCohort(pf, batch);
+        }
+        return sizeItem(code, size, batch, actual, blocked);
+    }
+
+    /**
+     * 按课题自己的条件与批次复算队列例数。
+     *
+     * <p><b>必须复用 {@link Table1Service#total}：</b>它和 Table 1 分母、数据集构建
+     * 走同一套 {@code CohortFilterSql} 编译。另写一条 COUNT 之后，三处口径会慢慢分叉，
+     * 而分叉的表现是「课题说 1,807、包里说 1,800，两个数各自都算得通」——
+     * 那正是这一项要消灭的形态，不能再由它自己制造一次。
+     */
+    private Long recountCohort(CohortFilter f, String batch) {
+        try {
+            return table1.total(f, batch);
+        } catch (SQLException e) {
+            log.warn("复算课题队列例数失败（batch={}）：{}", batch, e.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * 「课题记录的人数 vs 复算人数」的判据本体 —— <b>不连库的纯函数</b>。
+     *
+     * @param recorded 课题记录的 cohort_size；{@code null} 表示本项不适用（返回 null）
+     * @param batch    课题记录的派生批次；复算时钉的那一批
+     * @param actual   复算结果；{@code null} 表示没复算成功
+     * @param blocked  没复算的原因；非 null 时按 UNKNOWN 处理，且文案用它
+     */
+    static ConsistencyItem sizeItem(String projectCode, Integer recorded, String batch,
+                                    Long actual, String blocked) {
+        if (recorded == null) {
+            return null;
+        }
+        ConsistencyItem.Verdict v;
+        Long gap = null;
+        String explain;
+        if (blocked != null) {
+            v = ConsistencyItem.Verdict.UNKNOWN;
+            // 【这句话必须由本方法加，不能交给调用方】复算是本项的全部内容。
+            // 没复算成时，读者最容易把它读成「不一致」——那是完全相反的两个结论：
+            // 一个要去修数据，一个什么都不用做。措辞统一在判据里，调用方只管说原因。
+            explain = blocked + "本项据此记为「未验证」：放行，但包内会标注，"
+                    + "不代表记录有误。";
+        } else if (actual == null) {
+            v = ConsistencyItem.Verdict.UNKNOWN;
+            explain = "按课题条件与派生批次 " + batch + " 复算人数时查询失败，本次无法验证这条记录。";
+        } else if (actual.longValue() == recorded.longValue()) {
+            v = ConsistencyItem.Verdict.PASS;
+            explain = "按课题「" + projectCode + "」记下的条件与派生批次 " + batch
+                    + " 复算，得到 " + actual + " 例停留，与记录值一致——这条记录现在仍然成立。"
+                    + "（绑定时一致只是当时；这一项每次出包都重新证明一次。）";
+        } else {
+            v = ConsistencyItem.Verdict.FAIL;
+            gap = actual - recorded.longValue();
+            explain = "课题「" + projectCode + "」记着 " + recorded + " 例，"
+                    + "而按它<b>自己的条件与批次 " + batch + "</b> 现在复算出 " + actual + " 例"
+                    + "（差额 " + gap + "）。批号没变、内容换了——"
+                    + "最可能是那一批派生数据在绑定之后被重装或补过数。"
+                    + "包里的分母会按现在的数据算（" + actual + "），"
+                    + "而论文方法学引用的是课题页上那个 " + recorded + "，两者从一开始就不同。"
+                    + "处置：回队列页重新绑定一次（会记下新的人数与批次）后重出，"
+                    + "或确认要以哪个数字为准再重建数据集——不要带着两个数出包。";
+        }
+        return new ConsistencyItem(
+                "project.cohortSize", "课题记录的队列例数与复算结果", "AB",
+                "课题记录人数", recorded + " 例",
+                "/api/projects/" + projectCode + "（cohort_size）",
+                "按同条件同批复算", actual == null ? "未复算" : actual + " 例",
+                "Table1Service.total(cohort_filter, snapshot_batch)",
+                v, gap, explain,
+                // 与 project.scope 同一处置：真不等是分母类（整个包的分母都依赖它）；
+                // 判不了归证据类——若把 UNKNOWN 当分母类，所有 032 之前绑的课题
+                // 会永久出不了包，而真因只是当年没记批次
                 v == ConsistencyItem.Verdict.FAIL
                         ? ConsistencyItem.ItemClass.DENOMINATOR
                         : ConsistencyItem.ItemClass.EVIDENCE);

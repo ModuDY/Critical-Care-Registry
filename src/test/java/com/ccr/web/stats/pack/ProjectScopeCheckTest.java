@@ -271,4 +271,84 @@ class ProjectScopeCheckTest {
         assertTrue(it.aSource().contains("/api/projects/PRJ-1"), it.aSource());
         assertTrue(it.bSource().contains("research_dataset(DS-20261110-001)"), it.bSource());
     }
+
+    // ================================================================
+    @Nested
+    @DisplayName("课题记录的人数 vs 按同条件同批复算")
+    class SizeRecount {
+
+        @Test
+        @DisplayName("复算一致：PASS，不阻断")
+        void sameSizePasses() {
+            ConsistencyItem it = PackConsistencyChecker.sizeItem(
+                    "PRJ-1", 1807, "20261109", 1807L, null);
+
+            assertEquals("project.cohortSize", it.key());
+            assertEquals(ConsistencyItem.Verdict.PASS, it.verdict());
+            assertFalse(it.blocks());
+            assertTrue(it.explain().contains("仍然成立"), it.explain());
+        }
+
+        @Test
+        @DisplayName("批号没变、人数变了：FAIL，且必须阻断")
+        void driftedSizeBlocks() {
+            // 重装同一个 load_batch 是完全正常的操作：批号不变，内容换了
+            ConsistencyItem it = PackConsistencyChecker.sizeItem(
+                    "PRJ-1", 1807, "20261109", 1800L, null);
+
+            assertEquals(ConsistencyItem.Verdict.FAIL, it.verdict());
+            assertTrue(it.blocks(), "分母已经不对，放行等于让两个不同的数进同一篇论文");
+            assertEquals(-7L, it.gap(), "差额方向要能直接读：复算比记录少 7 例");
+            assertTrue(it.explain().contains("重装") || it.explain().contains("补"),
+                    "要给出最可能的成因，否则用户只会去重建数据集：" + it.explain());
+            assertTrue(it.explain().contains("重新绑定"), it.explain());
+        }
+
+        @Test
+        @DisplayName("课题没记批次：只能 UNKNOWN，且绝对不能阻断")
+        void noBatchNeverBlocks() {
+            // 032 之前绑定的课题全都没有这个值。若这里阻断，
+            // 所有历史课题会永久出不了包，而真因只是当年没人记批次
+            ConsistencyItem it = PackConsistencyChecker.sizeItem(
+                    "PRJ-1", 1807, null, null,
+                    "课题没有记录派生批次（032 之前绑定的队列均无此值）。");
+
+            assertEquals(ConsistencyItem.Verdict.UNKNOWN, it.verdict());
+            assertFalse(it.blocks(), "判不了不等于错了");
+            assertEquals(ConsistencyItem.ItemClass.EVIDENCE, it.itemClass());
+            assertTrue(it.explain().contains("未验证"),
+                    "要说清「没验过」而不是「不一致」：" + it.explain());
+            assertTrue(it.explain().contains("不代表记录有误"),
+                    "判不了与判错是两件事，前者不该让人去重建数据集：" + it.explain());
+        }
+
+        @Test
+        @DisplayName("复算查询失败：UNKNOWN，不阻断")
+        void recountFailureIsUnknown() {
+            ConsistencyItem it = PackConsistencyChecker.sizeItem(
+                    "PRJ-1", 1807, "20261109", null, null);
+
+            assertEquals(ConsistencyItem.Verdict.UNKNOWN, it.verdict());
+            assertFalse(it.blocks());
+            assertEquals("未复算", it.bValue(), "取不到数就该写「未复算」，不能写 0");
+        }
+
+        @Test
+        @DisplayName("课题没记人数：本项不适用，不进报告")
+        void noRecordedSizeIsNotApplicable() {
+            // 报告里多一行「不适用」会让读者去猜是不是漏了
+            org.junit.jupiter.api.Assertions.assertNull(
+                    PackConsistencyChecker.sizeItem("PRJ-1", null, "20261109", 1807L, null));
+        }
+
+        @Test
+        @DisplayName("出处必须可追溯：读的是哪个接口、复算用的是哪条口径")
+        void sourcesAreTraceable() {
+            ConsistencyItem it = PackConsistencyChecker.sizeItem(
+                    "PRJ-1", 1807, "20261109", 1800L, null);
+            assertTrue(it.aSource().contains("/api/projects/PRJ-1"), it.aSource());
+            assertTrue(it.bSource().contains("Table1Service.total"),
+                    "复算口径必须写出来，否则接收方无法自己重算：" + it.bSource());
+        }
+    }
 }
