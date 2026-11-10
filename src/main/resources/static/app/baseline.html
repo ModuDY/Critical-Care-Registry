@@ -17,12 +17,15 @@
             <p class="page-desc">按分组描述队列的基线特征。每个数字标注本行的分母与缺失率，可直接用于论文表 1。</p>
         </div>
         <div class="page-actions" id="pageActions">
-            <a class="btn" href="/app/cohort">调整队列</a>
+            <a class="btn" href="/app/cohort" id="adjustCohort">调整队列</a>
         </div>
     </div>
 
-    <!-- 带 ?code= 进来时显示课题上下文（从工作台第 4 步）；从主导航进入时保持隐藏 -->
-    <p class="page-desc" id="projLine" hidden></p>
+    <!-- 课题口径条：带 ?code= 进来时由 CCR.ctx 渲染（正在为哪个课题、分母是哪批人、
+         能不能切回全库）；从主导航直接进入时 CCR.ctx 不返回内容，保持隐藏。
+         用 div 而不是 p：口径条里有按钮，块级容器才不会把它挤成另一行。 -->
+    <div class="filter-echo" id="projLine" hidden
+         style="margin:-10px 0 22px;border-top:0;padding-top:0"></div>
 
     <div id="noticeSlot"></div>
 
@@ -278,49 +281,51 @@
 <script src="/js/app.js?v=4.7"></script>
 <script>
     (function () {
-        // 当前生效的筛选条件。本页不自己拼条件，而是从 URL 的 filter 参数读取
-        // （队列页「保存为数据集」的形式一致），这样两页对同一份 filter_json 的理解不会分叉。
+        // 当前生效的筛选条件。
+        //
+        // 本页不自己拼条件，也不自己解析 URL：条件只有一个来源 —— CCR.ctx
+        // （URL 的 filter 优先，其次课题里存的队列快照，都没有就是全库）。
+        // 四页共用同一份判断，才不会出现「基线表按快照算、图表按全库算」。
         var currentFilter = '';
         var currentKeyword = '';
         var groupsLoaded = false;
-        /** 从 ?code= 带进来的课题编码；空串表示独立工具模式，不写课题进度 */
+        /** 当前课题编码；空串表示独立工具模式，不写课题进度 */
         var projectCode = '';
 
-        function readProjectCode() {
-            try {
-                return new URLSearchParams(location.search).get('code') || '';
-            } catch (e) {
-                return '';
-            }
-        }
-
         /**
-         * 页头的课题上下文。
+         * 页头的课题上下文与口径条。
          *
-         * <p>没有 ?code= 时整段不执行：本页仍可从左侧「基线表」直接进入，
-         * 是独立工具；不该出现一个空课题的标识。
+         * <p>没有 ?code= 时 CCR.ctx.barHtml 返回空串，整条不渲染：本页仍可从
+         * 左侧「基线表」直接进入，是独立工具，不该凭空出现一个空课题的标识。
          */
-        function renderProjectContext(code) {
-            projectCode = code;
-            var link = document.createElement('a');
-            link.className = 'btn';
-            link.href = '/app/workspace?code=' + encodeURIComponent(code);
-            link.textContent = '回工作台';
-            document.getElementById('pageActions').appendChild(link);
-
-            var line = document.getElementById('projLine');
-            line.hidden = false;
-            // textContent：code 来自 URL，不参与 HTML 拼接
-            line.textContent = '正在为课题 ' + code + ' 生成 Table 1';
-        }
-
-        function readFilterFromUrl() {
-            try {
-                var sp = new URLSearchParams(location.search);
-                return sp.get('filter') || '';
-            } catch (e) {
-                return '';
+        function renderContext() {
+            var st = CCR.ctx.get();
+            projectCode = st.code;
+            if (st.code) {
+                var link = document.createElement('a');
+                link.className = 'btn';
+                link.href = '/app/workspace?code=' + encodeURIComponent(st.code);
+                link.textContent = '回工作台';
+                document.getElementById('pageActions').appendChild(link);
+                // 「调整队列」也要带上课题：不带的话进了队列页就不知道
+                // 在给哪个课题框人，筛完的队列存不回来。同一条上下文断了两次。
+                document.getElementById('adjustCohort').href =
+                    '/app/cohort?code=' + encodeURIComponent(st.code);
             }
+            CCR.ctx.mountBar(document.getElementById('projLine'), {
+                verb: '出表',
+                /**
+                 * 切换口径后就地重查。
+                 *
+                 * <p>不整页 reload：reload 会丢滚动位置、并把本页取数重跑一遍。
+                 * 但 currentFilter 必须跟着改——只改查询不改显示，会出现
+                 * 「页头写着按全库、表里还是队列那 523 例」这种最难查的分叉。
+                 */
+                rerun: function (filter) {
+                    currentFilter = filter;
+                    load();
+                }
+            });
         }
 
         function showError(msg) {
@@ -706,13 +711,13 @@
         (async function () {
             await CCR.shell('baseline');
 
-            // 只有从课题工作台带 ?code= 进来时才建立课题上下文
-            var pcode = readProjectCode();
-            if (pcode) {
-                renderProjectContext(pcode);
-            }
+            // 先取课题上下文，再决定条件：本页的 filter 只有这一个来源。
+            // await 在前是因为页头口径条要写出「分母是本课题队列 523 例」，
+            // 而 523 只存在于这个接口的返回里。
+            await CCR.ctx.load();
+            renderContext();
 
-            currentFilter = readFilterFromUrl();
+            currentFilter = CCR.ctx.effectiveFilter();
 
             await loadGroups();
 

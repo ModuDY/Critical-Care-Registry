@@ -16,10 +16,15 @@
                 <h1 class="page-title">数据集</h1>
                 <p class="page-desc">七个前缀的数据分层，以及由队列条件生成的研究宽表。宽表只含脱敏标识，不含源患者号。</p>
             </div>
-            <div class="page-actions">
+            <div class="page-actions" id="pageActions">
                 <button class="btn btn-primary" id="buildBtn" type="button">构建数据集</button>
             </div>
         </div>
+
+        <!-- 课题口径条：带 ?code= 进来时由 CCR.ctx 渲染（为哪个课题建数据集、
+             分母是哪批人）；直接进入时不渲染，保持原来的工具形态。 -->
+        <div class="filter-echo" id="ctxBar" hidden
+             style="margin:-10px 0 22px;border-top:0;padding-top:0"></div>
 
         <div id="noticeSlot"></div>
 
@@ -34,6 +39,9 @@
             <p class="page-desc" style="margin:0 0 20px">
                 条件会被保存，可用于复现同一批患者。条件 JSON 与「队列检索」同构。
             </p>
+            <!-- 预填来源说明：条件不是凭空出现的，必须说清它是从课题快照还是
+                 上一页 URL 来的——否则用户会以为是自己上次填的。 -->
+            <div class="notice n-info" id="buildNote" hidden style="margin-bottom:16px"></div>
             <form id="buildForm" class="bf-grid">
                 <div class="field">
                     <label for="bName">数据集名称 <span class="req">*</span></label>
@@ -423,15 +431,116 @@
             box.textContent = msg;
         }
 
-        function openBuildForm() {
+        function openBuildForm(focus) {
             showBuildError('');
             document.getElementById('buildCard').hidden = false;
-            document.getElementById('bName').focus();
+            // 由 URL 预填自动展开时不抢焦点：用户的动作是「看一眼这批人」，
+            // 不是「马上开始打字」，光标跳进名称框会把页头的内容顶出视口。
+            if (focus !== false) {
+                document.getElementById('bName').focus();
+            }
+        }
+
+        /**
+         * 页头的课题口径条。
+         *
+         * <p>没有 ?code= 时 CCR.ctx 不返回内容，本页保持原来的独立工具形态：
+         * 数据集不强依赖课题（也存在「不属于任何课题」的公共宽表）。
+         */
+        function renderContext() {
+            var st = CCR.ctx.get();
+            if (st.code) {
+                var back = document.createElement('a');
+                back.className = 'btn';
+                back.href = '/app/workspace?code=' + encodeURIComponent(st.code);
+                back.textContent = '回工作台';
+                var actions = document.getElementById('pageActions');
+                actions.insertBefore(back, actions.firstChild);
+            }
+            CCR.ctx.mountBar(document.getElementById('ctxBar'), {
+                verb: '建数据集',
+                /**
+                 * 切换口径后就地改条件输入框，并作废「这份条件已核对过」的印象。
+                 *
+                 * <p>不重新提交表单：这一页的表单是「按当前输入构建」，
+                 * 构建有副作用（落一张物理宽表），不能因为点了一下口径按钮就跑一次。
+                 */
+                rerun: function (filter) {
+                    document.getElementById('bFilter').value = filter;
+                    renderBuildNote(CCR.ctx.get().filterFrom, CCR.ctx.get());
+                }
+            });
+        }
+
+        /**
+         * 把课题上下文预填进构建表单。
+         *
+         * <p><b>为什么要预填：</b>此前这一页完全不读 URL，从工作台或队列页过来时
+         * 课题编码与条件都要手填一遍——手填的条件与队列页筛的那批人是不是同一批，
+         * 没有任何东西能保证。预填之后「数据集 = 课题的那批人」才是默认路径。
+         *
+         * <p><b>为什么预填还要显式说明来源：</b>静默填进去，用户会以为是系统猜的
+         * 或自己上次填的，从而不去核对；而这份条件一旦构建就固化成一张宽表。
+         */
+        function applyCtxPrefill() {
+            var st = CCR.ctx.get();
+            var filter = CCR.ctx.effectiveFilter();
+            if (!st.code && !filter) {
+                return;
+            }
+            if (st.code) {
+                document.getElementById('bProject').value = st.code;
+            }
+            if (!filter) {
+                // 只有课题编码、没有条件（例如从研究包页「看数据集」过来）：
+                // 只把所属课题预置好，不主动展开表单——用户的来意是浏览，
+                // 上来给一张填了一半的表单等于替他决定了「现在要建数据集」。
+                return;
+            }
+            // 有条件才展开表单：带着条件进来的人，来意就是「把这一批人固化成宽表」。
+            openBuildForm(false);
+            document.getElementById('bFilter').value = filter;
+            renderBuildNote(st.filterFrom, st);
+        }
+
+        /**
+         * 预填来源说明。「条件来自哪里」必须写在输入框上面：
+         * 它决定了这份宽表能不能被别人复现。
+         */
+        function renderBuildNote(from, st) {
+            var slot = document.getElementById('buildNote');
+            if (!slot) {
+                return;
+            }
+            var html = '';
+            if (from === 'project') {
+                html = '<span class="k">条件来源</span><span class="b">'
+                    + '条件与课题编码已按课题 <b>' + CCR.escape(st.code) + '</b> 的队列快照预填'
+                    + '（快照 ' + CCR.n(st.size) + ' 例）。构建后这份宽表就固定在「当时那批人」上，'
+                    + '之后源数据再变也不会自动跟着变。</span>';
+            } else if (from === 'url') {
+                html = '<span class="k">条件来源</span><span class="b">'
+                    + '条件已按上一页带来的 URL 预填'
+                    + (st.code ? '（同时预选了所属课题 <b>' + CCR.escape(st.code) + '</b>）' : '')
+                    + '。构建前请核对一眼：这份条件就是你要固化的那批人。</span>';
+            }
+            if (!html) {
+                slot.hidden = true;
+                slot.innerHTML = '';
+                return;
+            }
+            slot.hidden = false;
+            slot.innerHTML = html;
         }
 
         function closeBuildForm() {
             document.getElementById('buildCard').hidden = true;
             document.getElementById('buildForm').reset();
+            var note = document.getElementById('buildNote');
+            if (note) {
+                note.hidden = true;
+                note.innerHTML = '';
+            }
             showBuildError('');
         }
 
@@ -678,6 +787,14 @@
 
         (async function () {
             await CCR.shell('datasets');
+
+            // 课题上下文先就位：页头口径条与「条件来自课题快照」那句说明
+            // 都要用它，而且要在用户第一次看见表单之前填好——
+            // 填完之后再补，用户已经按空白表单开始打字了。
+            await CCR.ctx.load();
+            renderContext();
+            applyCtxPrefill();
+
             await loadAll();
 
             document.getElementById('buildBtn').addEventListener('click', openBuildForm);

@@ -21,12 +21,15 @@
             </p>
         </div>
         <div class="page-actions" id="pageActions">
-            <a class="btn" href="/app/datasets">看数据集</a>
+            <a class="btn" href="/app/datasets" id="toDatasets">看数据集</a>
         </div>
     </div>
 
-    <!-- 带 ?code= 进来时显示课题上下文（从工作台第 5 步）；直接进入时保持隐藏 -->
-    <p class="page-desc" id="projLine" hidden></p>
+    <!-- 课题口径条：带 ?code= 进来时由 CCR.ctx 渲染（为哪个课题出包、分母是哪批人、
+         可否切回全库）；直接进入时不渲染，保持原来的独立工具形态。
+         用 div 而不是 p：条里有按钮。 -->
+    <div class="filter-echo" id="projLine" hidden
+         style="margin:-10px 0 22px;border-top:0;padding-top:0"></div>
 
     <!-- 区 1：服务状态。放在最前，因为「能不能创建」由它决定，
          用户先读表单、填完再被告知服务没起，等于白填一遍。 -->
@@ -80,12 +83,15 @@
                     与「队列检索」页的条件同一格式。高级用户可以直接粘贴筛选 JSON；
                     条件原文会原样进入审计与包内回显，故粘贴时不要手工改键序。
                 </p>
+                <!-- 条件预填的来源（课题快照 / 上一页 URL）。没有预填时不占位：
+                     一条空白的「条件来源」会让人以为来源没读到。 -->
+                <div class="notice n-info" id="prefillNote" hidden style="margin-top:10px"></div>
             </div>
 
             <div class="field pk-wide pk-actions">
                 <button class="btn btn-primary" type="submit" id="precheckBtn">预 检</button>
                 <button class="btn" type="button" id="resetBtn">清 空</button>
-                <a class="link-btn" href="/app/cohort" style="margin-left:auto">去队列检索试条件</a>
+                <a class="link-btn" href="/app/cohort" id="toCohort" style="margin-left:auto">去队列检索试条件</a>
             </div>
         </form>
 
@@ -426,32 +432,56 @@
          */
         var packStepReported = new Set();
 
-        function readProjectCode() {
-            try {
-                return new URLSearchParams(location.search).get('code') || '';
-            } catch (e) {
-                return '';
-            }
-        }
+        // 课题编码不再自己读 URL：统一由 CCR.ctx.load() 解析（含 ?scope=all 的
+        // 「保留编码但忽略快照」那条规则）。本页只保存它，用于提交与页头。
 
         /**
-         * 页头的课题上下文。
+         * 页头的课题上下文与口径条。
          *
-         * <p>没有 ?code= 时整段不执行：本页仍可从左侧「研究包」直接进入，
-         * 是独立工具，不该凭空出现课题标识。
+         * <p>没有 ?code= 时 CCR.ctx 不返回口径条：本页仍可从左侧「研究包」
+         * 直接进入，是独立工具，不该凭空出现课题标识。
+         *
+         * <p>同时把当前课题编码交给预检与出包请求（见 currentBody）：后端要用它
+         * 与 datasetCode 做一致性校验——「拿 A 课题的数据集给 B 课题出包」
+         * 是一份看起来正常、但归属错了的外发材料。
          */
-        function renderProjectContext(code) {
-            projectCode = code;
-            var link = document.createElement('a');
-            link.className = 'btn';
-            link.href = '/app/workspace?code=' + encodeURIComponent(code);
-            link.textContent = '回工作台';
-            document.getElementById('pageActions').appendChild(link);
-
-            var line = document.getElementById('projLine');
-            line.hidden = false;
-            // textContent：code 来自 URL，不参与 HTML 拼接
-            line.textContent = '正在为课题 ' + code + ' 生成研究包';
+        function renderContext() {
+            var st = CCR.ctx.get();
+            projectCode = st.code;
+            if (st.code) {
+                var link = document.createElement('a');
+                link.className = 'btn';
+                link.href = '/app/workspace?code=' + encodeURIComponent(st.code);
+                link.textContent = '回工作台';
+                document.getElementById('pageActions').appendChild(link);
+                // 「去队列检索试条件」「看数据集」都带上课题编码：
+                // 这两条是同一条链上的邻居（队列 → 数据集 → 研究包），
+                // 断一处就等于让用户在下一屏重新说明自己在为哪个课题干活。
+                var toCohort = el('toCohort');
+                if (toCohort) {
+                    toCohort.href = '/app/cohort?code=' + encodeURIComponent(st.code);
+                }
+                var toDs = el('toDatasets');
+                if (toDs) {
+                    toDs.href = '/app/datasets?code=' + encodeURIComponent(st.code);
+                }
+            }
+            CCR.ctx.mountBar(document.getElementById('projLine'), {
+                verb: '出包',
+                /**
+                 * 切换口径后就地重填条件并作废旧预检。
+                 *
+                 * <p>预检结论只对一组条件有效：口径变了还留着上一版「全部校验通过」，
+                 * 用户会照着它直接出包，而出的是另一批人。
+                 */
+                rerun: function (filter) {
+                    el('pkFilter').value = filter;
+                    state.precheck = null;
+                    state.precheckKey = '';
+                    hideDownstream();
+                    showFormError('');
+                }
+            });
         }
 
         var state = {
@@ -640,21 +670,69 @@
 
         // ---------------------------------------------------- 区 2 表单
 
+        /**
+         * 从 URL 预填表单。
+         *
+         * <p>datasetCode 只认 URL：它天然是「这一份数据集」的标识，课题快照里没有它。
+         * filter 则要兜底到课题快照——从工作台第 5 步进来时 URL 里往往只有一个
+         * `?code=`，条件在课题里存着；不兜底就等于让用户把 JSON 从别处再粘一遍。
+         *
+         * <p>预填之后界面上必须有说明（见 renderPrefillNote），否则用户看到框里
+         * 已经有一坨 JSON，会以为是自己上次填的、或者系统猜的。
+         */
         function prefillFromUrl() {
             var qs;
             try {
                 qs = new URLSearchParams(location.search);
             } catch (e) {
-                return;
+                qs = null;
             }
-            var ds = qs.get('datasetCode');
+            var ds = qs ? qs.get('datasetCode') : '';
             if (ds) {
                 el('pkDataset').value = ds;
             }
-            var f = qs.get('filter');
+            var st = CCR.ctx.get();
+            var f = (qs ? qs.get('filter') : '') || '';
+            var from = 'url';
+            if (!f) {
+                // URL 没有显式条件 → 用课题快照（ctx 已按优先级算好）
+                f = CCR.ctx.effectiveFilter();
+                from = st.filterFrom;
+            }
             if (f) {
                 el('pkFilter').value = f;
+                renderPrefillNote(from, st);
             }
+        }
+
+        /**
+         * 预填来源说明。
+         *
+         * <p>条件框里凭空多了一段 JSON，最坏的结果是用户带着它出包并对别人说
+         * 「这是我按课题队列出的」——而它其实来自别处（或反之）。
+         * 所以来源必须写在框边上，且说清「改用课题队列」的出口在哪。
+         */
+        function renderPrefillNote(from, st) {
+            var slot = el('prefillNote');
+            if (!slot) {
+                return;
+            }
+            if (from === 'project') {
+                slot.hidden = false;
+                slot.innerHTML = '<span class="k">条件来源</span><span class="b">'
+                    + '已按课题 <b>' + CCR.escape(st.code) + '</b> 的队列快照预填（'
+                    + CCR.n(st.size) + ' 例）。若这次要出别的口径，直接改下面的条件即可。</span>';
+                return;
+            }
+            if (from === 'url' && st.code) {
+                slot.hidden = false;
+                slot.innerHTML = '<span class="k">条件来源</span><span class="b">'
+                    + '条件来自上一页带来的 URL，课题 <b>' + CCR.escape(st.code)
+                    + '</b> 另有队列快照（' + CCR.n(st.size) + ' 例）。切换口径请用页头的按钮。</span>';
+                return;
+            }
+            slot.hidden = true;
+            slot.innerHTML = '';
         }
 
         /** 数据集建议清单。取不到就只是没有建议，不影响手填。 */
@@ -750,6 +828,10 @@
                 datasetCode: el('pkDataset').value.trim(),
                 filter: el('pkFilter').value.trim(),
                 groupKey: el('pkGroup').value,
+                // 课题编码一并提交：后端要用它与 datasetCode 做一致性校验。
+                // 「拿 A 课题的数据集给 B 课题出包」的包看起来完全正常，
+                // 只有把两边编码摆在一起才看得出来——所以必须进请求体。
+                projectCode: projectCode || '',
                 recipient: el('pkRecipient').value.trim(),
                 purpose: el('pkPurpose').value.trim(),
                 note: el('pkNote').value.trim()
@@ -799,7 +881,10 @@
             return JSON.stringify({
                 datasetCode: body.datasetCode,
                 filter: body.filter,
-                groupKey: body.groupKey || ''
+                groupKey: body.groupKey || '',
+                // 课题编码也进签名：它参与后端的一致性校验，换了课题
+                // （例如切到另一个课题工作台）上一版预检就不再成立。
+                projectCode: body.projectCode || ''
             });
         }
 
@@ -986,12 +1071,18 @@
          *
          * <p>条件同样传原文：这份 CSV 与包内那份必须逐字同一份，
          * 故它由后端生成，页面不拼任何一列。
+         *
+         * <p><b>projectCode 必须带：</b>预检会多判一项 project.scope
+         * （课题快照与数据集口径是否同一批人，分叉则阻断）。只有 POST 带、
+         * 这里不带，就会出现「网页说被口径分叉拦住、下载的 CSV 却全绿」——
+         * 用户手上两张互相矛盾的纸，而他正要交出去其中一张。
          */
         function csvUrl(body) {
             return '/api/packs/precheck.csv'
                 + '?datasetCode=' + encodeURIComponent(body.datasetCode)
                 + '&filter=' + encodeURIComponent(body.filter)
-                + '&groupKey=' + encodeURIComponent(body.groupKey || '');
+                + '&groupKey=' + encodeURIComponent(body.groupKey || '')
+                + '&projectCode=' + encodeURIComponent(body.projectCode || '');
         }
 
         // ------------------------------------------------ 区 7 缺口
@@ -1626,10 +1717,14 @@
                 + '正在跑一次预检以生成说明，可能需要几秒。</p>';
 
             try {
+                // 同样带课题编码：这一页是「为什么这条拦我」的唯一出处。
+                // 少带一项，project.scope 的拦截理由就不会出现在说明里，
+                // 用户被挡住却翻遍本页也找不到原因，只会以为系统坏了。
                 var d = await CCR.api('/api/packs/verdicts'
                     + '?datasetCode=' + encodeURIComponent(body.datasetCode)
                     + '&filter=' + encodeURIComponent(body.filter)
-                    + '&groupKey=' + encodeURIComponent(body.groupKey || ''));
+                    + '&groupKey=' + encodeURIComponent(body.groupKey || '')
+                    + '&projectCode=' + encodeURIComponent(body.projectCode || ''));
 
                 var items = d.items || [];
                 // 不用表格：四列长文本在窄屏上会横向溢出，而「两侧的值」一列
@@ -1705,12 +1800,11 @@
         (async function () {
             var session = await CCR.shell('pack');
 
-            // 只有从课题工作台带 ?code= 进来时才建立课题上下文。
-            // 放在 gateByRole 之前：只读角色看不到表单，但回工作台的路不该被一起藏掉。
-            var pcode = readProjectCode();
-            if (pcode) {
-                renderProjectContext(pcode);
-            }
+            // 课题上下文必须在 gateByRole 之前建立并渲染：只读角色看不到表单，
+            // 但「回工作台」与口径条不该被一起藏掉——否则他只想知道自己在哪个课题里。
+            // 也让 projectCode 在第一次 currentBody() 之前就位（预检请求要带它）。
+            await CCR.ctx.load();
+            renderContext();
 
             if (!gateByRole(session && session.role)) {
                 return;
@@ -1736,6 +1830,10 @@
                 el('pkNote').value = '';
                 showFormError('');
                 showFormNote('');
+                // 条件被清空了，「条件来源」那句话就不再成立——留着它
+                // 会让人以为框里还有一份来自课题快照的条件。
+                el('prefillNote').hidden = true;
+                el('prefillNote').innerHTML = '';
                 state.precheck = null;
                 state.precheckKey = '';
                 hideDownstream();

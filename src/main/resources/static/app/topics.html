@@ -797,6 +797,57 @@
         // ---------------- 启动 ----------------
         await load();
         await loadProjects();
+
+        /**
+         * 从课题工作台「所属主题」点进来时的定位。
+         *
+         * <p>这一页原本不读任何 URL 参数，直接落在整棵树的最前面——而用户是
+         * 带着「这个课题挂在哪个方向上」的问题来的，让他自己在三级树里翻，
+         * 等于把上下文又丢了一次。
+         *
+         * <p>{@code ?topic=} 是后端 /steps 返回的 topicCode，直接选中那一个节点。
+         * {@code ?tag=} 是标签编码（课题页可能只拿到标签），此时定位到
+         * 「第一个用了该标签的主题」——只定位、不筛选：筛选会把整棵树裁成几枝，
+         * 而用户在这里通常紧接着要挂标签、建子主题，需要看到完整结构。
+         */
+        (function focusFromUrl() {
+            var sp = null;
+            try {
+                sp = new URLSearchParams(location.search);
+            } catch (e) {
+                sp = null;
+            }
+            var topicCode = sp ? (sp.get('topic') || '') : '';
+            var tagCode = sp ? (sp.get('tag') || '') : '';
+
+            if (topicCode) {
+                var exists = TOPICS.filter(function (t) { return t.topicCode === topicCode; })[0];
+                if (exists) {
+                    select(topicCode, true);
+                } else {
+                    notice('主题「' + topicCode + '」不在当前列表里。它可能已被删除，或来源数据未连上。');
+                }
+                return;
+            }
+
+            if (!tagCode) {
+                return;
+            }
+            var hit = null;
+            for (var i = 0; i < TOPICS.length; i++) {
+                var used = (TOPICS[i].tags || []).map(function (g) { return g.tagCode; });
+                if (used.indexOf(tagCode) > -1) {
+                    hit = TOPICS[i];
+                    break;
+                }
+            }
+            if (!hit) {
+                // 「没有主题用这个标签」是结论，不是故障：说清就好，别静默停在页首
+                notice('标签「' + tagCode + '」目前还没有挂在任何主题上。可在右侧主题详情里挂上去。');
+                return;
+            }
+            select(hit.topicCode, true);
+        })();
     })();
 </script>
 </body>

@@ -18,7 +18,11 @@
         </div>
         <div class="page-actions">
             <button class="btn btn-primary" id="bindCohort" type="button" hidden>存为本课题队列</button>
-            <a class="btn" href="/app/datasets">保存为数据集</a>
+            <!-- 两个出口都必须带着「当前这批人」走：此前这里的链接是不带参数的，
+                 点过去就是一页全库结果，而页面上没有任何提示说条件丢了。
+                 做成 button 而不是 a：a 没有 disabled，条件为空时只能靠点了才知道不对。 -->
+            <button class="btn" id="toBaseline" type="button">去出 Table 1</button>
+            <button class="btn" id="toDatasets" type="button">保存为数据集</button>
         </div>
     </div>
 
@@ -1279,6 +1283,111 @@
         }
 
         /**
+         * 这组条件里有没有「真的在筛人」的字段。
+         *
+         * <p><b>为什么不能只看 Object.keys(f).length：</b>{@code sortBy} /
+         * {@code sortDesc} 是排序，不是筛选，而 {@code collect()} 在它们不是缺省值
+         * 时一定会写进去。把它们当成条件，「条件为空」就永远不成立——
+         * 而两个出口恰恰要靠这个判断来禁用，否则禁用态一次都不会出现。
+         */
+        var SORT_KEYS = ['sortBy', 'sortDesc'];
+
+        function hasRealFilter(f) {
+            if (!f) {
+                return false;
+            }
+            var keys = Object.keys(f);
+            for (var i = 0; i < keys.length; i++) {
+                if (SORT_KEYS.indexOf(keys[i]) < 0) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /**
+         * 两个出口的地址：把「当前这批人」原样带到下游。
+         *
+         * <p>条件用最近一次成功查询的 {@code lastFilter}（与「存为本课题队列」
+         * 同一份来源），而不是重新 {@code collect()}：用户可能在查询之后又改了
+         * 表单但没提交，这时带走的会是「没查过的条件」。
+         *
+         * <p>为什么带 {@code code}：下游四页（基线/图表/研究包/数据集）现在都按
+         * 课题上下文工作，不带编码过去，用户在下一页就只剩一个没有归属的条件。
+         *
+         * @param {string} path 目标页
+         * @returns {string} 带 filter / code 的地址；没有条件时不带 filter
+         */
+        function exportHref(path) {
+            var qs = [];
+            if (lastFilter && hasRealFilter(lastFilter)) {
+                qs.push('filter=' + encodeURIComponent(JSON.stringify(lastFilter)));
+            }
+            if (boundCode) {
+                qs.push('code=' + encodeURIComponent(boundCode));
+            }
+            return path + (qs.length ? '?' + qs.join('&') : '');
+        }
+
+        /**
+         * 刷新两个出口的可用状态与地址。
+         *
+         * <p><b>为什么条件为空时必须禁用：</b>条件为空时跳过去是一页全库结果，
+         * 它看起来完全正常，只是算的人从 523 变成了 6,623。用户不会去核对分母，
+         * 会直接把这张表当成「我筛的那批人」。禁用一个按钮并写明原因，
+         * 比让人拿到一张错表要诚实得多。
+         */
+        function refreshExports() {
+            var ready = hasRealFilter(lastFilter);
+            var why;
+            if (lastFilter === null) {
+                why = '先设好条件并查询一次：没查询过的条件不能带走';
+            } else {
+                why = '当前没有设置任何筛选条件，跳过去就是全库口径，' +
+                    '会把「这一批人」在下一页悄悄换成全部患者';
+            }
+            [
+                { id: 'toDatasets', path: '/app/datasets' },
+                { id: 'toBaseline', path: '/app/baseline' }
+            ].forEach(function (it) {
+                var btn = document.getElementById(it.id);
+                if (!btn) {
+                    return;
+                }
+                btn.disabled = !ready;
+                if (!ready) {
+                    btn.title = why;
+                } else if (lastTotal === 0) {
+                    // 0 例仍放行：那是「按这组条件一个人都没有」这个结论，
+                    // 不是错误。但要把下游会空着这件事说在前面。
+                    btn.title = '当前条件查出 0 条停留，下游会得到空结果';
+                } else {
+                    btn.title = '带上当前条件' + (boundCode ? '与课题编码' : '') +
+                        '（' + CCR.n(lastTotal) + ' 条停留）';
+                }
+                // 地址存在属性里，点击时才跳：直接写在 href 里的话，
+                // 条件变了而没重画时会出现「按钮上是旧条件」的地址
+                btn.setAttribute('data-href', ready ? exportHref(it.path) : '');
+            });
+        }
+
+        /** 绑一次即可：地址从 data-href 读，故每次刷新不需要重绑。 */
+        function wireExports() {
+            ['toDatasets', 'toBaseline'].forEach(function (id) {
+                var btn = document.getElementById(id);
+                if (!btn) {
+                    return;
+                }
+                btn.addEventListener('click', function () {
+                    var href = btn.getAttribute('data-href');
+                    if (href) {
+                        location.href = href;
+                    }
+                });
+            });
+        }
+
+        /**
          * 保存按钮的可用状态。
          *
          * 只在「已绑定课题」且「本次查询成功过」时可点。
@@ -1413,6 +1522,9 @@
             lastFilter = f;
             lastTotal = (typeof data.total === 'number') ? data.total : null;
             refreshBindBtn();
+            // 两个出口跟着这一次查询走：条件与人数都变了，地址必须一起变，
+            // 否则「去出 Table 1」带过去的还是上一组条件。
+            refreshExports();
             document.getElementById('resultNote').innerHTML =
                 data.note ? CCR.caption(CCR.escape(data.note)) : '';
 
@@ -1614,6 +1726,11 @@
                     + CCR.escape(boundCode) + '</b> 框队列</div>';
                 document.getElementById('bindCohort').addEventListener('click', bindCohort);
             }
+
+            // 两个出口：初始态是禁用的（还没查过，没有可带走的条件），
+            // 首次查询成功后才放开。先绑事件再刷新状态。
+            wireExports();
+            refreshExports();
 
             // 诊断框随时反映「系统把这段文字切成了几个」。
             // 输入时实时更新：切分结果若不摆出来，用户粘一段话进来后

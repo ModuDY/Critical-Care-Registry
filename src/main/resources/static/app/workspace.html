@@ -83,6 +83,21 @@
         .ws-meta { display: flex; gap: 18px; flex-wrap: wrap; margin-top: 10px; font-size: 13px; color: var(--sub); }
         .ws-meta b { color: var(--text-2); font-weight: 500; }
 
+        /* 所属主题：这个课题挂在哪个学科方向上。
+           课题是「一份数据怎么用」，主题是「我们科在做什么研究」，两者不在同一层；
+           研究者投稿、报奖、填科室汇报时，被问的恰是后者，而此前只有主题页
+           反过来看才知道。一行文字，不占版面。 */
+        .ws-topics {
+            display: flex; gap: 6px; flex-wrap: wrap; align-items: baseline;
+            margin-top: 8px; font-size: 13px; color: var(--sub);
+        }
+        .ws-topics .lb { color: var(--muted); }
+        .ws-topics a {
+            color: var(--navy); text-decoration: none;
+            border-bottom: 1px solid var(--navy-line);
+        }
+        .ws-topics a:hover { border-bottom-color: var(--navy); }
+
         .verdict {
             border-left: 3px solid var(--warn);
             background: var(--warn-bg);
@@ -281,6 +296,18 @@
         var stepDegraded = false;
 
         /**
+         * 这个课题所属的主题（来自 /steps 响应的 topics）。
+         *
+         * <p>取 steps 而不是再打一次 /api/projects/{code}：本页已经为进度拉了
+         * 那一个接口，它同时带回 topics。多打一次不贵，但两处结果可能不同步
+         * （中间有人改了归入关系），于是页头会显示 A、主题页显示 B。
+         *
+         * <p>字段名兼容两种：后端返回过 {@code topicCode/topicName} 与
+         * {@code tagCode/name} 两种形态，这里都认，避免为一个字段名返工。
+         */
+        var projectTopics = [];
+
+        /**
          * 证据层级的取值域。
          *
          * <p>单项与组合都是合法的证据声明，且语义不同：{@code E1 + E3} 是
@@ -351,8 +378,13 @@
         async function loadStepRows(code) {
             stepRows = {};
             stepDegraded = false;
+            projectTopics = [];
             try {
                 var d = await CCR.api('/api/projects/' + encodeURIComponent(code) + '/steps');
+                // topics 与 steps 是同一个响应里的两件事，先取出来：
+                // 后面 degraded 分支会提前 return，不能让它把主题吞掉
+                // （主题与步骤证据表无关，表没建也能显示）。
+                projectTopics = (d && Array.isArray(d.topics)) ? d.topics : [];
                 if (d && d.degraded) {
                     stepDegraded = true;
                     return;
@@ -431,6 +463,43 @@
             return !!(currentProj && typeof currentProj.cohortSize === 'number');
         }
 
+        /**
+         * 页头的「所属主题」一行。
+         *
+         * <p><b>没有主题时不是留空，而是给出口：</b>空着读不出「这课题没归入」
+         * 与「这个字段没读到」的区别，而两者的处置完全不同——前者要人去做归入，
+         * 后者要人去看接口。故显式写「未归入任何主题」并给一条链接。
+         *
+         * <p><b>为什么把关系也写出来：</b>同一个课题可以在两个主题里扮演不同角色
+         * （CORE 主课题 / RELATED 相关 / DERIVED 派生）。只列名字会让人以为
+         * 它在两个主题里的分量一样，而「这是主课题」恰恰是要拿去填材料的那个说法。
+         *
+         * <p>链接带 {@code ?topic=}（后端给的是 topicCode）：topics.html 直接选中
+         * 那棵树上的节点。不带参数进去是一张要重新找起点的树。
+         */
+        var TOPIC_REL = { CORE: '主课题', RELATED: '相关', DERIVED: '派生' };
+
+        function topicsLine() {
+            if (!projectTopics.length) {
+                return '<div class="ws-topics"><span class="lb">所属主题</span>' +
+                    '<span>未归入任何主题</span>' +
+                    '<a href="/app/topics">去归入</a></div>';
+            }
+            var links = projectTopics.map(function (t) {
+                var topicCode = t.topicCode || '';
+                var tagCode = t.tagCode || '';
+                var nm = t.topicName || t.name || topicCode || tagCode;
+                // 后端给 topicCode；兼容只给标签的旧形态（那时按标签定位）
+                var href = topicCode
+                    ? '/app/topics?topic=' + encodeURIComponent(topicCode)
+                    : '/app/topics?tag=' + encodeURIComponent(tagCode);
+                var rel = TOPIC_REL[t.relationType] || '';
+                return '<a href="' + href + '">' + CCR.escape(nm) + '</a>' +
+                    (rel ? '<span>（' + CCR.escape(rel) + '）</span>' : '');
+            }).join('<span>、</span>');
+            return '<div class="ws-topics"><span class="lb">所属主题</span>' + links + '</div>';
+        }
+
         function renderHead(p) {
             var stageLabel = {
                 draft: '方案设计', data_prep: '数据准备', analysis: '统计分析',
@@ -451,6 +520,10 @@
                                 : '未定') + '</b></span>' +
                             '<span>伦理批件 <b>' + CCR.escape(p.ethicNo || '未填') + '</b></span>' +
                         '</div>' +
+                        // 主题在元信息之下另起一行：它不属于「这个课题自身的属性」，
+                        // 而是「它在研究版图里的位置」，混进同一行会被读成又一个
+                        // 事实字段。
+                        topicsLine() +
                     '</div>' +
                     '<div class="page-actions">' +
                         '<a class="btn" href="/app/projects">返回课题列表</a>' +

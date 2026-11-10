@@ -21,7 +21,11 @@
             <div class="page-actions" id="pageActions"></div>
         </div>
 
-        <p class="page-desc" id="projLine" hidden></p>
+        <!-- 课题口径条：带 ?code= 进来时由 CCR.ctx 渲染。
+             覆盖率的分母是「这批人」还是「全库」，必须写在页面上——
+             同一个 8.8% 在两种口径下的含义完全不同。 -->
+        <div class="filter-echo" id="projLine" hidden
+             style="margin:-10px 0 22px;border-top:0;padding-top:0"></div>
 
         <div id="noticeSlot"></div>
 
@@ -166,32 +170,49 @@
         /** 从 ?code= 带进来的课题编码；空串表示本页作为独立工具打开，不落库 */
         var projectCode = '';
 
-        function readProjectCode() {
-            try {
-                return new URLSearchParams(location.search).get('code') || '';
-            } catch (e) {
-                return '';
-            }
-        }
+        // 课题编码不再自己读 URL：统一由 CCR.ctx.load() 解析（含 ?scope=all 的
+        // 「保留编码但忽略快照」那条规则），本页只保存它，用于请求与页头。
 
         /**
-         * 页头的课题上下文。
+         * 页头的课题上下文与口径条。
          *
-         * <p>没有 ?code= 时什么都不做——本页仍可从左侧「变量字典」直接进入，
-         * 是独立工具；凭空显示一个空课题会让人以为页面坏了。
+         * <p>没有 ?code= 时 CCR.ctx 不返回内容，本页仍是独立工具：覆盖率按全库算，
+         * 页面与升级前完全一致，不会凭空出现一个空课题。
          */
-        function renderProjectContext(code) {
-            projectCode = code;
-            var link = document.createElement('a');
-            link.className = 'btn';
-            link.href = '/app/workspace?code=' + encodeURIComponent(code);
-            link.textContent = '回工作台';
-            document.getElementById('pageActions').appendChild(link);
+        function renderContext() {
+            var st = CCR.ctx.get();
+            projectCode = st.code;
+            if (st.code) {
+                var link = document.createElement('a');
+                link.className = 'btn';
+                link.href = '/app/workspace?code=' + encodeURIComponent(st.code);
+                link.textContent = '回工作台';
+                document.getElementById('pageActions').appendChild(link);
+            }
+            CCR.ctx.mountBar(document.getElementById('projLine'), {
+                verb: '核对覆盖率',
+                /**
+                 * 切换口径后就地重算已展开的模块。
+                 *
+                 * <p>覆盖率是「按模块整体查一次」的，口径变了那些数字就全部作废；
+                 * 不重算的话页面上会留着「分母 6,623」而口径条写着「本课题队列 523 例」——
+                 * 两个数并排，读者只会得出「数据自相矛盾」。
+                 */
+                rerun: function () {
+                    reloadLoadedModules();
+                }
+            });
+        }
 
-            var line = document.getElementById('projLine');
-            line.hidden = false;
-            // 用 textContent 而不是拼 HTML：code 来自 URL，不能让它变成标记
-            line.textContent = '正在为课题 ' + code + ' 核对变量覆盖率';
+        /** 已经算过覆盖率的模块。口径一变要逐个重算，而不能等用户再点一次。 */
+        var loadedModules = [];
+
+        function reloadLoadedModules() {
+            loadedModules.forEach(function (m) {
+                // 不传按钮：重算不是用户点的，把按钮置成「计算中…」会让人以为
+                // 自己刚才那一下没生效。
+                loadStats(m, null);
+            });
         }
 
         function esc(v) {
@@ -377,13 +398,50 @@
          * 覆盖率 33% 而不说分母是谁，看的人会以为是「100 个病人里 33 个有」，
          * 实际可能是「100 次住院里 33 次有」。两者对研究设计的意义不同。
          */
+        /**
+         * 口径文本：scope + 它的来源。
+         *
+         * <p>后端 scope 已经是一句人话（「全库（未按队列筛选）」或条件描述），
+         * 本页不再加工它，只把来源补在括号里：同一个分母数字，「按课题快照算」
+         * 与「按页面条件算」在论文里是两句不同的话。
+         */
+        function scopeText(data) {
+            if (!data || !data.scope) {
+                return '';
+            }
+            var src = '';
+            if (data.scopeSource === 'project') {
+                src = '来源：课题快照';
+            } else if (data.scopeSource === 'filter') {
+                src = '来源：页面条件';
+            }
+            return String(data.scope) + (src ? '（' + src + '）' : '');
+        }
+
+        /**
+         * 口径提示：后端认为「这次的口径可能与你的预期不符」时给的那句话。
+         *
+         * <p>最要紧的一种是<b>课题还没绑队列快照</b>：此时分母是全库 6,623，
+         * 而页头写着课题名。把这句话吞掉，用户会拿全库覆盖率当课题队列覆盖率用，
+         * 而屏幕上没有任何东西提示他——他可能正是来这一页发现「还没绑队列」的。
+         */
+        function scopeNoteHtml(data) {
+            if (!data || !data.scopeNote) {
+                return '';
+            }
+            return '<div class="v-stats"><span class="warn">' + esc(data.scopeNote) + '</span></div>';
+        }
+
         function renderStats(module, data) {
             var box = document.getElementById('stats-' + module);
             if (!box) {
                 return;
             }
             if (data.unsupported) {
-                box.innerHTML = '<div class="v-stats">' + esc(data.note) + '</div>';
+                // 不支持按队列统计时也要把口径说明带上：否则用户看到
+                // 「本模块不统计」，会以为只是功能没做，而不知道课题那边还差一步。
+                box.innerHTML = '<div class="v-stats">' + esc(data.note) + '</div>'
+                    + scopeNoteHtml(data);
                 return;
             }
             // 【部分失败不应吃掉已算出的结果】原实现是
@@ -394,8 +452,11 @@
             // 顶部加一条说明，同时把已算出的项照常渲染，
             // 失败的项由 notCounted 标记显示「未统计」。
             if (!data.items || data.items.length === 0) {
+                // 空结果尤其需要口径说明：0 个变量既可能是「这个模块没装载」，
+                // 也可能是「按课题队列筛完没人有记录」，两句结论的下一步完全不同。
                 box.innerHTML = '<div class="v-stats"><span class="bad">' +
-                    esc(data.note || data.error || '统计失败') + '</span></div>';
+                    esc(data.note || data.error || '统计失败') + '</span></div>'
+                    + scopeNoteHtml(data);
                 return;
             }
 
@@ -406,9 +467,18 @@
                     + '</span>　'
                 : '';
 
+            // 口径：后端给三样，各管一件事——
+            // scope 是这次分母按什么算（全库 / 具体条件），scopeSource 说明它来自
+            // 显式 filter、课题快照还是 global，scopeNote 说明「为什么和你以为的不一样」。
+            // 不写出来的后果是同一屏里出现「覆盖 8.8%」与「队列 523 例」两个数，
+            // 而读者无从判断这个百分比的分母到底是哪一个。
+            var scope = scopeText(data);
+
             box.innerHTML = '<div class="v-stats">' + line +
                 '分母：' + esc(data.baseLabel || '停留') + '共 ' +
-                '<span class="num">' + CCR.n(data.baseCount) + '</span> 个</div>';
+                '<span class="num">' + CCR.n(data.baseCount) + '</span> 个' +
+                (scope ? '　<span class="muted">口径：' + esc(scope) + '</span>' : '') +
+                '</div>' + scopeNoteHtml(data);
 
             var byCode = {};
             (data.items || []).forEach(function (it) {
@@ -557,8 +627,23 @@
                 box.innerHTML = '<div class="v-stats">正在统计，事实表较大时需要几秒。</div>';
             }
             try {
-                var data = await CCR.api('/api/variables/' + encodeURIComponent(module) + '/stats');
+                // 覆盖率要按当前口径算：带 filter 与 projectCode。
+                // 只带 filter 不带 projectCode 也行（后端按 filter 直接解析），
+                // 但两个都给上，后端才能在「课题快照 + 显式条件」之间做一致性校验。
+                var qs = [];
+                var filter = CCR.ctx.effectiveFilter();
+                if (filter) {
+                    qs.push('filter=' + encodeURIComponent(filter));
+                }
+                if (projectCode) {
+                    qs.push('projectCode=' + encodeURIComponent(projectCode));
+                }
+                var data = await CCR.api('/api/variables/' + encodeURIComponent(module) + '/stats'
+                    + (qs.length ? '?' + qs.join('&') : ''));
                 STATS[module] = data;
+                if (loadedModules.indexOf(module) < 0) {
+                    loadedModules.push(module);
+                }
                 if (box) {
                     renderStats(module, data);
                     offerMarkStep(module, data);
@@ -578,12 +663,9 @@
 
         (async function () {
             await CCR.shell('variables');
-            // ?code= 存在即视为从课题工作台进入：补回程链接与上下文一行。
-            // 不带参数时整段跳过，页面行为与独立工具模式一致。
-            var pcode = readProjectCode();
-            if (pcode) {
-                renderProjectContext(pcode);
-            }
+            // 课题上下文先就位：下面的覆盖率请求要带 filter，页头口径条要写分母口径。
+            await CCR.ctx.load();
+            renderContext();
             var slot = document.getElementById('noticeSlot');
 
             // 字典约两百行，真实库上要 1–2 秒

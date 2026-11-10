@@ -533,5 +533,419 @@
         return { done: out.length, total: CCR.STEP_ORDER.length, keys: out };
     };
 
+    /**
+     * 课题上下文：全站<b>唯一</b>的「我现在在给哪个课题干活」读取点。
+     *
+     * <p><b>为什么必须集中在一处：</b>改造前每个下游页各自读 `?filter=`，
+     * 队列页筛完人再跳过去，条件就断了——读者被要求每个页面重说一遍「算哪批人」。
+     * 而课题表里其实存着 `cohort_filter` / `cohort_size`（队列页写回的快照）。
+     * 一旦把这套读取逻辑复制到四页，就会出现「基线表按快照算、图表按全库算」，
+     * 两边各自看都对，合起来是错的。故只在这里实现一次。
+     *
+     * <p><b>优先级（唯一口径）：</b>
+     * <ol>
+     *   <li>URL 的 {@code filter}：显式条件压过快照——用户刚从队列页带着条件过来，
+     *       他要算的就是这一组，不能被课题里存的旧快照顶掉；</li>
+     *   <li>URL 的 {@code scope=all}：用户明确要看全库，忽略快照，但保留课题编码
+     *       （「回工作台」「记下这一步」仍要知道是哪个课题）；</li>
+     *   <li>课题快照 {@code cohortFilter}；</li>
+     *   <li>都没有 → 空条件（= 全库）。</li>
+     * </ol>
+     *
+     * <p><b>失败不能抛：</b>课题表未建、课题被删、后端降级时，页面必须照常
+     * 打开成原来的独立工具。异常向上抛的结果是整页白屏——那是把「上下文缺一块」
+     * 升级成「页面坏了」。
+     */
+    CCR.ctx = (function () {
+        'use strict';
+
+        /** URL 参数快照。setScope / dropFilter 会就地改写它，不重新加载页面。 */
+        var params = { code: '', filter: '', all: false };
+
+        /**
+         * 当前上下文。字段名是页面依赖的契约：
+         * code 课题编码（空串=独立工具）、name 课题名、filter 实际生效的条件、
+         * size 快照例数（null=没有快照）、topics 所属主题、filterFrom 条件来源
+         * （'url' | 'project' | ''）、scope 'cohort' | 'all'、error 读取失败原因。
+         */
+        var state = {
+            code: '', name: '', filter: '', size: null, topics: [],
+            // updatedAt 是「课题最后一次被修改」，不是「队列条件存档时刻」：
+            // 表里没有后者这一列，字段名若叫 snapshotAt 迟早会被当成后者用。
+            filterFrom: '', scope: 'all', error: null, updatedAt: '',
+            /** 课题快照里的条件（与 state.filter 分开存：切到全库时它不能丢） */
+            projectFilter: ''
+        };
+
+        /** load() 只打一次接口：四个调用点（页头、条件区、回工作台按钮）共用一次往返。 */
+        var loading = null;
+
+        function readParams() {
+            var sp = null;
+            try {
+                sp = new URLSearchParams(location.search);
+            } catch (e) {
+                sp = null;      // 极旧浏览器或被禁用的环境下退化成「没有参数」
+            }
+            return {
+                code: sp ? (sp.get('code') || '') : '',
+                filter: sp ? (sp.get('filter') || '') : '',
+                all: sp ? ((sp.get('scope') || '') === 'all') : false
+            };
+        }
+
+        /**
+         * 重算「实际该用哪一组条件」。优先级见上方注释，只在这里实现一次。
+         */
+        function recompute() {
+            state.filterFrom = '';
+            if (params.filter) {
+                state.filter = params.filter;
+                state.filterFrom = 'url';
+            } else if (params.all) {
+                // 显式要看全库：快照不参与，但不过滤掉它（「改回队列」要用）
+                state.filter = '';
+            } else if (state.projectFilter) {
+                state.filter = state.projectFilter;
+                state.filterFrom = 'project';
+            } else {
+                state.filter = '';
+            }
+            // scope 是「这次算出来的口径」，不是用户意图：有条件就是队列口径。
+            // 让页面只认这一个字段，避免各页自己判断 filter 空不空。
+            state.scope = state.filter ? 'cohort' : 'all';
+        }
+
+        /**
+         * 有没有可用的队列快照。
+         *
+         * <p>判据是<b>条件原文非空</b>，不是 {@code cohortSize > 0}：后端用
+         * {@code cohortFilter = null} 表示「这个课题没绑过队列」。若拿人数当判据，
+         * 一条「有大小、无条件」的不一致记录会让口径条写着「分母是本课题队列 523 例」，
+         * 而查询实际按全库跑——这是最难发现的一种谎报。
+         */
+        function hasSnapshot() {
+            return !!state.projectFilter;
+        }
+
+        /** 把数字字段宽松地读成 number | null（后端可能给字符串或空串）。 */
+        function numOrNull(v) {
+            if (v === null || v === undefined || v === '') {
+                return null;
+            }
+            var n = Number(v);
+            return isFinite(n) ? n : null;
+        }
+
+        /**
+         * 快照条件里有没有「真在筛人」的内容。
+         *
+         * <p>契约说有快照时给原文字符串、没快照时给 null。除此之外还有一种
+         * 退化情形要挡住：原文是 {@code "{}"}。它作为 Sql 条件等于「不筛」，
+         * 而 {@code cohort_size} 可能写着 0——照字面认会得到「分母是本课题队列
+         * 0 例」配一张 6,623 行的表，两边都"正常"，合起来是谎话。
+         * 故空对象按「没有快照」处理，口径条会明说「本课题还没有队列快照」。
+         *
+         * <p>只判 {@code {}}，不去解析更细的键：哪些键算条件、哪些键只是排序，
+         * 最终解释权在后端 {@code CohortFilterParser}，前端再理解一遍必然分叉。
+         */
+        function snapshotHasCondition(raw) {
+            if (!raw) {
+                return false;
+            }
+            var t = String(raw).replace(/\s+/g, '');
+            return t !== '{}' && t !== 'null';
+        }
+
+        async function doLoad() {
+            params = readParams();
+            state.code = params.code;
+            state.name = '';
+            state.projectFilter = '';
+            state.size = null;
+            state.topics = [];
+            state.updatedAt = '';
+            state.error = null;
+
+            if (params.code) {
+                try {
+                    var d = await CCR.api('/api/projects/' + encodeURIComponent(params.code));
+                    // 后端把「课题表未建」这类失败放在 200 的 error 字段里：
+                    // 不查这一下，页面会拿着一张空快照继续走，而用户以为条件还在。
+                    if (d && d.error) {
+                        throw new Error(d.error);
+                    }
+                    var p = d || {};
+                    var f = p.cohortFilter;
+                    // 契约里它是字符串，但后端若直接序列化了 Map 也要能接
+                    if (f && typeof f === 'object') {
+                        f = JSON.stringify(f);
+                    }
+                    state.name = p.projectName || p.name || '';
+                    // <b>null 与 "" 都不是条件：</b>后端用 null 表示「该课题没绑过队列」。
+                    // 若把 null 当成空条件（= 全库），无快照的课题就会被静默按全库算，
+                    // 而页头还写着课题名——读者会把它当成课题队列的 523 例。
+                    // 这里一律落成空串，由 hasSnapshot() 判「有没有快照」，页面据此选口径条的写法。
+                    // 退化的 "{}"（等于不筛）也按没有快照处理，理由见 snapshotHasCondition。
+                    state.projectFilter = snapshotHasCondition(f) ? String(f) : '';
+                    state.size = numOrNull(p.cohortSize);
+                    state.topics = Array.isArray(p.topics) ? p.topics : [];
+                    // 课题最后一次被修改的时刻。**故意只认 updateTime**：
+                    // 课题表里没有「队列条件存档时刻」这一列，只有通用的
+                    // update_time，改标题、改阶段都会刷新它。所以界面上只能
+                    // 说「课题最后修改」，不能说「队列条件存于」——后者会在
+                    // 有人改过标题之后变成一句没有依据的话，而这句话正是
+                    // 论文方法学要引用的那种。
+                    // 它仍值得显示：与数据集建库时间并排看，能解释最常见的
+                    // 分叉成因——「课题条件是昨天改的、数据集是上月建的」。
+                    state.snapshotAt = p.updateTime || '';
+                } catch (e) {
+                    // 不抛：课题上下文缺一块，页面仍要能用（退化成独立工具）
+                    state.error = (e && (e.detail || e.message)) || '课题信息读取失败';
+                }
+            }
+            recompute();
+            return get();
+        }
+
+        /** 拉一次上下文（并发调用共用同一次请求）。 */
+        function load() {
+            if (!loading) {
+                loading = doLoad();
+            }
+            return loading;
+        }
+
+        /** 读当前上下文（浅拷贝：页面改不到内部状态）。 */
+        function get() {
+            return {
+                code: state.code,
+                name: state.name,
+                filter: state.filter,
+                size: state.size,
+                topics: state.topics.slice(),
+                filterFrom: state.filterFrom,
+                scope: state.scope,
+                error: state.error,
+                snapshotAt: state.snapshotAt
+            };
+        }
+
+        /** 实际该用的 filter 字符串。调用前须先 await load()。 */
+        function effectiveFilter() {
+            return state.filter;
+        }
+
+        /**
+         * 就地切换口径（全库 ⇄ 课题队列），不整页 reload。
+         *
+         * <p>用 history.replaceState 而不是给 URL 追加一个「重载后仍然生效」的
+         * 跳转：刷新之后用户应当回到同一个口径，而整页 reload 会让四页各自
+         * 重新跑一遍取数、滚动位置也丢。
+         *
+         * @param {'all'|'cohort'} kind 目标口径
+         * @returns {string} 切换后实际生效的 filter（页面拿它重新查询）
+         */
+        function setScope(kind) {
+            var wantAll = kind === 'all';
+            var url = null;
+            try {
+                url = new URL(location.href);
+            } catch (e) {
+                url = null;
+            }
+            if (url) {
+                if (wantAll) {
+                    url.searchParams.set('scope', 'all');
+                } else {
+                    url.searchParams.delete('scope');
+                }
+                try {
+                    history.replaceState(null, '', url.pathname + url.search + url.hash);
+                } catch (e2) {
+                    // file:// 或受限环境：URL 改不动，本次会话内仍然按新口径算
+                }
+            }
+            params = readParams();
+            // readParams 读的是改写后的 URL；改写失败时以本次意图为准
+            params.all = wantAll;
+            recompute();
+            return state.filter;
+        }
+
+        /**
+         * 丢掉 URL 带来的显式条件，回到课题快照（或全库）。
+         *
+         * <p>「URL 条件压过快照」是判断题的正确答案，但用户可能想反悔：
+         * 带着队列页的条件进来，看两眼又想按课题账号里存的快照算。
+         * 没有这个出口，他只能手动去改地址栏。
+         */
+        function dropFilterParam() {
+            var url = null;
+            try {
+                url = new URL(location.href);
+            } catch (e) {
+                url = null;
+            }
+            if (url) {
+                url.searchParams.delete('filter');
+                try {
+                    history.replaceState(null, '', url.pathname + url.search + url.hash);
+                } catch (e2) {
+                    // 同上：改不动也不影响本次会话
+                }
+            }
+            params = readParams();
+            params.filter = '';
+            recompute();
+            return state.filter;
+        }
+
+        function barBtn(scope, label, title) {
+            return '<button class="link-btn" type="button" data-ctx-scope="' + scope + '"' +
+                (title ? ' title="' + CCR.escape(title) + '"' : '') + '>' + label + '</button>';
+        }
+
+        /**
+         * 口径条 HTML。
+         *
+         * <p>这一条要回答的唯一问题：<b>这批人是哪来的</b>。四种情形都必须
+         * 各自说清，因为它们的后果完全不同：
+         * <ul>
+         *   <li>按课题快照算 —— 分母是课题里那 523 例，可与论文方法学对齐</li>
+         *   <li>课题在，但按全库算 —— 数字与课题快照对不上，必须当场说明</li>
+         *   <li>课题在，但没绑过队列 —— 用户以为有分母，实际没有，要指路去筛</li>
+         *   <li>没有课题 —— 独立工具，不显示（凭空出现一个空课题比不显示更糟）</li>
+         * </ul>
+         *
+         * @param {{verb?:string}} opts verb 是「出表 / 出图 / 出包 / 建数据集」，
+         *        由各页传入：同一个口径条在四页共用，但动词不该由 app.js 猜。
+         * @returns {string} HTML；空串表示这一页不该显示口径条
+         */
+        function barHtml(opts) {
+            var o = opts || {};
+            var verb = o.verb ? CCR.escape(String(o.verb)) : '出结果';
+
+            if (!state.code) {
+                return '';          // 独立工具：保持现状，不显示
+            }
+
+            var nm = state.name ? CCR.escape(state.name) : CCR.escape(state.code);
+            var queueHref = '/app/cohort?code=' + encodeURIComponent(state.code);
+            var sizeText = '本课题队列 ' + CCR.n(state.size) + ' 例';
+            // 日期只在接口真的给了时刻时才写。措辞必须是「课题最后修改」而不是
+            // 「队列条件存于」：那个时间来自 update_time，改标题也会刷新它
+            // （理由见 doLoad 里那一段）
+            var at = state.snapshotAt
+                ? '（课题最后修改 ' + CCR.escape(CCR.time(state.snapshotAt).substring(0, 10)) + '）'
+                : '';
+            var head = '<span class="lead-label">口径</span>';
+
+            if (state.error) {
+                // 读不到课题，不等于「课题不存在」：也可能只是表没建/库没连上。
+                // 两种都按「这次没带条件」处理，但说清原因，别让读者以为是全库的结论。
+                return head +
+                    '<span>正在为课题 <b>' + nm + '</b> 工作 · 课题信息读取失败（' +
+                    CCR.escape(state.error) + '），本次按<b>全库</b>计算</span>' +
+                    '<a class="link-btn" href="' + queueHref + '">去队列页</a>';
+            }
+
+            if (!hasSnapshot()) {
+                return head +
+                    '<span>正在为课题 <b>' + nm + '</b> 工作 · 本课题还没有队列快照</span>' +
+                    '<a class="link-btn" href="' + queueHref + '">去筛队列</a>';
+            }
+
+            if (state.filterFrom === 'project') {
+                return head +
+                    '<span>正在为课题 <b>' + nm + '</b> ' + verb + ' · 分母是' +
+                    queueText(sizeText) + at + '</span>' +
+                    barBtn('all', '切回全库', '本次按全库计算；课题里存的队列快照不会被改动');
+            }
+
+            if (state.filterFrom === 'url') {
+                // URL 条件优先是正确判断，但读者仍需知道课题快照是多少——
+                // 否则他会把「URL 条件算出来的 3,849」当成课题的那 523 例。
+                return head +
+                    '<span>正在为课题 <b>' + nm + '</b> ' + verb +
+                    ' · 分母按<b>URL 带来的条件</b>计算（本课题队列 ' + CCR.n(state.size) + ' 例' + at + '）</span>' +
+                    '<button class="link-btn" type="button" data-ctx-dropfilter="1">' +
+                    (hasSnapshot() ? '改用课题队列' : '切回全库') + '</button>';
+            }
+
+            // 有快照但正在按全库算（?scope=all）
+            return head +
+                '<span>正在为课题 <b>' + nm + '</b> 工作 · 当前按<b>全库</b>计算（本课题队列 ' +
+                CCR.n(state.size) + ' 例）</span>' +
+                barBtn('cohort', '改回队列', '按课题里存的队列快照重新计算');
+        }
+
+        /** 「分母是<b>本课题队列 523 例</b>」里的加粗范围，抽出来免得模板里再拼一次。 */
+        function queueText(s) {
+            return '<b>' + CCR.escape(s) + '</b>';
+        }
+
+        /**
+         * 把口径条挂到页头，并绑好切换行为。
+         *
+         * <p>与 barHtml 分开是因为「渲染」和「绑事件」必须成对：只给 HTML 的话，
+         * 四个页面要各自写一遍绑定，而漏绑的表现是按钮点下去没反应——
+         * 用户会以为「切回全库」坏了。
+         *
+         * @param slot  容器元素（各页页头那一处）
+         * @param opts  {verb, rerun(filter)：切换口径后重新查询的回调}
+         */
+        function mountBar(slot, opts) {
+            if (!slot) {
+                return '';
+            }
+            var o = opts || {};
+            var html = barHtml(o);
+            slot.innerHTML = html;
+            slot.hidden = !html;
+            if (!html) {
+                return '';
+            }
+            var rerun = typeof o.rerun === 'function' ? o.rerun : null;
+
+            Array.prototype.forEach.call(slot.querySelectorAll('[data-ctx-scope]'), function (b) {
+                b.addEventListener('click', function () {
+                    setScope(b.getAttribute('data-ctx-scope'));
+                    // 先重画口径条：按钮文案与数字都随口径变了，
+                    // 只重查不重画的话，界面上会说「按全库算」而表格已经换了一批人。
+                    mountBar(slot, o);
+                    if (rerun) {
+                        rerun(state.filter);
+                    }
+                });
+            });
+
+            Array.prototype.forEach.call(slot.querySelectorAll('[data-ctx-dropfilter]'), function (b) {
+                b.addEventListener('click', function () {
+                    dropFilterParam();
+                    mountBar(slot, o);
+                    if (rerun) {
+                        rerun(state.filter);
+                    }
+                });
+            });
+
+            return html;
+        }
+
+        return {
+            load: load,
+            get: get,
+            effectiveFilter: effectiveFilter,
+            setScope: setScope,
+            dropFilterParam: dropFilterParam,
+            barHtml: barHtml,
+            mountBar: mountBar,
+            get scope() {
+                return state.scope;
+            }
+        };
+    })();
+
     window.CCR = CCR;
 })();

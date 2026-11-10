@@ -19,10 +19,17 @@
                 每张图下方注明分母、缺失与被排除的条数——数字能被引用，是因为它旁边写了它是怎么算出来的。
             </p>
         </div>
-        <div class="page-actions">
-            <a class="btn" href="/app/baseline">看基线表</a>
+        <div class="page-actions" id="pageActions">
+            <a class="btn" href="/app/baseline" id="toBaseline">看基线表</a>
         </div>
     </div>
+
+    <!-- 课题口径条：说明「这三张图算的是哪个课题的哪批人」。
+         与下面那条 scopeBar 分工不同：scopeBar 说的是后端认下来的条件文本，
+         这一条说的是课题上下文与分母规模，并给出「切回全库 / 改回队列」。
+         没有 ?code= 时 CCR.ctx 返回空串，整条不渲染。 -->
+    <div class="filter-echo" id="ctxBar" hidden
+         style="margin:-10px 0 22px;border-top:0;padding-top:0"></div>
 
     <!-- 口径横幅：告诉读者这三张图算的是「全部」还是「某个队列」。
          不写这一条时，图注里的分母看起来都一样（「分母 3,849 例」），
@@ -1080,22 +1087,48 @@
         /**
          * 当前生效的队列条件（JSON 字符串）。
          *
-         * <p><b>为什么从 URL 读而不是本页新建一个筛选器：</b>筛选条件的
+         * <p><b>为什么从 CCR.ctx 取而不是本页新建一个筛选器：</b>筛选条件的
          * 唯一真源在队列页（`/app/cohort`）。本页再做一个筛选器，就等于
          * 让「年龄按入科年相减」这类口径有两份实现——两份迟早分叉，
          * 而分叉的表现是「队列页 3,849 例、图表页 3,851 例」，两边单独
          * 看都对，最难查。
          *
-         * <p>空串表示全院口径。{@code CohortFilterParser.parse("")}
-         * 返回空条件（等于不筛选），故「不传」与「传空」语义一致。
+         * <p>来源优先级（实现在 app.js）：URL 的 filter 优先，其次课题里存的
+         * 队列快照（`?code=`），都没有就是全院口径。此前本页只认 URL，
+         * 从工作台点进来就完全丢了上下文——这正是「每个页面各问一遍算哪批人」
+         * 的来源。空串表示全院口径：`CohortFilterParser.parse("")` 返回空条件
+         * （等于不筛选），故「不传」与「传空」语义一致。
          */
-        var queueFilter = (function () {
-            try {
-                return new URLSearchParams(location.search).get('filter') || '';
-            } catch (e) {
-                return '';
+        var queueFilter = '';
+
+        /** 页头口径条。切换口径后就地重查，不整页 reload。 */
+        function mountCtxBar() {
+            var st = CCR.ctx.get();
+            var actions = document.getElementById('pageActions');
+            if (st.code) {
+                var back = document.createElement('a');
+                back.className = 'btn';
+                back.href = '/app/workspace?code=' + encodeURIComponent(st.code);
+                back.textContent = '回工作台';
+                actions.appendChild(back);
             }
-        })();
+            // 「看基线表」带着当前口径走：不带的话基线表会退回全库，
+            // 两张图与一张表就不是同一批人了，而页面上没有任何东西提示这件事。
+            var toBase = document.getElementById('toBaseline');
+            if (toBase) {
+                var qs = [];
+                if (st.code) { qs.push('code=' + encodeURIComponent(st.code)); }
+                if (queueFilter) { qs.push('filter=' + encodeURIComponent(queueFilter)); }
+                toBase.href = '/app/baseline' + (qs.length ? '?' + qs.join('&') : '');
+            }
+            CCR.ctx.mountBar(document.getElementById('ctxBar'), {
+                verb: '出图',
+                rerun: function (filter) {
+                    queueFilter = filter;
+                    load();
+                }
+            });
+        }
 
         /**
          * 渲染口径横幅。
@@ -1122,7 +1155,10 @@
                 + (empty
                     ? '。三张图为全院分布，与队列页所设条件无关。'
                     : '。三张图只统计该队列内的停留；与基线表、纳排漏斗同一份条件编译结果。')
-                + '<a href="/app/cohort" style="margin-left:8px">去队列页改条件</a>'
+                // 带上课题编码：从这一页去改条件，回来时上下文不能断
+                + '<a href="/app/cohort' + (CCR.ctx.get().code
+                    ? '?code=' + encodeURIComponent(CCR.ctx.get().code) : '')
+                + '" style="margin-left:8px">去队列页改条件</a>'
                 + '</div>';
             bar.innerHTML = html;
         }
@@ -1199,6 +1235,11 @@
             var session = await CCR.shell('charts');
             gateExportByRole(session && session.role);
             wireExport();
+            // 先取课题上下文：三张图的 filter 与页头口径条都依赖它。
+            // 必须早于 load()，否则第一轮取数会按全库跑一遍再被切换口径重跑。
+            await CCR.ctx.load();
+            queueFilter = CCR.ctx.effectiveFilter();
+            mountCtxBar();
             // 图目录是这一页的索引，先给出它的骨架；
             // 三张图画布自带边框与标题，空着也读得出是"图位"，不必再叠灰块。
             CCR.skeleton.lines(document.getElementById('catalogSlot'), 3);

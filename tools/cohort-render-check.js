@@ -33,8 +33,24 @@ function ok(cond, name, extra) {
     console.log('FAIL ' + line);
 }
 
-/** 极简元素桩：只实现页面脚本真用到的那几个入口 */
-class El {
+/**
+ * 等异步链跑完。
+ *
+ * 只 `setImmediate` 一次是不够的：页面的提交/重置处理是 async 函数，里面有
+ * 若干次 await（取数、渲染）。而「出口按钮的可用状态」是在取数**成功之后**
+ * 才刷新的，早一个 tick 读到的还是上一次的状态。多轮 setImmediate 每轮都会
+ * 先把微任务队列排空，故 5 轮足够且与真实时序无关（不依赖机器快慢）。
+ */
+function settle(rounds) {
+    let p = Promise.resolve();
+    const n = rounds || 5;
+    for (let i = 0; i < n; i++) {
+        p = p.then(() => new Promise((r) => setImmediate(r)));
+    }
+    return p;
+}
+
+/** 极简元素桩：只实现页面脚本真用到的那几个入口 */class El {
     constructor(tag) {
         this.tagName = String(tag).toUpperCase();
         this.children = [];
@@ -150,7 +166,7 @@ class El {
     querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
 }
 
-function build(payloads, pageHtml) {
+function build(payloads, pageHtml, search) {
     const els = {};
     // 静态 HTML 上写死的初始属性必须搬进桩里。否则 `<span id="obsMatchWrap" hidden>`
     // 在桩里就是「可见」的，而断言「首屏不显示『且/或』」会被桩判成失败——
@@ -185,7 +201,9 @@ function build(payloads, pageHtml) {
             querySelectorAll: () => [],
             addEventListener() { }
         },
-        location: { search: '' },
+        // search 可传：带 ?code= 进来时页面会把课题编码带进两个出口的地址，
+        // 这一条只能在 location.search 有值时验，故做成参数。
+        location: { search: search || '' },
         sessionStorage: { _d: {}, getItem(k) { return this._d[k] === undefined ? null : this._d[k]; }, setItem(k, v) { this._d[k] = v; } },
         URLSearchParams,
         setTimeout,
@@ -269,6 +287,19 @@ const COHORT = {
     ok(env.get('total').textContent.indexOf('523') >= 0, '首屏显示人数', env.get('total').textContent);
     ok(env.get('itemCoverageNote').innerHTML === '', '没按项目筛时不说覆盖率（空表单下它没有对象）');
 
+    // ---- 1b. 两个出口：首屏没有可带走的条件，必须禁用且说清为什么 ----
+    // 这一条守的是「点过去条件丢了」那次事故：出口是链接时不带参数也能点，
+    // 到了下游是一页全库结果，看起来完全正常，只是人换成了 6,623 例。
+    ok(env.get('toDatasets').disabled === true, '首屏「保存为数据集」禁用（还没查过，没有条件可带）');
+    ok(env.get('toBaseline').disabled === true, '首屏「去出 Table 1」禁用');
+    // 禁用的理由必须写在 title 里：只灰掉不解释，用户会以为按钮坏了；
+    // 而首屏那次自动查询带的是排序字段（sortBy/sortDesc），筛人条件其实是空的，
+    // 故这里要的正是「跳过去就是全库」这句话。
+    ok(String(env.get('toBaseline').title).indexOf('全库') > -1,
+        '禁用时 title 说清「跳过去就是全库口径」', env.get('toBaseline').title);
+    ok((env.get('toDatasets').getAttribute('data-href') || '') === '',
+        '禁用时不留地址（留着就会带走上一组条件）');
+
     // ---- 2. 字典到位后按钮可用（此前是 disabled，防止「点了弹没有项目」）----
     ok(env.get('obsAdd').disabled === false, '字典到位后「＋ 添加观察项」可用');
     ok(env.get('labAdd').disabled === false, '字典到位后「＋ 添加检验项目」可用');
@@ -348,6 +379,24 @@ const COHORT = {
     ok(f.labs && f.labs[0].min === 200, '检验下限进了条件', f.labs && f.labs[0].min);
     ok(f.labs && !('withinHours' in f.labs[0]), '检验没填时间窗就不传（= 住院全程）');
 
+    // ---- 8b. 查询成功后两个出口放开，地址里带的是同一份条件 ----
+    // 逐项比对而不是只查「有没有 filter=」：出口带错条件的表现是
+    // 「下游算的是另一批人」，而地址栏里一个 filter= 一样能让断言通过。
+    ok(env.get('toDatasets').disabled === false, '查询后「保存为数据集」可用');
+    ok(env.get('toBaseline').disabled === false, '查询后「去出 Table 1」可用');
+    const dsHref = env.get('toDatasets').getAttribute('data-href') || '';
+    const baseHref = env.get('toBaseline').getAttribute('data-href') || '';
+    ok(dsHref.indexOf('/app/datasets?filter=') === 0, '「保存为数据集」指向数据集页并带 filter', dsHref);
+    ok(baseHref.indexOf('/app/baseline?filter=') === 0, '「去出 Table 1」指向基线页并带 filter', baseHref);
+    ok(dsHref.indexOf('code=') < 0, '没有课题时不塞一个空的 code 参数', dsHref);
+    const dsFilter = JSON.parse(decodeURIComponent((/filter=([^&]+)/.exec(dsHref) || [])[1] || 'null'));
+    ok(dsFilter && dsFilter.observations && dsFilter.observations[0].itemCode === 'oi_cvp'
+        && dsFilter.labs && dsFilter.labs[0].min === 200,
+        '出口带走的条件与本次查询逐项一致', dsHref);
+    const baseFilter = JSON.parse(decodeURIComponent((/filter=([^&]+)/.exec(baseHref) || [])[1] || 'null'));
+    ok(baseFilter && JSON.stringify(baseFilter) === JSON.stringify(dsFilter),
+        '两个出口带的是同一份条件（不是各存一份）', baseHref);
+
     // ---- 9. 空串不能变成 0 ----
     obsRow.querySelector('.item-min').value = '';
     env.apiCalls.length = 0;
@@ -383,6 +432,35 @@ const COHORT = {
     ok(env.get('labRows').querySelectorAll('.item-row').length === 0, '重置后检验行被清空');
     ok(env.get('obsMatchWrap').hidden === true, '重置后「且/或」收起');
     ok(env.get('itemCoverageNote').innerHTML === '', '重置后覆盖率提示被清掉（否则挂在新条件下面）');
+    // 重置把条件清空了，出口必须跟着收回去：留着可用态，点过去就是全库
+    await settle();
+    ok(env.get('toDatasets').disabled === true, '重置后「保存为数据集」重新禁用（条件已清空）');
+    ok(env.get('toBaseline').disabled === true, '重置后「去出 Table 1」重新禁用');
+    ok((env.get('toBaseline').getAttribute('data-href') || '') === '', '重置后不残留旧地址');
+
+    // ---- 13. 带 ?code= 进来：出口地址里一并带课题编码 ----
+    // 不带编码的表现是「下游页不知道自己在给哪个课题干活」，而带一个空 code=
+    // 更糟：后端会按一个不存在的课题去查快照。
+    const env2 = build({
+        variables: VARIABLES, obsStats: OBS_STATS, labStats: LAB_STATS,
+        funnel: FUNNEL, cohort: COHORT
+    }, html, '?code=D10');
+    await env2.done;
+    await settle();
+    ok(env2.get('boundBar').hidden === false, '带编码进来时显示「正在为课题 D10 框队列」');
+    ok(env2.get('toDatasets').disabled === true, '带编码但还没查询时出口仍禁用（条件不能凭空带走）');
+
+    env2.get('q').value = 'P1';
+    env2.apiCalls.length = 0;
+    await env2.get('filterForm')._h.submit({ preventDefault() { } });
+    await new Promise((r) => setImmediate(r));
+    const dsHref2 = env2.get('toDatasets').getAttribute('data-href') || '';
+    const baseHref2 = env2.get('toBaseline').getAttribute('data-href') || '';
+    ok(dsHref2.indexOf('/app/datasets?filter=') === 0, '带编码时「保存为数据集」也带 filter', dsHref2);
+    ok(/[?&]code=D10(&|$)/.test(dsHref2), '「保存为数据集」地址里带课题编码', dsHref2);
+    ok(/[?&]code=D10(&|$)/.test(baseHref2), '「去出 Table 1」地址里带课题编码', baseHref2);
+    const f13 = JSON.parse(decodeURIComponent((/filter=([^&]+)/.exec(dsHref2) || [])[1] || 'null'));
+    ok(f13 && f13.keyword === 'P1', '编码与条件并存时两者都在（不互相顶掉）', dsHref2);
 
     if (fails.length) {
         console.log('队列页渲染断言：' + fails.length + ' 项失败，' + pass + ' 项通过');
