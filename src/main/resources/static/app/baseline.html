@@ -678,6 +678,11 @@
             if (currentFilter) qs.push('filter=' + encodeURIComponent(currentFilter));
             if (kw) qs.push('q=' + encodeURIComponent(kw));
             if (gb) qs.push('groupBy=' + encodeURIComponent(gb));
+            // 只有「条件来自课题快照」时才带课题编码：后端据此钉住该课题
+            // 绑定时所用的派生批次。条件来自 URL 或全库时带上它，
+            // 就会用这个课题的批次去筛另一组条件（判断只在 CCR.ctx 一处）
+            var scoped = CCR.ctx.scopeProjectCode();
+            if (scoped) qs.push('projectCode=' + encodeURIComponent(scoped));
             var url = '/api/stats/table1' + (qs.length ? '?' + qs.join('&') : '');
 
             // 统计在真实库上要数秒。原来这里写的是「正在统计…」的文字空态，

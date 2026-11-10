@@ -469,7 +469,7 @@ fi
 #    只改其中一处会出现「脚本执行了但复核不查」或「打包时判定缺脚本」两种不一致。
 KEY_TABLES="map_patient,job_etl_task,dim_stay,fact_observation,derived_sofa,stg_observe_module_item_record,stg_patient_info_lis_item,stg_advice_execute,stg_doc_record_score,job_etl_checkpoint,job_table_stat,fact_medication,job_sys_user,fact_observation_revision,research_project,research_dataset,research_export,job_etl_watermark,derived_fluid,research_dataset_manifest,research_pack_task,research_project_member,research_dataset_acl,job_audit_log,stg_diagnosis,fact_diagnosis,research_project_step,research_topic,research_topic_tag,research_topic_tag_rel,research_topic_project,research_topic_achievement,job_notify_message,job_notify_rule,job_notify_channel,job_datasource"
 KEY_TOTAL=36
-# 27 份建表脚本，按编号顺序执行（顺序 = 依赖顺序，不要随意调整）
+# 28 份建表脚本，按编号顺序执行（顺序 = 依赖顺序，不要随意调整）
 # ⚠️ 这个数字由 SqlManifestTest 断言与数组实际长度一致——新增脚本时忘了改它就会红。
 #    写死数字而不是让它只存在于 ${#SQL_FILES[@]} 里，是因为现场断电中断后运维要靠
 #    「应该跑了 20 份」和日志里「已跑 12 份」对账；文档里搜不到的数字没法对账。
@@ -563,6 +563,12 @@ SQL_FILES=(
   # 一条局部错误出现在一个看起来正常运行的页面上，最容易被当成小问题搁置。
   # 纯建表 + 一行本实例的留存记录，不参与任何实际连接。
   "031_datasource.sql"
+  # 032 给课题的队列快照补 snapshot_batch 与 cohort_bind_time 两列。
+  # **必须自动建**：这两列是「用课题快照出表/出图」可复现的唯一依据 ——
+  # 不建列，ProjectService.get 的查询会直接报 Unknown column，课题工作台与
+  # 所有口径条一起打不开（不像 029 那样能降级）。而它只是两列可空列，
+  # 不重建表、不动数据，自动执行没有风险。
+  "032_project_cohort_batch.sql"
 )
 # 可选脚本：**刻意不放进 SQL_FILES**，部署时绝不自动执行。
 #

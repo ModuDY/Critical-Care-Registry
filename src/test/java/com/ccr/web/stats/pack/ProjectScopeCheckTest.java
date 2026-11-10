@@ -29,9 +29,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class ProjectScopeCheckTest {
 
-    private static PackConsistencyChecker.DatasetMeta dataset(String cohortFilter) {
+    /** 数据集元数据；{@code batch} 是建库时记录的派生批次（可 null = 未记录） */
+    private static PackConsistencyChecker.DatasetMeta dataset(String cohortFilter, String batch) {
         return new PackConsistencyChecker.DatasetMeta("DS-20261110-001", "ds_20261110_001",
-                "ready", 6623L, 48L, cohortFilter, "batch-1");
+                "ready", 6623L, 48L, cohortFilter, batch);
+    }
+
+    /** 两侧批次相同的情形：默认即「都记在 20261109 上」，便于用例只关心条件本身 */
+    private static PackConsistencyChecker.DatasetMeta dataset(String cohortFilter) {
+        return dataset(cohortFilter, "20261109");
     }
 
     private static CohortFilter f(String json) {
@@ -47,8 +53,7 @@ class ProjectScopeCheckTest {
         @DisplayName("同一组条件：PASS、不阻断、归证据类")
         void identicalIsPass() {
             String json = "{\"ageMin\":18,\"losDaysMin\":3}";
-            ConsistencyItem it = PackConsistencyChecker.scopeItem(
-                    "PRJ-1", f(json), 812, dataset(json), f(json));
+            ConsistencyItem it = PackConsistencyChecker.scopeItem("PRJ-1", f(json), 812, "20261109", dataset(json), f(json));
 
             assertEquals("project.scope", it.key());
             assertEquals(ConsistencyItem.Verdict.PASS, it.verdict());
@@ -62,8 +67,7 @@ class ProjectScopeCheckTest {
             // 课题记 812 例、数据集 6,623 行：这不是分叉，是「数据集是某一刻的物化产物，
             // 源数据后续新增不会改变它」。把这种情形判 FAIL 会让所有老数据集都出不了包
             String json = "{\"ageMin\":18}";
-            ConsistencyItem it = PackConsistencyChecker.scopeItem(
-                    "PRJ-1", f(json), 812, dataset(json), f(json));
+            ConsistencyItem it = PackConsistencyChecker.scopeItem("PRJ-1", f(json), 812, "20261109", dataset(json), f(json));
 
             assertEquals(ConsistencyItem.Verdict.PASS, it.verdict());
             assertTrue(it.explain().contains("不代表行数必须相等"),
@@ -74,8 +78,7 @@ class ProjectScopeCheckTest {
         @Test
         @DisplayName("两侧都没条件（全库） → PASS")
         void bothEmptyIsPass() {
-            ConsistencyItem it = PackConsistencyChecker.scopeItem(
-                    "PRJ-1", CohortFilter.empty(), null, dataset(""), CohortFilter.empty());
+            ConsistencyItem it = PackConsistencyChecker.scopeItem("PRJ-1", CohortFilter.empty(), null, "20261109", dataset(""), CohortFilter.empty());
 
             assertEquals(ConsistencyItem.Verdict.PASS, it.verdict());
             assertFalse(it.blocks());
@@ -94,6 +97,7 @@ class ProjectScopeCheckTest {
                     "PRJ-1",
                     f("{\"ageMin\":65}"),
                     210,
+                    "20261109",
                     dataset("{\"ageMin\":18}"),
                     f("{\"ageMin\":18}"));
 
@@ -108,8 +112,7 @@ class ProjectScopeCheckTest {
         void oneSideEmptyIsDiverged() {
             // 这是最容易漏的一种：空条件看起来「什么都没限」，但它等于全库。
             // 若判成 PASS，一个「课题已绑 18 岁以上队列、数据集却是全院」的包会被放行
-            ConsistencyItem it = PackConsistencyChecker.scopeItem(
-                    "PRJ-1", f("{\"ageMin\":18}"), 812, dataset(""), CohortFilter.empty());
+            ConsistencyItem it = PackConsistencyChecker.scopeItem("PRJ-1", f("{\"ageMin\":18}"), 812, "20261109", dataset(""), CohortFilter.empty());
 
             assertEquals(ConsistencyItem.Verdict.FAIL, it.verdict());
             assertTrue(it.blocks());
@@ -119,7 +122,7 @@ class ProjectScopeCheckTest {
         @DisplayName("FAIL 的报文必须说「怎么修」，且点明这不是数据缺陷")
         void failExplainsNextStep() {
             ConsistencyItem it = PackConsistencyChecker.scopeItem(
-                    "PRJ-1", f("{\"ageMin\":65}"), 210,
+                    "PRJ-1", f("{\"ageMin\":65}"), 210, "20261109",
                     dataset("{\"ageMin\":18}"), f("{\"ageMin\":18}"));
 
             assertTrue(it.explain().contains("重建数据集"), it.explain());
@@ -138,8 +141,7 @@ class ProjectScopeCheckTest {
             // 传 null 表示「原文解析失败」。若这里被归类为分母类，
             // blocks() 会把 UNKNOWN 当 FAIL，于是这个课题再也出不了包——
             // 而真因只是那串 JSON 里有个写错的字段
-            ConsistencyItem it = PackConsistencyChecker.scopeItem(
-                    "PRJ-1", null, 210, dataset("{\"ageMin\":18}"), f("{\"ageMin\":18}"));
+            ConsistencyItem it = PackConsistencyChecker.scopeItem("PRJ-1", null, 210, "20261109", dataset("{\"ageMin\":18}"), f("{\"ageMin\":18}"));
 
             assertEquals(ConsistencyItem.Verdict.UNKNOWN, it.verdict());
             assertFalse(it.blocks(), "文本坏掉属于证据缺口，不是分母错");
@@ -150,8 +152,7 @@ class ProjectScopeCheckTest {
         @Test
         @DisplayName("数据集侧条件坏了：同样放行，且报文要点名是哪一侧坏了")
         void datasetSideUnparsableNamesTheSide() {
-            ConsistencyItem it = PackConsistencyChecker.scopeItem(
-                    "PRJ-1", f("{\"ageMin\":18}"), 210, dataset("不是JSON"), null);
+            ConsistencyItem it = PackConsistencyChecker.scopeItem("PRJ-1", f("{\"ageMin\":18}"), 210, "20261109", dataset("不是JSON"), null);
 
             assertEquals(ConsistencyItem.Verdict.UNKNOWN, it.verdict());
             assertFalse(it.blocks());
@@ -162,8 +163,7 @@ class ProjectScopeCheckTest {
         @Test
         @DisplayName("两侧都坏了：只报一次，不重复也不崩")
         void bothUnparsable() {
-            ConsistencyItem it = PackConsistencyChecker.scopeItem(
-                    "PRJ-1", null, null, dataset("坏"), null);
+            ConsistencyItem it = PackConsistencyChecker.scopeItem("PRJ-1", null, null, "20261109", dataset("坏"), null);
 
             assertEquals(ConsistencyItem.Verdict.UNKNOWN, it.verdict());
             assertFalse(it.blocks());
@@ -172,11 +172,97 @@ class ProjectScopeCheckTest {
     }
 
     // ================================================================
+    @Nested
+    @DisplayName("条件相同但批次不同 → 仍是分叉")
+    class BatchDiverged {
+
+        @Test
+        @DisplayName("条件一字不差、批次不同：必须 FAIL，不能按「条件相同」放行")
+        void sameFilterDifferentBatchBlocks() {
+            // 这是本轮最容易被误判成 PASS 的一种：条件文本比对起来完全相等，
+            // 而批号在 CohortFilterSql 里不是 WHERE 的一部分（挂在 LEFT JOIN 子查询上），
+            // 所以 CohortFilter.equals 永远看不见批次差异。
+            // 真实后果：同一个 SOFA>=8 按 20261101 筛出 200 人、按 20261109 筛出 203 人
+            String json = "{\"sofaMin\":8}";
+            ConsistencyItem it = PackConsistencyChecker.scopeItem(
+                    "PRJ-1", f(json), 203, "20261109",
+                    dataset(json, "20261101"), f(json));
+
+            assertEquals(ConsistencyItem.Verdict.FAIL, it.verdict());
+            assertTrue(it.blocks(), "条件相同就放行，等于声称同一批人而依据只有一段文字");
+            assertEquals(ConsistencyItem.ItemClass.DENOMINATOR, it.itemClass());
+            // 报文必须把两个批号都写出来，否则用户不知道该用哪一批重建
+            assertTrue(it.explain().contains("20261109"), it.explain());
+            assertTrue(it.explain().contains("20261101"), it.explain());
+            assertTrue(it.explain().contains("条件完全相同"), it.explain());
+        }
+
+        @Test
+        @DisplayName("条件相同、两侧批次也相同：PASS，且说明里要写出批次")
+        void sameFilterSameBatchPasses() {
+            String json = "{\"sofaMin\":8}";
+            ConsistencyItem it = PackConsistencyChecker.scopeItem(
+                    "PRJ-1", f(json), 203, "20261109",
+                    dataset(json, "20261109"), f(json));
+
+            assertEquals(ConsistencyItem.Verdict.PASS, it.verdict());
+            assertFalse(it.blocks());
+            assertTrue(it.explain().contains("20261109"),
+                    "PASS 也要写出依据的批次，否则「为什么可信」无从复核：" + it.explain());
+        }
+
+        @Test
+        @DisplayName("课题侧没记批次（032 之前绑的）：放行但标注，不能拦")
+        void projectWithoutBatchIsUnknownNotFail() {
+            // 032 之前绑过的课题全都没有这个值。判 FAIL 会让它们从此永远出不了包，
+            // 而真因只是当时没这一列——不是数据错，也不是用户做错了什么
+            String json = "{\"ageMin\":18}";
+            ConsistencyItem it = PackConsistencyChecker.scopeItem(
+                    "PRJ-1", f(json), 812, null,
+                    dataset(json, "20261109"), f(json));
+
+            assertEquals(ConsistencyItem.Verdict.UNKNOWN, it.verdict());
+            assertFalse(it.blocks(), "缺记录不等于分叉，不能阻断出包");
+            assertTrue(it.softGap(), "放行就必须同时标为软缺口，让包内写明");
+            assertTrue(it.explain().contains("没有记录派生批次"), it.explain());
+            assertTrue(it.explain().contains("重新绑定队列"), it.explain());
+        }
+
+        @Test
+        @DisplayName("数据集侧没记批次：同样只标注，且要说清是哪一侧缺")
+        void datasetWithoutBatchNamesTheSide() {
+            String json = "{\"ageMin\":18}";
+            ConsistencyItem it = PackConsistencyChecker.scopeItem(
+                    "PRJ-1", f(json), 812, "20261109",
+                    dataset(json, null), f(json));
+
+            assertEquals(ConsistencyItem.Verdict.UNKNOWN, it.verdict());
+            assertFalse(it.blocks());
+            assertTrue(it.explain().contains("数据集"),
+                    "必须点名是哪一侧缺，否则用户不知道该重建课题还是数据集：" + it.explain());
+        }
+
+        @Test
+        @DisplayName("条件分叉优先于批次差异：报文要指向真正该修的那一件")
+        void filterDivergenceWinsOverBatch() {
+            // 条件已经不同时，再报「批次不同」会把用户引到错的方向：
+            // 他要做的是按当前条件重建数据集，而不是先对齐批次
+            ConsistencyItem it = PackConsistencyChecker.scopeItem(
+                    "PRJ-1", f("{\"ageMin\":65}"), 210, "20261109",
+                    dataset("{\"ageMin\":18}", "20261101"), f("{\"ageMin\":18}"));
+
+            assertEquals(ConsistencyItem.Verdict.FAIL, it.verdict());
+            assertTrue(it.explain().contains("不是同一组"), it.explain());
+            assertFalse(it.explain().contains("派生批次不同"),
+                    "条件已经分叉就不要再报批次，两件事一起说会让人不知先修哪个");
+        }
+    }
+
+    // ================================================================
     @Test
     @DisplayName("这一项要带得动对账：两侧出处必须可追溯，不能只给结论数字")
     void evidenceIsTraceable() {
-        ConsistencyItem it = PackConsistencyChecker.scopeItem(
-                "PRJ-1", f("{\"ageMin\":18}"), 812, dataset("{\"ageMin\":18}"),
+        ConsistencyItem it = PackConsistencyChecker.scopeItem("PRJ-1", f("{\"ageMin\":18}"), 812, "20261109", dataset("{\"ageMin\":18}"),
                 f("{\"ageMin\":18}"));
 
         // 接收方要能自己复核：课题例数从哪个接口来、数据集行数从哪张表来

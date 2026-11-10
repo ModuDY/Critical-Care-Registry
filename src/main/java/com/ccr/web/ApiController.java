@@ -211,7 +211,7 @@ public class ApiController {
      * 「两处各写一遍是悄悄不一致的唯一成因」。
      */
     private record ScopeArg(com.ccr.web.cohort.CohortFilter filter, String source,
-                            String code, String note) {
+                            String code, String note, String batch) {
     }
 
     /**
@@ -229,7 +229,9 @@ public class ApiController {
                 // 课题编码也给了、显式条件也给了：说明用户在页面上改过队列
                 String note = code == null ? null
                         : "本次按页面上的显式筛选条件计算，未使用课题「" + code + "」的队列快照";
-                return new ScopeArg(parsed, "filter", code, note);
+                // 条件来自页面（不是课题快照）时不钉批次：那个批号属于课题，
+                // 拿它去筛另一组条件会让「条件一处、批次另一处」
+                return new ScopeArg(parsed, "filter", code, note, null);
             } catch (com.ccr.web.cohort.CohortFilterParser.InvalidFilterException e) {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                         "筛选条件不合法：" + e.getMessage(), e);
@@ -240,20 +242,23 @@ public class ApiController {
             if (raw == null) {
                 return new ScopeArg(com.ccr.web.cohort.CohortFilter.empty(), "global", code,
                         "课题「" + code + "」尚未绑定队列快照，以下为全库口径。"
-                                + "这不是数据缺失：请先在队列页筛出人群并绑回课题。");
+                                + "这不是数据缺失：请先在队列页筛出人群并绑回课题。", null);
             }
             try {
+                // 按课题快照算，就钉住它绑定时所用的批次：派生表按批次累积，
+                // 同一个含 SOFA 区间的条件在不同批次上筛出的人不同。
+                // 不钉的话本页分母与队列页的人数会差几个，而两边各自都算得通
                 return new ScopeArg(com.ccr.web.cohort.CohortFilterParser.parse(raw),
-                        "project", code, null);
+                        "project", code, null, projects.cohortBatchOf(code));
             } catch (com.ccr.web.cohort.CohortFilterParser.InvalidFilterException e) {
                 // 快照原文坏了不能让整页 500：退回全库并说明，
                 // 用户至少还能看到数字，也知道它不是课题口径
                 return new ScopeArg(com.ccr.web.cohort.CohortFilter.empty(), "global", code,
                         "课题「" + code + "」的队列快照无法解析（" + e.getMessage()
-                                + "），以下为全库口径。建议回到队列页重新筛选并绑回课题。");
+                                + "），以下为全库口径。建议回到队列页重新筛选并绑回课题。", null);
             }
         }
-        return new ScopeArg(com.ccr.web.cohort.CohortFilter.empty(), "global", null, null);
+        return new ScopeArg(com.ccr.web.cohort.CohortFilter.empty(), "global", null, null, null);
     }
 
     /** 把口径来源补进响应：页面要能说清「这些数字是哪一批人的」 */
@@ -265,6 +270,10 @@ public class ApiController {
         if (arg.note() != null) {
             m.put("scopeNote", arg.note());
         }
+        // 用了哪一批派生数据，必须让页面说得出来。按课题快照算却没记录批次时
+        // （032 之前绑的课题），这里是 null——页面据此写「该课题未记录批次」，
+        // 而不是让读者以为「不分批次」
+        m.put("snapshotBatch", arg.batch());
         return m;
     }
 

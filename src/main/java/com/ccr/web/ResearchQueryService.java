@@ -479,6 +479,17 @@ public class ResearchQueryService {
             itemCov.put("labs", coverage(labCovered, total));
             m.put("itemCoverage", itemCov);
 
+            // 【本次取数所钉的派生批次，必须随结果返回】
+            // 批号在上面就定下来了（b），但它此前只活在这一次请求的局部变量里。
+            // 少了这一个字段，前端绑队列时只能把「1,807 例」这个结果报上来，
+            // 却无法说明这个数是在哪一批派生数据上数出来的——而 derived_* 各表
+            // 按 load_batch 累积（实测同院四表各 3 批、同一 stay 三批都有行），
+            // 于是同一个 SOFA≥8 的条件在不同批次上能筛出不同的人：
+            // 条件一字不差，人却不是同一批。课题里存着 1,807，改天重跑得 1,810，
+            // 而系统里没有任何一处能解释那 3 个人从哪来。
+            // 前端拿到它、绑队列时原样带回，落进 research_project.snapshot_batch。
+            m.put("snapshotBatch", b);
+
             String sql = QueryDialect.limit(
                     "SELECT s.id AS stay_id, s.patient_id, s.encounter_id,"
                             + " s.ward_name, s.in_depart_time, s.out_depart_time, s.los_hours,"

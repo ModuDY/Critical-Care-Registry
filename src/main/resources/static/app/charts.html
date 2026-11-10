@@ -865,10 +865,12 @@
                 + '?format=' + encodeURIComponent(fmt)
                 + '&recipient=' + encodeURIComponent(recipient)
                 + '&purpose=' + encodeURIComponent(purpose)
-                // 条件必须一起带上：不带条件导出的图是全院口径，
-                // 而用户此刻看的是筛过的图，两者柱高完全不同。
-                // 少这个参数不会报错，只会让下载的文件与他看到的图不一样。
-                + '&filter=' + encodeURIComponent(queueFilter);
+                // 条件与课题编码必须一起带上：不带条件导出的图是全院口径，
+                // 而用户此刻看的是筛过的图，两者柱高完全不同；
+                // 不带课题编码则批次不同，同一张图在屏幕与下载件里是两批人。
+                // 少哪个参数都不会报错，只会让下载的文件与他看到的图不一样。
+                + '&filter=' + encodeURIComponent(queueFilter)
+                + '&projectCode=' + encodeURIComponent(CCR.ctx.scopeProjectCode());
 
             var resp = await fetch(url, { credentials: 'same-origin' });
             if (resp.status === 401) {
@@ -1164,7 +1166,15 @@
         }
 
         function chartUrl(path) {
-            return path + (queueFilter ? ('?filter=' + encodeURIComponent(queueFilter)) : '');
+            var qs = [];
+            if (queueFilter) { qs.push('filter=' + encodeURIComponent(queueFilter)); }
+            // 只有「条件来自课题快照」时才带课题编码：后端据此钉住该课题
+            // 绑定时所用的派生批次。SOFA 那张图直接读 derived_sofa，而派生表
+            // 按 load_batch 累积、同一 stay 在多批都有行——不钉批次，图上的
+            // 六项均值就是跨批次取最大值的结果，与筛人用的口径不是同一份。
+            var scoped = CCR.ctx.scopeProjectCode();
+            if (scoped) { qs.push('projectCode=' + encodeURIComponent(scoped)); }
+            return path + (qs.length ? '?' + qs.join('&') : '');
         }
 
         async function load() {

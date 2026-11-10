@@ -627,16 +627,18 @@
                 box.innerHTML = '<div class="v-stats">正在统计，事实表较大时需要几秒。</div>';
             }
             try {
-                // 覆盖率要按当前口径算：带 filter 与 projectCode。
-                // 只带 filter 不带 projectCode 也行（后端按 filter 直接解析），
-                // 但两个都给上，后端才能在「课题快照 + 显式条件」之间做一致性校验。
+                // 覆盖率要按当前口径算：filter 与 projectCode 只在「确实是课题快照」
+                // 时才一起给。后端的 projectCode 含义是「按该课题的快照取数」，
+                // 包含它绑定时所用的派生批次；条件已由用户在队列页改过时再带上它，
+                // 就会用这个课题的批次去筛另一组条件（判断只在 CCR.ctx 一处）
                 var qs = [];
                 var filter = CCR.ctx.effectiveFilter();
                 if (filter) {
                     qs.push('filter=' + encodeURIComponent(filter));
                 }
-                if (projectCode) {
-                    qs.push('projectCode=' + encodeURIComponent(projectCode));
+                var scoped = CCR.ctx.scopeProjectCode();
+                if (scoped) {
+                    qs.push('projectCode=' + encodeURIComponent(scoped));
                 }
                 var data = await CCR.api('/api/variables/' + encodeURIComponent(module) + '/stats'
                     + (qs.length ? '?' + qs.join('&') : ''));

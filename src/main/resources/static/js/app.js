@@ -740,6 +740,26 @@
         }
 
         /**
+         * 本次请求该带的课题编码：<b>只在「条件来自课题快照」时返回 code</b>，
+         * 其余情形返回空串。
+         *
+         * <p><b>为什么不能总是带：</b>后端把 {@code projectCode} 理解为
+         * 「按该课题的快照取数」，其中包含它绑定时所用的<b>派生批次</b>
+         * （同一个 SOFA≥8 的条件在不同批次上能筛出不同的人）。
+         * 若条件是用户在队列页临时改的（{@code filterFrom='url'}）、
+         * 或用户明确要看全库（{@code scope=all}），却仍带上课题编码，
+         * 后端就会拿这个课题的批次去筛<b>另一组条件</b>——
+         * 条件来自一处、批次来自另一处，得出的既不是课题队列，也不是全库，
+         * 而页面上它会分别显示成两者之一。
+         *
+         * <p>故这个判断只能有一处实现。各页自己判 {@code filterFrom} 的后果是
+         * 「一页判对了、另一页没判」，而这种错在页面上完全看不出来。
+         */
+        function scopeProjectCode() {
+            return state.filterFrom === 'project' ? state.code : '';
+        }
+
+        /**
          * 就地切换口径（全库 ⇄ 课题队列），不整页 reload。
          *
          * <p>用 history.replaceState 而不是给 URL 追加一个「重载后仍然生效」的
@@ -944,6 +964,7 @@
             load: load,
             get: get,
             effectiveFilter: effectiveFilter,
+            scopeProjectCode: scopeProjectCode,
             setScope: setScope,
             dropFilterParam: dropFilterParam,
             barHtml: barHtml,

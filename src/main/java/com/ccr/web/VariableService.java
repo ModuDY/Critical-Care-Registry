@@ -272,7 +272,11 @@ public class VariableService {
      * {@code degraded + note}，页面显示「统计超时」而不是一直转圈。
      */
     public Map<String, Object> stats(String module) {
-        return stats(module, null);
+        return stats(module, null, null);
+    }
+
+    public Map<String, Object> stats(String module, CohortFilter filter) {
+        return stats(module, filter, null);
     }
 
     /**
@@ -290,8 +294,9 @@ public class VariableService {
      * {@code AND 1=1}，那会让执行计划与历史记录对不上。
      *
      * @param filter 队列条件；null 或空条件 = 全库口径
+     * @param batch  派生批次；null = 不钉批次（含派生指标的筛选条件会跨批取 MAX）
      */
-    public Map<String, Object> stats(String module, CohortFilter filter) {
+    public Map<String, Object> stats(String module, CohortFilter filter, String batch) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("placeholder", false);
         m.put("module", module);
@@ -310,7 +315,7 @@ public class VariableService {
         try (Connection c = registry.getResearch().getConnection()) {
             // 队列条件只编译一次：分母与每个批次的覆盖数必须来自同一段 WHERE，
             // 各自编译一遍是「分母 200 人、覆盖数却按 6,623 人算」的成因
-            Scope scope = Scope.of(c, f, db);
+            Scope scope = Scope.of(c, f, db, batch);
             m.put("scope", scope.label());
             m.put("filtered", !scope.global());
 
@@ -541,15 +546,26 @@ public class VariableService {
         }
 
         static Scope of(Connection c, CohortFilter f, String db) {
+            return of(c, f, db, null);
+        }
+
+        /**
+         * @param batch 派生批次。为 null 时由内容自行解析——但那会让含 SOFA /
+         *              APACHE II / KDIGO 区间的条件<b>跨批次取 MAX</b>
+         *              （见 {@code CohortFilterSql.scoreSub}），
+         *              于是本页的分母与队列页的人数可能不是同一批人。
+         *              按课题快照取数时应由调用方传入该课题记录的批次。
+         */
+        static Scope of(Connection c, CohortFilter f, String db, String batch) {
             if (f == null || f.isEmpty()) {
                 return new Scope(db, CohortFilter.empty(),
                         new CohortFilterSql.Compiled("", List.of()), true);
             }
-            // 批次传 null：与 ChartController / Table1Controller 同一约定——
-            // 由服务侧按「当前派生层」解析，页面无权指定批次，
-            // 否则会造出一份没有登记记录的快照
+            // 批次缺省时传 null：由 CohortFilterSql 按「不钉批次」编译。
+            // 注意这与「由服务侧解析当前批次」不是同一个意思——
+            // 后者是 DerivedSnapshot.resolve 的职责，由调用方决定要不要做
             boolean mysql = QueryDialect.isMysql(c);
-            return new Scope(db, f, CohortFilterSql.compile(f, db, mysql, null), false);
+            return new Scope(db, f, CohortFilterSql.compile(f, db, mysql, batch), false);
         }
 
         boolean global() {
@@ -665,7 +681,11 @@ public class VariableService {
 
     /** 单变量深度统计：数值范围与空值行数。用户点开某个变量才查 */
     public Map<String, Object> detail(String module, String code) {
-        return detail(module, code, null);
+        return detail(module, code, null, null);
+    }
+
+    public Map<String, Object> detail(String module, String code, CohortFilter filter) {
+        return detail(module, code, filter, null);
     }
 
     /**
@@ -673,7 +693,8 @@ public class VariableService {
      *
      * @param filter 队列条件；null 或空条件 = 全库口径（SQL 与改动前逐字相同）
      */
-    public Map<String, Object> detail(String module, String code, CohortFilter filter) {
+    public Map<String, Object> detail(String module, String code, CohortFilter filter,
+                                      String batch) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("placeholder", false);
         m.put("module", module);
@@ -714,7 +735,7 @@ public class VariableService {
         // 直接用已知的 item_id，不再套一层子查询：
         // 子查询会让优化器少一个常量条件，在千万行表上等价于放弃索引
         try (Connection c = registry.getResearch().getConnection()) {
-            Scope scope = Scope.of(c, filter == null ? CohortFilter.empty() : filter, db);
+            Scope scope = Scope.of(c, filter == null ? CohortFilter.empty() : filter, db, batch);
             m.put("scope", scope.label());
             m.put("filtered", !scope.global());
 

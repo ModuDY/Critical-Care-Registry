@@ -241,8 +241,9 @@ public class ProjectService {
              PreparedStatement ps = c.prepareStatement(
                      "INSERT INTO " + db + ".research_project "
                      + "(project_code, project_name, owner_name, stage, progress, project_status, "
-                     + " ethic_no, description, cohort_filter, cohort_size, del_flag, create_by, create_time) "
-                     + "VALUES (?,?,?,?,?,?,?,?,?,?,'0',?,?)")) {
+                     + " ethic_no, description, cohort_filter, cohort_size, snapshot_batch, "
+                     + " cohort_bind_time, del_flag, create_by, create_time) "
+                     + "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'0',?,?)")) {
             LocalDateTime now = LocalDateTime.now();
             ps.setString(1, code);
             ps.setString(2, name);
@@ -260,8 +261,16 @@ public class ProjectService {
             } else {
                 ps.setInt(10, cohortSize);
             }
-            ps.setString(11, "web");
-            ps.setTimestamp(12, Timestamp.valueOf(now));
+            // 批次与时刻与条件同一条 INSERT：条件为空时两者都留 NULL，
+            // 不能让「没绑队列」变成「绑过但批次未知」
+            ps.setString(11, blankToNull(body.get("snapshotBatch")));
+            if (filter == null) {
+                ps.setNull(12, java.sql.Types.TIMESTAMP);
+            } else {
+                ps.setTimestamp(12, Timestamp.valueOf(now));
+            }
+            ps.setString(13, "web");
+            ps.setTimestamp(14, Timestamp.valueOf(now));
             ps.executeUpdate();
 
             Map<String, Object> ok = new LinkedHashMap<>();
@@ -346,6 +355,25 @@ public class ProjectService {
             // 不能用 clampProgress：它把值夹在 0–100（那是进度百分比的定义域），
             // 而队列规模是几千的量级，夹一下会把 1807 悄悄写成 100。
             args.add(size);
+
+            // 【批次与时刻必须与条件同一条 UPDATE 落库】
+            // 批号由前端从 /api/cohort 的响应里原样带回（那个响应只可能来自
+            // 「真的数出这批人的那一次查询」）。不在这里自己 resolve：
+            // 绑定与筛选之间可能正好有一次派生装载提交完，本服务此刻解析到的
+            // 「最新批次」未必是数出这个人数的那个批次——那会让记录下来的
+            // 批次与人数对不上，而两者各自都「有值」，谁都看不出来。
+            //
+            // 允许为空：老前端、以及不依赖派生层的条件（纯年龄/性别）都不会带。
+            // 空就是「当时没有记录批次」，读取侧遇到它会按当前批次取数并明说，
+            // 而不是冒充成「不分批次」。
+            sql.append(", snapshot_batch = ?");
+            args.add(blankToNull(body.get("snapshotBatch")));
+
+            // 绑定时刻一律取服务端时间。它是会被写进论文方法学的凭据，
+            // 而客户端时钟、时区、缓存里的旧值都不可信；凭据一旦不可信，
+            // 记它就没有意义。
+            sql.append(", cohort_bind_time = ?");
+            args.add(Timestamp.valueOf(LocalDateTime.now()));
             any = true;
         }
         if (status != null) {
@@ -411,8 +439,8 @@ public class ProjectService {
             return fail("缺少课题编码");
         }
         String sql = "SELECT project_code, project_name, owner_name, stage, progress, "
-                + "project_status, cohort_filter, cohort_size, ethic_no, description, create_time, "
-                + "update_time "
+                + "project_status, cohort_filter, cohort_size, snapshot_batch, cohort_bind_time, "
+                + "ethic_no, description, create_time, update_time "
                 + "FROM " + db + ".research_project "
                 + "WHERE project_code = ? AND del_flag = '0'";
         try (Connection c = registry.getResearch().getConnection();
@@ -431,6 +459,22 @@ public class ProjectService {
                 m.put("projectStatus", rs.getString("project_status"));
                 m.put("cohortFilter", rs.getString("cohort_filter"));
                 m.put("cohortSize", rs.getObject("cohort_size"));
+                /**
+                 * 绑定队列时所用的派生层公共批次。
+                 *
+                 * <p><b>为什么课题也要记批次：</b>产品定的是「出表/出图用课题快照、
+                 * 出包强制数据集」两者并存，而数据集那一侧早就记了
+                 * {@code snapshot_batch}（023）。课题这一侧只记条件与人数，
+                 * 于是同一个 SOFA≥8 的条件，今天重跑可能多出几个人——
+                 * 条件是文字、人数是结果，唯独没记这个结果是在哪一批上数出来的。
+                 *
+                 * <p>{@code null} 表示<b>当时没有记录</b>，不是「不分批次」。
+                 * 下游遇到它仍按当前批次取数，但必须在口径里写「该课题未记录批次」。
+                 */
+                m.put("snapshotBatch", rs.getString("snapshot_batch"));
+                Timestamp bindAt = rs.getTimestamp("cohort_bind_time");
+                m.put("cohortBindTime",
+                        bindAt == null ? null : bindAt.toLocalDateTime().toString());
                 m.put("ethicNo", rs.getString("ethic_no"));
                 m.put("description", rs.getString("description"));
                 Timestamp t = rs.getTimestamp("create_time");
@@ -501,6 +545,42 @@ public class ProjectService {
             }
         } catch (SQLException e) {
             log.warn("读取课题队列快照失败 code={}，按无快照处理", code, e);
+            return null;
+        }
+    }
+
+    /**
+     * 课题绑定时所用的派生批次（{@code research_project.snapshot_batch}，032）。
+     *
+     * <p><b>为什么下游只能从这里拿批次、不接受页面手填：</b>批次决定「同一条件筛出谁」，
+     * 一个手填的批号可以造出一份查无此据的结果——而它的分母、Table 1、图表全都
+     * 自洽，事后没人能发现这个批号是编的。课题行上的批次有登记、有绑定时刻，
+     * 才配当复现的依据（同一条理由见 {@code Table1Controller} 对「页面不接受批次参数」的说明）。
+     *
+     * <p>返回 {@code null} 表示<b>没有记录</b>（032 之前绑的课题、该列不存在、
+     * 或四张派生表没有公共批次）。调用方遇到 null 应退回「按当前解析的批次」，
+     * 并在界面上写明这一退让——不能把「未记录」当成「不分批次」。
+     */
+    public String cohortBatchOf(String code) {
+        if (code == null || code.isBlank()) {
+            return null;
+        }
+        String sql = "SELECT snapshot_batch FROM " + db + ".research_project "
+                + "WHERE project_code = ? AND del_flag = '0'";
+        try (Connection c = registry.getResearch().getConnection();
+             PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, code.trim());
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    return null;
+                }
+                String b = rs.getString(1);
+                return b == null || b.isBlank() ? null : b;
+            }
+        } catch (SQLException e) {
+            // 032 未执行时这一列不存在。降级成「不钉批次」而不是让整个页面 500：
+            // 表还能出，只是按当前批次——但页面必须收到 null 并据此说明
+            log.warn("读取课题派生批次失败 code={}（032 是否已执行？）：{}", code, e.getMessage());
             return null;
         }
     }
@@ -950,6 +1030,21 @@ public class ProjectService {
 
     private String trim(String s) {
         return s == null ? null : s.trim();
+    }
+
+    /**
+     * 空白字符串转 {@code null}。
+     *
+     * <p>{@code cohort_batch} 的 NULL 与 {@code ""} 必须同义（都是「没有记录批次」），
+     * 但库里的 NULL 与空串是两个不同的值。前端提交一个没填的输入是 {@code ""}，
+     * 若原样写进去，下游判 {@code batch != null} 就会拿到一个空批号，
+     * 拼出 {@code AND load_batch = ''} —— 一行都筛不出来，而且不报错。
+     */
+    static String blankToNull(Object v) {        if (v == null) {
+            return null;
+        }
+        String s = String.valueOf(v).trim();
+        return s.isEmpty() ? null : s;
     }
 
     /**

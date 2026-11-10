@@ -621,23 +621,68 @@ public class PackConsistencyChecker {
 
         CohortFilter pf = parseQuietly(projectFilter);
         CohortFilter df = parseQuietly(meta.cohortFilter());
-        return scopeItem(projectCode.trim(), pf, projectSize, meta, df);
+        // 批次单独查：032 未执行时这一列不存在，并进主查询会让整项静默消失
+        // （已删除课题/表未建时本就返回 null，两者在界面上无法区分）
+        String projectBatch = projectBatch(projectCode.trim());
+        return scopeItem(projectCode.trim(), pf, projectSize, projectBatch, meta, df);
+    }
+
+    /**
+     * 读课题绑定时所用的派生批次（{@code research_project.snapshot_batch}，032）。
+     *
+     * <p><b>为什么要单独一条查询：</b>032 未执行的库上这一列不存在。并进
+     * {@link #projectScopeItem} 的主查询，会抛 SQLException，而那里对异常的处置是
+     * 「整项不进报告」——于是这一项在一部分院静默消失，另一部分院正常出现，
+     * 而没有任何现象说明差别在哪。单独查、只在本列上降级，故障面就止步于
+     * 「批次未知」这个可以如实标注的状态。
+     *
+     * <p>{@code null} 的含义是「没有记录」，<b>不是</b>「不分批次」：032 之前绑的
+     * 课题都没有这个值。下游据此判 UNKNOWN（放行但包内标注），不判 FAIL——
+     * 判 FAIL 会让所有历史课题从此出不了包，而真因只是当时没记。
+     */
+    private String projectBatch(String projectCode) {
+        String sql = "SELECT snapshot_batch FROM " + coreDb + ".research_project "
+                + "WHERE project_code = ? AND del_flag = '0'";
+        try (Connection c = registry.getResearch().getConnection();
+             PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, projectCode);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    return null;
+                }
+                String b = rs.getString(1);
+                return b == null || b.isBlank() ? null : b;
+            }
+        } catch (SQLException e) {
+            log.warn("读取课题派生批次失败 code={}（032 是否已执行？）：{}",
+                    projectCode, e.getMessage());
+            return null;
+        }
     }
 
     /**
      * 「课题快照 vs 数据集口径」的判据本体 —— <b>不连库的纯函数</b>。
      *
-     * <p>把判定与取数分开，是为了让四种结论都能被钉住：
-     * 条件不一致必须拦（分母错），条件文本坏了只能标注（不是数据问题）。
-     * 这两条方向相反，靠读代码判断很容易把 UNKNOWN 也当归母类，
+     * <p>把判定与取数分开，是为了让五种结论都能被钉住：
+     * 条件不一致必须拦（分母错）、条件相同但批次不同也必须拦、条件文本坏了只能标注。
+     * 这几条方向相反，靠读代码判断很容易把 UNKNOWN 也当分母类，
      * 而那个错误的表现是「某个历史课题从此永远出不了包」，
      * 且报错信息里全是与真因无关的「条件无法解析」。
      *
-     * @param pf 课题侧条件；{@code null} = 原文解析失败（与空条件区分开）
-     * @param df 数据集侧条件；{@code null} = 原文解析失败
+     * <p><b>为什么条件相同还不够、必须比批次：</b>批号在
+     * {@code CohortFilterSql} 里不是 WHERE 的一部分，而是挂在 LEFT JOIN 子查询上的
+     * 谓词（见 {@code Table1Service.cohortFromFull} 与 {@code DerivedSnapshot.filter}）。
+     * 也就是说两个条件的 {@code equals} 为 true 时，它们背后可能是<b>完全两批数据</b>
+     * ——同一个 SOFA≥8 按 20261101 那批筛出 200 人、按 20261109 那批筛出 203 人。
+     * 只比条件就判 PASS，等于声称「同一批人」而手里唯一的依据只是一段文字。
+     *
+     * @param pf      课题侧条件；{@code null} = 原文解析失败（与空条件区分开）
+     * @param pBatch  课题侧批次；{@code null} = 未记录（032 之前绑的、或该列不存在）
+     * @param df      数据集侧条件；{@code null} = 原文解析失败
      */
     static ConsistencyItem scopeItem(String projectCode, CohortFilter pf, Integer projectSize,
-                                     DatasetMeta meta, CohortFilter df) {
+                                     String pBatch, DatasetMeta meta, CohortFilter df) {
+        String dBatch = meta.snapshotBatch();
         ConsistencyItem.Verdict v;
         String explain;
         if (pf == null || df == null) {
@@ -646,19 +691,38 @@ public class PackConsistencyChecker {
                     + (pf == null ? "课题快照" : "数据集记录")
                     + "），无法判断两侧是否同一批人。本项允许出包，但包内会标注这一缺口——"
                     + "请先修正该侧的条件文本，再重出。";
-        } else if (pf.equals(df)) {
-            v = ConsistencyItem.Verdict.PASS;
-            explain = "课题「" + projectCode + "」的队列条件与数据集建库时的条件等价"
-                    + "（课题记 " + (projectSize == null ? "未知" : projectSize + " 例")
-                    + "，数据集 " + meta.rowCount() + " 行）。"
-                    + "两侧条件相同不代表行数必须相等：数据集是某一刻的物化产物，"
-                    + "源数据后续新增不会改变它。";
-        } else {
+        } else if (!pf.equals(df)) {
             v = ConsistencyItem.Verdict.FAIL;
             explain = "课题「" + projectCode + "」当前的队列条件与数据集「"
                     + meta.datasetCode() + "」建库时的条件<b>不是同一组</b>，"
                     + "包里的分母是旧数据集那一批人，而用户以为在看新队列。"
                     + "这不是数据缺陷，是口径分叉：请按课题当前条件重建数据集后重出。";
+        } else if (pBatch != null && dBatch != null && !pBatch.equals(dBatch)) {
+            // 条件一字不差，人却不是同一批 —— 这是最容易被判成 PASS 的一种分叉，
+            // 因为条件文本比对起来完全相等
+            v = ConsistencyItem.Verdict.FAIL;
+            explain = "课题与数据集的<b>筛选条件完全相同</b>，但两侧记录的派生批次不同"
+                    + "（课题 " + pBatch + "，数据集 " + dBatch + "）。"
+                    + "派生表按批次累积，同一个 SOFA/APACHE II 条件在不同批次上会筛出"
+                    + "不同的人——条件一字不差，人却不是同一批。"
+                    + "故本条不能按「条件相同」放行：请用课题当前批次重建数据集，"
+                    + "或确认要出的是数据集那一批并说明理由。";
+        } else if (pBatch == null || dBatch == null) {
+            // 一侧没记批次：条件虽同，仍不能声称「同一批人」
+            v = ConsistencyItem.Verdict.UNKNOWN;
+            explain = "两侧的筛选条件相同，但" + (pBatch == null ? "课题" : "数据集")
+                    + "一侧<b>没有记录派生批次</b>（"
+                    + (pBatch == null ? "032 之前绑定的课题均无此值" : "建库时未解析出公共批次")
+                    + "），故无法确认是否同一批人。本项允许出包，但包内会标注这一缺口——"
+                    + "若需彻底可信，请重新绑定队列（会记下批次）后再重建数据集。";
+        } else {
+            v = ConsistencyItem.Verdict.PASS;
+            explain = "课题「" + projectCode + "」的队列条件与数据集建库时的条件等价，"
+                    + "且两侧都在派生批次 " + pBatch + " 上取数"
+                    + "（课题记 " + (projectSize == null ? "未知" : projectSize + " 例")
+                    + "，数据集 " + meta.rowCount() + " 行）。"
+                    + "两侧条件与批次相同不代表行数必须相等：数据集是某一刻的物化产物，"
+                    + "源数据后续新增不会改变它。";
         }
         return new ConsistencyItem(
                 "project.scope", "课题快照与数据集口径", "AB",

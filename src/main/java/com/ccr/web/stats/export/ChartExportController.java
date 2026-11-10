@@ -119,15 +119,18 @@ public class ChartExportController {
     private final ChartExportService exporter;
     private final DataSourceRegistry registry;
     private final AuthService auth;
+    private final com.ccr.web.ProjectService projects;
     private final String db;
 
     public ChartExportController(ChartExportService exporter,
                                  DataSourceRegistry registry,
                                  AuthService auth,
+                                 com.ccr.web.ProjectService projects,
                                  DataSourceProperties props) {
         this.exporter = exporter;
         this.registry = registry;
         this.auth = auth;
+        this.projects = projects;
         this.db = props.getResearch().getSchemas().getResearch();
     }
 
@@ -150,6 +153,7 @@ public class ChartExportController {
                        @RequestParam(defaultValue = "") String recipient,
                        @RequestParam(defaultValue = "") String purpose,
                        @RequestParam(defaultValue = "") String filter,
+                       @RequestParam(defaultValue = "") String projectCode,
                        HttpServletRequest req,
                        HttpServletResponse resp) throws IOException {
         requireWriter(req);
@@ -185,7 +189,13 @@ public class ChartExportController {
         ChartExportService.Built built;
         byte[] bytes;
         try {
-            built = exporter.build(key, scope);
+            // 批次必须与页面看到的图同源：页面按课题快照取数时钉住了该课题的批次，
+            // 导出若不钉，同一张图在屏幕上与下载件里会是两批人——而导出这一份
+            // 是要进审计、要交给接收方的，两张不一致的图比两张都错更难解释。
+            // 批次只从课题行取，不接受页面手填（理由同 Table1Controller）。
+            String batch = projectCode == null || projectCode.isBlank()
+                    ? null : projects.cohortBatchOf(projectCode);
+            built = exporter.build(key, scope, batch);
             bytes = exporter.render(built, fmt);
         } catch (ChartExportService.ExportRefused e) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());

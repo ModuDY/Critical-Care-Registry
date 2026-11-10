@@ -47,27 +47,48 @@ import java.util.Map;
 public class ChartController {
 
     private final ChartService service;
+    private final com.ccr.web.ProjectService projects;
 
-    public ChartController(ChartService service) {
+    public ChartController(ChartService service, com.ccr.web.ProjectService projects) {
         this.service = service;
+        this.projects = projects;
+    }
+
+    /**
+     * 课题侧要钉的派生批次。
+     *
+     * <p><b>为什么三张图都要它：</b>SOFA 那张图直接读 {@code derived_sofa}，
+     * 而派生表按 {@code load_batch} 累积、同一停留在多批里都有行。不钉批次，
+     * 图上的 SOFA 六项均值就是「跨三次装载取最大值」的结果——这个口径
+     * 与队列页筛人用的口径（钉了批次）不是同一个，两边各自都算得通。
+     *
+     * <p>批次只从课题行取，不接受页面手填（理由同 {@code Table1Controller}）。
+     * 空课题编码返回 null，由服务侧解析当前公共批次。
+     */
+    private String batchOf(String projectCode) {
+        return projectCode == null || projectCode.isBlank()
+                ? null : projects.cohortBatchOf(projectCode);
     }
 
     /** 停留时长分档分布（6 档 + 三类单独计数），可跟随队列筛选 */
     @GetMapping("/los")
-    public Map<String, Object> los(@RequestParam(defaultValue = "") String filter) {
-        return service.losDistribution(parse(filter));
+    public Map<String, Object> los(@RequestParam(defaultValue = "") String filter,
+                                   @RequestParam(defaultValue = "") String projectCode) {
+        return service.losDistribution(parse(filter), batchOf(projectCode));
     }
 
     /** 结局构成（结局 × 例数），含死亡率与未结算说明，可跟随队列筛选 */
     @GetMapping("/outcome")
-    public Map<String, Object> outcome(@RequestParam(defaultValue = "") String filter) {
-        return service.outcomeMix(parse(filter));
+    public Map<String, Object> outcome(@RequestParam(defaultValue = "") String filter,
+                                       @RequestParam(defaultValue = "") String projectCode) {
+        return service.outcomeMix(parse(filter), batchOf(projectCode));
     }
 
     /** SOFA 六项子分均值 + 完整度分层，可跟随队列筛选 */
     @GetMapping("/score")
-    public Map<String, Object> score(@RequestParam(defaultValue = "") String filter) {
-        return service.scoreCompare(parse(filter));
+    public Map<String, Object> score(@RequestParam(defaultValue = "") String filter,
+                                     @RequestParam(defaultValue = "") String projectCode) {
+        return service.scoreCompare(parse(filter), batchOf(projectCode));
     }
 
     /**

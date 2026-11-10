@@ -449,13 +449,33 @@ class ChartScopeGuardTest {
             String src = stripComments(read(CONTROLLER));
             assertEquals(3, countOccurrences(src, "@RequestParam(defaultValue = \"\") String filter"),
                     "三个接口都应声明 filter 参数");
-            // 数「service.xxx(parse(filter))」这一调用形态，而不是 parse(filter) 字面量：
-            // 私有 parse 方法体内自己也会出现一次 CohortFilterParser.parse(filter)，
-            // 按字面量数会得出 4，看起来像漏了一个接口，实际是对的。
-            assertEquals(3, countOccurrences(src, "(parse(filter))"),
-                    "三个接口都应经过同一个 parse(filter)，不得各自解析");
+            // 数「service.xxx(parse(filter), batchOf(projectCode))」这一调用形态，
+            // 而不是 parse(filter) 字面量：私有 parse 方法体内自己也会出现一次
+            // CohortFilterParser.parse(filter)，按字面量数会得出 4，实际是对的。
+            assertEquals(3, countOccurrences(src, "(parse(filter), batchOf(projectCode))"),
+                    "三个接口都应经过同一个 parse(filter)，且都必须钉住批次。"
+                            + "漏掉批次的后果：SOFA 图直接读 derived_sofa，而派生表按 "
+                            + "load_batch 累积、同一 stay 在多批都有行，不钉批次图上就是"
+                            + "跨批次取最大值——与筛人用的口径不是同一份，两边各自都算得通");
             assertTrue(src.contains("CohortFilterParser.parse(filter)"),
                     "应复用 CohortFilterParser，不得在前端或本类另写一套解析");
+        }
+
+        @Test
+        @DisplayName("三个图表接口都接受 projectCode，批次只从课题行取、不接受页面手填")
+        void allEndpointsAcceptProjectCode() {
+            String src = stripComments(read(CONTROLLER));
+            assertEquals(3,
+                    countOccurrences(src, "@RequestParam(defaultValue = \"\") String projectCode"),
+                    "三个接口都应声明 projectCode：页面按课题快照取数时要钉住它记录的批次");
+            // 批次必须经 cohortBatchOf 从课题行读。若改成接受一个 batch 参数，
+            // 一个手填的批号就能造出一份查无此据的结果，而它的分母与图全都自洽
+            assertTrue(src.contains("projects.cohortBatchOf("),
+                    "批次必须从课题行读（有登记、有绑定时刻），不得接受页面手填的批号");
+            // 只查「batch 出现在请求参数位置」这一种形态：方法体内部有个局部变量
+            // 也叫 batch（解析出来的结果），那不是入口，不该被这条断言波及
+            assertFalse(src.contains("@RequestParam(defaultValue = \"\") String batch"),
+                    "控制器不应声明 batch 请求参数：手填批号会造出没有登记记录的快照");
         }
 
         /**

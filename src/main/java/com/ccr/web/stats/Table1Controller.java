@@ -29,28 +29,38 @@ import java.util.Map;
 public class Table1Controller {
 
     private final Table1Service service;
+    private final com.ccr.web.ProjectService projects;
 
-    public Table1Controller(Table1Service service) {
+    public Table1Controller(Table1Service service, com.ccr.web.ProjectService projects) {
         this.service = service;
+        this.projects = projects;
     }
 
     /**
      * Table 1。
      *
-     * @param q        关键词（与队列接口一致，会并入筛选条件）
-     * @param filter   结构化筛选 JSON（与队列接口完全相同）
-     * @param groupBy  分组变量 key，留空则只出整体列
+     * @param q           关键词（与队列接口一致，会并入筛选条件）
+     * @param filter      结构化筛选 JSON（与队列接口完全相同）
+     * @param groupBy     分组变量 key，留空则只出整体列
+     * @param projectCode 课题编码。<b>给了就按该课题的队列快照取数</b>——
+     *                    不只是条件，还包括它绑定时所用的派生批次。
      */
     @GetMapping("/table1")
     public Map<String, Object> table1(@RequestParam(defaultValue = "") String q,
                                       @RequestParam(defaultValue = "") String filter,
-                                      @RequestParam(defaultValue = "") String groupBy) {
+                                      @RequestParam(defaultValue = "") String groupBy,
+                                      @RequestParam(defaultValue = "") String projectCode) {
         try {
             CohortFilter parsed = CohortFilterParser.parse(filter);
-            // 批次传 null = 由服务按当前派生层解析「最新的公共批次」。
-            // 页面不接受批次参数：手动指定批次会造出一份没有登记记录的"快照"，
-            // 而本平台的全部可复现性承诺都建立在「批次有据可查」上。
-            return service.build(parsed.withKeyword(q), groupBy.isBlank() ? null : groupBy, null);
+            // 批次只从课题行取，绝不接受页面手填：一个手填的批号能造出一份
+            // 分母、Table 1、图表全都自洽却查无此据的结果，事后没人发现得了。
+            // 课题行上那个批号有登记、有绑定时刻，才配当复现的依据。
+            //
+            // 仍传 null 时会由服务侧解析「当前公共批次」——那是「没记录批次」的
+            // 退让路径，不是默认路径。前端只在「按课题快照算」时才会带 projectCode。
+            String batch = projectCode == null || projectCode.isBlank()
+                    ? null : projects.cohortBatchOf(projectCode);
+            return service.build(parsed.withKeyword(q), groupBy.isBlank() ? null : groupBy, batch);
         } catch (CohortFilterParser.InvalidFilterException e) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "筛选条件不合法：" + e.getMessage(), e);

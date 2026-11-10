@@ -493,6 +493,16 @@
         /** 最近一次成功查询的条件对象与人数；保存时原样写回，不重新取数 */
         var lastFilter = null;
         var lastTotal = null;
+        /**
+         * 最近一次成功查询所钉的派生批次（后端 /api/cohort 的 snapshotBatch）。
+         *
+         * <p><b>必须原样带回，不能在保存时重新去问一次「现在是哪批」。</b>
+         * 派生表按 load_batch 累积，同一 stay 在多批里都有行，于是同一个
+         * SOFA≥8 的条件在不同批次上能筛出不同的人：条件一字不差，人却不是同一批。
+         * 这个人数是「那一次查询」数出来的，批次就必须是那一次的批次；
+         * 中间只要有一次派生装载提交完，重新问到的就是另一批。
+         */
+        var lastSnapshotBatch = '';
 
         var num = function (id) {
             var v = document.getElementById(id).value.trim();
@@ -1427,14 +1437,22 @@
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
                         cohortFilter: JSON.stringify(lastFilter || {}),
-                        cohortSize: lastTotal
+                        cohortSize: lastTotal,
+                        // 批次跟着条件与人数一起写回。三者必须同源：
+                        // 后端会在同一条 UPDATE 里落库，并自己取服务端时刻
+                        // 作为 cohort_bind_time（客户端时钟不可信）
+                        snapshotBatch: lastSnapshotBatch || ''
                     })
                 });
                 if (r && r.error) { throw new Error(r.error); }
                 slot.innerHTML = '';
                 var n = CCR.notice('info', '已存为本课题队列',
                     '课题 ' + boundCode + ' 记下了这组条件与 ' + CCR.n(lastTotal)
-                    + ' 条停留——之后源数据再变，这个条数也不会跟着变。');
+                    + ' 条停留' + (lastSnapshotBatch
+                        ? '，以及它们所在的派生批次 ' + lastSnapshotBatch : '')
+                    + '——之后源数据再变，这个条数也不会跟着变。'
+                    + (lastSnapshotBatch ? '' : '（本次未解析出公共派生批次，'
+                        + '课题会记成「批次未记录」，重跑时按当前批次取数。）'));
                 // CCR.notice 只造元素、不负责挂载，必须自己 append。
                 slot.appendChild(n);
                 var back = document.createElement('a');
@@ -1521,6 +1539,10 @@
             // 与「还没查过」（null）不是一回事。
             lastFilter = f;
             lastTotal = (typeof data.total === 'number') ? data.total : null;
+            // 批次与人数来自同一个响应，故必然同源。空串表示后端没解析出公共批次
+            // （四张派生表批次无交集），此时保存下去就是 NULL——「当时没有记录」，
+            // 而不是「不分批次」。不要在这里补一个默认值。
+            lastSnapshotBatch = data.snapshotBatch || '';
             refreshBindBtn();
             // 两个出口跟着这一次查询走：条件与人数都变了，地址必须一起变，
             // 否则「去出 Table 1」带过去的还是上一组条件。
