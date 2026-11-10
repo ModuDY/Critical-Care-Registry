@@ -390,6 +390,210 @@ public class ProjectService {
      * 与「这一步压根没开始」在界面上没区别，但会让「已确认几步」的计数
      * 依赖「怎么过滤空行」这种实现细节，换个写法数就变了。
      */
+    /**
+     * 单个课题的完整上下文。
+     *
+     * <p><b>这个方法是「联动」的接头</b>：课题存在的意义是「框住一批人」，
+     * 而那批人的定义就存在 {@code cohort_filter} 里。此前只有写入、没有读出，
+     * 于是出表 / 图表 / 出包三个页面都成了「知道在为哪个课题干活、不知道干哪批人」
+     * 的工具：它们的接口全都支持 {@code filter}，可没人给它们。
+     *
+     * <p><b>{@code cohortFilter} 原样返回字符串，不解析成对象：</b>
+     * 它是 {@code /api/cohort} 的 filter_json 同构体，前端要原样回填/转发；
+     * 服务端解析成对象再让前端序列化一遍，任何字段顺序或数字格式的差异
+     * 都会让「同一个条件」在两次构建里算出不同的哈希，而排查时看不出差别。
+     *
+     * <p><b>没有快照时返回 {@code null}，不返回 {@code "{}"}：</b>空对象会被下游当成
+     * 「一个空的筛选条件」即全库，与「用户还没定义队列」混成一件事。
+     */
+    public Map<String, Object> get(String code) {
+        if (code == null || code.isBlank()) {
+            return fail("缺少课题编码");
+        }
+        String sql = "SELECT project_code, project_name, owner_name, stage, progress, "
+                + "project_status, cohort_filter, cohort_size, ethic_no, description, create_time, "
+                + "update_time "
+                + "FROM " + db + ".research_project "
+                + "WHERE project_code = ? AND del_flag = '0'";
+        try (Connection c = registry.getResearch().getConnection();
+             PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, code);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    return fail("课题不存在：" + code);
+                }
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("projectCode", rs.getString("project_code"));
+                m.put("projectName", rs.getString("project_name"));
+                m.put("ownerName", rs.getString("owner_name"));
+                m.put("stage", rs.getString("stage"));
+                m.put("progress", rs.getInt("progress"));
+                m.put("projectStatus", rs.getString("project_status"));
+                m.put("cohortFilter", rs.getString("cohort_filter"));
+                m.put("cohortSize", rs.getObject("cohort_size"));
+                m.put("ethicNo", rs.getString("ethic_no"));
+                m.put("description", rs.getString("description"));
+                Timestamp t = rs.getTimestamp("create_time");
+                m.put("createTime", t == null ? null : t.toLocalDateTime().toString());
+                /**
+                 * 课题最后一次被修改的时刻。
+                 *
+                 * <p><b>刻意不叫 {@code cohortUpdatedAt}：</b>表里<b>没有</b>
+                 * 「队列条件存档时刻」这一列，只有通用的 {@code update_time}，
+                 * 而它在改课题名、改阶段时也会刷新。用一个听起来更准的名字
+                 * 包装它，会让页面写出「队列条件存于 11-09」这种没有依据的话——
+                 * 那个时间完全可能来自前一天改了标题。
+                 *
+                 * <p>但这一列仍然值得返回：把它与数据集的 {@code create_time}
+                 * 并排看，正好能解释最常见的分叉成因——「课题条件是昨天改的、
+                 * 数据集是上月建的」。这是真实可用的时间线索，只是不能
+                 * 冒充成「条件的确切存档时刻」。
+                 */
+                Timestamp ut = rs.getTimestamp("update_time");
+                m.put("updateTime", ut == null ? null : ut.toLocalDateTime().toString());
+                m.putAll(contextOf(c, code));
+                return m;
+            }
+        } catch (SQLException e) {
+            if (isMissingTable(e)) {
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("degraded", true);
+                m.put("note", "课题表尚未创建，请先执行 015_research_project.sql");
+                return m;
+            }
+            log.error("读取课题失败 code={}", code, e);
+            return fail("读取课题失败：" + e.getMessage());
+        }
+    }
+
+    /**
+     * 课题的队列快照原文（{@code research_project.cohort_filter}）。
+     *
+     * <p><b>为什么单独开一个只读这一列的入口：</b>下游（变量覆盖率、图表、Table 1）
+     * 只需要这一列就能按课题口径取数，而 {@link #get(String)} 还要多读主题、
+     * 步骤、进度。为一个筛选条件付一次「读三张表」的代价没必要，
+     * 更重要的是：下游要的是<b>条件本身</b>，不是课题的其他属性——
+     * 接口越小，越不容易被顺手改坏。
+     *
+     * <p>返回 {@code null} 有三种情况，<b>三者对下游都意味着「没有快照」</b>，
+     * 因此不区分：课题不存在、课题未绑队列、课题表未建。区分它们只会
+     * 让调用方写三套分支然后在第四种情况下漏判。
+     *
+     * @return 条件 JSON 原文；无快照时 {@code null}（<b>不是</b>{@code "{}"}——
+     *         空对象会被下游当成「空条件=全库」，从而把一个未绑定队列的课题
+     *         静默地按全库算，而页面上仍写着课题名）
+     */
+    public String cohortFilterOf(String code) {
+        if (code == null || code.isBlank()) {
+            return null;
+        }
+        String sql = "SELECT cohort_filter FROM " + db + ".research_project "
+                + "WHERE project_code = ? AND del_flag = '0'";
+        try (Connection c = registry.getResearch().getConnection();
+             PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, code);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    return null;
+                }
+                String raw = rs.getString(1);
+                return raw == null || raw.isBlank() ? null : raw;
+            }
+        } catch (SQLException e) {
+            log.warn("读取课题队列快照失败 code={}，按无快照处理", code, e);
+            return null;
+        }
+    }
+
+    /**
+     * 下游页面直接要用的两样东西：队列快照与所属主题。
+     *
+     * <p>抽出来是因为 {@link #get} 与 {@link #steps} 都要返回它们。
+     * 工作台进页面只调 {@code /steps}，若这里不带上，它就要再发一次
+     * {@code /api/projects/{code}}——一个页面两次往返，且两次之间的数据
+     * 可能已经变了（有人同时在绑队列），页头与五步会显示两个不同的例数。
+     */
+    private Map<String, Object> contextOf(Connection c, String code) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("stepKeys", List.of());
+        m.put("topics", List.of());
+        String sql = "SELECT cohort_filter, cohort_size FROM " + db + ".research_project "
+                + "WHERE project_code = ? AND del_flag = '0'";
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, code);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    m.put("cohortFilter", rs.getString("cohort_filter"));
+                    m.put("cohortSize", rs.getObject("cohort_size"));
+                }
+            }
+        } catch (SQLException e) {
+            if (!isMissingTable(e)) {
+                log.warn("读取队列快照失败 code={}：{}", code, e.getMessage());
+            }
+        }
+        m.put("stepKeys", stepKeysOf(c, code));
+        m.put("topics", topicsOf(c, code));
+        return m;
+    }
+
+    /** 该课题已确认的步骤键。表没建时返回空表（页面显示 0/5，而不是报错） */
+    private List<String> stepKeysOf(Connection c, String code) {
+        List<String> keys = new ArrayList<>();
+        String sql = "SELECT step_key FROM " + db + ".research_project_step "
+                + "WHERE project_code = ? AND del_flag = '0'";
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, code);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    keys.add(rs.getString("step_key"));
+                }
+            }
+        } catch (SQLException e) {
+            if (!isMissingTable(e)) {
+                log.warn("读取步骤键失败 code={}：{}", code, e.getMessage());
+            }
+        }
+        return keys;
+    }
+
+    /**
+     * 该课题所属的主题（可多个，一个课题可被两个主题支撑）。
+     *
+     * <p><b>为什么从课题侧也能看到：</b>主题页可以把课题挂进来，但课题页与工作台
+     * 此前一处都不提主题——从课题看不回自己在哪个主题下，等于主题树只能单向浏览。
+     * 关联关系存在 {@code research_topic_project}（含 {@code relation_type}：
+     * CORE 主课题 / RELATED 相关 / DERIVED 派生），必须一并返回：
+     * 同一个课题在两个主题里的角色不同，只给名字会让人以为关系一样。
+     */
+    private List<Map<String, Object>> topicsOf(Connection c, String code) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        String sql = "SELECT t.topic_code, t.topic_name, r.relation_type "
+                + "FROM " + db + ".research_topic_project r "
+                + "INNER JOIN " + db + ".research_topic t ON t.topic_code = r.topic_code "
+                + "WHERE r.project_code = ? AND r.del_flag = '0' AND t.del_flag = '0' "
+                + "ORDER BY r.relation_type, t.topic_name";
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, code);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    Map<String, Object> t = new LinkedHashMap<>();
+                    t.put("topicCode", rs.getString("topic_code"));
+                    t.put("topicName", rs.getString("topic_name"));
+                    t.put("relationType", rs.getString("relation_type"));
+                    out.add(t);
+                }
+            }
+        } catch (SQLException e) {
+            // 028 未执行时主题功能整体不可用；这里降级成「没有主题」，
+            // 不能因此让课题本身读不出来
+            if (!isMissingTable(e)) {
+                log.warn("读取课题所属主题失败 code={}：{}", code, e.getMessage());
+            }
+        }
+        return out;
+    }
+
     public Map<String, Object> steps(String code) {
         if (code == null || code.isBlank()) {
             return fail("缺少课题编码");
@@ -404,6 +608,10 @@ public class ProjectService {
                 + "WHERE project_code = ? AND del_flag = '0'";
         try (Connection c = registry.getResearch().getConnection();
              PreparedStatement ps = c.prepareStatement(sql)) {
+            // 队列快照与所属主题一并带上：工作台只用这一个接口就能画出页头，
+            // 不必再发一次 GET /projects/{code}——两次往返之间若有人绑了队列，
+            // 页头的例数与五步的判据会来自两个时刻，看起来像"数据不一致"。
+            m.putAll(contextOf(c, code));
             ps.setString(1, code);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {

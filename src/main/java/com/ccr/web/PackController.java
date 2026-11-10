@@ -114,7 +114,9 @@ public class PackController {
                                         HttpServletRequest req) {
         requireWriter(req);
         PackSpec spec = specOf(body, req);
-        return precheckJson(runPrecheck(spec));
+        // 课题编码是可选上下文：给了就多判一项「课题快照 vs 数据集口径」，
+        // 没给（从数据集页直接出包）就只按数据集自身的证据判
+        return precheckJson(runPrecheck(spec, str(body == null ? null : body.get("projectCode"))));
     }
 
     /**
@@ -133,11 +135,16 @@ public class PackController {
     public void precheckCsv(@RequestParam(defaultValue = "") String datasetCode,
                             @RequestParam(defaultValue = "") String filter,
                             @RequestParam(defaultValue = "") String groupKey,
+                            @RequestParam(defaultValue = "") String projectCode,
                             HttpServletRequest req,
                             HttpServletResponse resp) throws IOException {
         requireWriter(req);
-        PackSpec spec = specOf(queryBody(datasetCode, filter, groupKey), req);
-        PrecheckResult r = runPrecheck(spec);
+        Map<String, Object> query = queryBody(datasetCode, filter, groupKey, projectCode);
+        PackSpec spec = specOf(query, req);
+        // 必须与 POST /precheck 用同一组判据。少判一项 project.scope 的后果是
+        // 「网页说被口径分叉拦住、下载的这份 CSV 却全绿」——用户手里拿着两张
+        // 互相矛盾的纸，而他正要把其中一张交给接收方。两份结论不一致比两份都错更糟。
+        PrecheckResult r = runPrecheck(spec, str(query.get("projectCode")));
 
         byte[] csv = PackTextWriter.consistencyCsv(r, spec.datasetCode(),
                 // 预检阶段没有指纹（它要在任务里、取数之后才算），此处如实写「未计算」。
@@ -458,6 +465,7 @@ public class PackController {
     public Map<String, Object> verdicts(@RequestParam(defaultValue = "") String datasetCode,
                                         @RequestParam(defaultValue = "") String filter,
                                         @RequestParam(defaultValue = "") String groupKey,
+                                        @RequestParam(defaultValue = "") String projectCode,
                                         HttpServletRequest req) {
         requireWriter(req);
         if (datasetCode == null || datasetCode.isBlank()) {
@@ -465,8 +473,11 @@ public class PackController {
                     "请指定数据集：每条校验的说明都带着这次的实测数字，"
                             + "没有数据集就只能给空模板，而空模板会让人以为规则与他无关。");
         }
-        PackSpec spec = specOf(queryBody(datasetCode, filter, groupKey), req);
-        PrecheckResult r = runPrecheck(spec);
+        Map<String, Object> query = queryBody(datasetCode, filter, groupKey, projectCode);
+        PackSpec spec = specOf(query, req);
+        // 同样带课题上下文：本端点是「为什么这条拦我」的唯一出处。漏判一项，
+        // 用户在被挡住时翻遍说明页也找不到那条理由，只会以为系统坏了
+        PrecheckResult r = runPrecheck(spec, str(query.get("projectCode")));
 
         List<Map<String, Object>> list = new ArrayList<>();
         for (ConsistencyItem it : r.items()) {
@@ -531,12 +542,20 @@ public class PackController {
                 s.user(), clientIp(req));
     }
 
-    /** 查询参数转成与请求体同形的 Map，供两个 GET 端点复用同一套解析 */
-    private static Map<String, Object> queryBody(String datasetCode, String filter, String groupKey) {
+    /**
+     * 查询参数转成与请求体同形的 Map，供两个 GET 端点复用同一套解析。
+     *
+     * <p>{@code projectCode} 也塞进这个 Map：它<b>不是</b> {@code PackSpec} 的字段
+     * （包只认数据集，课题只是发起时的上下文），但两条 GET 端点都要把它原样带给
+     * 预检，走同一个 Map 才能保证「POST 与两个 GET 拿到的是同一个课题」。
+     */
+    private static Map<String, Object> queryBody(String datasetCode, String filter,
+                                                String groupKey, String projectCode) {
         Map<String, Object> b = new LinkedHashMap<>();
         b.put("datasetCode", datasetCode);
         b.put("filter", filter);
         b.put("groupKey", groupKey);
+        b.put("projectCode", projectCode);
         return b;
     }
 
@@ -584,9 +603,9 @@ public class PackController {
     // 内部：响应
     // ================================================================
 
-    private PrecheckResult runPrecheck(PackSpec spec) {
+    private PrecheckResult runPrecheck(PackSpec spec, String projectCode) {
         try {
-            return service.precheck(spec);
+            return service.precheck(spec, projectCode);
         } catch (PackRefused e) {
             // 数据集不存在 / 未就绪 / 无快照证据：这三种连「校验什么」都无从谈起，
             // 不该伪装成一份「未通过」的报告。400 让前端直接显示原因

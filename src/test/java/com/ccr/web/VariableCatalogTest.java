@@ -192,4 +192,91 @@ class VariableCatalogTest {
         assertTrue(m.containsKey("io:i"));
         assertTrue(m.containsKey("io:o"));
     }
+
+    // ================================================================
+    // 队列口径下的 SQL（本轮联动修复）
+    // ================================================================
+
+    @org.junit.jupiter.api.Nested
+    @DisplayName("覆盖率 SQL 加队列范围")
+    class CohortScopedSql {
+
+        private static final VariableCatalog.Grain OBS =
+                VariableCatalog.grain("observe", null);
+        private static final VariableCatalog.Grain LAB =
+                VariableCatalog.grain("lab", null);
+
+        @Test
+        @DisplayName("全库口径必须与改动前逐字相同——新路径不得偷偷改老口径")
+        void emptyPredicateIsIdenticalToBefore() {
+            String before = VariableCatalog.coverageSql("db", OBS, true, "1,2,3");
+            String after = VariableCatalog.coverageSql("db", OBS, true, "1,2,3", "");
+            assertEquals(before, after,
+                    "空队列时必须与老路径一字不差；多一个空格都会让执行计划与"
+                            + "历史记录对不上，而数字看起来一样，没人会去查");
+
+            // 分母同理：全库时不允许多出任何谓词
+            assertEquals(OBS.baseCountSql("db"), OBS.baseCountSql("db", ""));
+            assertFalse(OBS.baseCountSql("db").contains("IN ("),
+                    "全库分母是纯 COUNT(*)，不带任何集合条件");
+        }
+
+        @Test
+        @DisplayName("队列谓词必须接在 item_id 之后：访问路径不许被改变")
+        void cohortPredicateGoesAfterItemId() {
+            String sql = VariableCatalog.coverageSql("db", OBS, true, "1,2,3",
+                    " AND stay_id IN (SELECT s.id FROM db.dim_stay s)");
+
+            int itemIdAt = sql.indexOf("item_id IN (");
+            int cohortAt = sql.indexOf("stay_id IN (");
+            assertTrue(itemIdAt > 0 && cohortAt > 0, sql);
+            assertTrue(cohortAt > itemIdAt,
+                    "队列条件必须排在 item_id 之后。若让它去驱动查询，一次就要把"
+                            + "1,812 万行按 stay_id 过滤一遍，而这是每 50 个变量扫一次：" + sql);
+
+            // GROUP BY 必须是最后一个子句，否则语法都不对
+            assertTrue(sql.indexOf("GROUP BY") > cohortAt, sql);
+        }
+
+        @Test
+        @DisplayName("分母的队列条件落在维表主键上，不是落在事实表粒度上")
+        void basePredicateUsesBasePk() {
+            String sql = OBS.baseCountSql("db",
+                    " AND id IN (SELECT s.id FROM db.dim_stay s)");
+            assertTrue(sql.startsWith("SELECT COUNT(*) FROM db.dim_stay"), sql);
+            assertTrue(sql.contains(" AND id IN ("), sql);
+            assertTrue(sql.contains("del_flag = '0'"), "软删守卫不能因为加了条件就丢：" + sql);
+        }
+
+        @Test
+        @DisplayName("lab 按 encounter 粒度、其余按 stay 粒度——这一个字之差决定比值会不会 >1")
+        void grainColumnIsRespected() {
+            assertEquals("encounter_id", LAB.grainColumn());
+            assertEquals("stay_id", OBS.grainColumn());
+        }
+
+        @Test
+        @DisplayName("null 谓词与空串等价：调用方漏传不该拼出 \"AND null\"")
+        void nullPredicateIsSafe() {
+            String withNull = VariableCatalog.coverageSql("db", OBS, true, "1", null);
+            String withEmpty = VariableCatalog.coverageSql("db", OBS, true, "1", "");
+            assertEquals(withEmpty, withNull);
+            assertFalse(withNull.contains("null"), withNull);
+        }
+
+        @Test
+        @DisplayName("单变量详情也要跟着队列：否则范围与覆盖率并排显示时互相矛盾")
+        void valueStatsFollowsCohort() {
+            // 全库：与改动前逐字相同
+            assertEquals(VariableCatalog.valueStatsSql("db", OBS, 42L),
+                    VariableCatalog.valueStatsSql("db", OBS, 42L, ""));
+
+            String sql = VariableCatalog.valueStatsSql("db", OBS, 42L,
+                    " AND stay_id IN (SELECT s.id FROM db.dim_stay s)");
+            // 值域的 MIN/MAX 若来自不在队列里的病人，页面会给出一个
+            // 「覆盖 82% 却范围 0.5–38.2」的组合，两项都算得通、并排看才矛盾
+            assertTrue(sql.indexOf("item_id = 42") < sql.indexOf("stay_id IN ("), sql);
+            assertTrue(sql.contains("MIN(") && sql.contains("MAX("), sql);
+        }
+    }
 }

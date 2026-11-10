@@ -275,6 +275,17 @@ public class PackService {
         return checker.precheck(spec);
     }
 
+    /**
+     * 带课题上下文的预检：多判一项「课题快照与数据集口径是否同一批人」。
+     *
+     * <p>只在用户从课题里发起出包时调用。产品上「出表/出图用课题快照、
+     * 出包强制数据集」两面并存，这一项就是并存的不变量——两侧条件分叉时
+     * 阻止出包，而不是产出一份分母已经过期的包。
+     */
+    public PrecheckResult precheck(PackSpec spec, String projectCode) {
+        return checker.precheck(spec, projectCode);
+    }
+
     // ================================================================
     // 主流程
     // ================================================================

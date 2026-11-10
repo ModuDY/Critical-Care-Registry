@@ -84,6 +84,8 @@ public class PackConsistencyChecker {
     private final VariableService variables;
     private final ManifestService manifests;
     private final ResearchQueryService queries;
+    /** 课题表在 core schema（与 {@code ProjectService} 同一个库），不是 research schema */
+    private final String coreDb;
 
     public PackConsistencyChecker(DataSourceRegistry registry, DataSourceProperties props,
                                   Table1Service table1, ChartExportService charts,
@@ -91,6 +93,7 @@ public class PackConsistencyChecker {
                                   ResearchQueryService queries) {
         this.registry = registry;
         this.db = props.getResearch().getSchemas().getResearch();
+        this.coreDb = props.getResearch().getSchemas().getCore();
         this.table1 = table1;
         this.charts = charts;
         this.variables = variables;
@@ -109,6 +112,24 @@ public class PackConsistencyChecker {
      * 那三种情形连「校验什么」都无从谈起，不该伪装成一份「校验未通过」的报告。
      */
     public PrecheckResult precheck(PackSpec spec) {
+        return precheck(spec, null);
+    }
+
+    /**
+     * 带「出包发起时所在的课题」的预检。
+     *
+     * <p><b>为什么需要这一项（产品已定：出表/出图用课题快照、出包强制数据集，两者并存）：</b>
+     * 并存的前提是两侧口径一致。课题快照与数据集条件若已分叉——最典型的是
+     * 「用户在队列页重新筛了一次并绑回课题，却没重建数据集」——那么包里的
+     * 分母来自旧数据集，而用户以为自己在看新队列。这个偏差不会被
+     * {@code where.frozen} 发现：那一项比的是「本次提交的条件 vs manifest 记录的条件」，
+     * 两边都不是课题快照，全都一致却都过期。
+     *
+     * <p>课题不存在 / 课题表未建时<b>不做判定</b>（返回原结果）：
+     * 出包的合法性由数据集与 manifest 决定，课题只是发起入口，
+     * 一个已被删除的课题不该让出包失败——那会让人以为数据有问题。
+     */
+    public PrecheckResult precheck(PackSpec spec, String projectCode) {
         DatasetMeta meta = requireDataset(spec.datasetCode());
         Map<String, Object> manifest = manifests.load(spec.datasetCode());
         requireManifest(manifest);
@@ -133,6 +154,10 @@ public class PackConsistencyChecker {
 
         List<ConsistencyItem> items = evaluate(m, dictRows);
         items.add(whereItem(where));
+        ConsistencyItem scope = projectScopeItem(projectCode, meta);
+        if (scope != null) {
+            items.add(scope);
+        }
         return PrecheckResult.of(items, denominators(m), dictCounts, where);
     }
 
@@ -560,6 +585,106 @@ public class PackConsistencyChecker {
                 v, derived - m.funnelFinal, explain,
                 // 分母类：比的是人数
                 ConsistencyItem.ItemClass.DENOMINATOR);
+    }
+
+    /**
+     * 课题快照 vs 数据集建库条件。
+     *
+     * <p>返回 {@code null} 表示「本项不适用」：没有传课题、课题不存在、
+     * 或课题表未建。这三种情形都不该出现在一致性报告里——报告只写
+     * 真正比过的东西，凭空多一行「不适用」会让读者去猜它是不是漏了。
+     */
+    private ConsistencyItem projectScopeItem(String projectCode, DatasetMeta meta) {
+        if (projectCode == null || projectCode.isBlank()) {
+            return null;
+        }
+        String projectFilter;
+        Integer projectSize = null;
+        String sql = "SELECT cohort_filter, cohort_size FROM " + coreDb + ".research_project "
+                + "WHERE project_code = ? AND del_flag = '0'";
+        try (Connection c = registry.getResearch().getConnection();
+             PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, projectCode.trim());
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    // 课题已被删除：出包的合法性由数据集决定，不因此拦人
+                    return null;
+                }
+                projectFilter = rs.getString("cohort_filter");
+                Object sz = rs.getObject("cohort_size");
+                projectSize = sz == null ? null : ((Number) sz).intValue();
+            }
+        } catch (SQLException e) {
+            log.warn("读取课题队列快照失败 code={}：{}", projectCode, e.getMessage());
+            return null;
+        }
+
+        CohortFilter pf = parseQuietly(projectFilter);
+        CohortFilter df = parseQuietly(meta.cohortFilter());
+        return scopeItem(projectCode.trim(), pf, projectSize, meta, df);
+    }
+
+    /**
+     * 「课题快照 vs 数据集口径」的判据本体 —— <b>不连库的纯函数</b>。
+     *
+     * <p>把判定与取数分开，是为了让四种结论都能被钉住：
+     * 条件不一致必须拦（分母错），条件文本坏了只能标注（不是数据问题）。
+     * 这两条方向相反，靠读代码判断很容易把 UNKNOWN 也当归母类，
+     * 而那个错误的表现是「某个历史课题从此永远出不了包」，
+     * 且报错信息里全是与真因无关的「条件无法解析」。
+     *
+     * @param pf 课题侧条件；{@code null} = 原文解析失败（与空条件区分开）
+     * @param df 数据集侧条件；{@code null} = 原文解析失败
+     */
+    static ConsistencyItem scopeItem(String projectCode, CohortFilter pf, Integer projectSize,
+                                     DatasetMeta meta, CohortFilter df) {
+        ConsistencyItem.Verdict v;
+        String explain;
+        if (pf == null || df == null) {
+            v = ConsistencyItem.Verdict.UNKNOWN;
+            explain = "有一侧的队列条件无法解析（"
+                    + (pf == null ? "课题快照" : "数据集记录")
+                    + "），无法判断两侧是否同一批人。本项允许出包，但包内会标注这一缺口——"
+                    + "请先修正该侧的条件文本，再重出。";
+        } else if (pf.equals(df)) {
+            v = ConsistencyItem.Verdict.PASS;
+            explain = "课题「" + projectCode + "」的队列条件与数据集建库时的条件等价"
+                    + "（课题记 " + (projectSize == null ? "未知" : projectSize + " 例")
+                    + "，数据集 " + meta.rowCount() + " 行）。"
+                    + "两侧条件相同不代表行数必须相等：数据集是某一刻的物化产物，"
+                    + "源数据后续新增不会改变它。";
+        } else {
+            v = ConsistencyItem.Verdict.FAIL;
+            explain = "课题「" + projectCode + "」当前的队列条件与数据集「"
+                    + meta.datasetCode() + "」建库时的条件<b>不是同一组</b>，"
+                    + "包里的分母是旧数据集那一批人，而用户以为在看新队列。"
+                    + "这不是数据缺陷，是口径分叉：请按课题当前条件重建数据集后重出。";
+        }
+        return new ConsistencyItem(
+                "project.scope", "课题快照与数据集口径", "AB",
+                "课题队列例数", projectSize == null ? "未记录" : projectSize + " 例",
+                "/api/projects/" + projectCode + "（cohort_size）",
+                "数据集行数", meta.rowCount() + " 行",
+                "research_dataset(" + meta.datasetCode() + ").row_count",
+                v, null, explain,
+                // 分叉必然是分母类（判的是「这批人是不是同一批」，错了整个包的分母就错）；
+                // 判不了（UNKNOWN）归证据类，允许出包但须在包内标注——把它当分母类会
+                // 让一个条件文本写坏的历史课题永久出不了包，而真因并不在数据上
+                v == ConsistencyItem.Verdict.FAIL
+                        ? ConsistencyItem.ItemClass.DENOMINATOR
+                        : ConsistencyItem.ItemClass.EVIDENCE);
+    }
+
+    /** 条件文本解析；解析不了返回 null（与「空条件」区分开：空条件返回 empty 对象） */
+    private static CohortFilter parseQuietly(String json) {
+        if (json == null || json.isBlank()) {
+            return CohortFilter.empty();
+        }
+        try {
+            return com.ccr.web.cohort.CohortFilterParser.parse(json);
+        } catch (com.ccr.web.cohort.CohortFilterParser.InvalidFilterException e) {
+            return null;
+        }
     }
 
     /**

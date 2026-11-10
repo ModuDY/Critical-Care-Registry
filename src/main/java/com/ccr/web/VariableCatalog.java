@@ -60,7 +60,27 @@ final class VariableCatalog {
 
         /** 覆盖率分母的 SQL。按维表真实行数，不是估算 */
         String baseCountSql(String db) {
-            return "SELECT COUNT(*) FROM " + db + "." + baseTable + " WHERE del_flag = '0'";
+            return baseCountSql(db, "");
+        }
+
+        /**
+         * 带队列范围的分母 SQL。
+         *
+         * <p><b>为什么分母也要按队列缩：</b>缺失率 = 1 − 覆盖数 / 分母。
+         * 覆盖数按队列缩了、分母不缩，缺失率立刻变成大负数或恒为 0
+         * ——「这个变量在课题人群里 120% 覆盖」是个只会让人不再信任整页的数字。
+         * 两侧必须来自同一次筛选。
+         *
+         * <p>{@code cohortPredicate} 由调用方拼好（形如
+         * {@code " AND id IN (SELECT ...)"}），本类不解释其含义：
+         * 队列条件的编译在 {@code CohortFilterSql} 一处，
+         * 在这里再拼一遍就会出现「分母与队列页人数差几个」那种查不出来的偏差。
+         * 这里只用 {@code id}，因为两张基表（{@code dim_stay} /
+         * {@code dim_encounter}）的主键都叫 {@code id}。
+         */
+        String baseCountSql(String db, String cohortPredicate) {
+            return "SELECT COUNT(*) FROM " + db + "." + baseTable + " WHERE del_flag = '0'"
+                    + (cohortPredicate == null ? "" : cohortPredicate);
         }
     }
 
@@ -147,6 +167,27 @@ final class VariableCatalog {
      * {@link #valueStatsSql}。
      */
     static String coverageSql(String db, Grain g, boolean mysql, String itemIdIn) {
+        return coverageSql(db, g, mysql, itemIdIn, "");
+    }
+
+    /**
+     * 带队列范围的覆盖率 SQL。
+     *
+     * <p><b>队列条件为什么放在 {@code item_id IN (...)} 之后、而不是驱动查询：</b>
+     * 事实表上只有 {@code (item_id, item_time)} 索引，{@code stay_id} 不在索引里。
+     * 若让队列子查询去驱动（把 {@code stay_id IN (...)} 写在最前面、让优化器
+     * 先算人再找人），一次查询就要把 1,812 万行按 {@code stay_id} 过滤一遍
+     * ——而这是每批 50 个变量各扫一次。反过来，保留 {@code item_id IN (...)}
+     * 的索引范围扫、把队列集合当作过滤项叠加，扫描量与本轮改动前<b>完全相同</b>，
+     * 只多一次对几千行的哈希探测。
+     *
+     * <p>故本方法只负责「把谓词接在正确的位置」，<b>不改变访问路径</b>。
+     *
+     * @param cohortPredicate 形如 {@code " AND stay_id IN (SELECT ...)"}，
+     *                        空串表示全库口径（与改动前逐字相同）
+     */
+    static String coverageSql(String db, Grain g, boolean mysql, String itemIdIn,
+                              String cohortPredicate) {
         // DM8 与 MySQL 的 COUNT(DISTINCT) 语义一致，这里无需分方言。
         // 但 del_flag 条件必须带上：软删行不该计入覆盖
         //
@@ -164,6 +205,7 @@ final class VariableCatalog {
                 + " COUNT(*) AS total"
                 + " FROM " + db + "." + g.factTable()
                 + " WHERE del_flag = '0' AND item_id IN (" + itemIdIn + ")"
+                + (cohortPredicate == null ? "" : cohortPredicate)
                 + " GROUP BY item_id";
     }
 
@@ -179,13 +221,29 @@ final class VariableCatalog {
      * <p>故：缺失率 = 1 - 覆盖实体数 / 分母实体数。
      */
     static String valueStatsSql(String db, Grain g, long itemId) {
+        return valueStatsSql(db, g, itemId, "");
+    }
+
+    /**
+     * 带队列范围的单变量值分布。
+     *
+     * <p><b>为什么详情也必须跟着队列：</b>页面上覆盖率与数值范围是并排显示的。
+     * 覆盖率按队列缩、数值范围按全库算，用户会看到「在我这 200 人里覆盖 82%，
+     * 数值范围 0.5–38.2」——而那个区间的最大值可能来自一个不在队列里的病人。
+     * 两个数字都能算得通，只有并排看才矛盾，而并排正是它们的摆放方式。
+     *
+     * <p>谓词位置与 {@link #coverageSql} 一致：接在 {@code item_id = ?} 之后，
+     * 不改变访问路径。
+     */
+    static String valueStatsSql(String db, Grain g, long itemId, String cohortPredicate) {
         return "SELECT COUNT(DISTINCT " + g.grainColumn() + ") AS covered,"
                 + " COUNT(*) AS total,"
                 + " SUM(CASE WHEN " + g.valueExpr() + " IS NULL THEN 1 ELSE 0 END) AS nullRows,"
                 + " MIN(" + g.valueExpr() + ") AS vmin,"
                 + " MAX(" + g.valueExpr() + ") AS vmax"
                 + " FROM " + db + "." + g.factTable()
-                + " WHERE del_flag = '0' AND item_id = " + itemId;
+                + " WHERE del_flag = '0' AND item_id = " + itemId
+                + (cohortPredicate == null ? "" : cohortPredicate);
     }
 
     /** 模块中文名。与页面展示一致，集中在这里避免两处写不同译名 */

@@ -163,17 +163,109 @@ public class ApiController {
      *
      * <p>单独成接口的原因见 {@link VariableService} 类注释 ——
      * 列表要快、统计要慢，合并会让页面白屏。
+     *
+     * <p><b>两种入口都收，且必须收（否则本页与课题无关）：</b>
+     * <ul>
+     *   <li>{@code filter}：条件 JSON 原文，与 {@code /api/cohort} 同一形态；</li>
+     *   <li>{@code projectCode}：课题编码。后端自己把课题的队列快照读出来用，
+     *       前端<b>不必</b>先把快照翻译成 filter JSON——那等于把「什么是队列口径」
+     *       这件事在前端复制一份，两处一旦不同步，页面显示的条件与它实际用的
+     *       条件就不是一回事，而这种错在页面上完全看不出来。</li>
+     * </ul>
+     *
+     * <p><b>优先级：显式 {@code filter} &gt; 课题快照 &gt; 全库。</b>
+     * 两者同时给出时按显式条件算，并在 {@code scopeNote} 里说明——
+     * 静默选一个会让用户不知道自己看的是哪一份口径。
+     *
+     * <p><b>课题未绑队列时不静默按全库算而不说话：</b>分母会退回 6,623
+     * 个停留，而页头写着课题名。故此时给出 {@code scopeNote} 明说
+     * 「该课题尚未绑定队列快照，以下为全库口径」——用户可能正是来发现这件事的。
      */
     @GetMapping("/variables/{module}/stats")
-    public Map<String, Object> variableStats(@PathVariable String module) {
-        return variables.stats(module);
+    public Map<String, Object> variableStats(@PathVariable String module,
+                                             @RequestParam(defaultValue = "") String filter,
+                                             @RequestParam(defaultValue = "") String projectCode) {
+        ScopeArg arg = scopeArg(filter, projectCode);
+        Map<String, Object> m = variables.stats(module, arg.filter);
+        return withScope(m, arg);
     }
 
     /** 单变量深度统计：数值范围、空值行数。用户点开某个变量才查 */
     @GetMapping("/variables/{module}/detail")
     public Map<String, Object> variableDetail(@PathVariable String module,
-                                             @RequestParam String code) {
-        return variables.detail(module, code);
+                                             @RequestParam String code,
+                                             @RequestParam(defaultValue = "") String filter,
+                                             @RequestParam(defaultValue = "") String projectCode) {
+        // 与覆盖率同一套口径解析：详情与覆盖率并排显示，
+        // 一个按队列、一个按全库，用户会看到「覆盖 82%，范围 0.5–38.2」这种
+        // 两边都算得通、并排看才矛盾的组合
+        ScopeArg arg = scopeArg(filter, projectCode);
+        return withScope(variables.detail(module, code, arg.filter), arg);
+    }
+
+    /**
+     * 页面传入的两种口径入口解析成一个条件。
+     *
+     * <p><b>为什么收成一个对象：</b>覆盖率与详情两个接口必须用同一套解析，
+     * 否则「同一个页面上下两块的数字来自不同人群」——各写一遍就是那句话
+     * 「两处各写一遍是悄悄不一致的唯一成因」。
+     */
+    private record ScopeArg(com.ccr.web.cohort.CohortFilter filter, String source,
+                            String code, String note) {
+    }
+
+    /**
+     * 解析口径：显式 {@code filter} &gt; 课题快照 &gt; 全库。
+     *
+     * <p><b>不合法时 400 而不是静默按全库算</b>：条件写错时悄悄按全院算，
+     * 用户会拿到一组数字正确但前提错误的覆盖率，而页面上毫无迹象。
+     */
+    private ScopeArg scopeArg(String filter, String projectCode) {
+        String code = projectCode == null || projectCode.isBlank() ? null : projectCode.trim();
+        if (filter != null && !filter.isBlank()) {
+            try {
+                com.ccr.web.cohort.CohortFilter parsed =
+                        com.ccr.web.cohort.CohortFilterParser.parse(filter);
+                // 课题编码也给了、显式条件也给了：说明用户在页面上改过队列
+                String note = code == null ? null
+                        : "本次按页面上的显式筛选条件计算，未使用课题「" + code + "」的队列快照";
+                return new ScopeArg(parsed, "filter", code, note);
+            } catch (com.ccr.web.cohort.CohortFilterParser.InvalidFilterException e) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                        "筛选条件不合法：" + e.getMessage(), e);
+            }
+        }
+        if (code != null) {
+            String raw = projects.cohortFilterOf(code);
+            if (raw == null) {
+                return new ScopeArg(com.ccr.web.cohort.CohortFilter.empty(), "global", code,
+                        "课题「" + code + "」尚未绑定队列快照，以下为全库口径。"
+                                + "这不是数据缺失：请先在队列页筛出人群并绑回课题。");
+            }
+            try {
+                return new ScopeArg(com.ccr.web.cohort.CohortFilterParser.parse(raw),
+                        "project", code, null);
+            } catch (com.ccr.web.cohort.CohortFilterParser.InvalidFilterException e) {
+                // 快照原文坏了不能让整页 500：退回全库并说明，
+                // 用户至少还能看到数字，也知道它不是课题口径
+                return new ScopeArg(com.ccr.web.cohort.CohortFilter.empty(), "global", code,
+                        "课题「" + code + "」的队列快照无法解析（" + e.getMessage()
+                                + "），以下为全库口径。建议回到队列页重新筛选并绑回课题。");
+            }
+        }
+        return new ScopeArg(com.ccr.web.cohort.CohortFilter.empty(), "global", null, null);
+    }
+
+    /** 把口径来源补进响应：页面要能说清「这些数字是哪一批人的」 */
+    private static Map<String, Object> withScope(Map<String, Object> m, ScopeArg arg) {
+        m.put("scopeSource", arg.source());
+        if (arg.code() != null) {
+            m.put("projectCode", arg.code());
+        }
+        if (arg.note() != null) {
+            m.put("scopeNote", arg.note());
+        }
+        return m;
     }
 
     /**
@@ -245,6 +337,22 @@ public class ApiController {
                                              jakarta.servlet.http.HttpServletRequest req) {
         requireWriter(req);
         return projects.create(body);
+    }
+
+    /**
+     * 单个课题的完整上下文：名称、阶段、<b>队列快照</b>、所属主题。
+     *
+     * <p><b>为什么非要有这个读接口：</b>{@code research_project.cohort_filter} 此前
+     * 只被 {@code PUT /projects/{code}} 写入，<b>没有任何接口把它读出来</b>——
+     * 课题在系统里因此只是个标题。队列页筛完的人存进去了，出表 / 图表 / 出包
+     * 三个页面各自支持 {@code filter} 却拿不到这个条件，只能让用户手贴 JSON，
+     * 于是"每个页面都各问一遍"。这个接口就是那根缺失的接头。
+     *
+     * <p>只读角色也能看：队列条件不含任何患者级数据，只是筛选口径。
+     */
+    @GetMapping("/projects/{code}")
+    public Map<String, Object> project(@PathVariable String code) {
+        return projects.get(code);
     }
 
     /** 更新课题阶段与进度。body: stage / progress / projectStatus，只改给出的字段 */

@@ -2,6 +2,8 @@ package com.ccr.web;
 
 import com.ccr.config.DataSourceProperties;
 import com.ccr.db.DataSourceRegistry;
+import com.ccr.web.cohort.CohortFilter;
+import com.ccr.web.cohort.CohortFilterSql;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -270,6 +272,26 @@ public class VariableService {
      * {@code degraded + note}，页面显示「统计超时」而不是一直转圈。
      */
     public Map<String, Object> stats(String module) {
+        return stats(module, null);
+    }
+
+    /**
+     * 按队列口径统计变量覆盖率。
+     *
+     * <p><b>为什么必须带队列（本轮联动修复的核心一项）：</b>此前本方法
+     * <b>根本不接收筛选条件</b>，分母恒为全库 6,623 个停留。于是
+     * 「从课题进来点开变量页」看到的是全院覆盖率，却挂着课题的名字——
+     * 用户以为在评估自己那 200 人的数据完整性，其实看的是全院。
+     * 这个错误不会报错、不会显示 0，只会安静地给出一个与课题无关的数字，
+     * 是这套系统里最难被发现的一类错。
+     *
+     * <p><b>空条件与不传等同</b>：{@link CohortFilter#empty()} 时
+     * 生成的 SQL 与改动前<b>逐字相同</b>——不因为是新路径就多加一层
+     * {@code AND 1=1}，那会让执行计划与历史记录对不上。
+     *
+     * @param filter 队列条件；null 或空条件 = 全库口径
+     */
+    public Map<String, Object> stats(String module, CohortFilter filter) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("placeholder", false);
         m.put("module", module);
@@ -283,9 +305,17 @@ public class VariableService {
             return m;
         }
 
+        CohortFilter f = filter == null ? CohortFilter.empty() : filter;
+
         try (Connection c = registry.getResearch().getConnection()) {
+            // 队列条件只编译一次：分母与每个批次的覆盖数必须来自同一段 WHERE，
+            // 各自编译一遍是「分母 200 人、覆盖数却按 6,623 人算」的成因
+            Scope scope = Scope.of(c, f, db);
+            m.put("scope", scope.label());
+            m.put("filtered", !scope.global());
+
             // 分母：该模块对应的实体总数（停留数或住院数），按维表真实行数
-            long baseCount = countBase(c, module);
+            long baseCount = countBase(c, module, scope);
 
             List<Map<String, Object>> items = new ArrayList<>();
             // io 模块两个方向各一张表，各自统计后合并
@@ -296,7 +326,7 @@ public class VariableService {
             for (VariableCatalog.Grain g : grains) {
                 Map<Long, ItemMeta> metas = itemsOf(c, module, g.ioType());
                 CoverageResult res = coverageByItemId(
-                        c, g, new ArrayList<>(metas.keySet()), warnings);
+                        c, g, new ArrayList<>(metas.keySet()), warnings, scope);
 
                 for (Map.Entry<Long, ItemMeta> e : metas.entrySet()) {
                     long id = e.getKey();
@@ -349,7 +379,14 @@ public class VariableService {
             m.put("baseLabel", baseLabel(module));
             if (baseCount == 0) {
                 m.put("degraded", true);
-                m.put("note", "分母维表为空，无法计算覆盖率");
+                // 分母为 0 有两种原因，报文必须分开说：
+                // 维表真的空（一个病人没有）与「队列条件筛出 0 人」。
+                // 只说「维表为空」会让用户去查装载，而他其实只是条件太严
+                m.put("note", scope.global()
+                        ? "分母维表为空，无法计算覆盖率"
+                        : "当前队列条件筛出 0 个" + baseLabel(module)
+                        + "，覆盖率无从计算。请放宽条件，而不是去查数据装载——"
+                        + "这条说明的对象是筛选，不是数据。");
             }
             if (!warnings.isEmpty()) {
                 // 部分批次失败时仍返回已算出的项，但明确告知缺了哪一批。
@@ -378,13 +415,18 @@ public class VariableService {
         return "lab".equals(module) ? "住院人次" : "ICU 停留";
     }
 
-    private long countBase(Connection c, String module) throws SQLException {
+    private long countBase(Connection c, String module, Scope scope) throws SQLException {
         List<VariableCatalog.Grain> gs = grainsFor(module);
-        String baseTable = gs.isEmpty() ? "dim_stay" : gs.get(0).baseTable();
-        try (Statement st = c.createStatement();
-             ResultSet rs = st.executeQuery(
-                     "SELECT COUNT(*) FROM " + db + "." + baseTable + " WHERE del_flag = '0'")) {
-            return rs.next() ? rs.getLong(1) : 0;
+        VariableCatalog.Grain g = gs.isEmpty() ? null : gs.get(0);
+        String baseTable = g == null ? "dim_stay" : g.baseTable();
+        String sql = "SELECT COUNT(*) FROM " + db + "." + baseTable + " WHERE del_flag = '0'"
+                + scope.basePredicate(g);
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
+            scope.bind(ps);
+            ps.setQueryTimeout(STATS_TIMEOUT_SECONDS);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getLong(1) : 0;
+            }
         }
     }
 
@@ -417,13 +459,16 @@ public class VariableService {
      * 部分结果加一条「部分批次超时」的说明，比整页失败有用。
      */
     private CoverageResult coverageByItemId(Connection c, VariableCatalog.Grain g,
-                                            List<Long> itemIds, List<String> warnings)
+                                            List<Long> itemIds, List<String> warnings,
+                                            Scope scope)
             throws SQLException {
         Map<Long, long[]> map = new LinkedHashMap<>();
         // 失败批次里的 id 单独收集。返回调用方后用于区分
         // 「查了但没有」与「没查成」——两者的 0 含义完全不同
         Set<Long> failed = new LinkedHashSet<>();
         boolean mysql = QueryDialect.isMysql(c);
+
+        String cohortPredicate = scope.coveragePredicate(g);
 
         for (int from = 0; from < itemIds.size(); from += COVERAGE_BATCH) {
             List<Long> batch = itemIds.subList(from,
@@ -435,8 +480,9 @@ public class VariableService {
                 }
                 in.append(batch.get(i));
             }
-            String sql = VariableCatalog.coverageSql(db, g, mysql, in.toString());
+            String sql = VariableCatalog.coverageSql(db, g, mysql, in.toString(), cohortPredicate);
             try (PreparedStatement ps = c.prepareStatement(sql)) {
+                scope.bind(ps);
                 ps.setQueryTimeout(STATS_TIMEOUT_SECONDS);
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) {
@@ -455,6 +501,112 @@ public class VariableService {
             }
         }
         return new CoverageResult(map, failed);
+    }
+
+    /**
+     * 变量覆盖率的「口径」：队列条件编译一次，分母与各批次覆盖数共用。
+     *
+     * <p><b>为什么单独成对象、而不在每处各拼一遍 SQL：</b>分母与覆盖数必须来自
+     * 同一段 {@code WHERE}。各拼一遍是本项目已经踩过的坑——
+     * {@code CohortFilterSql} 的类注释记着「两处各写一遍是漏斗与总数悄悄不一致的
+     * 唯一成因」。这里把它收成一个对象，调用方只能拿到谓词、拿不到另写的机会。
+     *
+     * <p><b>主键表达式为何按 {@code grainColumn} 分叉：</b>事实表的行粒度不同——
+     * 观测/血气/出入量/用药挂在 {@code stay_id}（ICU 停留），
+     * 检验挂在 {@code encounter_id}（一次住院），而一次住院可含多次 ICU 停留。
+     * 队列条件是在<b>停留</b>上表达的，故：
+     * <ul>
+     *   <li>停留粒度：直接把命中的 {@code s.id} 拿来比对；</li>
+     *   <li>住院粒度：把命中的停留折算成其 {@code s.encounter_id}——
+     *       一个住院只要有<b>任一</b>停留落在队列里，该住院就属于这个队列。
+     *       这不是折中，而是与「分母按住院数」这个既定口径自洽的唯一选法。</li>
+     * </ul>
+     *
+     * <p><b>只用 {@code LEFT JOIN} 连患者维表</b>，与 {@code Table1Service}
+     * 的 {@code cohortFromLite()} 一致：用 {@code INNER JOIN} 会让
+     * 患者维表缺行的那部分停留被静默剔出分母，而它们在队列页是算在内的。
+     */
+    private static final class Scope {
+        private final String db;
+        private final CohortFilter filter;
+        private final CohortFilterSql.Compiled compiled;
+        private final boolean global;
+
+        private Scope(String db, CohortFilter filter, CohortFilterSql.Compiled compiled,
+                      boolean global) {
+            this.db = db;
+            this.filter = filter;
+            this.compiled = compiled;
+            this.global = global;
+        }
+
+        static Scope of(Connection c, CohortFilter f, String db) {
+            if (f == null || f.isEmpty()) {
+                return new Scope(db, CohortFilter.empty(),
+                        new CohortFilterSql.Compiled("", List.of()), true);
+            }
+            // 批次传 null：与 ChartController / Table1Controller 同一约定——
+            // 由服务侧按「当前派生层」解析，页面无权指定批次，
+            // 否则会造出一份没有登记记录的快照
+            boolean mysql = QueryDialect.isMysql(c);
+            return new Scope(db, f, CohortFilterSql.compile(f, db, mysql, null), false);
+        }
+
+        boolean global() {
+            return global;
+        }
+
+        /**
+         * 页面上的口径说明。空条件时写明「全库」，不留空白让人猜。
+         *
+         * <p>直接取 {@link CohortFilter#describe()}，不在这里另写一套中文译法：
+         * 队列页、图表页、出包页都在用那一份措辞，各写一套的后果是
+         * 「同一个条件在三个页面叫三个名字」，用户会以为是三件事。
+         */
+        String label() {
+            return global ? "全库（未按队列筛选）"
+                    : String.join("；", filter.describe());
+        }
+
+        /** 事实表侧的队列谓词：{@code " AND stay_id IN (…)"}；全库口径返回空串 */
+        String coveragePredicate(VariableCatalog.Grain g) {
+            if (global) {
+                return "";
+            }
+            return " AND " + g.grainColumn() + " IN (" + keysSub(keyExpr(g.grainColumn())) + ")";
+        }
+
+        /**
+         * 分母侧（维表）的队列谓词。维表主键两张表都叫 {@code id}，
+         * 故这里的列名固定，只有子查询选出的键随粒度变化。
+         */
+        String basePredicate(VariableCatalog.Grain g) {
+            if (global || g == null) {
+                return "";
+            }
+            return " AND id IN (" + keysSub(keyExpr(g.grainColumn())) + ")";
+        }
+
+        /** 绑定队列条件参数。全库口径无参数，调用它也不会出错 */
+        void bind(PreparedStatement ps) throws SQLException {
+            List<Object> params = compiled.params();
+            for (int i = 0; i < params.size(); i++) {
+                ps.setObject(i + 1, params.get(i));
+            }
+        }
+
+        private static String keyExpr(String grainColumn) {
+            return "encounter_id".equals(grainColumn) ? "s.encounter_id" : "s.id";
+        }
+
+        private String keysSub(String keyExpr) {
+            return "SELECT " + keyExpr + " FROM " + db + ".dim_stay s"
+                    + " LEFT JOIN " + db + ".dim_patient p ON p.id = s.patient_id"
+                    // 软删的停留不算：队列页的人数是这么数的，
+                    // 这里漏掉就会「分母比队列页多几个」
+                    + " WHERE s.del_flag = '0'"
+                    + (compiled.hasWhere() ? " AND (" + compiled.whereClause() + ")" : "");
+        }
     }
 
     /**
@@ -513,6 +665,15 @@ public class VariableService {
 
     /** 单变量深度统计：数值范围与空值行数。用户点开某个变量才查 */
     public Map<String, Object> detail(String module, String code) {
+        return detail(module, code, null);
+    }
+
+    /**
+     * 单变量深度统计，按队列口径。
+     *
+     * @param filter 队列条件；null 或空条件 = 全库口径（SQL 与改动前逐字相同）
+     */
+    public Map<String, Object> detail(String module, String code, CohortFilter filter) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("placeholder", false);
         m.put("module", module);
@@ -552,26 +713,38 @@ public class VariableService {
 
         // 直接用已知的 item_id，不再套一层子查询：
         // 子查询会让优化器少一个常量条件，在千万行表上等价于放弃索引
-        String sql = VariableCatalog.valueStatsSql(db, g, itemId);
-        try (Connection c = registry.getResearch().getConnection();
-             PreparedStatement ps = c.prepareStatement(sql)) {
-            ps.setQueryTimeout(STATS_TIMEOUT_SECONDS);
-            try (ResultSet rs = ps.executeQuery()) {
-                if (rs.next()) {
-                    long covered = rs.getLong("covered");
-                    long total = rs.getLong("total");
-                    long nullRows = rs.getLong("nullRows");
-                    m.put("covered", covered);
-                    m.put("factRows", total);
-                    m.put("nullRows", nullRows);
-                    m.put("valueMin", rs.getString("vmin"));
-                    m.put("valueMax", rs.getString("vmax"));
-                    // 行级空值率与实体级覆盖率是两个不同的问题：
-                    // 前者反映「录进来的值有多少是空的」，后者反映「多少病例有这个变量」
-                    m.put("nullRowRate", total == 0 ? null
-                            : round((double) nullRows / total * 100));
-                    if (total == 0) {
-                        m.put("note", "该变量在事实表中没有任何记录");
+        try (Connection c = registry.getResearch().getConnection()) {
+            Scope scope = Scope.of(c, filter == null ? CohortFilter.empty() : filter, db);
+            m.put("scope", scope.label());
+            m.put("filtered", !scope.global());
+
+            String sql = VariableCatalog.valueStatsSql(db, g, itemId,
+                    scope.coveragePredicate(g));
+            try (PreparedStatement ps = c.prepareStatement(sql)) {
+                scope.bind(ps);
+                ps.setQueryTimeout(STATS_TIMEOUT_SECONDS);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) {
+                        long covered = rs.getLong("covered");
+                        long total = rs.getLong("total");
+                        long nullRows = rs.getLong("nullRows");
+                        m.put("covered", covered);
+                        m.put("factRows", total);
+                        m.put("nullRows", nullRows);
+                        m.put("valueMin", rs.getString("vmin"));
+                        m.put("valueMax", rs.getString("vmax"));
+                        // 行级空值率与实体级覆盖率是两个不同的问题：
+                        // 前者反映「录进来的值有多少是空的」，后者反映「多少病例有这个变量」
+                        m.put("nullRowRate", total == 0 ? null
+                                : round((double) nullRows / total * 100));
+                        if (total == 0) {
+                            // 「全院都没有」与「你这一队里没有」是两件事，
+                            // 后者往往只说明条件太严，报文不能混着说
+                            m.put("note", scope.global()
+                                    ? "该变量在事实表中没有任何记录"
+                                    : "当前队列条件下该变量没有任何记录"
+                                    + "（全库可能有数据，请对照覆盖率判断是否条件过严）");
+                        }
                     }
                 }
             }
