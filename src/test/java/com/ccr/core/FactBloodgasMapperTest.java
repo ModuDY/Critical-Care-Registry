@@ -317,4 +317,72 @@ class FactBloodgasMapperTest {
         assertNull(o.row().itemValue(), "非数值无法解析为 DECIMAL");
         assertEquals("<20", o.row().itemJsonValue(), "原值必须留，否则无法回溯");
     }
+
+    /**
+     * 装不进 {@code DECIMAL(12,4)} 的值。
+     *
+     * <p>这组用例守的是「一条脏值不该让整批失败」：报错点在 {@code executeBatch()}，
+     * 一次 Error 1264 会让整批回滚。2026-11-10 的补数就死在 2,652,361 行处。
+     */
+    @Nested
+    @DisplayName("超出 DECIMAL(12,4) 的值")
+    class ValueOverflow {
+
+        private static final Instant AT = Instant.parse("2025-01-10T00:00:00Z");
+
+        @Test
+        @DisplayName("整数位装不下：行照常入仓，数值列置空，原文留在文本列")
+        void rangeOverflowKeepsRowWithRawText() {
+            FactBloodgasMapper.Outcome o = mapper(Stays.SINGLE).map(
+                    row(SofaItemCodes.PAO2, "123456789", AT), LOADED_AT);
+
+            assertEquals(FactBloodgasMapper.Status.ACCEPTED, o.status(),
+                    "一条装不下的值不该把同批几十万行血气一起挡掉");
+            assertNull(o.row().itemValue(),
+                    "数值列必须置空；硬写会让 executeBatch 报 Error 1264，整批回滚");
+            assertEquals("123456789", o.row().itemJsonValue(), "原文必须留，否则无从回溯");
+            assertTrue(o.reason().contains("item_value=123456789"), o.reason());
+            assertTrue(o.reason().contains("DECIMAL(12,4)"), o.reason());
+        }
+
+        @Test
+        @DisplayName("越界与生理越界同时成立时，两条说明都要留下")
+        void bothNotesKept() {
+            // 123456789 既装不进 DECIMAL(12,4)，也远超 PaO2 的可记录范围。
+            // 若先置空数值再判生理范围，这条记录就只剩「装不下」，
+            // 读 DQ 报告的人看不出它还是个荒谬值。
+            FactBloodgasMapper.Outcome o = mapper(Stays.SINGLE).map(
+                    row(SofaItemCodes.PAO2, "123456789", AT), LOADED_AT);
+
+            assertTrue(o.reason().contains("DECIMAL(12,4)"),
+                    "缺少越界说明: " + o.reason());
+            assertTrue(o.reason().contains("超出可记录范围"),
+                    "缺少生理越界说明: " + o.reason());
+        }
+
+        @Test
+        @DisplayName("边界值 99999999.9999 照常入仓，不误判成越界")
+        void boundaryStillStored() {
+            // 判宽了会放过脏值，判严了会让正常值静默消失。上界必须逐个钉住：
+            // 8 位整数 + 4 位小数正好填满 DECIMAL(12,4)。
+            FactBloodgasMapper.Outcome o = mapper(Stays.SINGLE).map(
+                    row(SofaItemCodes.PAO2, "99999999.9999", AT), LOADED_AT);
+
+            assertEquals(new BigDecimal("99999999.9999"), o.row().itemValue());
+            assertTrue(o.reason() == null || !o.reason().contains("DECIMAL("),
+                    "边界值被判成越界了: " + o.reason());
+        }
+
+        @Test
+        @DisplayName("小数位超标：置空而不四舍五入——静默改测量值比丢值更难查")
+        void scaleOverflowNotRounded() {
+            FactBloodgasMapper.Outcome o = mapper(Stays.SINGLE).map(
+                    row("505845", "2.123456", AT), LOADED_AT);
+
+            assertEquals(FactBloodgasMapper.Status.ACCEPTED, o.status());
+            assertNull(o.row().itemValue(), "不得悄悄存成 2.1235");
+            assertEquals("2.123456", o.row().itemJsonValue());
+            assertTrue(o.reason().contains("四舍五入"), o.reason());
+        }
+    }
 }

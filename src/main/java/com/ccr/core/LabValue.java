@@ -119,18 +119,19 @@ public record LabValue(
             return new LabValue(raw, null, null, LabParseStatus.TEXT);
         }
 
-        // 去掉尾随零再判精度：LIS 常把 5 补成 "5.0000"，
-        // 若按字面小数位判，大量正常值会被误判成 OVERFLOW_SCALE。
-        // 这一步不改变数值，只改变"是否无损可存"的判断。
-        BigDecimal normalized = value.stripTrailingZeros();
-        int fractionDigits = Math.max(0, normalized.scale());
-        // scale 可能为负（如 1E+10），此时整数位 = precision - scale > precision
-        int integerDigits = normalized.precision() - normalized.scale();
-
-        if (fractionDigits > MAX_FRACTION_DIGITS) {
+        // 判据与观察项共用一份实现（DecimalFit）：两个 item_value 是同一个列定义，
+        // 判据各写一遍的话，改列宽时只有一处会被改到，另一处会在半年后的
+        // 一次补数里以 Error 1264 的形式暴露（2026-11-10 就发生过）。
+        //
+        // 注意判据内部先去尾随零再判小数位：LIS 常把 5 补成 "5.0000"，
+        // 按字面小数位判会把大量正常值误判成 OVERFLOW_SCALE。
+        // 这一步不改变数值，只改变「是否无损可存」的结论。
+        DecimalFit.Verdict fit = DecimalFit.check(value,
+                MAX_INTEGER_DIGITS + MAX_FRACTION_DIGITS, MAX_FRACTION_DIGITS);
+        if (fit == DecimalFit.Verdict.OVERFLOW_SCALE) {
             return new LabValue(raw, value, comparator, LabParseStatus.OVERFLOW_SCALE);
         }
-        if (integerDigits > MAX_INTEGER_DIGITS) {
+        if (fit == DecimalFit.Verdict.OVERFLOW_RANGE) {
             return new LabValue(raw, value, comparator, LabParseStatus.OVERFLOW_RANGE);
         }
 

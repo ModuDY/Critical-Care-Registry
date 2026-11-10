@@ -223,6 +223,100 @@ class FactObservationMapperTest {
     }
 
     @Nested
+    @DisplayName("越界值：入仓前挡掉，不交给数据库")
+    class OutOfRangeValues {
+
+        /**
+         * 这一组对应 2026-11-10 那次失败的补数：fact_observation 装到 2,652,361 行
+         * 时因两行脏值（oi_cvp=22222222222222222 等）报 Error 1264，整批回滚，
+         * 跑了 64 分钟才死。判据放在 mapper 里，坏值在入仓前就被识别，批次继续跑。
+         */
+        @Test
+        @DisplayName("17 位脏值：行照常入仓，数值列置空，原文留在文本列")
+        void rangeOverflowKeepsRowWithText() {
+            FactObservationMapper.Outcome o = mapper(Stays.SINGLE).map(
+                    row("oi_abp", "22222222222222222", null, "1",
+                            Instant.parse("2025-01-10T00:00:00Z")), LOADED_AT);
+
+            assertEquals(FactObservationMapper.Status.ACCEPTED, o.status(),
+                    "一条越界值不该把整行吞掉，更不该拖垮整批");
+            assertNull(o.fact().itemValue(), "DECIMAL(12,4) 装不下，数值列必须为空");
+            assertEquals("22222222222222222", o.fact().itemJsonValue(),
+                    "原文必须留着：它是唯一还能追溯的形态");
+            assertNotNull(o.reason(), "必须有 DQ 说明，否则这次置空是静默的");
+            assertTrue(o.reason().contains("item_value=22222222222222222"), o.reason());
+            assertTrue(o.reason().contains("DECIMAL(12,4)"), o.reason());
+        }
+
+        @Test
+        @DisplayName("200 位数字：数值装不下但文本列放得下 → 入仓并置空数值")
+        void veryLongDigitsStillStored() {
+            String longDigits = "9".repeat(200);
+            FactObservationMapper.Outcome o = mapper(Stays.SINGLE).map(
+                    row("oi_abp", longDigits, null, "1", Instant.parse("2025-01-10T00:00:00Z")),
+                    LOADED_AT);
+
+            assertEquals(FactObservationMapper.Status.ACCEPTED, o.status());
+            assertNull(o.fact().itemValue());
+            assertEquals(longDigits, o.fact().itemJsonValue());
+            assertTrue(o.reason().length() < 400, "报文长度 " + o.reason().length());
+            assertTrue(o.reason().contains("200 字符"), "长值要截短显示，实得: " + o.reason());
+        }
+
+        @Test
+        @DisplayName("超过 255 字符：连文本列都放不下，隔离而不是截断")
+        void tooLongEvenForTextColumn() {
+            // 这是既有口径（item_json_value 上限 255），与本轮的数值判据是两道独立的闸：
+            // 数值判据管「能不能存成数」，长度判据管「能不能存成文本」。
+            // 两条都过不去时，隔离是唯一不丢信息的诚实选择——截断会静默改值。
+            String huge = "9".repeat(320);
+            FactObservationMapper.Outcome o = mapper(Stays.SINGLE).map(
+                    row("oi_abp", huge, null, "1", Instant.parse("2025-01-10T00:00:00Z")),
+                    LOADED_AT);
+
+            assertEquals(FactObservationMapper.Status.QUARANTINED, o.status());
+            assertTrue(o.reason().contains("255"), o.reason());
+        }
+
+        @Test
+        @DisplayName("边界值 99999999.9999 照常入仓，不得误伤")
+        void boundaryStillStored() {
+            FactObservationMapper.Outcome o = mapper(Stays.SINGLE).map(
+                    row("oi_abp", "99999999.9999", null, "1",
+                            Instant.parse("2025-01-10T00:00:00Z")), LOADED_AT);
+
+            assertEquals(FactObservationMapper.Status.ACCEPTED, o.status());
+            assertEquals(new BigDecimal("99999999.9999"), o.fact().itemValue());
+            assertNull(o.reason(), "没越界就不该有 DQ 说明");
+        }
+
+        @Test
+        @DisplayName("小数位超 4 位：不四舍五入改值，数值列置空、原文保留")
+        void scaleOverflowNotRounded() {
+            FactObservationMapper.Outcome o = mapper(Stays.SINGLE).map(
+                    row("oi_abp", "0.123456", null, "1", Instant.parse("2025-01-10T00:00:00Z")),
+                    LOADED_AT);
+
+            assertEquals(FactObservationMapper.Status.ACCEPTED, o.status());
+            assertNull(o.fact().itemValue(), "静默四舍五入等于改了测量值，故不存");
+            assertEquals("0.123456", o.fact().itemJsonValue());
+            assertTrue(o.reason().contains("四舍五入"), o.reason());
+        }
+
+        @Test
+        @DisplayName("尾随零不算超精度：5.0000 必须照常入仓")
+        void trailingZerosStillStored() {
+            FactObservationMapper.Outcome o = mapper(Stays.SINGLE).map(
+                    row("oi_abp", "5.0000", null, "1", Instant.parse("2025-01-10T00:00:00Z")),
+                    LOADED_AT);
+
+            assertEquals(FactObservationMapper.Status.ACCEPTED, o.status());
+            assertNotNull(o.fact().itemValue(), "LIS 把 5 补成 5.0000 是常态，不能当成越界");
+            assertNull(o.reason());
+        }
+    }
+
+    @Nested
     @DisplayName("数值解析")
     class NumberParsing {
 

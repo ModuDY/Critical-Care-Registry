@@ -40,6 +40,18 @@ public class FactObservationMapper {
     private static final int MAX_JSON_VALUE_LENGTH = 255;
     private static final int MAX_ITEM_UNIT_LENGTH = 32;
 
+    /**
+     * {@code fact_observation.item_value} 的列定义，与
+     * {@code deploy/sql/{mysql,dm}/005_p2_facts.sql} 一一对应。
+     *
+     * <p>写在代码里是为了让越界值在入仓前就被挡住：交给数据库判，
+     * 报错发生在 {@code executeBatch()}，整批回滚、装载任务直接死掉——
+     * 2026-11-10 那次补数就是这样在 2,652,361 行处失败的（跑了 64 分钟），
+     * 元凶只是两行脏值（{@code oi_cvp=22222222222222222} 等）。
+     */
+    private static final int VALUE_PRECISION = 12;
+    private static final int VALUE_SCALE = 4;
+
     private final Map<Long, List<FactScoreMapper.StayWindow>> staysByPatientId;
     private final Map<String, Long> itemIdsByCode;
     private final String loadBatch;
@@ -202,6 +214,24 @@ public class FactObservationMapper {
         if (json != null && json.length() > MAX_JSON_VALUE_LENGTH) {
             return quarantined("item_json_value 超过 255 字符，禁止静默截断");
         }
+
+        // 【越界值必须在入仓前挡掉，不能等数据库报错】
+        // 判据见 DecimalFit：报错点在 executeBatch()，一次 Error 1264 会让
+        // 整批回滚、装载任务死掉（2026-11-10 补数即因此跑了 64 分钟后失败）。
+        //
+        // 【处理口径：数值列置空、原始文本留在 item_json_value、行照常入仓】
+        // 与检验侧 LabValue 的 OVERFLOW_RANGE 完全一致：源值原文一个字都不丢
+        // （它本来就要落进 item_json_value），只是"不可作为数值使用"这件事被
+        // 明确下来，不再伪装成 0 或者一个被截断的数。
+        // 这里刻意不隔离整行：一条越界不具临床意义的值，不该把同批几十万行一起挡掉。
+        String valueNote = null;
+        DecimalFit.Verdict fit = DecimalFit.check(value, VALUE_PRECISION, VALUE_SCALE);
+        if (fit != DecimalFit.Verdict.OK) {
+            valueNote = DecimalFit.describe("item_value", value, VALUE_PRECISION, VALUE_SCALE, fit,
+                    DecimalFit.KEEP_RAW);
+            value = null;
+        }
+
         if (value == null && json == null) {
             return quarantined("item_value 与 item_json_value 均为空，无任何可入仓的值");
         }
@@ -213,7 +243,7 @@ public class FactObservationMapper {
         FactRow factRow = new FactRow(stay.stayId(), stay.patientId(), stay.encounterId(),
                 itemId, row.itemTime(), loadedAt, value, json, unit,
                 sourceType, "0", row.srcRecordId(), loadBatch);
-        return accepted(factRow, null);
+        return accepted(factRow, valueNote);
     }
 
     /**

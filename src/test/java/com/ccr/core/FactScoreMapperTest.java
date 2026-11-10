@@ -152,6 +152,34 @@ class FactScoreMapperTest {
     }
 
     @Nested
+    @DisplayName("装不进 DECIMAL(12,4) 的评分值")
+    class ValueOverflow {
+
+        @Test
+        @DisplayName("数值装不下：数值列置空、原文留 score_text、仍标 OUT_OF_RANGE")
+        void hugeNumericKeptAsTextOnly() {
+            // 「保留真值交 DQ」对普通越界（如 GCS 16）成立，但装不进列的值
+            // 没有「真值」可留——硬写会让 executeBatch 报 Error 1264 整批回滚。
+            // 三列分工照旧：value 空、text 有、status 说明原因。
+            FactScoreMapper.Outcome o = mapMid("Z_ICU_SCORE_APACHE", "12345678901");
+
+            assertEquals(FactScoreMapper.Status.ACCEPTED, o.status(), o.reason());
+            assertNull(o.fact().scoreValue(), "装不下的值不能硬写进 DECIMAL(12,4)");
+            assertEquals("12345678901", o.fact().scoreText(), "原文必须留，否则无从回溯");
+            assertEquals(ScoreParseStatus.OUT_OF_RANGE, o.fact().parseStatus());
+        }
+
+        @Test
+        @DisplayName("边界值 99999999.9999 照常算数值，不误判越界")
+        void boundaryStillNumeric() {
+            FactScoreMapper.Outcome o = mapMid("Z_ICU_SCORE_APACHE", "99999999.9999");
+
+            assertEquals(0, new BigDecimal("99999999.9999").compareTo(o.fact().scoreValue()));
+            assertEquals(ScoreParseStatus.NUMERIC, o.fact().parseStatus());
+        }
+    }
+
+    @Nested
     @DisplayName("住院归属靠时间窗")
     class StayAttribution {
 

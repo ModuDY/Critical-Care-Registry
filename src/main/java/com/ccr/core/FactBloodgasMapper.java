@@ -39,6 +39,10 @@ public final class FactBloodgasMapper {
     private static final int MAX_RAW_VALUE_LENGTH = 500;
     private static final int MAX_ITEM_UNIT_LENGTH = 32;
 
+    /** {@code fact_bloodgas.item_value} 的列定义（与 005_p2_facts.sql 对应） */
+    private static final int VALUE_PRECISION = 12;
+    private static final int VALUE_SCALE = 4;
+
     /**
      * 入仓的三项血气指标的<b>角色</b>，具体编码由 {@link BloodgasItemResolver} 按院区字典解析。
      *
@@ -179,17 +183,40 @@ public final class FactBloodgasMapper {
             return quarantined("item_value 超过 500 字符，禁止静默截断");
         }
 
-        // 生理范围：打标不拦截（方案 §4.3 的两级拦截口径）
+        // 生理范围：打标不拦截（方案 §4.3 的两级拦截口径）。
+        // 在越界判定之前用原值算——PaO2=123456789 同时「整数位装不下」与
+        // 「远超生理范围」，两条说明都成立；若等数值列被置空后再算，
+        // 这条记录就只剩「装不下」，读 DQ 报告的人看不出它还是个荒谬值。
+        String implausible = implausibleReason(role, value);
+
+        // 越界值在入仓前挡掉：报错点在 executeBatch()，一次 Error 1264 会让整批回滚。
+        // 口径与检验/观察项一致——数值列置空、原文留在 item_json_value、行照常入仓。
+        String valueNote = null;
+        DecimalFit.Verdict fit = DecimalFit.check(value, VALUE_PRECISION, VALUE_SCALE);
+        if (fit != DecimalFit.Verdict.OK) {
+            valueNote = DecimalFit.describe("item_value", value, VALUE_PRECISION, VALUE_SCALE, fit,
+                    DecimalFit.KEEP_RAW);
+            value = null;
+        }
+
         FactRow factRow = new FactRow(stay.stayId(), stay.patientId(), stay.encounterId(),
                 itemId, row.sampleTime(), loadedAt, value, raw, unit,
                 SOURCE_TYPE, "0", row.srcRecordId(), loadBatch);
 
-        String implausible = implausibleReason(role, value);
-        if (implausible != null) {
-            // 结构合法但临床不合理：入仓并标注，交给 DQ，不丢数据
-            return accepted(factRow, implausible);
+        // 结构合法但临床不合理时也是入仓并标注，交给 DQ，不丢数据
+        String note = joinNotes(valueNote, implausible);
+        return accepted(factRow, note);
+    }
+
+    /** 两条 DQ 说明同时成立时都要留下：先越界、后生理，用分号接起来。 */
+    private static String joinNotes(String first, String second) {
+        if (first == null) {
+            return second;
         }
-        return accepted(factRow, null);
+        if (second == null) {
+            return first;
+        }
+        return first + "；" + second;
     }
 
     /**

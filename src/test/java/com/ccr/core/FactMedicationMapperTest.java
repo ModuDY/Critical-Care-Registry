@@ -287,4 +287,56 @@ class FactMedicationMapperTest {
         assertEquals("0", f.delFlag());
         assertEquals(LOADED, f.storeTime(), "store_time 是入库时间，与 execute_time 区分");
     }
+
+    // ---- 装不进 DECIMAL(14,4) 的剂量/泵速 ----
+    // 原来这里只判了小数位（超了显式四舍五入），整数位完全没判。
+    // 11 位整数直接写进去，报错点在 executeBatch()，一次 Error 1264 整批回滚。
+
+    @Test
+    @DisplayName("剂量整数位装不下：数值置空，原文仍落 item_json_value")
+    void doseRangeOverflowKeepsRawText() {
+        FactMedicationMapper m = mapper(Map.of(), Map.of("e-1", execute(AT, null)));
+        FactMedicationMapper.Outcome out = m.map(
+                row("d-15", "e-1", null, "药", "12345678901", "mg", 48.0), LOADED);
+
+        assertEquals(FactMedicationMapper.Status.ACCEPTED, out.status(), out.reason());
+        assertNull(out.fact().drugDose(), "装不下的剂量必须置空，不能硬写");
+        assertNull(out.fact().itemValue());
+        assertEquals("12345678901", out.fact().itemJsonValue(),
+                "原文必须留在文本列，否则这个剂量从此查不到");
+        assertTrue(out.reason().contains("drug_dose=12345678901"), out.reason());
+        assertTrue(out.reason().contains("DECIMAL(14,4)"), out.reason());
+    }
+
+    @Test
+    @DisplayName("剂量装不下但泵速正常：item_value 取泵速，原文仍要留")
+    void doseOverflowKeepsRawEvenWhenSpeedUsable() {
+        // 这一条是最容易做错的：只按「item_value 有没有值」决定要不要落原文，
+        // 就会因为泵速补了位而认为「这行有值」，把装不下的剂量彻底丢掉。
+        FactMedicationMapper m = mapper(Map.of(), Map.of("e-1", execute(AT, "4.0")));
+        FactMedicationMapper.Outcome out = m.map(
+                row("d-16", "e-1", null, "药", "12345678901", "mg", 48.0), LOADED);
+
+        assertEquals(FactMedicationMapper.Status.ACCEPTED, out.status(), out.reason());
+        assertNull(out.fact().drugDose());
+        assertEquals(new BigDecimal("4.0"), out.fact().itemValue(), "泵速正常就照常用");
+        assertEquals("ml/h", out.fact().itemUnit());
+        assertEquals("12345678901", out.fact().itemJsonValue(),
+                "否则这行只剩泵速，那个装不下的剂量连原文都查不到");
+        assertTrue(out.reason().contains("drug_dose"), out.reason());
+    }
+
+    @Test
+    @DisplayName("泵速整数位越界只置空泵速，剂量照旧入 item_value")
+    void speedRangeOverflowNullsSpeedOnly() {
+        FactMedicationMapper m = mapper(Map.of(), Map.of("e-1", execute(AT, "12345678901")));
+        FactMedicationMapper.Outcome out = m.map(
+                row("d-17", "e-1", null, "药", "4", "mg", 48.0), LOADED);
+
+        assertEquals(FactMedicationMapper.Status.ACCEPTED, out.status(), out.reason());
+        assertNull(out.fact().speed());
+        assertEquals(new BigDecimal("4"), out.fact().itemValue(), "剂量没越界就不该受牵连");
+        assertEquals("mg", out.fact().itemUnit());
+        assertTrue(out.reason().contains("speed=12345678901"), out.reason());
+    }
 }

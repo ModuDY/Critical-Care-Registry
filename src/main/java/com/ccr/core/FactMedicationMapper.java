@@ -57,6 +57,10 @@ public final class FactMedicationMapper {
     /** 实测 drug_now_speed 最长约 20 字符，留足余量仍远小于 DECIMAL(14,4) 的刻度上限 */
     private static final int MAX_DOSE_SCALE = 4;
 
+    /** {@code fact_medication.item_value / drug_dose / speed} 的列定义：DECIMAL(14,4) */
+    private static final int VALUE_PRECISION = 14;
+    private static final int VALUE_SCALE = 4;
+
     /** {@code speed_derivable} 的取值：可折算 */
     public static final String DERIVABLE_YES = "y";
     /** {@code speed_derivable} 的取值：缺分母（drug_dose 或 liquid_amount），不可折算 */
@@ -262,6 +266,26 @@ public final class FactMedicationMapper {
         if (speed != null && speed.scale() > MAX_DOSE_SCALE) {
             speed = speed.setScale(MAX_DOSE_SCALE, RoundingMode.HALF_UP);
         }
+
+        // 【整数位越界：这里原来只判了小数位，没判整数位】
+        // 小数位超了上面已经显式四舍五入（写明了，不算静默）；但整数位超了
+        // DECIMAL(14,4) 就没有任何合法存法——不挡的话报错点在 executeBatch()，
+        // 一次 Error 1264 让整批回滚。处置与观测/血气/出入量一致：置空 + DQ 标记，
+        // 原文仍在 item_json_value 里（下面 json 的回退逻辑会接住）。
+        String valueNote = null;
+        DecimalFit.Verdict doseFit = DecimalFit.check(dose, VALUE_PRECISION, VALUE_SCALE);
+        if (doseFit != DecimalFit.Verdict.OK) {
+            valueNote = DecimalFit.describe("drug_dose", dose, VALUE_PRECISION, VALUE_SCALE, doseFit,
+                    DecimalFit.KEEP_RAW);
+            dose = null;
+        }
+        DecimalFit.Verdict speedFit = DecimalFit.check(speed, VALUE_PRECISION, VALUE_SCALE);
+        if (speedFit != DecimalFit.Verdict.OK) {
+            String note = DecimalFit.describe("speed", speed, VALUE_PRECISION, VALUE_SCALE, speedFit,
+                    DecimalFit.KEEP_RAW);
+            valueNote = valueNote == null ? note : valueNote + "；" + note;
+            speed = null;
+        }
         String speedUnit = trim(execute.speedUnit());
         if (speedUnit != null && speedUnit.length() > MAX_ITEM_UNIT_LENGTH) {
             return quarantined("speed_unit 超过 " + MAX_ITEM_UNIT_LENGTH
@@ -270,7 +294,10 @@ public final class FactMedicationMapper {
 
         BigDecimal itemValue = dose != null ? dose : speed;
         String itemUnit = dose != null ? doseUnit : speedUnit;
-        String json = dose == null && speed == null
+        // 有值被越界挡掉时也要落原文：否则「剂量装不下、泵速正常」这一行
+        // 会只剩泵速，那个装不下的剂量连原文都查不到了。
+        boolean needRaw = (dose == null && speed == null) || valueNote != null;
+        String json = needRaw
                 ? (doseRawTrimmed != null && !doseRawTrimmed.isEmpty() ? doseRawTrimmed : null)
                 : null;
         if (json != null && json.length() > MAX_JSON_VALUE_LENGTH) {
@@ -288,7 +315,7 @@ public final class FactMedicationMapper {
                 // 留空比填一个不存在的关联好——错的关联比缺失更难发现。
                 null, trim(execute.groupId()), executeId, code, name, dose, doseUnit,
                 speed, speedUnit, derivable, "0", row.srcRecordId(), loadBatch);
-        return accepted(factRow);
+        return accepted(factRow, valueNote);
     }
 
     /**
@@ -323,8 +350,8 @@ public final class FactMedicationMapper {
         return s == null ? null : s.trim();
     }
 
-    private Outcome accepted(FactRow row) {
-        return new Outcome(Status.ACCEPTED, row, null);
+    private Outcome accepted(FactRow row, String reason) {
+        return new Outcome(Status.ACCEPTED, row, reason);
     }
 
     private Outcome filtered(String reason) {

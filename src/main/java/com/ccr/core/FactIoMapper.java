@@ -38,6 +38,15 @@ abstract class FactIoMapper {
     private static final int MAX_RAW_VALUE_LENGTH = 500;
     private static final int MAX_JSON_VALUE_LENGTH = 255;
     private static final int MAX_ITEM_UNIT_LENGTH = 32;
+
+    /**
+     * {@code fact_io.item_value} 的列定义：DECIMAL(14,4)。
+     *
+     * <p>比观测/血气宽两位——液体按 ml 计，超滤/引流量可上数千（见 005_p2_facts.sql
+     * 第 230 行的说明），但再宽也有上限，脏值同样会以 Error 1264 拖垮整批。
+     */
+    private static final int VALUE_PRECISION = 14;
+    private static final int VALUE_SCALE = 4;
     private static final int MAX_RECORD_TYPE_LENGTH = 16;
 
     private final Map<Long, List<FactScoreMapper.StayWindow>> staysByPatientId;
@@ -192,6 +201,18 @@ abstract class FactIoMapper {
         if (json != null && json.length() > MAX_JSON_VALUE_LENGTH) {
             return quarantined("item_json_value 超过 255 字符，禁止静默截断");
         }
+
+        // 越界值在入仓前挡掉（口径与观测/血气一致）：交给数据库判，
+        // 报错点在 executeBatch()，一次 Error 1264 会让整批回滚。
+        // 数值列置空、原文留在 item_json_value、行照常入仓。
+        String valueNote = null;
+        DecimalFit.Verdict fit = DecimalFit.check(value, VALUE_PRECISION, VALUE_SCALE);
+        if (fit != DecimalFit.Verdict.OK) {
+            valueNote = DecimalFit.describe("item_value", value, VALUE_PRECISION, VALUE_SCALE, fit,
+                    DecimalFit.KEEP_RAW);
+            value = null;
+        }
+
         if (value == null && json == null) {
             return quarantined("item_value 与 item_json_value 均为空，无任何可入仓的值");
         }
@@ -207,7 +228,7 @@ abstract class FactIoMapper {
         FactRow factRow = new FactRow(stay.stayId(), stay.patientId(), stay.encounterId(),
                 itemId, row.itemTime(), loadedAt, value, json, unit,
                 recordType, "0", row.srcRecordId(), loadBatch);
-        return accepted(factRow);
+        return accepted(factRow, valueNote);
     }
 
     /** 数值解析：源为字符串，解析失败返回 {@code null}，由调用方决定走文本列还是隔离。 */
@@ -227,8 +248,8 @@ abstract class FactIoMapper {
         return s == null ? null : s.trim();
     }
 
-    private Outcome accepted(FactRow row) {
-        return new Outcome(Status.ACCEPTED, row, null);
+    private Outcome accepted(FactRow row, String reason) {
+        return new Outcome(Status.ACCEPTED, row, reason);
     }
 
     private Outcome filtered(String reason) {

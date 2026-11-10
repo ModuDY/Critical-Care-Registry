@@ -150,4 +150,44 @@ class FactIoMapperTest {
         assertEquals(FactIoMapper.Status.FILTERED, o.status());
         assertTrue(o.reason().contains("无 ICU 停留记录"), o.reason());
     }
+
+    // ---- 装不进 DECIMAL(14,4) 的值 ----
+    // 出量列比观测宽两位（按 ml 计，单日累计可到万级），判据必须跟着列宽走：
+    // 若照抄观测的 8 位整数上限，10 位的合法出量会被误判越界、数值静默变空。
+
+    @Test
+    @DisplayName("整数位超出 DECIMAL(14,4)：数值置空、原文留文本列、行照常入仓")
+    void rangeOverflowKeepsRowWithRawText() {
+        FactIoMapper.Outcome o = outputMapper().map(
+                row("ii_nl", "12345678901", "input", T), LOADED_AT);
+
+        assertEquals(FactIoMapper.Status.ACCEPTED, o.status(),
+                "一条脏值不该让整批出入量回滚");
+        assertNull(o.fact().itemValue(), "硬写会让 executeBatch 报 Error 1264");
+        assertEquals("12345678901", o.fact().itemJsonValue(), "原文必须可回溯");
+        assertTrue(o.reason().contains("item_value=12345678901"), o.reason());
+        assertTrue(o.reason().contains("DECIMAL(14,4)"),
+                "报文须报出真正的列宽，否则运维会去改错列: " + o.reason());
+    }
+
+    @Test
+    @DisplayName("边界 9999999999.9999 可存：判据按列宽，不按数值感觉")
+    void boundaryStillStored() {
+        FactIoMapper.Outcome o = outputMapper().map(
+                row("ii_nl", "9999999999.9999", "input", T), LOADED_AT);
+
+        assertEquals(new BigDecimal("9999999999.9999"), o.fact().itemValue());
+        assertNull(o.reason(), "边界值不该带任何越界说明");
+    }
+
+    @Test
+    @DisplayName("小数位超标：置空而不四舍五入")
+    void scaleOverflowNotRounded() {
+        FactIoMapper.Outcome o = outputMapper().map(
+                row("ii_nl", "120.123456", "input", T), LOADED_AT);
+
+        assertNull(o.fact().itemValue(), "不得悄悄存成 120.1235");
+        assertEquals("120.123456", o.fact().itemJsonValue());
+        assertTrue(o.reason().contains("四舍五入"), o.reason());
+    }
 }

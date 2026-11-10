@@ -219,6 +219,10 @@ public final class FactScoreMapper {
     record Parsed(BigDecimal value, String text, ScoreParseStatus status) {
     }
 
+    /** {@code fact_score.score_value} 的列定义（与 005_p2_facts.sql 对应） */
+    private static final int VALUE_PRECISION = 12;
+    private static final int VALUE_SCALE = 4;
+
     /**
      * 按形态解析源值。
      *
@@ -273,6 +277,13 @@ public final class FactScoreMapper {
             if (!signed && v.signum() < 0) {
                 // 无符号评分出现负值属源数据缺陷，保留真值交 DQ
                 return new Parsed(v, s, ScoreParseStatus.OUT_OF_RANGE);
+            }
+            // 越界值不能「保留真值」——DECIMAL(12,4) 装不下它，硬写会让
+            // executeBatch() 报 Error 1264 并整批回滚。原文仍留在 score_text 里，
+            // 状态仍是 OUT_OF_RANGE，只是数值列为空：这条记录照样可追、可 DQ，
+            // 但不会被误当成一个可计算的分数。
+            if (DecimalFit.check(v, VALUE_PRECISION, VALUE_SCALE) != DecimalFit.Verdict.OK) {
+                return new Parsed(null, s, ScoreParseStatus.OUT_OF_RANGE);
             }
             return new Parsed(v, s, ScoreParseStatus.NUMERIC);
         } catch (NumberFormatException e) {

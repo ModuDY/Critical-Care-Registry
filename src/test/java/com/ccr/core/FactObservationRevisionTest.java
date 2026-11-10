@@ -162,4 +162,28 @@ class FactObservationRevisionTest {
                 "跳过批次若被判不平衡，调度器会 markFailed，与其余六个装载器的行为不一致");
         assertEquals(0, rec.unexplainedCount());
     }
+
+    @Test
+    @DisplayName("装不进 DECIMAL(12,4) 的旧值：隔离，且明确不开文本回退")
+    void overflowIsQuarantinedNotKeptAsText() {
+        var o = FactObservationRevisionLoader.valueOverflow(
+                new BigDecimal("22222222222222222"));
+
+        assertNotNull(o, "17 位整数装不进 DECIMAL(12,4)，必须给出隔离结果");
+        assertFalse(o.filtered,
+                "隔离与过滤要分开计数：过滤是「不属于本层」，隔离是「该进却进不了」");
+        assertTrue(o.reason.contains("DECIMAL(12,4)"), o.reason);
+        assertTrue(o.reason.contains("整行隔离"), o.reason);
+        assertFalse(o.reason.contains("item_json_value"),
+                "本表没有文本列，报文若让人去文本列找原文，只会白耗时间: " + o.reason);
+    }
+
+    @Test
+    @DisplayName("装得下的旧值不产生隔离结果（否则整层会被误隔离成空表）")
+    void storableValueHasNoVerdict() {
+        assertNull(FactObservationRevisionLoader.valueOverflow(new BigDecimal("85.5")));
+        assertNull(FactObservationRevisionLoader.valueOverflow(new BigDecimal("5.0000")),
+                "尾随零不算超精度：LIS 把 5 补成 5.0000 是常态");
+        assertNull(FactObservationRevisionLoader.valueOverflow(null));
+    }
 }

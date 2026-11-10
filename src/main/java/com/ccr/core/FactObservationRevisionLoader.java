@@ -388,6 +388,17 @@ public class FactObservationRevisionLoader {
         if (raw != null && raw.length() > 500) {
             return Outcome.quarantined("item_value 超过 500 字符，禁止静默截断");
         }
+        // 越界值：本层唯一能装它的数值列装不下。
+        // 【这里选隔离，而不是像 fact_observation 那样「置空 + 原文进文本列」】
+        // 原因有二：① 本表是修订层，统计一律走 fact_observation，当前值不会因此丢；
+        // ② 本装载器从不写 item_json_value（observe 的 history 没有这一列），
+        //    为越界行单独开一条文本回退，等于让这一列的语义随行变化——读的人
+        //    无法分辨「文本观测值」与「装不下的数值」，比丢一条修订更难排查。
+        // 隔离会在装载报告里留一行计数，可追。
+        Outcome overflow = valueOverflow(value);
+        if (overflow != null) {
+            return overflow;
+        }
         // item_unit / is_auto 来自 record（history 没有这两列）；补不到就留空，
         // 不填默认值——把「源侧没有」写成 nurse 会让改数分析得出相反结论。
         return Outcome.ok(stay.stayId(), stay.patientId(), stay.encounterId(), itemId,
@@ -395,6 +406,23 @@ public class FactObservationRevisionLoader {
                 truncate(extra == null ? null : extra.itemUnit(), 32),
                 truncate(extra == null ? null : extra.isAuto(), 16),
                 newer == null ? null : newer.createTime(), trim(v.id));
+    }
+
+    /**
+     * 装不进 {@code DECIMAL(12,4)} 的旧值：返回隔离结果，装得下返回 {@code null}。
+     *
+     * <p>单独成方法是为了能被直接断言。判据本身在 {@link DecimalFit}，
+     * 这里只决定本层的处置口径（隔离，不开文本回退）。若这条口径与
+     * {@code fact_observation} 的「置空 + 原文」混在一起写成内联分支，
+     * 日后有人为了「别丢数据」把本层也改成置空，就没人能看出这处差异是有意的。
+     */
+    static Outcome valueOverflow(BigDecimal value) {
+        DecimalFit.Verdict fit = DecimalFit.check(value, VALUE_PRECISION, VALUE_SCALE);
+        if (fit == DecimalFit.Verdict.OK) {
+            return null;
+        }
+        return Outcome.quarantined(DecimalFit.describe("item_value", value,
+                VALUE_PRECISION, VALUE_SCALE, fit, "整行隔离、不写入修订层（本表无文本列可退）"));
     }
 
     private void bind(PreparedStatement ps, Outcome o, String loadBatch) throws SQLException {
@@ -599,6 +627,13 @@ public class FactObservationRevisionLoader {
             return null;
         }
     }
+
+    /**
+     * {@code fact_observation_revision.item_value} 的列定义：DECIMAL(12,4)。
+     * 与 {@code fact_observation} 同一个宽度，判据也共用 {@link DecimalFit}。
+     */
+    private static final int VALUE_PRECISION = 12;
+    private static final int VALUE_SCALE = 4;
 
     static BigDecimal parseNumber(String raw) {
         if (raw == null) {
