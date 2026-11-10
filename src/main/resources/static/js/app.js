@@ -690,15 +690,17 @@
                     state.projectFilter = snapshotHasCondition(f) ? String(f) : '';
                     state.size = numOrNull(p.cohortSize);
                     state.topics = Array.isArray(p.topics) ? p.topics : [];
-                    // 课题最后一次被修改的时刻。**故意只认 updateTime**：
+                    // 课题最后一次被修改的时刻（updateTime，可能为 null）。
+                    // **故意只认 updateTime，不探测 cohortUpdatedAt 之类**：
                     // 课题表里没有「队列条件存档时刻」这一列，只有通用的
-                    // update_time，改标题、改阶段都会刷新它。所以界面上只能
-                    // 说「课题最后修改」，不能说「队列条件存于」——后者会在
-                    // 有人改过标题之后变成一句没有依据的话，而这句话正是
-                    // 论文方法学要引用的那种。
+                    // update_time，改标题、改阶段都会刷新它。用一个听起来更准
+                    // 的名字包装它，页面就会写出「队列条件存于 11-09」这种没有
+                    // 依据的话——那个时间完全可能来自前一天改了标题，而这句话
+                    // 正是论文方法学要引用的那种。
                     // 它仍值得显示：与数据集建库时间并排看，能解释最常见的
                     // 分叉成因——「课题条件是昨天改的、数据集是上月建的」。
-                    state.snapshotAt = p.updateTime || '';
+                    // 可用的时间线索，不能冒充成条件的确切存档时刻。
+                    state.updatedAt = p.updateTime ? String(p.updateTime) : '';
                 } catch (e) {
                     // 不抛：课题上下文缺一块，页面仍要能用（退化成独立工具）
                     state.error = (e && (e.detail || e.message)) || '课题信息读取失败';
@@ -727,7 +729,8 @@
                 filterFrom: state.filterFrom,
                 scope: state.scope,
                 error: state.error,
-                snapshotAt: state.snapshotAt
+                // 字段名与含义一致：课题最后修改时间，不是队列条件存档时刻。
+                updatedAt: state.updatedAt
             };
         }
 
@@ -836,9 +839,13 @@
             // 日期只在接口真的给了时刻时才写。措辞必须是「课题最后修改」而不是
             // 「队列条件存于」：那个时间来自 update_time，改标题也会刷新它
             // （理由见 doLoad 里那一段）
-            var at = state.snapshotAt
-                ? '（课题最后修改 ' + CCR.escape(CCR.time(state.snapshotAt).substring(0, 10)) + '）'
+            var atDate = state.updatedAt
+                ? CCR.escape(CCR.time(state.updatedAt).substring(0, 10))
                 : '';
+            // 两种写法：独立成句用括号，已经在一层括号里时用「·」，
+            // 否则会排出「（本课题队列 523 例（课题最后修改 11-09））」这种套娃。
+            var at = atDate ? '（课题最后修改 ' + atDate + '）' : '';
+            var atInline = atDate ? ' · 课题最后修改 ' + atDate : '';
             var head = '<span class="lead-label">口径</span>';
 
             if (state.error) {
@@ -868,7 +875,7 @@
                 // 否则他会把「URL 条件算出来的 3,849」当成课题的那 523 例。
                 return head +
                     '<span>正在为课题 <b>' + nm + '</b> ' + verb +
-                    ' · 分母按<b>URL 带来的条件</b>计算（本课题队列 ' + CCR.n(state.size) + ' 例' + at + '）</span>' +
+                    ' · 分母按<b>URL 带来的条件</b>计算（本课题队列 ' + CCR.n(state.size) + ' 例' + atInline + '）</span>' +
                     '<button class="link-btn" type="button" data-ctx-dropfilter="1">' +
                     (hasSnapshot() ? '改用课题队列' : '切回全库') + '</button>';
             }
