@@ -97,7 +97,7 @@ public record CohortFilter(
          */
         List<String> diagnosisKeywords,
         /**
-         * 多个诊断之间的连接方式：{@link DiagMode#ALL}（且）或 {@link DiagMode#ANY}（或）。
+         * 多个诊断之间的连接方式，缺省 {@link MatchMode#ALL}（且）。
          *
          * <p><b>默认「且」</b>：本页其余每个条件都是「加一条就更窄」。若默认「或」，
          * 研究者填了第二个诊断却发现人数变多，第一反应会是「筛选坏了」——
@@ -108,7 +108,38 @@ public record CohortFilter(
          * record 里，两个 {@code String} 换位编译器不会报错；换成枚举后
          * 一旦有人插错位置就是编译错误。
          */
-        DiagMode diagnosisMode
+        MatchMode diagnosisMode,
+        /**
+         * 观察项条件（{@code fact_observation}）。
+         *
+         * <p><b>关联粒度是 ICU 停留（{@code stay_id}）。</b>实测源侧
+         * 2,652,361 行观察项<b>全部</b>落在 {@code [in_depart_time, out_depart_time]}
+         * 窗内，故按 stay_id 关联一条不丢。这与诊断恰好相反——诊断只有 24.5%
+         * 落在 ICU 窗内，必须按 encounter_id 关联。两张表看着同构，
+         * 关联粒度却相反，照抄会静默丢掉数据。
+         *
+         * <p><b>为什么是列表而不是单个条件：</b>临床问题几乎总是复合的——
+         * 「心率 &lt;50 且 收缩压 &lt;90」。用单条件只能分两次查再手工求交，
+         * 而手工求交不在可复现链路上。
+         */
+        List<ItemFilter> observations,
+        /** 多个观察项之间的连接方式，缺省「且」。理由同 {@code diagnosisMode} */
+        MatchMode observationMatch,
+        /**
+         * 检验条件（{@code fact_lab}）。
+         *
+         * <p><b>关联粒度是住院（{@code encounter_id}），因为该表根本没有
+         * {@code stay_id}。</b>这不是偷懒：把「入 ICU 前的基线检验」强行
+         * 摊到某个停留上，会让基线肌酐归属错人，而基线肌酐正是 KDIGO 分期
+         * 最敏感的一步。所以「不填时间窗」= 该次住院期间的全部检验，
+         * <b>含入 ICU 之前</b>；要限定到 ICU 早期，就填 `withinHours`。
+         *
+         * <p><b>两个边界都为空时表示「做过这个项目」</b>——这正是
+         * 「做了什么项目的检验患者」这个问题的答案，不需要任何数值条件。
+         */
+        List<ItemFilter> labs,
+        /** 多个检验之间的连接方式，缺省「且」。理由同 {@code diagnosisMode} */
+        MatchMode labMatch
 ) {
 
     /**
@@ -128,23 +159,23 @@ public record CohortFilter(
     public static final String DEFAULT_SORT = "inDepart";
 
     /**
-     * 多个诊断之间的连接方式。
+     * 多个条件之间的连接方式（且 / 或）。
      *
-     * <p><b>为什么要有 {@link #label()}</b>：这个枚举有两个消费者，语义必须一致——
-     * 一个是 SQL 编译器（拼 WHERE），一个是 {@link #describe()}（拼给研究者看的
-     * 条件回显，并原样进研究包）。让两处各自写「且」「或」，就有分叉的可能：
-     * 包里的回显写「或」而实际按「且」筛，是这个模块最不愿发生的那类错误——
-     * 产物看起来完全正常，复核的人按它重跑会得到一个不同的队列。
+     * <p><b>为什么一个枚举被三处共用</b>（诊断 / 观察项 / 检验）：这是同一个问题
+     * ——「若干个同类条件怎么合起来」。各写一个枚举就有分叉的可能：
+     * 某处把「或」译成 {@code OR}、另一处译成「取并集后去重」，两边都对，
+     * 但人数会不一样。共用之后只有一种语义，而且 {@link #label()}
+     * 也是同源的——回显里写的「且」与实际拼进 SQL 的那个连接词，来自同一个字符串。
      */
-    public enum DiagMode {
-        /** 且：几个诊断必须都出现在该次住院的诊断里（可以来自不同诊断条目） */
+    public enum MatchMode {
+        /** 且：几个条件必须同时成立（允许来自不同的行，见 CohortFilterSql 的说明） */
         ALL("且"),
         /** 或：命中其中任意一个即可 */
         ANY("或");
 
         private final String label;
 
-        DiagMode(String label) {
+        MatchMode(String label) {
             this.label = label;
         }
 
@@ -168,7 +199,37 @@ public record CohortFilter(
         diagnosisKeywords = normalizeDiagKeywords(diagnosisKeywords);
         // 列表为空时这个字段无害；但为 null 会让 describe() / 研究包回显里出现 null，
         // 所以一律落到 ALL，让「没有诊断条件」只有一种表示。
-        diagnosisMode = diagnosisMode == null ? DiagMode.ALL : diagnosisMode;
+        diagnosisMode = diagnosisMode == null ? MatchMode.ALL : diagnosisMode;
+        // 观察项与检验同上一行：null 一律落到 ALL
+        observations = normalizeItemFilters(observations);
+        observationMatch = observationMatch == null ? MatchMode.ALL : observationMatch;
+        labs = normalizeItemFilters(labs);
+        labMatch = labMatch == null ? MatchMode.ALL : labMatch;
+    }
+
+    /**
+     * 项目条件列表归一：丢空、返回不可变列表。
+     *
+     * <p><b>刻意不去重。</b>同一个项目写两条条件是<b>有意义</b>的：
+     * 「CVP ≥10 且 CVP ≤3」在当前 EXISTS 语义下表示「这个病人既出现过 &gt;10
+     * 也出现过 &lt;3」——那是一个真实的临床问题（血压大幅波动）。
+     * 若在这里按 itemCode 去重，后一条会被静默丢掉，队列人数变大而无人知晓。
+     *
+     * <p><b>丢空项</b>而不是抛异常：没有项目编码的条件无法生成任何 SQL，
+     * 留着只会在拼装时拼出一个恒真或恒假的条件。真正该报错的地方是 parser
+     * （那里有中文报文可写），本类作为最后一道归一，只保证「没有残缺条件流出去」。
+     */
+    private static List<ItemFilter> normalizeItemFilters(List<ItemFilter> raw) {
+        if (raw == null || raw.isEmpty()) {
+            return List.of();
+        }
+        List<ItemFilter> out = new ArrayList<>(raw.size());
+        for (ItemFilter f : raw) {
+            if (f != null && f.isUsable()) {
+                out.add(f);
+            }
+        }
+        return out.isEmpty() ? List.of() : List.copyOf(out);
     }
 
     /**
@@ -202,11 +263,13 @@ public record CohortFilter(
 
     /** 全空条件：不筛选 */
     public static CohortFilter empty() {
-        // 末尾两个 null 是 diagnosisKeywords 与 diagnosisMode：
-        // 构造器把它们归一成「空列表 + ALL」，即「没有诊断条件」。
+        // 末尾六个 null 依次是 diagnosisKeywords / diagnosisMode /
+        // observations / observationMatch / labs / labMatch。
+        // 构造器把它们归一成「空列表 + ALL」，即「没有这些条件」——
+        // 于是「没有任何条件」只有一种表示，而不是「null」与「空列表」两种。
         return new CohortFilter(null, null, null, Set.of(), null, null, null, null,
                 null, null, null, null, null, null, false, DEFAULT_SORT, true, null,
-                null, null);
+                null, null, null, null, null, null);
     }
 
     /**
@@ -228,11 +291,12 @@ public record CohortFilter(
                 sofaMin, sofaMax, apache2Min, apache2Max,
                 kdigoMin, kdigoMax, inDepartFrom, inDepartTo,
                 losDaysMin, losDaysMax, onlyDeceased, sortBy, sortDesc, drugKeyword,
-                // 【这两个必须原样带上】withKeyword 是重排整个参数表的地方，
-                // 漏一个字段不会报错（编译器只查 arity），只会让「按诊断筛」的
-                // 条件在带 URL 关键词时静默消失——而那正是本方法注释里
+                // 【后面这几个必须原样带上】withKeyword 是重排整个参数表的地方，
+                // 漏一个字段不会报错（编译器只查 arity），只会让「按诊断/观察项/检验筛」
+                // 的条件在带 URL 关键词时静默消失——而那正是本方法注释里
                 // 说过的、把它从控制器里提出来要防的事。
-                diagnosisKeywords, diagnosisMode);
+                diagnosisKeywords, diagnosisMode,
+                observations, observationMatch, labs, labMatch);
     }
 
     /** 条件是否全部为空——用于区分「没筛选」与「筛出 0 条」 */
@@ -247,7 +311,12 @@ public record CohortFilter(
                 && drugKeyword == null
                 // 同理：只按诊断筛的查询若被 isEmpty() 判成「没筛选」，
                 // 返回的会是全部停留，而页面看不出任何异常
-                && diagnosisKeywords.isEmpty();
+                && diagnosisKeywords.isEmpty()
+                // 观察项与检验同理。这里漏一条，就有一条筛选被静默绕开：
+                // 某些按空条件短路取全量的路径会直接返回 6,623 条，
+                // 而用户以为自己筛过了——人数还很大，正好「看起来合理」。
+                && observations.isEmpty()
+                && labs.isEmpty();
     }
 
     /**
@@ -323,6 +392,17 @@ public record CohortFilter(
         } else if (!diagnosisKeywords.isEmpty()) {
             out.add("诊断：" + String.join(" " + diagnosisMode.label() + " ", diagnosisKeywords));
         }
+        // 【观察项与检验：回显里最不能省的是「时间口径」】
+        // 同一个数值配不同的时间窗就是不同的队列，而页面上除了这一行
+        // 没有别处能让人核对当初填的是哪一种。两者的「全程」含义不同：
+        // 观察项按 stay_id 关联（停留全程），检验按 encounter_id 关联（住院全程，
+        // 含入 ICU 之前）——共用一个词会让回显说一件它没做的事。
+        if (!observations.isEmpty()) {
+            out.add("观察项：" + joinItems(observations, observationMatch, "停留全程"));
+        }
+        if (!labs.isEmpty()) {
+            out.add("检验：" + joinItems(labs, labMatch, "住院全程"));
+        }
         if (ageMin != null || ageMax != null) {
             // 与评分区间用同一套口径：只填一侧就只说那一侧。
             // 「不限–80 岁」读起来像一个区间，实际是「≤80 岁」的单一约束。
@@ -350,6 +430,22 @@ public record CohortFilter(
             out.add("仅已故患者");
         }
         return out;
+    }
+
+    /**
+     * 把若干项目条件拼成一句回显。
+     *
+     * <p>单项不写连接词：只有一个条件时，「心率 ≤50 且 …」里那个连接词后面
+     * 什么都没有，读起来像漏了一项；而单项本来也不存在连接方式。
+     */
+    private static String joinItems(List<ItemFilter> items, MatchMode mode, String wholeScope) {
+        List<String> parts = new ArrayList<>(items.size());
+        for (ItemFilter i : items) {
+            parts.add(i.describe(wholeScope));
+        }
+        return parts.size() == 1
+                ? parts.get(0)
+                : String.join(" " + mode.label() + " ", parts);
     }
 
     private static String range(Object min, Object max) {

@@ -111,6 +111,19 @@ public final class CohortFilterSql {
             steps.add(diagnosisStep(f, db));
         }
 
+        // 【观察项】按 stay_id 关联（实测 2,652,361 行全部落在停留窗内）。
+        // 【检验】按 encounter_id 关联——该表根本没有 stay_id，见 itemStep 的说明。
+        if (!f.observations().isEmpty()) {
+            steps.add(itemStep("观察项", f.observations(), f.observationMatch(), "停留全程",
+                    db, mysql, "fact_observation", "o", "o.stay_id = s.id",
+                    "o.item_time", "o.item_value", "observe"));
+        }
+        if (!f.labs().isEmpty()) {
+            steps.add(itemStep("检验", f.labs(), f.labMatch(), "住院全程",
+                    db, mysql, "fact_lab", "l", "l.encounter_id = s.encounter_id",
+                    "l.check_time", "l.item_value", "lab"));
+        }
+
         if (f.keyword() != null) {
             String like = "%" + f.keyword() + "%";
             // 【2026-11-09 补上住院号】原条件只匹配 s.patient_id / s.encounter_id，
@@ -278,7 +291,7 @@ public final class CohortFilterSql {
         List<String> frags = new ArrayList<>();
         List<Object> params = new ArrayList<>();
 
-        if (f.diagnosisMode() == CohortFilter.DiagMode.ANY) {
+        if (f.diagnosisMode() == CohortFilter.MatchMode.ANY) {
             List<String> likes = new ArrayList<>(kws.size());
             for (String kw : kws) {
                 likes.add("dg.diag_name LIKE ?");
@@ -306,6 +319,125 @@ public final class CohortFilterSql {
                 ? "诊断" + quoted.get(0)
                 : "诊断" + String.join(f.diagnosisMode().label(), quoted);
         return new Condition(label, frags, params);
+    }
+
+    /**
+     * 观察项 / 检验条件的通用编译。
+     *
+     * <p><b>两张表的关联粒度相反，故本方法必须由调用方传入关联谓词：</b>
+     * {@code fact_observation} 有 {@code stay_id}（实测 2,652,361 行<b>全部</b>
+     * 落在 {@code [in_depart_time, out_depart_time]} 内，按 stay 关联一条不丢）；
+     * 而 {@code fact_lab} <b>没有</b> {@code stay_id}，只能按
+     * {@code encounter_id} 关联，那意味着「该次住院期间」——<b>含入 ICU 之前</b>。
+     * 这不是取舍，是表结构决定的：把入科前的基线检验强行摊到某个停留上，
+     * 会让基线肌酐归属错人，而基线肌酐正是 KDIGO 分期最敏感的一步。
+     * 要限定到 ICU 早期，用 {@code withinHours}。
+     *
+     * <p><b>【「且」必须是 N 个独立 EXISTS，与诊断同理】</b>
+     * 一个停留有成千上万条观察项/检验，一行只有一个 {@code item_id} 与一个
+     * {@code item_value}。若把「心率 &lt;50 且 收缩压 &lt;90」写成同一个 EXISTS 里的
+     * 两个条件相 AND，那就变成「要求<b>同一条测量记录里</b>心率与收缩压同时异常」——
+     * 而监护仪不会把两个项目写在同一行。结果恒假，且不报错。
+     * 每个条件各自命中一行，才是「这个病人同时出现过这两种异常」。
+     *
+     * <p><b>「或」则合成一个 EXISTS 内部 OR</b>：语义等价，且少跑 N−1 次子查询。
+     *
+     * <p><b>两个边界都为空 = 只判「做过这个项目」</b>，此时不生成任何数值谓词。
+     * 这正是「做了什么项目的检验患者」这个问题的答案。
+     */
+    private static Condition itemStep(String label, List<ItemFilter> items,
+                                      CohortFilter.MatchMode mode, String wholeScope,
+                                      String db, boolean mysql, String table, String alias,
+                                      String joinPred, String timeCol, String valueCol,
+                                      String module) {
+        String head = "EXISTS (SELECT 1 FROM " + db + "." + table + " " + alias
+                + "  WHERE " + joinPred + " AND " + alias + ".del_flag = '0'"
+                + "    AND ";
+        List<String> frags = new ArrayList<>();
+        List<Object> params = new ArrayList<>();
+
+        if (mode == CohortFilter.MatchMode.ANY) {
+            // 合成一个 EXISTS，内部 OR：语义等价于 N 个 EXISTS 再 OR，但只扫一次
+            List<String> ors = new ArrayList<>(items.size());
+            for (ItemFilter it : items) {
+                ors.add("(" + itemPredicate(it, db, mysql, alias, timeCol, valueCol,
+                        module, params) + ")");
+            }
+            frags.add(head + "(" + String.join(" OR ", ors) + "))");
+        } else {
+            for (ItemFilter it : items) {
+                frags.add(head + itemPredicate(it, db, mysql, alias, timeCol, valueCol,
+                        module, params) + ")");
+            }
+        }
+
+        // 步骤名带上时间口径：「观察项 2 项」看不出是全程还是入科 6 小时，
+        // 而这两者的人数可能差一倍——漏斗标签会被原样抄进标书与 STROBE 流程图。
+        List<String> quoted = new ArrayList<>(items.size());
+        for (ItemFilter it : items) {
+            quoted.add("「" + it.describe(wholeScope) + "」");
+        }
+        String stepLabel = items.size() == 1
+                ? label + quoted.get(0)
+                : label + String.join(mode.label(), quoted);
+        return new Condition(stepLabel, frags, params);
+    }
+
+    /**
+     * 单个项目条件的 SQL 谓词。<b>参数按 SQL 文本顺序追加</b>——顺序错位不会报错，
+     * 只会把条件绑到另一个值上，查出来的人数不对而无从追查。
+     *
+     * <p><b>项目用 {@code item_code} 而不是 {@code item_id} 定位</b>：
+     * 字典是重装式的，实测 {@code MAX(id) - COUNT(*)} 已达 6,891，同一个项目
+     * 每次重装都会换 id。条件里存 id 的话，字典重建后<b>同一份 filter_json
+     * 会静默指向另一个项目</b>。
+     *
+     * <p><b>这里刻意不过滤 {@code dim_item.del_flag}</b>：子查询的职责是
+     * 「把编码解析成代理键」，不是在列目录。若要求字典行未删除，
+     * 一个被软删的项目下已有的历史事实就会变得无法筛选——
+     * 而那些事实本身并没有被删。
+     */
+    private static String itemPredicate(ItemFilter it, String db, boolean mysql, String alias,
+                                        String timeCol, String valueCol, String module,
+                                        List<Object> params) {
+        List<String> parts = new ArrayList<>(4);
+        parts.add(alias + ".item_id IN (SELECT di.id FROM " + db + ".dim_item di"
+                + " WHERE di.source_module = ? AND di.item_code = ?)");
+        params.add(module);
+        params.add(it.itemCode());
+
+        if (it.hasWindow()) {
+            // 「入科 N 小时内」= 距入科时间的小时数落在 [0, N]。
+            // 用 TIMESTAMPDIFF / DATEDIFF 而不是 DATE_ADD(INTERVAL ? HOUR)：
+            // 后者要让占位符出现在 INTERVAL 里，两种方言写法还不一样；
+            // 而「小时差」这套表达式本类已有的 losDaysExpr 就是这么处理的。
+            String h = hoursSinceIn(timeCol, mysql);
+            parts.add(h + " >= 0");
+            parts.add(h + " <= ?");
+            params.add(it.withinHours());
+        }
+        if (it.min() != null) {
+            parts.add(valueCol + " >= ?");
+            params.add(it.min());
+        }
+        if (it.max() != null) {
+            parts.add(valueCol + " <= ?");
+            params.add(it.max());
+        }
+        return String.join(" AND ", parts);
+    }
+
+    /**
+     * 「距入科时间的小时数」表达式，双方言。
+     *
+     * <p>MySQL/MariaDB 用 {@code TIMESTAMPDIFF}，DM8 用 {@code DATEDIFF}——
+     * 与 {@link #losDaysExpr} 同一组函数、同一套分支理由。
+     * 两个分支都返回可比较的整数，故边界值仍走 {@code ?} 绑定。
+     */
+    static String hoursSinceIn(String timeCol, boolean mysql) {
+        return mysql
+                ? "TIMESTAMPDIFF(HOUR, s.in_depart_time, " + timeCol + ")"
+                : "DATEDIFF(HOUR, s.in_depart_time, " + timeCol + ")";
     }
 
     /** 区间的中文回显：两端都空时为"不限"，只有一端时写开区间 */

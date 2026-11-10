@@ -446,12 +446,38 @@ public class ResearchQueryService {
                             + "    AND dg.is_primary_final = '1')",
                     where.params());
 
-            Map<String, Object> diag = new LinkedHashMap<>();
-            diag.put("covered", diagCovered);
-            diag.put("total", total);
-            // 一位小数：覆盖率是给人看的判断依据，写成 0.91789… 只会让人去数小数位
-            diag.put("percent", total == 0 ? 0 : Math.round(diagCovered * 1000.0 / total) / 10.0);
-            m.put("diagnosisCoverage", diag);
+            // 诊断覆盖率与下面两项覆盖率共用 coverage()，保证百分比口径同源
+            m.put("diagnosisCoverage", coverage(diagCovered, total));
+
+            // 【观察项 / 检验覆盖率：这两块的数据缺口比诊断严重得多，必须给数】
+            // 实测（A 院，2026-11-10）：
+            //   fact_observation 只覆盖 576 / 6,623 个停留（8.7%），且只装到 2025-03-12
+            //     ——那是某次中断的补数批次留下的，不是「这些病人没做过观察」
+            //   fact_lab 覆盖 3,156 / 6,483 个住院（48.7%），有数据的项目只有 3 个
+            //
+            // 【为什么这个数比诊断的覆盖率更关键】
+            // 诊断的缺口集中在早年，用户按年份一换就能察觉；
+            // 而观察项的缺口是「整段时间根本没装载」，用户按「乳酸 > 2」筛出 300 人，
+            // 唯一的合理解释就是「这批病人里只有 300 个乳酸升高」——
+            // 而真相是另外 6,000 个停留一条观察项都没有。
+            // 不给分母，这个错误无法被任何页面现象发现。
+            //
+            // 分母与上面诊断覆盖率同源（都是本队列的停留数 total），故两者可直接对比。
+            long obsCovered = countCohort(c,
+                    "SELECT COUNT(*)" + from
+                            + " AND EXISTS (SELECT 1 FROM " + db + ".fact_observation o"
+                            + "  WHERE o.stay_id = s.id AND o.del_flag = '0')",
+                    where.params());
+            long labCovered = countCohort(c,
+                    "SELECT COUNT(*)" + from
+                            + " AND EXISTS (SELECT 1 FROM " + db + ".fact_lab l"
+                            + "  WHERE l.encounter_id = s.encounter_id AND l.del_flag = '0')",
+                    where.params());
+
+            Map<String, Object> itemCov = new LinkedHashMap<>();
+            itemCov.put("observations", coverage(obsCovered, total));
+            itemCov.put("labs", coverage(labCovered, total));
+            m.put("itemCoverage", itemCov);
 
             String sql = QueryDialect.limit(
                     "SELECT s.id AS stay_id, s.patient_id, s.encounter_id,"
@@ -667,6 +693,23 @@ public class ResearchQueryService {
                 return rs.next() ? rs.getLong(1) : 0;
             }
         }
+    }
+
+    /**
+     * 覆盖率三元组：{@code {covered, total, percent}}。
+     *
+     * <p>三处覆盖率（诊断 / 观察项 / 检验）共用同一个装配方法，
+     * 是为了让「百分比怎么算」只有一份实现。若各处自己写，
+     * 就很容易出现「分母取停留数、分子取住院数」这种量纲不一致——
+     * 算出来的百分比看起来正常，但它在比两个不同粒度的东西，
+     * 而这一步无法从数字本身发现（一个住院可对应多次 ICU 停留）。
+     */
+    private static Map<String, Object> coverage(long covered, long total) {
+        Map<String, Object> cov = new LinkedHashMap<>();
+        cov.put("covered", covered);
+        cov.put("total", total);
+        cov.put("percent", total == 0 ? 0 : Math.round(covered * 1000.0 / total) / 10.0);
+        return cov;
     }
 
     /**

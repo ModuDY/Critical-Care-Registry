@@ -101,6 +101,70 @@
                        placeholder="药名关键词，≥2 字，如 万古霉素">
             </div>
 
+            <!--
+              观察项筛选：按「某个监护项目落在某个范围」反查病人。
+
+              【为什么是选择器而不是输入框】
+              fact_observation 里存的是 item_id（dim_item 的自增代理键），
+              名称在字典里。医生记得住「CVP」，记不住 oi_cvp，更记不住 id。
+              所以这里只能从字典里选 —— 而字典有 175 项，用 typeahead 选择器
+              比自由输入更可靠：输入框允许他打错字，打错的结果是「共 0 条」，
+              看起来像「没有这种病人」。
+
+              【选项按「覆盖停留数」排序】
+              175 项里实测只有 43 项有用量，而观察项目前只装载了 576 个停留。
+              把覆盖数标在选项上，用户能当场看出哪些项目真的能筛人——
+              否则他选一个空项目，得到 0 条，无从判断是「没人做过」还是「没装载」。
+
+              【数值框对文本型项目不开放】
+              字典里 is_number=0 的项目（大便性状、痰、意识、呼吸模式……）
+              不可能有数值，item_value 恒为 NULL。若仍允许填区间，
+              条件会永远不命中，且不报错。
+            -->
+            <div class="field field-wide">
+                <label for="obsAdd">观察项</label>
+                <div id="obsRows" class="item-rows"></div>
+                <div class="item-foot">
+                    <button type="button" id="obsAdd" class="btn btn-sm">＋ 添加观察项</button>
+                    <span id="obsMatchWrap" class="item-match" hidden>
+                        多个观察项之间
+                        <select id="observationMatch">
+                            <option value="ALL">须同时符合（且）</option>
+                            <option value="ANY">任一符合（或）</option>
+                        </select>
+                    </span>
+                    <span class="item-hint">不填数值 = 只看「做过这个项目」</span>
+                </div>
+            </div>
+
+            <!--
+              检验筛选：同一套「项目 + 区间 + 时间窗」，但关联粒度不同。
+
+              fact_lab 没有 stay_id，只有 encounter_id，所以「不填时间窗」
+              等于**该次住院期间**（含入 ICU 之前）——基线肌酐正是 KDIGO
+              分期最敏感的一步，把它摊到某个停留上会归属错人。
+              要限定到 ICU 早期就填「入科后 N 小时」。
+
+              当前只有一个批次的 3 个项目有数据（血小板 / 肌酐 / 总胆红素），
+              文本结果与 <0.01 这类边界值一条都没有 —— 所以这里只做数值区间，
+              不做「阳性/阴性」筛选，而不是藏起来一个做不到的入口。
+            -->
+            <div class="field field-wide">
+                <label for="labAdd">检验</label>
+                <div id="labRows" class="item-rows"></div>
+                <div class="item-foot">
+                    <button type="button" id="labAdd" class="btn btn-sm">＋ 添加检验项目</button>
+                    <span id="labMatchWrap" class="item-match" hidden>
+                        多个检验之间
+                        <select id="labMatch">
+                            <option value="ALL">须同时符合（且）</option>
+                            <option value="ANY">任一符合（或）</option>
+                        </select>
+                    </span>
+                    <span class="item-hint">不填时间窗 = 该次住院全程（含入 ICU 前）</span>
+                </div>
+            </div>
+
             <div class="field">
                 <label>年龄（岁）</label>
                 <div class="range">
@@ -221,6 +285,13 @@
              读者看到一列大半是空的，第一反应是「这些病人没有诊断」（临床结论），
              而真实原因是早年没采集（数据缺口）。两者不能长得一样。 -->
         <div id="coverageNote"></div>
+        <!-- 观察项 / 检验的装载覆盖率：与上面那条诊断覆盖率并列，但成因不同。
+             诊断的缺口是「早年没采集」，按年份一换就能察觉；
+             观察项的缺口是「整段时间根本没装载」（只到 2025-03-12、576 个停留），
+             用户按「乳酸 >2」筛出 300 人，唯一合理的解释会是
+             「这批病人里只有 300 个乳酸升高」——而真相是另外 6,000 个停留
+             一条观察项都没有。不给分母，这个错误无法被任何页面现象发现。 -->
+        <div id="itemCoverageNote"></div>
         <div id="tableSlot"></div>
         <!-- 表注：按诊断筛选时说明命中依据（匹配全部诊断类型，而不是表里那一列）。
              放在表格之后，与全站「先看数字，再看口径」的顺序一致。 -->
@@ -240,6 +311,49 @@
     }
     .filter-grid .field { margin: 0; }
     .filter-grid .actions { display: flex; gap: 10px; }
+
+    /* 观察项 / 检验要横跨整行：一条条件有四个控件，
+       塞进 230px 的单格里必然换行折成两截，读起来像两条不同条件 */
+    .filter-grid .field-wide { grid-column: 1 / -1; }
+
+    .item-rows { display: flex; flex-direction: column; gap: 8px; }
+    .item-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px;
+    }
+    .item-row select.item-code {
+        flex: 1 1 260px;
+        min-width: 200px;
+        max-width: 420px;
+    }
+    .item-row input[type="number"] { width: 88px; }
+    .item-row .sep { color: var(--sub); font-size: 12px; }
+    .item-row .unit { color: var(--sub); font-size: 12px; min-width: 34px; }
+    .item-row .item-del {
+        background: none;
+        border: none;
+        color: var(--sub);
+        cursor: pointer;
+        font-size: 12px;
+        padding: 2px 6px;
+    }
+    .item-row .item-del:hover { color: #b42318; }
+    /* 文本型项目不能填数值：置灰而不是隐藏——隐藏会让这一行的控件
+       忽隐忽现，用户以为自己点坏了什么 */
+    .item-row .item-min[disabled],
+    .item-row .item-max[disabled] { background: var(--line-2); cursor: not-allowed; }
+    .item-foot {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 12px;
+        margin-top: 8px;
+    }
+    .item-match { font-size: 12px; color: var(--sub); }
+    .item-hint { font-size: 12px; color: var(--sub); margin-left: auto; }
+    .item-empty { font-size: 12px; color: var(--sub); padding: 2px 0; }
 
     /* 展开/收起是一个正文里的动作，不是按钮：
        它不改变数据，只改变"要不要看"。做成按钮会与「查询」抢重量。 */
@@ -438,6 +552,231 @@
         }
 
         /**
+         * 观察项 / 检验的项目字典（含覆盖数）。
+         *
+         * <p>为什么必须按字典选、不能自由输入：事实表里存的是 {@code item_id}
+         * （{@code dim_item} 的自增代理键），名称在字典里。医生记得住「CVP」，
+         * 记不住 {@code oi_cvp} —— 自由输入会让他打错字，而打错字的结果是
+         * 「共 0 条」，看起来像「没有这种病人」。
+         *
+         * <p>为什么把覆盖数标在选项上：175 个观察项里实测只有 43 项有用量，
+         * 且观察项目前只装载了 576 个停留。不标覆盖数，用户选到空项目后
+         * 无从判断是「没人做过」还是「数据没装载」——两者需要完全不同的下一步。
+         */
+        var ITEMS = { observe: [], lab: [] };
+
+        function itemBox(kind) {
+            return document.getElementById(kind === 'lab' ? 'labRows' : 'obsRows');
+        }
+        function itemMatchWrap(kind) {
+            return document.getElementById(kind === 'lab' ? 'labMatchWrap' : 'obsMatchWrap');
+        }
+        function itemMatchSelect(kind) {
+            return document.getElementById(kind === 'lab' ? 'labMatch' : 'observationMatch');
+        }
+        /** 分母单位：观察项按停留计，检验按住院计（fact_lab 没有 stay_id） */
+        function itemUnit(kind) {
+            return kind === 'lab' ? '住院' : '停留';
+        }
+
+        function itemOptionLabel(it, kind) {
+            var s = it.name;
+            if (it.unit) s += '（' + it.unit + '）';
+            if (it.covered !== null && it.covered !== undefined) {
+                s += ' · ' + CCR.n(it.covered) + ' ' + itemUnit(kind);
+            }
+            // 文本型项目要显式标出来：否则用户看到「大便性状」也去填区间，
+            // 而 item_value 恒为 NULL，永远不命中且不报错
+            if (it.type === '文本') s += ' · 文本';
+            return s;
+        }
+
+        function findItem(kind, code) {
+            for (var i = 0; i < ITEMS[kind].length; i++) {
+                if (ITEMS[kind][i].code === code) return ITEMS[kind][i];
+            }
+            return null;
+        }
+
+        /** 逐项目覆盖率：拿不到就只少一个数字，不让整块筛选因此不可用 */
+        async function fillCoverage(kind, map) {
+            try {
+                var s = await CCR.api('/api/variables/' + kind + '/stats');
+                (s.items || []).forEach(function (it) {
+                    var e = map[it.code];
+                    if (e && typeof it.covered === 'number') e.covered = it.covered;
+                });
+            } catch (e) {
+                // 覆盖率是解释性信息，不是筛选的前提。静默降级：选项不显示数字而已
+            }
+        }
+
+        async function loadItems() {
+            var maps = { observe: {}, lab: {} };
+            var order = { observe: [], lab: [] };
+            try {
+                var d = await CCR.api('/api/variables');
+                (d.groups || []).forEach(function (g) {
+                    var kind = g.module === 'lab' ? 'lab' : (g.module === 'observe' ? 'observe' : null);
+                    if (!kind) return;
+                    (g.items || []).forEach(function (v) {
+                        if (!v.code || maps[kind][v.code]) return;
+                        maps[kind][v.code] = {
+                            code: v.code,
+                            name: v.name || v.code,
+                            unit: v.unit || '',
+                            type: v.type || '',
+                            covered: null
+                        };
+                        order[kind].push(v.code);
+                    });
+                });
+            } catch (e) {
+                // 字典取不到 → 两块都说明原因并禁用。给一个空选择器最糟：
+                // 用户会以为「我们院没有这些项目」，而真相是接口没通。
+                ['observe', 'lab'].forEach(function (kind) {
+                    itemBox(kind).innerHTML = '<div class="item-empty">项目字典读取失败：'
+                        + CCR.escape(e.detail || e.message)
+                        + '。没有字典无法按项目筛选，请刷新重试。</div>';
+                    document.getElementById(kind === 'lab' ? 'labAdd' : 'obsAdd')
+                        .setAttribute('disabled', 'disabled');
+                });
+                return;
+            }
+            await Promise.all([
+                fillCoverage('observe', maps.observe),
+                fillCoverage('lab', maps.lab)
+            ]);
+            ['observe', 'lab'].forEach(function (kind) {
+                ITEMS[kind] = order[kind].map(function (c) {
+                    return maps[kind][c];
+                });
+                // 覆盖数降序：能筛到人的项目排前面，空项目沉底。
+                // 同覆盖数按编码排，保证两次刷新顺序一致——否则用户的手会点错，
+                // 而选错项目的结果只是「人数变了」，看起来像是数据在变。
+                ITEMS[kind].sort(function (a, b) {
+                    var ca = a.covered === null ? -1 : a.covered;
+                    var cb = b.covered === null ? -1 : b.covered;
+                    if (cb !== ca) return cb - ca;
+                    return a.code < b.code ? -1 : (a.code > b.code ? 1 : 0);
+                });
+            });
+        }
+
+        /** 按所选项目同步这一行的单位与数值框可用性 */
+        function syncRow(row) {
+            var kind = row.dataset.kind;
+            var it = findItem(kind, row.querySelector('.item-code').value);
+            var minEl = row.querySelector('.item-min');
+            var maxEl = row.querySelector('.item-max');
+            // 文本型项目（大便性状、痰、意识、呼吸模式……）的 item_value 恒为 NULL，
+            // 填了区间永远不命中、也不报错。置灰而不是隐藏：
+            // 控件忽隐忽现会让人以为自己点坏了什么。
+            var textual = !!it && it.type === '文本';
+            minEl.disabled = textual;
+            maxEl.disabled = textual;
+            if (textual) {
+                minEl.value = '';
+                maxEl.value = '';
+            }
+            minEl.title = textual ? '该项目是文本结果，只能按「做过」筛选' : '';
+            maxEl.title = minEl.title;
+            row.querySelector('.unit').textContent = it && it.unit ? it.unit : '';
+        }
+
+        function refreshItemFoot(kind) {
+            var rows = itemBox(kind).querySelectorAll('.item-row').length;
+            // 单项下不存在「且/或」。摆一个不起作用的控件，
+            // 只会让人怀疑它其实起了作用。
+            itemMatchWrap(kind).hidden = rows < 2;
+        }
+
+        function addItemRow(kind) {
+            var list = ITEMS[kind];
+            var box = itemBox(kind);
+            if (!list.length) {
+                box.innerHTML = '<div class="item-empty">没有可用的项目：'
+                    + '字典里该模块为空，或项目统计尚未完成。</div>';
+                return;
+            }
+            var empty = box.querySelector('.item-empty');
+            if (empty) {
+                box.removeChild(empty);
+            }
+
+            var row = document.createElement('div');
+            row.className = 'item-row';
+            row.dataset.kind = kind;
+            row.innerHTML =
+                '<select class="item-code">'
+                    + list.map(function (it) {
+                        return '<option value="' + CCR.escape(it.code) + '">'
+                            + CCR.escape(itemOptionLabel(it, kind)) + '</option>';
+                    }).join('')
+                + '</select>'
+                + '<span class="sep">≥</span>'
+                + '<input class="item-min" type="number" step="any" placeholder="不限">'
+                + '<span class="sep">≤</span>'
+                + '<input class="item-max" type="number" step="any" placeholder="不限">'
+                + '<span class="unit"></span>'
+                + '<span class="sep" title="留空 = 整个期间">入科后</span>'
+                + '<input class="item-hours" type="number" min="1" max="720" placeholder="全程">'
+                + '<span class="sep">h 内</span>'
+                + '<button type="button" class="item-del">移除</button>';
+            box.appendChild(row);
+            row.querySelector('.item-code').addEventListener('change', function () {
+                syncRow(row);
+            });
+            row.querySelector('.item-del').addEventListener('click', function () {
+                box.removeChild(row);
+                refreshItemFoot(kind);
+            });
+            syncRow(row);
+            refreshItemFoot(kind);
+        }
+
+        /** 清空某一块的全部条件行（表单 reset 不会动动态添加的行） */
+        function clearItemRows(kind) {
+            var box = itemBox(kind);
+            Array.prototype.forEach.call(box.querySelectorAll('.item-row'), function (row) {
+                box.removeChild(row);
+            });
+            var empty = box.querySelector('.item-empty');
+            if (empty) {
+                box.removeChild(empty);
+            }
+            refreshItemFoot(kind);
+        }
+
+        /**
+         * 读出某一块的项目条件。
+         *
+         * <p>名称随条件一起提交：研究包的 filterEcho 在<b>离线</b>重建时读的就是它，
+         * 那时没有数据库可查。只留编码的话，论文附录里会出现「观察项：oi_cvp ≥10」，
+         * 而读的人不认识 oi_cvp。
+         */
+        function collectItems(kind) {
+            var out = [];
+            Array.prototype.forEach.call(itemBox(kind).querySelectorAll('.item-row'),
+                function (row) {
+                    var code = row.querySelector('.item-code').value;
+                    if (!code) return;
+                    var it = findItem(kind, code);
+                    var o = { itemCode: code, itemName: it ? it.name : null };
+                    var min = row.querySelector('.item-min').value.trim();
+                    var max = row.querySelector('.item-max').value.trim();
+                    var h = row.querySelector('.item-hours').value.trim();
+                    // 空串不能变成 0：Number('') === 0，那会把「不限」变成「≥0」，
+                    // 而 ≥0 在生理上等于没有条件，回显却会写成「肌酐 ≥0」
+                    if (min !== '') o.min = Number(min);
+                    if (max !== '') o.max = Number(max);
+                    if (h !== '') o.withinHours = Number(h);
+                    out.push(o);
+                });
+            return out;
+        }
+
+        /**
          * 收集成结构化 filter_json。
          * 空值一律不放进对象——后端把「没填」与「填了 0」当作两件不同的事，
          * 混在一起会让「不限年龄」被当成「年龄 ≥ 0」。
@@ -459,6 +798,24 @@
                 f.diagnosisKeywords = diags;
                 if (diags.length > 1) {
                     f.diagnosisMode = document.getElementById('diagnosisMode').value;
+                }
+            }
+
+            // 观察项 / 检验：单项不传连接方式（后端缺省「且」，单项下这个字段
+            // 没有任何作用）。传一个不起作用的字段，等于在 filter_json 里留下
+            // 一条与结果无关的东西——而 filter_json 会原样进研究包的回显。
+            var obs = collectItems('observe');
+            if (obs.length) {
+                f.observations = obs;
+                if (obs.length > 1) {
+                    f.observationMatch = itemMatchSelect('observe').value;
+                }
+            }
+            var labs = collectItems('lab');
+            if (labs.length) {
+                f.labs = labs;
+                if (labs.length > 1) {
+                    f.labMatch = itemMatchSelect('lab').value;
                 }
             }
 
@@ -738,7 +1095,83 @@
         }
 
         /**
-         * 按诊断筛选时，表格下方补一句命中口径。
+         * 观察项 / 检验的数据覆盖情况。
+         *
+         * <p><b>只在本次确实按观察项或检验筛过时才说话</b>：没筛的时候这段没有对象，
+         * 只是表上方多一段噪声；而这段话讲的是「为什么人这么少」，不筛的人不需要。
+         *
+         * <p><b>成因必须写成「没装载」，不能写成「病人没做过」。</b>实测
+         * {@code fact_observation} 只覆盖 576 / 6,623 条停留（8.7%）且只装到某个
+         * 日期为止——那是补数批次没跑完留下的洞，不是临床事实。写成「这些病人没做过
+         * CVP」，读的人会把它当成一条结论抄进论文的「资料完整性」里。
+         *
+         * <p><b>分母写「条停留」不写「例」</b>：与 {@link renderCoverage} 同一个理由，
+         * 这边的分子分母也是 dim_stay 的行数。
+         *
+         * @param {?{observations:?Object,labs:?Object}} cov 后端 itemCoverage
+         * @param {!Object} f 本次生效的条件（用来判断哪一块真的在筛）
+         */
+        function renderItemCoverage(cov, f) {
+            var slot = document.getElementById('itemCoverageNote');
+            if (!slot) return;
+            // 队列为空时后端不给 total，这里也就没什么可说的（理由同 renderCoverage）
+            if (!cov || !cov.total) {
+                slot.innerHTML = '';
+                return;
+            }
+            var hasObs = !!(f && f.observations && f.observations.length);
+            var hasLab = !!(f && f.labs && f.labs.length);
+            if (!hasObs && !hasLab) {
+                slot.innerHTML = '';
+                return;
+            }
+
+            var total = Number(cov.total);
+            var html = '';
+
+            if (hasObs) {
+                html += itemCoverageLine(cov.observations, total, '观察项',
+                    '观察项来自监护记录，目前尚未装载到全部停留（补数批次未跑完）；'
+                    + '按观察项筛选时，没有记录的停留会被排除——那是数据缺口，'
+                    + '不是「这些病人没监测过」。');
+            }
+            if (hasLab) {
+                html += itemCoverageLine(cov.labs, total, '检验',
+                    '检验记录只覆盖部分住院，且源系统目前接入的检验项目很少；'
+                    + '按检验筛选时，没接进来的项目表现为「查不到」，'
+                    + '同样不能读成「病人没做这项检验」。');
+            }
+            slot.innerHTML = html;
+        }
+
+        /**
+         * 一条覆盖率提示。分子分母都来自后端，这里只负责措辞与百分比兜底。
+         *
+         * <p>percent 必须先判 null / ''：{@code Number(null) === 0}，
+         * 直接转换会把「没给百分比」变成「覆盖 0%」，进而误报一条数据缺口说明。
+         */
+        function itemCoverageLine(cov, total, label, cause) {
+            if (!cov) return '';
+            var covered = Number(cov.covered);
+            if (!isFinite(covered)) covered = 0;
+            var pct = (cov.percent === null || cov.percent === undefined || cov.percent === '')
+                ? NaN
+                : Number(cov.percent);
+            if (!isFinite(pct)) pct = total > 0 ? (covered / total) * 100 : 0;
+            var pctText = pct.toFixed(1).replace(/\.0$/, '') + '%';
+
+            var html = CCR.caption('本队列 <b>' + CCR.n(covered) + '/' + CCR.n(total)
+                + '</b> 条停留有' + label + '记录（<b>' + CCR.escape(pctText)
+                + '</b>，按 ICU 停留计）');
+            // 满覆盖时不再补成因：那是给「人为什么少」的解释，人没少就不需要。
+            if (pct < 100) {
+                html += CCR.caption(CCR.escape(cause));
+            }
+            return html;
+        }
+
+        /**
+         * 按诊断 / 观察项 / 检验筛选时，表格下方补一句命中口径。
          *
          * <p>为什么必须写：诊断条件匹配的是该次住院的<b>全部</b>诊断类型
          * （主要 / 其它 / 门诊 / 入院初诊），而表里那一列只显示<b>主要</b>诊断。
@@ -751,18 +1184,39 @@
          * 系统要求「一条诊断记录同时写着两个病名」——那在物理上不可能，
          * 于是他会怀疑这个功能根本没有实现。
          *
-         * <p>没有按诊断筛选时不显示：空表单下这句话没有对象，只是一条噪声。
+         * <p><b>观察项 / 检验的表注解决的是另一个疑问：命中的数在哪一列？</b>
+         * 答案是没有那一列。表格只有患者号、日期、诊断、结局，不含任何观察值。
+         * 于是筛「CVP ≥10」时，列表里每一行都看不出凭什么是它被选中的，
+         * 读者会以为筛选条件被忽略了。必须当场说明「依据不在这张表里」。
          *
-         * @param {?Array<string>} keywords 本次生效的诊断关键词
-         * @param {?string} mode ALL / ANY
+         * <p>没有按任何项目筛选时不显示：空表单下这句话没有对象，只是一条噪声。
+         *
+         * @param {!Object} f 本次生效的条件
          */
-        function renderTableNote(keywords, mode) {
+        function renderTableNote(f) {
             var slot = document.getElementById('tableNote');
             if (!slot) return;
-            if (!keywords || !keywords.length) {
+
+            var keywords = (f && f.diagnosisKeywords) || [];
+            var obs = (f && f.observations) || [];
+            var labs = (f && f.labs) || [];
+            if (!keywords.length && !obs.length && !labs.length) {
                 slot.innerHTML = '';
                 return;
             }
+
+            var html = '';
+            if (keywords.length) {
+                html += CCR.caption(CCR.escape(diagNoteText(keywords, f.diagnosisMode)));
+            }
+            if (obs.length || labs.length) {
+                html += CCR.caption(CCR.escape(itemNoteText(obs, f.observationMatch,
+                    labs, f.labMatch)));
+            }
+            slot.innerHTML = html;
+        }
+
+        function diagNoteText(keywords, mode) {
             var list = keywords.map(function (k) {
                 return '「' + k + '」';
             });
@@ -776,7 +1230,43 @@
                 text += '「且」要求这几个词都出现在该次住院的诊断列表里，'
                     + '可以来自不同的诊断条目，不要求写在同一条诊断上。';
             }
-            slot.innerHTML = CCR.caption(CCR.escape(text));
+            return text;
+        }
+
+        function itemNoteText(obs, obsMode, labs, labMode) {
+            var parts = [];
+            if (obs.length) {
+                parts.push(itemScopeText('观察项', obs, obsMode, '该次 ICU 停留'));
+            }
+            if (labs.length) {
+                parts.push(itemScopeText('检验', labs, labMode, '该次住院'));
+            }
+            var text = parts.join(' ');
+            text += '表格各列不含观察值与检验结果，命中行里看不到那个数——'
+                + '这不是筛选没生效：命中依据是记录里的数值，不在表里。';
+            return text;
+        }
+
+        function itemScopeText(label, items, mode, scope) {
+            var names = items.map(function (it) {
+                var n = it.itemName || it.itemCode;
+                var bound = (it.min !== null && it.min !== undefined)
+                    || (it.max !== null && it.max !== undefined);
+                return bound ? '「' + n + '」' : '「' + n + '」（任一次）';
+            });
+            var any = mode === 'ANY';
+            var what = names.length === 1 ? names[0]
+                : names.join(any ? ' 或 ' : ' 且 ');
+            var text = what + '按' + scope + '匹配：只要' + scope
+                + '内任一时刻出现过该数值即算命中（不要求是入科那一刻）。';
+            if (names.length > 1 && !any) {
+                // 这一句对应 SQL 里 N 个独立 EXISTS 的写法。不讲清，
+                // 读者会以为系统要求「同一条测量记录里几个项目同时异常」——
+                // 监护仪不会把两个项目写在同一行，那种理解下这个组合恒无解。
+                text += '多个项目用「且」时，只要求这几项都在' + scope
+                    + '内出现过，可以来自不同的测量时刻，不要求同一条记录同时包含它们。';
+            }
+            return text;
         }
 
         /**
@@ -889,6 +1379,9 @@
             // 覆盖率提示先清空：上一次查询的覆盖率若留在这里，
             // 加载中的一两秒里它会挂在新条件的标题下，读作新队列的数字。
             document.getElementById('coverageNote').innerHTML = '';
+            // 观察项 / 检验覆盖率同理。这一块尤其不能留：它的数字是「有多少停留
+            // 装了监护记录」，换了一组条件就换了一批人，留着就是错的人头。
+            document.getElementById('itemCoverageNote').innerHTML = '';
             // 命中口径表注同理：上一组条件的说明不能留在新结果下面。
             document.getElementById('tableNote').innerHTML = '';
 
@@ -917,6 +1410,9 @@
             // 覆盖率属于「这批数据是什么」，与 note 同级，都在表之前。
             // 把 note 一起传进去：后端已在 note 里写过同一组数字时不再重复一遍。
             renderCoverage(data.diagnosisCoverage, data.note);
+            // 观察项 / 检验的覆盖率与成因说明。只在本次真按项目筛过时才出现——
+            // 它解释的是「人为什么这么少」，不筛的人不需要这一段。
+            renderItemCoverage(data.itemCoverage, f);
 
             // 漏斗与队列必须用同一份 filter：若两处各自拼条件，
             // 就会出现「漏斗末步 1807 / 队列 1805」，而两边单独看都正常。
@@ -937,6 +1433,27 @@
                         && f.diagnosisMode !== 'ANY') {
                     emptyText += '当前 ' + f.diagnosisKeywords.length
                         + ' 个诊断要求「同时都有」，可把连接方式改为「有任一个即可」再查一次。';
+                }
+                // 0 条时观察项要先说数据缺口，而不是「条件太严」。
+                // 监护记录目前只装了部分停留，一个人都没筛出来完全可能不是
+                // 「没有这种病人」，而是这些停留根本没有观察项数据。
+                // 顺序很重要：先说缺口，读者才不会去反复放宽条件空试。
+                if (f.observations && f.observations.length) {
+                    emptyText += '注意观察项数据目前只装载了部分停留（见上方覆盖率），'
+                        + '0 条可能来自数据缺口而非真的没有这类病人；'
+                        + '可先去掉观察项条件确认基线人群。';
+                    if (f.observations.length > 1 && f.observationMatch !== 'ANY') {
+                        emptyText += '多个观察项要求「且」时交集可能为空，'
+                            + '可改为「有任一个即可」再查一次。';
+                    }
+                }
+                if (f.labs && f.labs.length) {
+                    emptyText += '注意检验记录只覆盖部分住院、且接入的检验项目很少，'
+                        + '0 条可能来自数据缺口；可先去掉检验条件确认基线人群。';
+                    if (f.labs.length > 1 && f.labMatch !== 'ANY') {
+                        emptyText += '多个检验要求「且」时交集可能为空，'
+                            + '可改为「有任一个即可」再查一次。';
+                    }
                 }
                 slot.innerHTML =
                     '<div class="empty">' +
@@ -1023,7 +1540,9 @@
 
             // 表注只在按诊断筛选时出现：它解释的是「为什么命中行的主要诊断
             // 不是所筛的词」，没有这句筛选时它没有对象。
-            renderTableNote(f.diagnosisKeywords, f.diagnosisMode);
+            // 表注解释的是「为什么命中行的主要诊断不是所筛的词」「命中的数在哪一列」，
+            // 没有对应条件时它没有对象。故整份条件传进去，由它自己判断说哪几句。
+            renderTableNote(f);
         }
 
         /**
@@ -1096,7 +1615,46 @@
             // 不调这一下，回填后的多个诊断会「生效但看不见连接方式控件」。
             refreshDiagHint();
 
+            // 【项目字典与结果表并行】字典要读 /api/variables 加两次逐项覆盖率，
+            // 覆盖率是对事实表的全表聚合，慢起来能到数秒。串行等它，整页就在
+            // 那几秒里空着——而表格本来可以先出来。故：按钮先绑好但保持禁用，
+            // 字典到位后再放开。
+            var addBtns = {
+                observe: document.getElementById('obsAdd'),
+                lab: document.getElementById('labAdd')
+            };
+            Object.keys(addBtns).forEach(function (kind) {
+                var b = addBtns[kind];
+                b.disabled = true;
+                b.title = '正在读取项目字典…';
+                b.addEventListener('click', function () {
+                    addItemRow(kind);
+                });
+            });
+
+            var itemsReady = loadItems().then(function () {
+                Object.keys(addBtns).forEach(function (kind) {
+                    var b = addBtns[kind];
+                    // 字典里该模块为空（或统计未完成）时按钮保持禁用：
+                    // 让人点一下、再弹一句「没有可用的项目」，会被当成点击没生效。
+                    if (ITEMS[kind].length) {
+                        b.disabled = false;
+                        b.title = '';
+                    } else {
+                        b.title = '项目字典里该模块为空，暂时无法按项目筛选';
+                    }
+                });
+            }).catch(function (e) {
+                // 未捕获的 rejection 只会在控制台留一条红字，页面上什么都不说。
+                // 按钮停在禁用态 + title 说明，才是用户能看见的状态。
+                Object.keys(addBtns).forEach(function (kind) {
+                    addBtns[kind].title = '项目字典读取失败：'
+                        + (e && (e.detail || e.message) || '未知原因');
+                });
+            });
+
             await render();
+            await itemsReady;
 
             form.addEventListener('submit', async function (e) {
                 e.preventDefault();
@@ -1108,6 +1666,12 @@
                 // reset() 不触发 input 事件，提示块会停在重置前的状态——
                 // 显示着「已识别 2 个诊断」而输入框已经空了。
                 refreshDiagHint();
+                // form.reset() 只还原表单里**当时就在**的控件。
+                // 观察项 / 检验行是后来用 createElement 插进去的，
+                // reset() 碰不到它们——不显式清掉，「重置」之后人数变了
+                // 而项目条件还在，看起来像是重置把条件弄丢了或者没生效。
+                clearItemRows('observe');
+                clearItemRows('lab');
                 await render();
             });
         })();

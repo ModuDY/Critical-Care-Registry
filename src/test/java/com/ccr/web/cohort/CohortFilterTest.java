@@ -682,7 +682,7 @@ class CohortFilterTest {
             String sql = CohortFilterSql.compile(f, DB, true).whereClause();
 
             assertAll(
-                    () -> assertEquals(CohortFilter.DiagMode.ALL, f.diagnosisMode(),
+                    () -> assertEquals(CohortFilter.MatchMode.ALL, f.diagnosisMode(),
                             "缺省连接方式必须是「且」：本页其余条件都是「加一条就更窄」，"
                                     + "若默认「或」，用户填第二个诊断却发现人数变多，"
                                     + "第一反应会是「筛选坏了」"),
@@ -705,7 +705,7 @@ class CohortFilterTest {
             String sql = CohortFilterSql.compile(f, DB, true).whereClause();
 
             assertAll(
-                    () -> assertEquals(CohortFilter.DiagMode.ANY, f.diagnosisMode()),
+                    () -> assertEquals(CohortFilter.MatchMode.ANY, f.diagnosisMode()),
                     () -> assertEquals(1, count(sql, "fact_diagnosis"),
                             "「或」应合成一个子查询：" + sql),
                     () -> assertEquals(2, count(sql, "dg.diag_name LIKE ?"),
@@ -860,7 +860,7 @@ class CohortFilterTest {
         @Test
         @DisplayName("diagnosisMode 只认 ALL/ANY（大小写不敏感），其余报错并说明二者含义")
         void rejectsUnknownMode() {
-            assertEquals(CohortFilter.DiagMode.ANY, CohortFilterParser.parse(
+            assertEquals(CohortFilter.MatchMode.ANY, CohortFilterParser.parse(
                     "{\"diagnosisKeywords\":[\"a\"],\"diagnosisMode\":\"any\"}").diagnosisMode(),
                     "小写 any 应被接受，否则前端改个大小写就静默退回「且」");
 
@@ -898,6 +898,381 @@ class CohortFilterTest {
         }
 
         /** 子串出现次数，用于数「有几个子查询 / 几个占位符」 */
+        private static int count(String hay, String needle) {
+            int n = 0;
+            for (int i = hay.indexOf(needle); i >= 0; i = hay.indexOf(needle, i + needle.length())) {
+                n++;
+            }
+            return n;
+        }
+    }
+
+    /**
+     * 观察项与检验项目筛选。
+     *
+     * <p>这两块与诊断/用药最大的不同：事实表里存的是 {@code item_id}
+     * （字典自增代理键），不是可读名称。于是条件必须携带 {@code item_code}，
+     * 由 SQL 里的子查询解析成代理键——<b>存 id 会在字典重装后静默指向另一个项目</b>。
+     */
+    @Nested
+    @DisplayName("观察项与检验项目")
+    class ItemConditions {
+
+        private static final String DB = "zing_ccr_db_prod";
+
+        // ---------------------------------------------------------------- 关联粒度
+
+        @Test
+        @DisplayName("观察项必须按 stay_id 关联，检验必须按 encounter_id 关联")
+        void grainsAreOpposite() {
+            // 【这是两张表唯一的、也是最容易抄错的差别】
+            // fact_observation 有 stay_id；实测 2,652,361 行全部落在
+            // [in_depart_time, out_depart_time] 内，按 stay 关联一条不丢。
+            // fact_lab 根本没有 stay_id——把入科前的基线检验强行摊到某个停留上，
+            // 会让基线肌酐归属错人，而基线肌酐正是 KDIGO 分期最敏感的一步。
+            //
+            // 「照抄诊断的接法」在这里是错的：诊断只有 24.5% 落在 ICU 窗内，
+            // 必须按 encounter_id；观察项 100% 落在窗内，按 encounter 关联会
+            // 把同一次住院里另一次 ICU 停留的数据也算进来。
+            String obs = CohortFilterSql.compile(CohortFilterParser.parse(
+                    "{\"observations\":[{\"itemCode\":\"oi_cvp\",\"min\":10}]}"), DB, true)
+                    .whereClause();
+            String lab = CohortFilterSql.compile(CohortFilterParser.parse(
+                    "{\"labs\":[{\"itemCode\":\"502338\",\"min\":200}]}"), DB, true)
+                    .whereClause();
+
+            assertAll(
+                    () -> assertTrue(obs.contains("o.stay_id = s.id"),
+                            "观察项必须按停留关联：" + obs),
+                    () -> assertFalse(obs.contains("o.encounter_id = s.encounter_id"),
+                            "观察项不得按住院关联——同一次住院可能有多次 ICU 停留：" + obs),
+                    () -> assertTrue(lab.contains("l.encounter_id = s.encounter_id"),
+                            "检验必须按住院关联（该表没有 stay_id）：" + lab),
+                    () -> assertFalse(lab.contains("l.stay_id"),
+                            "fact_lab 根本没有 stay_id 列，写上去会直接报 1054：" + lab));
+        }
+
+        @Test
+        @DisplayName("项目一律用 item_code 解析，SQL 里不得出现 item_id 字面量")
+        void resolvesByItemCodeNotId() {
+            // item_id 是字典的自增代理键，而字典同步是重装式的。实测
+            // dim_item 的 MAX(id) - COUNT(*) 已达 6,891，说明自增号被大量消耗过——
+            // 同一个项目每重装一次就换一个 id。若条件里存 id，
+            // 字典重建后同一份 filter_json 会静默指向另一个项目：
+            // 队列换了一种病，界面上一个字都不会变。
+            CohortFilterSql.Compiled c = CohortFilterSql.compile(CohortFilterParser.parse(
+                    "{\"observations\":[{\"itemCode\":\"oi_cvp\",\"min\":10}]}"), DB, true);
+
+            assertAll(
+                    () -> assertTrue(c.whereClause().contains("di.item_code = ?"),
+                            "必须按编码解析代理键：" + c.whereClause()),
+                    () -> assertTrue(c.whereClause().contains("di.source_module = ?"),
+                            "必须限定模块——同一 item_code 在不同模块下是不同项目："
+                                    + c.whereClause()),
+                    () -> assertTrue(c.params().contains("oi_cvp"),
+                            "编码应作为参数绑定，实际参数：" + c.params()),
+                    () -> assertTrue(c.params().contains("observe"),
+                            "模块应作为参数绑定，实际参数：" + c.params()),
+                    () -> assertFalse(c.whereClause().contains("oi_cvp"),
+                            "编码不得拼进 SQL 文本（注入面）：" + c.whereClause()));
+        }
+
+        // ---------------------------------------------------------------- 且 / 或
+
+        @Test
+        @DisplayName("「且」必须是 N 个独立 EXISTS——合成一个会恒假")
+        void allModeUsesSeparateExists() {
+            // 一个停留有成千上万条观察项，一行只有一个 item_id 与一个 item_value。
+            // 若把「心率 <50 且 收缩压 <90」写成同一个 EXISTS 里相 AND，
+            // 那就成了「要求同一条测量记录里两个项目同时异常」——
+            // 而监护仪不会把两个项目写在同一行。结果恒假，且不报错。
+            CohortFilter f = CohortFilterParser.parse(
+                    "{\"observations\":[{\"itemCode\":\"oi_xl\",\"max\":50},"
+                            + "{\"itemCode\":\"oi_wcssy\",\"max\":90}]}");
+            String sql = CohortFilterSql.compile(f, DB, true).whereClause();
+
+            assertAll(
+                    () -> assertEquals(CohortFilter.MatchMode.ALL, f.observationMatch(),
+                            "缺省连接方式必须是「且」"),
+                    () -> assertEquals(2, count(sql, "fact_observation"),
+                            "两个观察项必须各自开一个子查询：" + sql),
+                    () -> assertFalse(sql.contains(" OR "), "「且」不得出现 OR：" + sql));
+        }
+
+        @Test
+        @DisplayName("「或」只需一个 EXISTS，内部用 OR 连")
+        void anyModeUsesSingleExists() {
+            String sql = CohortFilterSql.compile(CohortFilterParser.parse(
+                    "{\"observations\":[{\"itemCode\":\"oi_xl\",\"max\":50},"
+                            + "{\"itemCode\":\"oi_wcssy\",\"max\":90}],"
+                            + "\"observationMatch\":\"ANY\"}"), DB, true).whereClause();
+
+            assertAll(
+                    () -> assertEquals(1, count(sql, "fact_observation"),
+                            "「或」应合成一个子查询：" + sql),
+                    () -> assertTrue(sql.contains(" OR "), "「或」必须用 OR：" + sql));
+        }
+
+        @Test
+        @DisplayName("观察项与检验的且/或互不影响")
+        void modesAreIndependent() {
+            // 一个字段管一组的连接方式。若共用一个 mode，
+            // 「观察项要且、检验要或」这种真实需求就无法表达，
+            // 而用户会看到两组条件按同一种方式连接——人数不对且无从解释。
+            CohortFilter f = CohortFilterParser.parse(
+                    "{\"observations\":[{\"itemCode\":\"oi_xl\",\"max\":50}],"
+                            + "\"observationMatch\":\"ANY\","
+                            + "\"labs\":[{\"itemCode\":\"502338\",\"min\":200}],"
+                            + "\"labMatch\":\"ALL\"}");
+            assertAll(
+                    () -> assertEquals(CohortFilter.MatchMode.ANY, f.observationMatch()),
+                    () -> assertEquals(CohortFilter.MatchMode.ALL, f.labMatch()));
+        }
+
+        // ---------------------------------------------------------------- 只判「做过」
+
+        @Test
+        @DisplayName("不填数值 = 只判「做过这个项目」，SQL 不得带任何数值谓词")
+        void existenceOnlyHasNoValuePredicate() {
+            // 「做了什么项目的检验患者」这个问题的答案就是这个形态。
+            // 若在这里补一个恒真谓词（如 item_value >= 0），人数虽然对，
+            // 但回显会写成「肌酐 ≥0」——复核的人会以为系统真按 0 筛过，
+            // 而「≥0」在生理上等于没有条件。
+            CohortFilterSql.Compiled c = CohortFilterSql.compile(CohortFilterParser.parse(
+                    "{\"labs\":[{\"itemCode\":\"502338\"}]}"), DB, true);
+
+            assertAll(
+                    () -> assertTrue(c.whereClause().contains("fact_lab"),
+                            "仍要判定存在性：" + c.whereClause()),
+                    () -> assertFalse(c.whereClause().contains("item_value"),
+                            "不得出现任何数值谓词：" + c.whereClause()),
+                    () -> assertEquals(2, c.params().size(),
+                            "只应有模块 + 编码两个参数，实际：" + c.params()));
+        }
+
+        @Test
+        @DisplayName("只填下限 / 只填上限时，不得凭空补另一侧")
+        void singleBoundDoesNotInventTheOther() {
+            // 补一个 0 会把「≥200」变成「≥200 且 ≥0」，看着等价，
+            // 但患者数为 0 时无从判断是被哪一侧挡掉的。
+            CohortFilterSql.Compiled c = CohortFilterSql.compile(CohortFilterParser.parse(
+                    "{\"labs\":[{\"itemCode\":\"502338\",\"min\":200}]}"), DB, true);
+            assertAll(
+                    () -> assertTrue(c.whereClause().contains("l.item_value >= ?"),
+                            "下限应在：" + c.whereClause()),
+                    () -> assertFalse(c.whereClause().contains("l.item_value <= ?"),
+                            "不得凭空补上限：" + c.whereClause()));
+        }
+
+        // ---------------------------------------------------------------- 时间窗
+
+        @Test
+        @DisplayName("填了时间窗才生成小时差谓词，且双方言各用各的函数")
+        void windowUsesDialectFunction() {
+            // MySQL/MariaDB 用 TIMESTAMPDIFF，DM8 用 DATEDIFF——
+            // 写成 MySQL 那套在 DM8 上直接报错，而报错发生在查询时，
+            // 不是编译时，所以只测一种方言等于没测。
+            String my = CohortFilterSql.compile(CohortFilterParser.parse(
+                    "{\"observations\":[{\"itemCode\":\"oi_Lac(mmol/L)\",\"min\":2,"
+                            + "\"withinHours\":6}]}"), DB, true).whereClause();
+            String dm = CohortFilterSql.compile(CohortFilterParser.parse(
+                    "{\"observations\":[{\"itemCode\":\"oi_Lac(mmol/L)\",\"min\":2,"
+                            + "\"withinHours\":6}]}"), DB, false).whereClause();
+
+            assertAll(
+                    () -> assertTrue(my.contains("TIMESTAMPDIFF(HOUR, s.in_depart_time, o.item_time)"),
+                            "MySQL 侧应用 TIMESTAMPDIFF：" + my),
+                    () -> assertTrue(dm.contains("DATEDIFF(HOUR, s.in_depart_time, o.item_time)"),
+                            "DM8 侧应用 DATEDIFF：" + dm),
+                    () -> assertFalse(dm.contains("TIMESTAMPDIFF"),
+                            "DM8 侧不得出现 MySQL 专有函数：" + dm),
+                    // >= 0 是「入科之后」这一侧。缺了它，「入科前 6 小时」也会命中，
+                    // 而那条记录属于本次住院但不在 ICU 停留里。
+                    () -> assertTrue(my.contains(">= 0"), "必须有「入科之后」这一侧：" + my));
+        }
+
+        @Test
+        @DisplayName("不填时间窗时不生成任何小时差谓词")
+        void noWindowNoPredicate() {
+            String sql = CohortFilterSql.compile(CohortFilterParser.parse(
+                    "{\"observations\":[{\"itemCode\":\"oi_cvp\",\"min\":10}]}"), DB, true)
+                    .whereClause();
+            assertFalse(sql.contains("TIMESTAMPDIFF"),
+                    "留空 = 整个停留，不该出现时间谓词：" + sql);
+        }
+
+        @Test
+        @DisplayName("检验的时间窗也按停留入科时间算，而不是按住院首次时间")
+        void labWindowAnchorsOnStay() {
+            // fact_lab 没有 stay_id，所以「入科 N 小时内」必须借用外层停留的
+            // in_depart_time 来锚定。若锚到住院开始时间，同一次住院的第二次
+            // ICU 停留会算错窗口，而结果看起来是一批正常的人。
+            String sql = CohortFilterSql.compile(CohortFilterParser.parse(
+                    "{\"labs\":[{\"itemCode\":\"502338\",\"min\":200,\"withinHours\":24}]}"),
+                    DB, true).whereClause();
+            assertTrue(sql.contains("TIMESTAMPDIFF(HOUR, s.in_depart_time, l.check_time)"),
+                    "检验窗口应锚在 s.in_depart_time 上：" + sql);
+        }
+
+        // ---------------------------------------------------------------- 校验
+
+        @Test
+        @DisplayName("下限大于上限必须报错，不得静默交换")
+        void rejectsInvertedRange() {
+            // 静默交换等于替用户改条件；而上下限填反的查询结果恒为 0，
+            // 用户会以为「没有病人同时满足」，实际是他填反了。
+            CohortFilterParser.InvalidFilterException e = assertThrows(
+                    CohortFilterParser.InvalidFilterException.class,
+                    () -> CohortFilterParser.parse(
+                            "{\"labs\":[{\"itemCode\":\"502338\",\"itemName\":\"*肌酐\","
+                                    + "\"min\":300,\"max\":100}]}"));
+            assertAll(
+                    () -> assertTrue(e.getMessage().contains("300"), "报文应给出实际值：" + e.getMessage()),
+                    () -> assertTrue(e.getMessage().contains("上限"), "报文应说清哪一侧更大：" + e.getMessage()));
+        }
+
+        @Test
+        @DisplayName("时间窗填 0 必须报错，并告诉他「要整个期间请留空」")
+        void rejectsZeroWindow() {
+            // 0 会被理解成「入科那一刻」，而那个瞬间几乎不可能有检验结果。
+            // 用户真正想要的「整个停留」应该留空。只报「参数不合法」帮不上忙。
+            CohortFilterParser.InvalidFilterException e = assertThrows(
+                    CohortFilterParser.InvalidFilterException.class,
+                    () -> CohortFilterParser.parse(
+                            "{\"observations\":[{\"itemCode\":\"oi_cvp\",\"withinHours\":0}]}"));
+            assertTrue(e.getMessage().contains("留空"),
+                    "报文必须指出正确做法：" + e.getMessage());
+        }
+
+        @Test
+        @DisplayName("缺 itemCode 的条件必须被拒，不能静默丢掉")
+        void rejectsMissingItemCode() {
+            // 若放过去，CohortFilter 会把它丢掉，于是「填了一条观察项条件」
+            // 而系统一条都没加——返回 6,623 条，人数看起来还很大，正好「合理」。
+            CohortFilterParser.InvalidFilterException e = assertThrows(
+                    CohortFilterParser.InvalidFilterException.class,
+                    () -> CohortFilterParser.parse(
+                            "{\"observations\":[{\"itemName\":\"CVP\",\"min\":10}]}"));
+            assertTrue(e.getMessage().contains("itemCode"), "报文：" + e.getMessage());
+        }
+
+        @Test
+        @DisplayName("条件对象里的未知键必须报错")
+        void rejectsUnknownKeyInsideItem() {
+            // 前端把 itemCode 拼成 itemcode 时若静默跳过，用户会得到一个
+            // 「没有任何项目条件、却返回全部病人」的队列，而页面显示「共 6,623 条」。
+            CohortFilterParser.InvalidFilterException e = assertThrows(
+                    CohortFilterParser.InvalidFilterException.class,
+                    () -> CohortFilterParser.parse(
+                            "{\"observations\":[{\"itemcode\":\"oi_cvp\",\"min\":10}]}"));
+            assertTrue(e.getMessage().contains("itemcode"), "报文应点名那个键：" + e.getMessage());
+        }
+
+        @Test
+        @DisplayName("超过 8 条项目条件必须被拒")
+        void rejectsTooManyItems() {
+            StringBuilder sb = new StringBuilder("{\"labs\":[");
+            for (int i = 0; i < 9; i++) {
+                sb.append(i == 0 ? "" : ",").append("{\"itemCode\":\"x").append(i).append("\"}");
+            }
+            sb.append("]}");
+            String json = sb.toString();
+            CohortFilterParser.InvalidFilterException e = assertThrows(
+                    CohortFilterParser.InvalidFilterException.class,
+                    () -> CohortFilterParser.parse(json));
+            assertTrue(e.getMessage().contains("最多 8 条"), "报文：" + e.getMessage());
+        }
+
+        // ---------------------------------------------------------------- 归一与回显
+
+        @Test
+        @DisplayName("只按检验筛时 isEmpty() 必须为 false")
+        void itemOnlyFilterIsNotEmpty() {
+            // isEmpty() 为真时，按空条件短路取全量的路径会绕开这个条件，
+            // 结果是「筛了检验却返回全部病人」——页面看不出任何异常。
+            assertFalse(CohortFilterParser.parse(
+                    "{\"labs\":[{\"itemCode\":\"502338\"}]}").isEmpty(),
+                    "只有检验条件时 isEmpty() 必须为 false");
+        }
+
+        @Test
+        @DisplayName("编码两侧空白被 trim，名称超长被截断而不是报错")
+        void normalizesCodeAndName() {
+            // 编码带空白会让子查询一条都匹配不上，而 SQL 不报错、只返回 0 行——
+            // 「共 0 条」看起来像「这个项目没人做过」。
+            StringBuilder longName = new StringBuilder();
+            for (int i = 0; i < 200; i++) {
+                longName.append('名');
+            }
+            CohortFilter f = CohortFilterParser.parse(
+                    "{\"labs\":[{\"itemCode\":\"  502338  \",\"itemName\":\"" + longName + "\"}]}");
+            ItemFilter it = f.labs().get(0);
+            assertAll(
+                    () -> assertEquals("502338", it.itemCode(), "编码必须 trim"),
+                    () -> assertEquals(128, it.itemName().length(),
+                            "名称是回显标签，按字典列宽截断即可，不该为一个标签拒掉整个查询"));
+        }
+
+        @Test
+        @DisplayName("回显必须写清时间口径，且两者的「全程」不是同一个词")
+        void describeCarriesScope() {
+            // 同一个数值配不同的时间窗就是不同的队列。回显只写「乳酸 >2」时，
+            // 复核的人无法判断当初用的是哪一个，按它重跑很可能得到另一个队列，
+            // 而两份记录看起来一字不差。
+            //
+            // 观察项按 stay_id 关联（停留全程），检验按 encounter_id 关联
+            // （住院全程，含入 ICU 之前）。共用一个词会让回显说一件它没做的事。
+            String obs = String.join(" | ", CohortFilterParser.parse(
+                    "{\"observations\":[{\"itemCode\":\"oi_cvp\",\"itemName\":\"CVP\",\"min\":10},"
+                            + "{\"itemCode\":\"oi_xl\",\"itemName\":\"心率\",\"max\":50,"
+                            + "\"withinHours\":6}]}").describe());
+            String lab = String.join(" | ", CohortFilterParser.parse(
+                    "{\"labs\":[{\"itemCode\":\"502338\",\"itemName\":\"*肌酐\",\"min\":200}]}")
+                    .describe());
+
+            assertAll(
+                    () -> assertEquals("观察项：CVP ≥10（停留全程） 且 心率 ≤50（入科 6h 内）", obs,
+                            "观察项回显，实际：" + obs),
+                    () -> assertEquals("检验：*肌酐 ≥200（住院全程）", lab,
+                            "检验回显，实际：" + lab));
+        }
+
+        @Test
+        @DisplayName("漏斗步骤名带上时间口径——「观察项 2 项」看不出是全程还是入科 6 小时")
+        void stepLabelCarriesScope() {
+            // 漏斗标签会被原样抄进标书与 STROBE 流程图。
+            List<String> labels = CohortFilterSql.compileSteps(CohortFilterParser.parse(
+                            "{\"observations\":[{\"itemCode\":\"oi_cvp\",\"itemName\":\"CVP\","
+                                    + "\"min\":10},{\"itemCode\":\"oi_xl\",\"itemName\":\"心率\","
+                                    + "\"max\":50,\"withinHours\":6}]}"), DB, true)
+                    .stream().map(CohortFilterSql.Condition::label).toList();
+            assertTrue(labels.contains("观察项「CVP ≥10（停留全程）」且「心率 ≤50（入科 6h 内）」"),
+                    "步骤名：" + labels);
+        }
+
+        @Test
+        @DisplayName("N 个观察项仍算漏斗上的一步")
+        void allItemsAreOneStep() {
+            long steps = CohortFilterSql.compileSteps(CohortFilterParser.parse(
+                            "{\"observations\":[{\"itemCode\":\"a\"},{\"itemCode\":\"b\"},"
+                                    + "{\"itemCode\":\"c\"}]}"), DB, true)
+                    .stream().filter(c -> c.label().startsWith("观察项")).count();
+            assertEquals(1, steps, "三个观察项的「且」是漏斗上的一步，不是三步");
+        }
+
+        @Test
+        @DisplayName("同名项目写两条条件必须都保留——两条是「既出现过高值也出现过低值」")
+        void keepsDuplicateItemCodes() {
+            // 去重会让后一条被静默丢掉，队列人数变大而无人知晓。
+            // 在 EXISTS 语义下，同一个项目写两条是**有意义**的：
+            // 「CVP ≥10 且 CVP ≤3」表示「这个病人两个方向都出现过」。
+            CohortFilter f = CohortFilterParser.parse(
+                    "{\"observations\":[{\"itemCode\":\"oi_cvp\",\"min\":10},"
+                            + "{\"itemCode\":\"oi_cvp\",\"max\":3}]}");
+            assertEquals(2, f.observations().size(), "不得按编码去重");
+        }
+
+        /** 子串出现次数 */
         private static int count(String hay, String needle) {
             int n = 0;
             for (int i = hay.indexOf(needle); i >= 0; i = hay.indexOf(needle, i + needle.length())) {

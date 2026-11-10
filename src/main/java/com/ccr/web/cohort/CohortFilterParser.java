@@ -46,18 +46,32 @@ public final class CohortFilterParser {
             // filter_json 会被原样存进 research_dataset（DatasetBuilderService:109），
             // 老数据集重建时会原样拿它再过一次 parser。若不认这个字段，
             // 那些数据集在重建时直接 400 —— 数据一行没坏，却从此打不开。
-            "diagnosisKeyword", "diagnosisKeywords", "diagnosisMode");
+            "diagnosisKeyword", "diagnosisKeywords", "diagnosisMode",
+            // 观察项与检验：结构与诊断不同——它们不是「一串词」，而是
+            // 「若干个 {项目编码, 数值区间, 时间窗}」。名称、单位、参考区间
+            // 都在 dim_item 里，条件本身只带编码与显示名。
+            "observations", "observationMatch", "labs", "labMatch");
 
     /**
-     * 诊断关键词个数上限。
+     * 单个列表的条数上限（诊断 / 观察项 / 检验各自独立计）。
      *
-     * <p><b>为什么要有上限：</b>一个研究队列的诊断纳排条件设到第 9 个，
-     * 通常意味着研究者真正想要的是「这几个病的合集」，那应该用 ANY 或换一种
-     * 分组方式，而不是在这里继续叠 AND。不设上限还有一层现实风险：
-     * 每个诊断一个 EXISTS 子查询，几十个叠上去的 SQL 不会报错，只会变慢，
+     * <p><b>为什么要有上限：</b>一个研究队列的纳排条件设到第 9 个，
+     * 通常意味着研究者真正想要的是「这几个的合集」，那应该用 ANY 或换一种
+     * 分组方式，而不是继续叠 AND。不设上限还有一层现实风险：
+     * 每个条件一个 EXISTS 子查询，几十个叠上去的 SQL 不会报错，只会变慢，
      * 而「慢了」在页面上表现为超时，排查方向会跑到数据库负载上。
      */
-    private static final int MAX_DIAG_KEYWORDS = 8;
+    private static final int MAX_LIST_ITEMS = 8;
+
+    /**
+     * 项目条件对象内允许的键。
+     *
+     * <p>用 {@link LinkedHashSet} 而不是 {@code Set.of}：这份集合会被拼进
+     * 「可用键：…」的报文里，{@code Set.of} 的迭代顺序在不同 JVM 上不保证一致，
+     * 同一条错误在不同机器上会给出不同顺序的提示——测试也无法稳定断言它。
+     */
+    private static final Set<String> ITEM_FIELDS = new LinkedHashSet<>(
+            List.of("itemCode", "itemName", "min", "max", "withinHours"));
 
     /** 明确的拒绝原因，供 Controller 转成 400 */
     public static class InvalidFilterException extends RuntimeException {
@@ -205,13 +219,22 @@ public final class CohortFilterParser {
         // 设下限会让合法查询被拒——而研究者拿到的是一句「关键词太短」的 400，
         // 他无从知道该补什么字。
         List<String> diagnosisKeywords = diagnosisKeywords(root);
-        CohortFilter.DiagMode diagnosisMode = diagnosisMode(root);
+        CohortFilter.MatchMode diagnosisMode = matchMode(root, "diagnosisMode");
+
+        // 观察项与检验：三块条件共用同一套「项目 + 区间 + 时间窗」解析。
+        // 只传表名与粒度名，语法与校验只有一份——两份实现迟早会在
+        // 「min>max 该不该拦」这类细节上分叉，而分叉的表现是「同一组数字
+        // 填进两块位置，一块报错一块不报」，用户无从判断该信哪个。
+        List<ItemFilter> observations = itemFilters(root, "observations", "观察项");
+        List<ItemFilter> labs = itemFilters(root, "labs", "检验");
 
         return new CohortFilter(textField(root, "keyword"), ageMin, ageMax, genders,
                 sofaMin, sofaMax, apacheMin, apacheMax, kdigoMin, kdigoMax,
                 from, to, losMin, losMax, onlyDeceased,
                 sortBy, Boolean.TRUE.equals(sortDesc), drugKeyword,
-                diagnosisKeywords, diagnosisMode);
+                diagnosisKeywords, diagnosisMode,
+                observations, matchMode(root, "observationMatch"),
+                labs, matchMode(root, "labMatch"));
     }
 
     /**
@@ -248,8 +271,8 @@ public final class CohortFilterParser {
         }
         // 上限先于遍历判断：一是报文可预测（说清「最多 8 个」而不是只说参数错），
         // 二是别让人用一个十万元素的数组先把内存撑起来，再被告知「太多了」
-        if (n.size() > MAX_DIAG_KEYWORDS) {
-            throw new InvalidFilterException("诊断最多 " + MAX_DIAG_KEYWORDS + " 个，实际 "
+        if (n.size() > MAX_LIST_ITEMS) {
+            throw new InvalidFilterException("诊断最多 " + MAX_LIST_ITEMS + " 个，实际 "
                     + n.size() + " 个。若要查「这几个病任意一个」，请把连接方式改成「或」");
         }
         List<String> out = new ArrayList<>(n.size());
@@ -269,21 +292,106 @@ public final class CohortFilterParser {
      * <p><b>由枚举的 {@code name()} 反查，不在本类里另写一份字符串常量。</b>
      * 两份常量就有分叉的可能：将来枚举加一个 {@code NOT}，
      * 这里若没跟着加，用户传 {@code NOT} 会被报「不支持」——而它在别处是支持的。
+     *
+     * <p>诊断 / 观察项 / 检验三处共用本方法，只是字段名不同。
+     *
+     * @param field 字段名（{@code diagnosisMode} / {@code observationMatch} / {@code labMatch}）
      */
-    private static CohortFilter.DiagMode diagnosisMode(JsonNode root) {
-        String v = textField(root, "diagnosisMode");
+    private static CohortFilter.MatchMode matchMode(JsonNode root, String field) {
+        String v = textField(root, field);
         if (v == null) {
-            return CohortFilter.DiagMode.ALL;
+            return CohortFilter.MatchMode.ALL;
         }
-        for (CohortFilter.DiagMode m : CohortFilter.DiagMode.values()) {
+        for (CohortFilter.MatchMode m : CohortFilter.MatchMode.values()) {
             if (m.name().equalsIgnoreCase(v)) {
                 return m;
             }
         }
         // 报错时把两个取值连同它们的中文含义一起给出：
         // 「且」与「或」的差别会让队列人数一增一减，用户必须当场看懂自己选了什么
-        throw new InvalidFilterException("字段「diagnosisMode」只能是 ALL（且，全部命中）"
+        throw new InvalidFilterException("字段「" + field + "」只能是 ALL（且，全部命中）"
                 + "或 ANY（或，命中任一），实际「" + v + "」");
+    }
+
+    /**
+     * 读一组项目条件（观察项或检验）。
+     *
+     * <p><b>结构与 {@code diagnosisKeywords} 不同，必须分开解析：</b>
+     * 诊断条件是「一串词」，而项目条件是「若干个对象」——每个对象带
+     * 项目编码、数值区间、时间窗。把两者硬塞进同一套解析，
+     * 就会在「诊断能不能带数值」这种问题上留下一个没人回答的洞。
+     *
+     * <p><b>对象内出现未知键一律报错。</b>理由同本类开篇：前端把
+     * {@code itemCode} 拼成 {@code itemcode} 时，若静默跳过，
+     * 用户会得到一个「没有任何项目条件、却返回全部病人」的队列，
+     * 而页面显示「共 6,623 条」，看起来完全正常。
+     *
+     * @param field 字段名（{@code observations} / {@code labs}）
+     * @param label 中文名，用于报文（「观察项」/「检验」）
+     */
+    private static List<ItemFilter> itemFilters(JsonNode root, String field, String label) {
+        JsonNode n = root.get(field);
+        if (n == null || n.isNull()) {
+            return List.of();
+        }
+        if (!n.isArray()) {
+            throw new InvalidFilterException("字段「" + field + "」应为对象数组"
+                    + "（每个元素形如 {\"itemCode\":\"oi_cvp\",\"min\":10}），实际是 "
+                    + n.getNodeType());
+        }
+        if (n.size() > MAX_LIST_ITEMS) {
+            throw new InvalidFilterException(label + "条件最多 " + MAX_LIST_ITEMS + " 条，实际 "
+                    + n.size() + " 条。若要查「这几个项目任意一个」，请把连接方式改成「或」");
+        }
+        List<ItemFilter> out = new ArrayList<>(n.size());
+        for (JsonNode e : n) {
+            out.add(itemFilter(e, field, label));
+        }
+        return out;
+    }
+
+    /** 单个项目条件对象 → {@link ItemFilter} */
+    private static ItemFilter itemFilter(JsonNode e, String field, String label) {
+        if (!e.isObject()) {
+            throw new InvalidFilterException("字段「" + field + "」的元素应为对象"
+                    + "（形如 {\"itemCode\":\"oi_cvp\",\"min\":10}），实际是 " + e.getNodeType());
+        }
+        e.fieldNames().forEachRemaining(k -> {
+            if (!ITEM_FIELDS.contains(k)) {
+                throw new InvalidFilterException("字段「" + field + "」的元素里有未知键「" + k
+                        + "」，可用键：" + String.join(", ", ITEM_FIELDS));
+            }
+        });
+
+        String code = textField(e, "itemCode");
+        if (code == null) {
+            // 没有编码的条件无法生成任何 SQL。若放过去，{@code CohortFilter} 会把它丢掉，
+            // 于是用户「填了一条观察项条件」而系统一条都没加——人数看起来还很大，
+            // 正好「合理」。必须在入口拦住。
+            throw new InvalidFilterException("字段「" + field + "」的每条条件都必须有「itemCode」"
+                    + "（项目编码，如观察项 oi_cvp、检验 502338）");
+        }
+        String name = textField(e, "itemName");
+        Double min = doubleField(e, "min");
+        Double max = doubleField(e, "max");
+        if (min != null && max != null && min > max) {
+            // 静默交换两者等于替用户改条件；而这种条件的查询结果恒为 0，
+            // 用户会以为「没有病人同时满足」，实际是他把上下限填反了
+            throw new InvalidFilterException(label + "「" + (name == null ? code : name)
+                    + "」的下限 " + trimNum(min) + " 大于上限 " + trimNum(max) + "，请检查");
+        }
+        Integer within = intField(e, "withinHours");
+        if (within != null) {
+            // 0 会被理解成「入科那一刻」，而那个瞬间几乎不可能有检验结果 ——
+            // 用户真正想要的「整个停留」应该留空，不该填 0。
+            // 负数是笔误。两者都当场拒绝，并说清正确做法。
+            if (within < 1 || within > ItemFilter.MAX_WITHIN_HOURS) {
+                throw new InvalidFilterException(label + "「" + (name == null ? code : name)
+                        + "」的时间窗应在 1–" + ItemFilter.MAX_WITHIN_HOURS
+                        + " 小时之间，实际 " + within + "。要查整个期间请留空（不填即可）");
+            }
+        }
+        return new ItemFilter(code, name, min, max, within);
     }
 
     // ---------- 取值辅助：类型与取值域统一在这里拒绝 ----------
