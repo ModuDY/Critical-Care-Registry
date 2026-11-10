@@ -742,19 +742,58 @@
                 var rows = (d.datasets && d.datasets.rows) || [];
                 var list = el('dsOptions');
                 list.innerHTML = '';
+
+                /**
+                 * 本课题的数据集排在建议最前，并逐条标明归属。
+                 *
+                 * <p><b>为什么不能平铺：</b>本页的口径条已经写明「在给哪个课题出包」，
+                 * 而建议清单此前把全院数据集混在一起、只按创建时间倒序。
+                 * 于是用户在两个名字相近的数据集之间凭空猜，猜错的代价由
+                 * project.scope 在预检时才拦下来——拦得住，但之前每一次都得靠眼力。
+                 *
+                 * <p>行数与批次一并写进 label：同一课题常有多份（重建过的），
+                 * 靠这两个数才能认出「与当前队列同一批」的那一份。
+                 */
+                var mine = [];
+                var others = [];
                 rows.forEach(function (r) {
                     if (!r.datasetCode) {
                         return;
                     }
+                    if (projectCode && r.projectCode === projectCode) {
+                        mine.push(r);
+                    } else {
+                        others.push(r);
+                    }
+                });
+
+                function addOption(r, isMine) {
                     var opt = document.createElement('option');
                     opt.value = r.datasetCode;
-                    opt.label = (r.datasetName || '') +
-                        (r.buildStatus === 'ready' ? '' : '（' + (r.buildStatus || '未就绪') + '）');
+                    opt.label = (isMine ? '［本课题］'
+                            : (r.projectCode ? '［' + r.projectCode + '］' : '［未关联课题］'))
+                        + (r.datasetName || '')
+                        + (r.rowCount ? ' · ' + Number(r.rowCount).toLocaleString('zh-CN') + ' 行' : '')
+                        + (r.snapshotBatch ? ' · 批 ' + r.snapshotBatch : '')
+                        + (r.buildStatus === 'ready' ? '' : '（' + (r.buildStatus || '未就绪') + '）');
                     list.appendChild(opt);
-                });
-                el('dsHint').textContent = rows.length
-                    ? '可从建议里选，也可直接填编码。建议里的数据集共 ' + rows.length + ' 个。'
-                    : '当前还没有登记过数据集，可直接填编码。';
+                }
+
+                mine.forEach(function (r) { addOption(r, true); });
+                others.forEach(function (r) { addOption(r, false); });
+
+                if (!projectCode) {
+                    el('dsHint').textContent = rows.length
+                        ? '可从建议里选，也可直接填编码。建议里的数据集共 ' + rows.length + ' 个。'
+                        : '当前还没有登记过数据集，可直接填编码。';
+                } else if (mine.length) {
+                    el('dsHint').textContent = '本课题有 ' + mine.length + ' 份数据集（已排在最前），'
+                        + '其它 ' + others.length + ' 份属于别的课题或未关联——出包时口径校验会拦下后者。';
+                } else {
+                    el('dsHint').textContent = '本课题还没有建过数据集。下方 ' + others.length
+                        + ' 份都不是本课题的，选它们会被口径校验拦下；'
+                        + '建议先去「看数据集」按本课题条件建一份。';
+                }
             } catch (e) {
                 el('dsHint').textContent = '数据集清单读取失败（' + (e.detail || e.message)
                     + '），可直接填编码。';

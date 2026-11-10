@@ -182,7 +182,8 @@ public class DatasetService {
         try (Statement st = c.createStatement();
              ResultSet rs = st.executeQuery(
                      "SELECT dataset_code, dataset_name, project_code, table_name, row_count, "
-                     + "column_count, build_status, data_layer, last_build_time, description "
+                     + "column_count, build_status, data_layer, last_build_time, description, "
+                     + "snapshot_batch "
                      + "FROM " + db + ".research_dataset WHERE del_flag = '0' "
                      + "ORDER BY create_time DESC")) {
             while (rs.next()) {
@@ -198,6 +199,9 @@ public class DatasetService {
                 java.sql.Timestamp t = rs.getTimestamp("last_build_time");
                 r.put("lastBuildTime", t == null ? null : t.toLocalDateTime().toString());
                 r.put("description", rs.getString("description"));
+                // 批次随列表返回：出包页要按「本课题 + 同一批」挑数据集，
+                // 只给编码与行数的话，用户只能凭记忆认出哪一份是当前口径的
+                r.put("snapshotBatch", rs.getString("snapshot_batch"));
                 rows.add(r);
             }
             slot.put("available", true);
