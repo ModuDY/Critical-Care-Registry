@@ -186,7 +186,13 @@ public class ApiController {
                                              @RequestParam(defaultValue = "") String filter,
                                              @RequestParam(defaultValue = "") String projectCode) {
         ScopeArg arg = scopeArg(filter, projectCode);
-        Map<String, Object> m = variables.stats(module, arg.filter);
+        // 【批次必须真的传给服务，不能只在 withScope 里报出去】
+        // 此前这里只传 arg.filter：含 SOFA / APACHE II / KDIGO 区间的条件在
+        // CohortFilterSql 里是子查询里的谓词，不钉批次就是跨批次取 MAX。
+        // 于是响应体写着「批次 20261109」（withScope 把它报给前端），
+        // 而那条 SQL 根本没钉 —— 页面会把这个批号当成事实展示给用户。
+        // 条件一处、批次另一处，正是本轮在消灭的那种分叉。
+        Map<String, Object> m = variables.stats(module, arg.filter, arg.batch());
         return withScope(m, arg);
     }
 
@@ -200,7 +206,9 @@ public class ApiController {
         // 一个按队列、一个按全库，用户会看到「覆盖 82%，范围 0.5–38.2」这种
         // 两边都算得通、并排看才矛盾的组合
         ScopeArg arg = scopeArg(filter, projectCode);
-        return withScope(variables.detail(module, code, arg.filter), arg);
+        // 同上：覆盖率与详情必须与页面声称的批次同源，否则「覆盖 82%」与
+        // 页面上的批号对不上，而这种不一致在界面上完全看不出来
+        return withScope(variables.detail(module, code, arg.filter, arg.batch()), arg);
     }
 
     /**

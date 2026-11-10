@@ -106,6 +106,28 @@
     .v-stats .warn { color: var(--warn-text); }
     .v-stats .bad { color: var(--bad-text); }
 
+    /* 行可点：整行是「展开这个变量」的点击区。
+       不另加一列加号按钮——字典是给人扫读的，多一列操作列会把
+       「名称 / 编码 / 类型…」的横向比较挤散，而本页的第一需求就是比较。 */
+    .var-row { cursor: pointer; }
+    .var-row:hover td { background: var(--line-2); }
+    .var-row.is-open td { background: var(--navy-tint); }
+
+    /* 展开行：单变量的取值分布。
+       底色与 hover 同族但要更浅，让人看出它是「附在上一条下面」而不是新的一条。 */
+    .var-detail td {
+        background: #FAFCFE;
+        padding: 2px 14px 14px;
+        font-size: var(--fs-note);
+        line-height: 1.9;
+        color: var(--sub);
+        border-bottom: 1px solid var(--line-2);
+    }
+    .var-detail .k { color: var(--sub); margin-right: 6px; }
+    .var-detail .b { color: var(--ink); margin-right: 18px; }
+    .var-detail .bad { color: var(--bad-text); }
+    .var-detail .warn { color: var(--warn-text); }
+
     /* 变量表：名称占大部分宽度，其余列定宽收窄。
        密度是第一位的：一张字典要让读者能一屏扫过十几行做比较。 */
     .var-table {
@@ -167,6 +189,15 @@
         var DATA = { groups: [] };
         /** 各模块统计结果缓存。覆盖率是按模块整体查的，切模块时才发请求 */
         var STATS = {};
+        /**
+         * 单变量取值分布的缓存，键为 {@code module|code}。
+         *
+         * <p>与 {@link STATS} 一样只在「口径没变」时有效：两者都按队列口径算，
+         * 切换口径后一律作废（见 {@code rerun}）。
+         */
+        var DETAIL = {};
+        /** 当前展开的那个变量（{@code module|code}）；同一时刻只展开一个 */
+        var openKey = null;
         /** 从 ?code= 带进来的课题编码；空串表示本页作为独立工具打开，不落库 */
         var projectCode = '';
 
@@ -200,6 +231,10 @@
                  */
                 rerun: function () {
                     reloadLoadedModules();
+                    // 单变量的取值分布同样按口径算。不清掉的话，页面上会留着
+                    // 「有值 68%（全库）」与口径条上的「本课题 523 例」并排——
+                    // 两个数字都对，摆在一起就是错的
+                    reloadOpenDetail();
                 }
             });
         }
@@ -213,6 +248,78 @@
                 // 自己刚才那一下没生效。
                 loadStats(m, null);
             });
+        }
+
+        /**
+         * 口径变了：作废单变量缓存，并把仍展开的那一个重算。
+         *
+         * <p><b>重算而不是收起</b>：用户展开它是为了看数，收起来等于把他刚做的
+         * 动作撤销；但留着旧数就是错的。所以清缓存 + 立刻再查一次，
+         * 中间那几百毫秒显示「正在统计」。
+         */
+        function reloadOpenDetail() {
+            DETAIL = {};
+            if (!openKey) {
+                return;
+            }
+            var parts = openKey.split('|');
+            renderGroups();
+            ensureDetail(parts[0], parts[1]);
+        }
+
+        /**
+         * 口径查询串：{@code filter} 与 {@code projectCode}。
+         *
+         * <p>抽出来是因为这条判断已经在本页两处用到（覆盖率与单变量分布），
+         * 而它有两处容易写错的地方：<b>projectCode 只能在条件确实来自课题快照时才带</b>
+         * （否则会拿这个课题的派生批次去筛另一组条件），且两者必须同时出现。
+         * 复制一份就一定会漂移，而漂移的表现是「同一页上两个数用了两套口径」。
+         */
+        function scopeQs() {
+            var qs = [];
+            var filter = CCR.ctx.effectiveFilter();
+            if (filter) {
+                qs.push('filter=' + encodeURIComponent(filter));
+            }
+            var scoped = CCR.ctx.scopeProjectCode();
+            if (scoped) {
+                qs.push('projectCode=' + encodeURIComponent(scoped));
+            }
+            return qs;
+        }
+
+        /**
+         * 按需加载单变量的取值分布（{@code GET /api/variables/{module}/detail}）。
+         *
+         * <p><b>这一页此前只有模块级覆盖率，点不开任何一个变量。</b>于是
+         * 「SOFA 这一项的值域是多少、在本队列里有多少行有值」这类问题，
+         * 页面上无从回答——而它决定了这个变量能不能进模型。
+         *
+         * <p>失败一律落到 {@code {error}}，不用 reject：展开行要能显示原因，
+         * 抛出去只会变成一个没人接的 promise。
+         */
+        async function ensureDetail(module, code) {
+            var key = module + '|' + code;
+            if (DETAIL[key]) {
+                return;
+            }
+            try {
+                var qs = scopeQs();
+                var data = await CCR.api('/api/variables/' + encodeURIComponent(module) + '/detail'
+                    + '?code=' + encodeURIComponent(code) + (qs.length ? '&' + qs.join('&') : ''));
+                if (data && data.error) {
+                    DETAIL[key] = { error: data.error };
+                } else if (data && (data.unsupported || data.degraded)) {
+                    DETAIL[key] = { error: data.note || '该变量无法统计' };
+                } else {
+                    DETAIL[key] = data || { error: '未返回结果' };
+                }
+            } catch (e) {
+                DETAIL[key] = { error: '统计失败：' + (e.detail || e.message) };
+            }
+            if (openKey === key) {
+                renderGroups();
+            }
         }
 
         function esc(v) {
@@ -305,6 +412,8 @@
         }
 
         function itemRow(module, v) {
+            var key = module + '|' + v.code;
+            var open = openKey === key;
             var typeCell = v.type
                 ? '<span class="v-type">' + esc(v.type) + '</span>'
                 : CCR.dash;
@@ -316,7 +425,8 @@
                   esc(v.direction) + '</span>'
                 : CCR.dash;
 
-            return '<tr class="var-row" data-module="' + esc(module) + '"' +
+            var html = '<tr class="var-row' + (open ? ' is-open' : '') + '"' +
+                ' data-module="' + esc(module) + '"' +
                 ' data-code="' + esc(v.code) + '">' +
                 '<td><span class="v-name">' + esc(v.name || v.code) + '</span></td>' +
                 '<td><span class="num v-code">' + esc(v.code) + '</span></td>' +
@@ -326,6 +436,53 @@
                     refText(v.referenceRange) + '</span></td>' +
                 '<td>' + dirCell + '</td>' +
                 '</tr>';
+            // 展开行紧跟在它自己那条下面，而不是弹层：这个数与上面那行
+            // 是同一条记录的两个视角，分开放读者要自己把两处对起来
+            if (open) {
+                html += detailRow(module, v, key);
+            }
+            return html;
+        }
+
+        /**
+         * 展开行：单变量的取值分布。
+         *
+         * <p><b>这里必须写「有值行数 / 事实行」，不能也叫「覆盖率」。</b>
+         * 上面组头那个覆盖率的分母是「多少例停留有这个变量」（实体级），
+         * 这里的分母是「事实表里有多少行」（行级）。同屏并排时两个都叫覆盖率，
+         * 读者会把 33% 与 68% 当成同一个指标的两个矛盾版本——
+         * 而它们各自都对，只是回答的不是同一个问题。
+         */
+        function detailRow(module, v, key) {
+            var d = DETAIL[key];
+            var inner;
+            if (!d) {
+                inner = '<span class="muted">正在统计该变量的取值分布'
+                    + '（事实表较大时需要几秒）…</span>';
+            } else if (d.error) {
+                inner = '<span class="bad">' + esc(d.error) + '</span>';
+            } else {
+                var total = Number(d.factRows || 0);
+                var covered = Number(d.covered || 0);
+                var pct = total > 0 ? (Math.round(covered * 1000 / total) / 10) : null;
+                inner =
+                    '<span class="k">口径</span><span class="b">' + esc(d.scope || '全库')
+                        + (d.filtered ? '' : '（未按队列筛选）') + '</span>' +
+                    '<span class="k">有值行数</span><span class="b">'
+                        + CCR.n(covered) + ' / ' + CCR.n(total) + ' 行'
+                        + (pct === null ? '' : '（' + pct + '%）') + '</span>' +
+                    '<span class="k">空值行</span><span class="b">'
+                        + (d.nullRowRate === null || d.nullRowRate === undefined
+                            ? CCR.dash : d.nullRowRate + '%') + '</span>' +
+                    '<span class="k">值域</span><span class="b">'
+                        // 文本型变量的 valueMin/Max 是字典序首尾，不是数值范围；
+                        // 后端没区分这一点，故这里不做「数值范围」的措辞
+                        + (d.valueMin === null || d.valueMin === undefined
+                            ? CCR.dash : esc(String(d.valueMin)) + ' ~ '
+                              + esc(String(d.valueMax))) + '</span>' +
+                    (d.note ? '<br><span class="warn">' + esc(d.note) + '</span>' : '');
+            }
+            return '<tr class="var-detail"><td colspan="6">' + inner + '</td></tr>';
         }
 
         function renderGroups() {
@@ -609,6 +766,22 @@
                     loadStats(el.getAttribute('data-stats'), el);
                 });
             });
+            // 整行可点：展开 / 收起该变量的取值分布。
+            // 同一时刻只展开一个——同时摊开几行会让表变成一叠互不相关的数字，
+            // 而这一页的用法是「挑一个变量看一眼」。
+            document.querySelectorAll('tr.var-row').forEach(function (tr) {
+                tr.addEventListener('click', function () {
+                    var module = tr.getAttribute('data-module');
+                    var code = tr.getAttribute('data-code');
+                    var key = module + '|' + code;
+                    openKey = openKey === key ? null : key;
+                    // 就地重排：保持当前搜索词、模块筛选与已算好的覆盖率
+                    renderGroups();
+                    if (openKey === key) {
+                        ensureDetail(module, code);
+                    }
+                });
+            });
         }
 
         /**
@@ -631,15 +804,7 @@
                 // 时才一起给。后端的 projectCode 含义是「按该课题的快照取数」，
                 // 包含它绑定时所用的派生批次；条件已由用户在队列页改过时再带上它，
                 // 就会用这个课题的批次去筛另一组条件（判断只在 CCR.ctx 一处）
-                var qs = [];
-                var filter = CCR.ctx.effectiveFilter();
-                if (filter) {
-                    qs.push('filter=' + encodeURIComponent(filter));
-                }
-                var scoped = CCR.ctx.scopeProjectCode();
-                if (scoped) {
-                    qs.push('projectCode=' + encodeURIComponent(scoped));
-                }
+                var qs = scopeQs();
                 var data = await CCR.api('/api/variables/' + encodeURIComponent(module) + '/stats'
                     + (qs.length ? '?' + qs.join('&') : ''));
                 STATS[module] = data;
