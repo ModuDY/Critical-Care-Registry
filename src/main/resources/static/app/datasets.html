@@ -860,6 +860,11 @@
                         slot.appendChild(CCR.errorNotice('数据集 ' + r.datasetCode
                             + ' 已构建，但结果为空。' + (r.note || '') + bn));
                     }
+                    // 口径分叉单独一条，不并进成功提示：它是「这份数据会出不了包」
+                    // 而不是「这份数据不太理想」，两种语气的分量不一样
+                    if (r.scopeWarning) {
+                        slot.appendChild(CCR.warnNotice(r.scopeWarning));
+                    }
                     await loadAll();
                 } catch (err) {
                     showBuildError('构建失败：' + (err.detail || err.message));

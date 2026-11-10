@@ -148,6 +148,61 @@ class DatasetBatchPinTest {
         }
     }
 
+    @Nested
+    @DisplayName("条件是否与课题快照同组")
+    class ScopeWarning {
+
+        private final com.ccr.web.cohort.CohortFilter sofa8 =
+                com.ccr.web.cohort.CohortFilterParser.parse("{\"sofaMin\":8}");
+        private final com.ccr.web.cohort.CohortFilter sofa6 =
+                com.ccr.web.cohort.CohortFilterParser.parse("{\"sofaMin\":6}");
+
+        @Test
+        @DisplayName("同一组条件不提示：别让提示变成每次都响的噪声")
+        void sameCohortIsSilent() {
+            assertNull(DatasetBuilderService.scopeWarningText(
+                    "PRJ-1", "{\"sofaMin\":8}", sofa8, sofa8));
+        }
+
+        @Test
+        @DisplayName("不同条件要提示，且说清出包时会被判分叉")
+        void divergedCohortWarns() {
+            String w = DatasetBuilderService.scopeWarningText(
+                    "PRJ-1", "{\"sofaMin\":8}", sofa8, sofa6);
+            assertNotNull(w);
+            assertTrue(w.contains("不是同一组"), w);
+            assertTrue(w.contains("project.scope"), "要点名是谁会拦：" + w);
+            assertTrue(w.contains("去掉课题编码"), "亚组这种合理用法要给出口：" + w);
+        }
+
+        @Test
+        @DisplayName("课题还没绑队列、本次却带了条件：这是最常见的一条，必须提醒")
+        void projectWithoutCohortWarns() {
+            String w = DatasetBuilderService.scopeWarningText("PRJ-1", null, null, sofa8);
+            assertNotNull(w, "课题没有快照时任何非空条件都会被出包判为不一致");
+            assertTrue(w.contains("还没有绑定队列快照"), w);
+            assertTrue(w.contains("队列页"), "要给出能修的动作：" + w);
+        }
+
+        @Test
+        @DisplayName("两边都没有条件：一致，不提示")
+        void bothEmptyIsSilent() {
+            assertNull(DatasetBuilderService.scopeWarningText("PRJ-1", "  ", null,
+                    com.ccr.web.cohort.CohortFilter.empty()));
+        }
+
+        @Test
+        @DisplayName("课题条件原文坏了：只能说「无法判断」，不能说成「不一致」")
+        void unparsableProjectFilter() {
+            String w = DatasetBuilderService.scopeWarningText("PRJ-1", "{坏的", null, sofa8);
+            assertNotNull(w);
+            assertTrue(w.contains("无法判断"), w);
+            assertFalse(w.contains("分叉"),
+                    "把「判不了」说成「不一致」，用户会去重建数据集，"
+                            + "而真因是课题里那段 JSON：" + w);
+        }
+    }
+
     // ---------- 源码守卫 ----------
     //
     // 下面几条不测行为，测「这条链有没有被后来的人接回去」。

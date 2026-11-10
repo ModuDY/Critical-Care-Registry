@@ -164,6 +164,9 @@ public class DatasetBuilderService {
             }
             CohortFilterSql.Compiled where = CohortFilterSql.compile(filter, db, mysql, batch);
 
+            // 条件与课题快照是否同一组：现在说，比出包那一刻再拦便宜一个数量级
+            String scopeWarning = projectScopeWarning(c, projectCode, filter);
+
             // 先登记为 building，成功后再改 ready。倒过来不行：
             // 若建表成功但登记失败，库里会多一张没人知道的表。
             register(c, code, name, projectCode, tableName, filterJson,
@@ -194,6 +197,8 @@ public class DatasetBuilderService {
                 ok.put("snapshotBatch", batch);
                 ok.put("batchSource", batchSource);
                 ok.put("batchNote", batchNote(batchSource, batch, projectCode));
+                // 只在真有分歧时出现，key 恒定存在（值为 null）便于前端无脑判空
+                ok.put("scopeWarning", scopeWarning);
                 // 把证据状态一并返回前端：研究者需要在建完当下就知道
                 // 「这份数据能不能直接写进论文」，而不是导出时才发现有缺口
                 if (manifest != null) {
@@ -285,6 +290,85 @@ public class DatasetBuilderService {
         }
         return "未解析出派生批次（各派生表没有公共批次或尚未装载），"
                 + "指标列将跨批次取最大值——这不是可复现的口径，出包会标为「批次缺失」。";
+    }
+
+    /**
+     * 建库时提醒：这份宽表的条件与所属课题的队列快照不是同一组。
+     *
+     * <p><b>为什么现在说、而不是等出包时拦：</b>数据集一旦建好，它就成了
+     * 「课题的正式数据」——{@code research_dataset.project_code} 是这么写的。
+     * 若条件与课题快照不同，{@code project.scope} 会在出包那一刻判 FAIL，
+     * 而那时宽表已经建完、可能已经下载、甚至已经跑过统计。
+     * 在按下「构建」的当口说一句，代价只是重填一次表单。
+     *
+     * <p><b>为什么不直接拒绝：</b>亚组数据集是合理的用法。这里只负责把后果说清，
+     * 让人自己决定——真要留一个亚组，把课题编码去掉即可（它表示「这是课题的数据」，
+     * 不是「这跟课题有关」）。
+     */
+    private String projectScopeWarning(Connection c, String projectCode, CohortFilter filter) {
+        if (projectCode == null || projectCode.isBlank()) {
+            return null;
+        }
+        String text;
+        try (PreparedStatement ps = c.prepareStatement(
+                "SELECT cohort_filter FROM " + db + ".research_project "
+                + "WHERE project_code = ? AND del_flag = '0'")) {
+            ps.setString(1, projectCode.trim());
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    // 课题不存在：归属是否成立由出包侧处理，这里多说一句只会误导
+                    return null;
+                }
+                text = rs.getString(1);
+            }
+        } catch (SQLException e) {
+            log.warn("校验建库条件与课题快照是否一致失败 code={}：{}", projectCode, e.getMessage());
+            return null;
+        }
+        CohortFilter pf = null;
+        if (text != null && !text.isBlank()) {
+            try {
+                pf = com.ccr.web.cohort.CohortFilterParser.parse(text);
+            } catch (RuntimeException e) {
+                // 课题侧条件文本坏了：只能标注「无法判断」，与出包侧判 UNKNOWN 同一语义
+                pf = null;
+            }
+        }
+        return scopeWarningText(projectCode.trim(), text, pf, filter);
+    }
+
+    /**
+     * 「条件不一致」提示的判据本体 —— <b>不连库的纯函数</b>。
+     *
+     * @param rawProjectFilter 课题快照的原文；空白表示这个课题还没绑过队列
+     * @param pf               课题侧解析结果；{@code null} = 原文无法解析
+     * @param df               本次建库的条件
+     * @return 提示；{@code null} = 一致或无从比较
+     */
+    static String scopeWarningText(String projectCode, String rawProjectFilter,
+                                   CohortFilter pf, CohortFilter df) {
+        CohortFilter dataset = df == null ? CohortFilter.empty() : df;
+        boolean projectEmpty = rawProjectFilter == null || rawProjectFilter.isBlank();
+        if (projectEmpty) {
+            if (dataset.equals(CohortFilter.empty())) {
+                return null;
+            }
+            return "课题「" + projectCode + "」还没有绑定队列快照，而这份宽表带了筛选条件。"
+                    + "出包时 project.scope 会判「条件不一致」并阻断——"
+                    + "先去队列页把这一批人存成课题队列，再回来建库，两份就是同一批人了。";
+        }
+        if (pf == null) {
+            return "课题「" + projectCode + "」的队列条件原文无法解析，没法与本次条件比对。"
+                    + "出包时这一项会被标为「无法判断」（放行但包内标注），"
+                    + "要消掉它得先修好课题快照里的条件文本。";
+        }
+        if (pf.equals(dataset)) {
+            return null;
+        }
+        return "本次条件与课题「" + projectCode + "」的队列快照<b>不是同一组</b>，"
+                + "而这份宽表会记成该课题的数据。出包时 project.scope 会判口径分叉并阻断"
+                + "（包里的分母会是这一批人，而读者以为在看课题队列）。"
+                + "如果这就是你要的亚组：去掉课题编码再建，它就不代表课题。";
     }
 
     /**
