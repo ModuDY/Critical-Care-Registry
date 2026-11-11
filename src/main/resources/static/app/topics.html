@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>科研主题 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=4.7">
+    <link rel="stylesheet" href="/css/app.css?v=4.8">
 </head>
 <body>
 
@@ -64,10 +64,13 @@
             <div>
                 <section class="card" id="editorCard" hidden>
                     <h2 class="card-title" id="editorTitle">新建主题</h2>
-                    <form id="topicForm" class="tp-form">
+                    <form id="topicForm" class="fgrid">
                         <div class="field">
                             <label for="fName">主题名称 <span class="req">*</span></label>
                             <input id="fName" type="text" maxlength="128" placeholder="如「脓毒症早期识别」">
+                            <!-- 编码说明紧贴它解释的名称输入框；此前它漂在动作行
+                                 最右端，离输入框一整行宽，读者读不出它在解释什么 -->
+                            <span class="hint" id="editHint"></span>
                         </div>
                         <div class="field">
                             <label for="fParent">上级主题</label>
@@ -86,36 +89,35 @@
                             <label for="fOwner">负责人登录名</label>
                             <input id="fOwner" type="text" maxlength="64" placeholder="如 admin">
                         </div>
-                        <div class="field">
+                        <div class="field w6">
                             <label for="fYear">起始年份</label>
                             <input id="fYear" type="number" min="2000" max="2100" placeholder="2026">
                         </div>
-                        <div class="field">
+                        <div class="field w6">
                             <label for="fStatus">状态</label>
                             <select id="fStatus">
                                 <option value="ACTIVE">在研</option>
                                 <option value="ARCHIVED">已归档</option>
                             </select>
                         </div>
-                        <div class="field tp-span2">
+                        <div class="field w12">
                             <label for="fDesc">主题说明</label>
                             <textarea id="fDesc" rows="3" maxlength="1000"
                                       placeholder="研究问题是什么、边界在哪、和别的主题怎么区分"></textarea>
                         </div>
-                        <div class="field tp-span2 tp-form-actions">
+                        <div class="acts">
                             <button class="btn btn-primary" type="submit" id="btnSave">保存</button>
                             <button class="btn" type="button" id="btnCancel">取消</button>
-                            <span class="tp-hint" id="editHint"></span>
                         </div>
                     </form>
                 </section>
 
                 <section class="card" id="emptyCard">
-                    <p class="empty">
+                    <div class="empty">
                         左侧选一个主题查看详情。<br>
                         没有主题时先「新建主题」——主题是组织课题与成果的骨架，
                         没有它，论文与专利只能散落在各处。
-                    </p>
+                    </div>
                 </section>
 
                 <div id="detailPane" hidden>
@@ -161,8 +163,8 @@
                             成果
                             <span class="count">挂主题不挂课题：一篇论文常支撑多个课题</span>
                         </h2>
-                        <form id="achForm" class="tp-form">
-                            <div class="field">
+                        <form id="achForm" class="fgrid">
+                            <div class="field w4">
                                 <label for="aType">类型</label>
                                 <select id="aType">
                                     <option value="PAPER">论文</option>
@@ -173,32 +175,31 @@
                                     <option value="GUIDELINE">指南/共识</option>
                                 </select>
                             </div>
-                            <div class="field tp-span2">
+                            <div class="field w8">
                                 <label for="aTitle">标题 <span class="req">*</span></label>
                                 <input id="aTitle" type="text" maxlength="300" placeholder="论文题名 / 专利名称 / 奖项名称">
                             </div>
-                            <div class="field">
+                            <div class="field w4">
                                 <label for="aAuthors">作者</label>
                                 <input id="aAuthors" type="text" maxlength="500" placeholder="按署名顺序">
                             </div>
-                            <div class="field">
+                            <div class="field w4">
                                 <label for="aJournal">期刊 / 授予单位</label>
                                 <input id="aJournal" type="text" maxlength="200">
                             </div>
-                            <div class="field">
+                            <div class="field w4">
                                 <label for="aDate">发表日期</label>
                                 <input id="aDate" type="date">
                             </div>
-                            <div class="field">
+                            <div class="field w6">
                                 <label for="aDoi">DOI / 专利号</label>
                                 <input id="aDoi" type="text" maxlength="200">
                             </div>
-                            <div class="field">
+                            <div class="field w6">
                                 <label for="aIf">影响因子</label>
                                 <input id="aIf" type="number" step="0.001" min="0" placeholder="留空，不要填 0">
                             </div>
-                            <div class="field">
-                                <label>&nbsp;</label>
+                            <div class="acts">
                                 <button class="btn btn-primary btn-sm" type="submit">登记成果</button>
                             </div>
                         </form>
@@ -260,6 +261,11 @@
 
     .tp-tag-form { display: flex; gap: 6px; }
     .tp-tag-form input { flex: 1; min-width: 0; }
+    /* 颜色下拉六个选项都是 1–2 个字，交给 auto 宽度就只剩 44px，
+       闭合态只露出一个「灰」字，看不出这是个可以选择的东西；
+       且选中「琥珀」时控件会自己涨宽，整个表单跟着跳。
+       定宽后既不跳，也留得下最长的那个选项。 */
+    .tp-tag-form select { flex: 0 0 76px; width: 76px; }
     .tp-tag-form input,
     .tp-tag-form select,
     .tp-inline-form select,
@@ -274,19 +280,9 @@
         color: var(--text);
     }
 
-    .tp-form {
-        display: grid;
-        grid-template-columns: repeat(3, minmax(0, 1fr));
-        gap: 14px 16px;
-    }
-    .tp-form .tp-span2 { grid-column: span 2; }
-    .tp-form-actions { display: flex; align-items: center; gap: 10px; }
-    .tp-form textarea {
-        width: 100%; padding: 8px 10px; border: 1px solid var(--line);
-        border-radius: var(--r-sm); font: inherit; font-size: 13.5px; color: var(--text);
-        resize: vertical;
-    }
-    .tp-hint { font-size: var(--fs-note); color: var(--sub); }
+    /* 表单栅格用 app.css 的 .fgrid（12 列 + 显式 span）；
+       本页此前的 .tp-form / .tp-span2 / .tp-form-actions / .tp-hint
+       与 .tp-form textarea 全部删除：栅格与控件规格只允许一处定义。 */
 
     .tp-meta-grid {
         display: grid;
@@ -312,13 +308,18 @@
 
     .tp-inline-form { display: flex; gap: 8px; margin-bottom: 14px; flex-wrap: wrap; }
     .tp-inline-form select { min-width: 220px; }
+    /* 同一行的控件要一样高：这一行里输入框/下拉是 32px，按钮若按 .btn-sm
+       的 28px 会矮出 4px、还贴顶浮动，看着像没对齐。 */
+    .tp-tag-form,
+    .tp-inline-form { align-items: center; }
+    .tp-tag-form .btn,
+    .tp-inline-form .btn { height: 32px; }
 
     /* 表格里的操作按钮要小一号，否则一列按钮比内容还宽 */
     .tp-grid table .btn { padding: 3px 8px; font-size: 12px; }
 
     @media (max-width: 1100px) {
         .tp-grid { grid-template-columns: 1fr; }
-        .tp-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
         .tp-meta-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     }
 </style>
@@ -338,8 +339,10 @@
             slot.innerHTML = '';
             if (!text) return;
             var el = document.createElement('div');
+            // 提示条契约见 app.css「10. 提示条」：.notice 容器 + .b 正文，
+            // 正文不用 <p>（.notice 是 flex 容器，<p> 的上下外边距会让提示条高出 32px）
             el.className = 'notice' + (bad ? ' n-bad' : '');
-            el.innerHTML = '<div class="notice-body"><p>' + CCR.escape(text) + '</p></div>';
+            el.innerHTML = '<span class="b">' + CCR.escape(text) + '</span>';
             slot.appendChild(el);
         }
 
@@ -432,8 +435,8 @@
             })('', 0);
 
             if (!html) {
-                $('tree').innerHTML = '<p class="empty" style="padding:24px 0">还没有主题。<br>' +
-                    '先建一个一级方向，例如「脓毒症与感染性休克」。</p>';
+                $('tree').innerHTML = '<div class="empty">还没有主题。<br>' +
+                    '先建一个一级方向，例如「脓毒症与感染性休克」。</div>';
             } else {
                 $('tree').innerHTML = html;
             }
@@ -447,7 +450,7 @@
         // ---------------- 标签字典 ----------------
         function renderTagDict() {
             if (!TAGS.length) {
-                $('tagList').innerHTML = '<span class="tp-hint">还没有标签</span>';
+                $('tagList').innerHTML = '<span class="hint">还没有标签</span>';
                 return;
             }
             $('tagList').innerHTML = TAGS.map(function (t) {
@@ -532,7 +535,7 @@
                         (CAN_WRITE ? ' <a href="javascript:void 0" data-untag="' + CCR.escape(g.tagCode) +
                             '" style="text-decoration:none;color:inherit">×</a>' : '') + '</span>';
                 }).join(' ')
-                : '<span class="tp-hint">未打标</span>';
+                : '<span class="hint">未打标</span>';
 
             var used = (node.tags || []).map(function (g) { return g.tagCode; });
             $('tagPick').innerHTML = '<option value="">选择标签…</option>' + TAGS.filter(function (g) {
@@ -555,7 +558,7 @@
                             '" type="button">解除</button></td>' : '') + '</tr>';
                 });
                 return h + '</tbody></table>';
-            })() : '<p class="empty" style="padding:18px 0">尚未关联课题。关联后，主题才能聚合多个项目的数据与成果。</p>';
+            })() : '<div class="empty-line">尚未关联课题。关联后，主题才能聚合多个项目的数据与成果。</div>';
 
             // 成果
             $('achTable').innerHTML = (DETAIL.achievements || []).length ? (function () {
@@ -574,7 +577,7 @@
                             '" type="button">删除</button></td>' : '') + '</tr>';
                 });
                 return h + '</tbody></table>';
-            })() : '<p class="empty" style="padding:18px 0">尚未登记成果。</p>';
+            })() : '<div class="empty-line">尚未登记成果。</div>';
 
             $('btnEdit').hidden = !CAN_WRITE;
             $('btnNewChild').hidden = !CAN_WRITE;

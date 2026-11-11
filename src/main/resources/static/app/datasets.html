@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>数据集 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=4.7">
+    <link rel="stylesheet" href="/css/app.css?v=4.8">
 </head>
 <body>
 
@@ -23,8 +23,7 @@
 
         <!-- 课题口径条：带 ?code= 进来时由 CCR.ctx 渲染（为哪个课题建数据集、
              分母是哪批人）；直接进入时不渲染，保持原来的工具形态。 -->
-        <div class="filter-echo" id="ctxBar" hidden
-             style="margin:-10px 0 22px;border-top:0;padding-top:0"></div>
+        <div class="filter-echo ctx-bar" id="ctxBar" hidden></div>
 
         <div id="noticeSlot"></div>
 
@@ -42,28 +41,30 @@
             <!-- 预填来源说明：条件不是凭空出现的，必须说清它是从课题快照还是
                  上一页 URL 来的——否则用户会以为是自己上次填的。 -->
             <div class="notice n-info" id="buildNote" hidden style="margin-bottom:16px"></div>
-            <form id="buildForm" class="bf-grid">
-                <div class="field">
+            <form id="buildForm" class="fgrid">
+                <div class="field w6">
                     <label for="bName">数据集名称 <span class="req">*</span></label>
                     <input id="bName" type="text" maxlength="255" placeholder="如：脓毒症 SOFA≥8 队列">
                 </div>
-                <div class="field">
+                <div class="field w6">
                     <label for="bProject">所属课题编码</label>
                     <input id="bProject" type="text" maxlength="64" placeholder="可留空（独立数据集）">
                 </div>
-                <div class="field bf-wide">
+                <div class="field w12">
                     <label for="bDesc">说明</label>
                     <input id="bDesc" type="text" maxlength="2000" placeholder="纳入/排除要点">
                 </div>
-                <div class="field bf-wide">
+                <div class="field w12">
                     <label for="bFilter">筛选条件（JSON）</label>
-                    <textarea id="bFilter" rows="4"
+                    <textarea id="bFilter" class="code" rows="4"
                         placeholder='{"ageMin":18,"sofaMin":8}'></textarea>
                 </div>
-                <div class="field bf-wide bf-actions">
-                    <button class="btn btn-primary" type="submit" id="bSaveBtn">构 建</button>
+                <div class="acts">
+                    <!-- 跨页链接放在动作行行首：先读"这条条件还能去哪试"，
+                         再读"取消 / 构建"。.spacer 吃掉右侧空隙，把按钮推到行尾。 -->
+                    <a class="link-btn spacer" href="/app/cohort">去队列检索试条件</a>
                     <button class="btn" type="button" id="bCancelBtn">取 消</button>
-                    <a class="link-btn" href="/app/cohort" style="margin-left:auto">去队列检索试条件</a>
+                    <button class="btn btn-primary" type="submit" id="bSaveBtn">构 建</button>
                 </div>
             </form>
             <div id="buildError" class="filter-error" hidden></div>
@@ -89,31 +90,9 @@
 </div>
 
 <style>
-    .bf-grid {
-        display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
-        gap: 16px 20px;
-        align-items: end;
-    }
-    .bf-grid .field { margin: 0; }
-    .bf-wide { grid-column: 1 / -1; }
-    .bf-actions { display: flex; gap: 10px; align-items: center; }
-
-    /* 条件输入是给机器读的 JSON，用等宽并留出稍大的行高，
-       让它读起来像"代码"，而不是像一段随手写的备注 */
-    .bf-grid textarea {
-        width: 100%;
-        padding: 10px 11px;
-        border: 1px solid var(--line);
-        background: #FCFDFE;
-        font-family: var(--mono);
-        font-size: 12px;
-        line-height: 1.7;
-        color: var(--text-2);
-        resize: vertical;
-    }
-
-    .req { color: var(--bad-text); }
+    /* 构建表单用全站统一的 .fgrid（见 app.css）。
+       本页此前的 .bf-grid / .bf-wide / .bf-actions / .req 副本已删，
+       JSON 文本域的等宽样式提升为 app.css 的 .field textarea.code。 */
 
     /* 分层状态：行内一条极细的占比条，只表示"这一层有多少张表"，
        不作为装饰图表。行数比条数更可读，条只负责让七行之间可比。 */

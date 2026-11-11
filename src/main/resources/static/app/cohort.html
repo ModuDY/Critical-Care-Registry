@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>队列检索 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=4.7">
+    <link rel="stylesheet" href="/css/app.css?v=4.8">
 </head>
 <body>
 
@@ -43,8 +43,8 @@
             <button class="link-btn toggle" id="toggleFilter" type="button">展开</button>
         </h2>
 
-        <form id="filterForm" class="filter-grid" hidden>
-            <div class="field">
+        <form id="filterForm" class="fgrid" hidden>
+            <div class="field w4">
                 <label for="q">关键词</label>
                 <input id="q" type="text" placeholder="住院号 / 病案号 / 停留号">
             </div>
@@ -70,7 +70,7 @@
               诊断名），结果永远是 0 条且不报错 —— 看起来就像「我们院没有这种病人」。
               所以宁可少拆，并把拆出来的结果明写在输入框下面让人核对。
             -->
-            <div class="field">
+            <div class="field w4">
                 <label for="diagnosisKeywords">诊断</label>
                 <input id="diagnosisKeywords" type="text"
                        placeholder="诊断名称，多个用逗号隔开：脓毒症，急性肾损伤">
@@ -99,7 +99,7 @@
               会以为「库里没有这个药」——比没有下拉更误导。
               改成服务端 LIKE，任意关键词都能命中。
             -->
-            <div class="field">
+            <div class="field w4">
                 <label for="drugKeyword">用药</label>
                 <input id="drugKeyword" type="text"
                        placeholder="药名关键词，≥2 字，如 万古霉素">
@@ -125,10 +125,10 @@
               不可能有数值，item_value 恒为 NULL。若仍允许填区间，
               条件会永远不命中，且不报错。
             -->
-            <div class="field field-wide">
+            <div class="field w12">
                 <label for="obsAdd">观察项</label>
                 <div id="obsRows" class="item-rows"></div>
-                <div class="item-foot">
+                <div class="item-foot flex-hint-row">
                     <button type="button" id="obsAdd" class="btn btn-sm">＋ 添加观察项</button>
                     <span id="obsMatchWrap" class="item-match" hidden>
                         多个观察项之间
@@ -137,7 +137,7 @@
                             <option value="ANY">任一符合（或）</option>
                         </select>
                     </span>
-                    <span class="item-hint">不填数值 = 只看「做过这个项目」</span>
+                    <span class="hint">不填数值 = 只看「做过这个项目」</span>
                 </div>
             </div>
 
@@ -153,10 +153,10 @@
               文本结果与 <0.01 这类边界值一条都没有 —— 所以这里只做数值区间，
               不做「阳性/阴性」筛选，而不是藏起来一个做不到的入口。
             -->
-            <div class="field field-wide">
+            <div class="field w12">
                 <label for="labAdd">检验</label>
                 <div id="labRows" class="item-rows"></div>
-                <div class="item-foot">
+                <div class="item-foot flex-hint-row">
                     <button type="button" id="labAdd" class="btn btn-sm">＋ 添加检验项目</button>
                     <span id="labMatchWrap" class="item-match" hidden>
                         多个检验之间
@@ -165,11 +165,11 @@
                             <option value="ANY">任一符合（或）</option>
                         </select>
                     </span>
-                    <span class="item-hint">不填时间窗 = 该次住院全程（含入 ICU 前）</span>
+                    <span class="hint">不填时间窗 = 该次住院全程（含入 ICU 前）</span>
                 </div>
             </div>
 
-            <div class="field">
+            <div class="field w3">
                 <label>年龄（岁）</label>
                 <div class="range">
                     <input id="ageMin" type="number" min="0" max="130" placeholder="下限">
@@ -178,7 +178,7 @@
                 </div>
             </div>
 
-            <div class="field">
+            <div class="field w3">
                 <label>性别</label>
                 <div class="range" style="align-items:center;gap:16px">
                     <label class="chk"><input id="sexM" type="checkbox" value="男"> 男</label>
@@ -186,7 +186,7 @@
                 </div>
             </div>
 
-            <div class="field">
+            <div class="field w3">
                 <label>SOFA（0–24）</label>
                 <div class="range">
                     <input id="sofaMin" type="number" min="0" max="24" step="1" placeholder="下限">
@@ -195,7 +195,7 @@
                 </div>
             </div>
 
-            <div class="field">
+            <div class="field w3">
                 <label>APACHE II（0–71）</label>
                 <div class="range">
                     <input id="apache2Min" type="number" min="0" max="71" step="1" placeholder="下限">
@@ -204,7 +204,7 @@
                 </div>
             </div>
 
-            <div class="field">
+            <div class="field w3">
                 <label>KDIGO 分期（0–3）</label>
                 <div class="range">
                     <input id="kdigoMin" type="number" min="0" max="3" step="1" placeholder="下限">
@@ -213,7 +213,7 @@
                 </div>
             </div>
 
-            <div class="field">
+            <div class="field w6">
                 <label>入 ICU 日期</label>
                 <div class="range">
                     <input id="inDepartFrom" type="date">
@@ -222,7 +222,7 @@
                 </div>
             </div>
 
-            <div class="field">
+            <div class="field w3">
                 <label>停留天数</label>
                 <div class="range">
                     <input id="losDaysMin" type="number" min="0" step="0.5" placeholder="下限">
@@ -231,7 +231,7 @@
                 </div>
             </div>
 
-            <div class="field">
+            <div class="field w6">
                 <label for="sortBy">排序</label>
                 <div class="range">
                     <select id="sortBy">
@@ -249,16 +249,18 @@
                 </div>
             </div>
 
-            <div class="field">
+            <div class="field w6">
                 <label>结局</label>
                 <div class="range" style="align-items:center;gap:16px">
                     <label class="chk"><input id="onlyDeceased" type="checkbox"> 仅已故</label>
                 </div>
             </div>
 
-            <div class="field actions">
-                <button class="btn btn-primary" type="submit">查 询</button>
+            <div class="acts">
+                <!-- 次操作在左、主操作在最右：读者的视线从左上（年龄）扫到右下，
+                     落点应该是"查 询"。反过来的话，最重的那颗按钮夹在两颗之间。 -->
                 <button class="btn" type="button" id="resetBtn">重 置</button>
+                <button class="btn btn-primary" type="submit">查 询</button>
             </div>
         </form>
 
@@ -269,8 +271,11 @@
     </section>
 
     <!-- 纳排归因：回答「为什么只有这么多例」。
-         放在结果表之前——表格可能长达 200 行，归因被压到后面等于没有。 -->
-    <section class="card" id="funnelSection">
+         放在结果表之前——表格可能长达 200 行，归因被压到后面等于没有。
+         条件为空时整节收起（见 renderFunnel）：一段「尚未设置纳排条件」的说明
+         会占掉近一屏，把结果表推到首屏之外，而它说的正是「还没有东西可看」；
+         结果区的空态已经交代了同一件事。 -->
+    <section class="card" id="funnelSection" hidden>
         <h2 class="card-title">
             纳排归因
             <span class="meta" id="funnelMeta"></span>
@@ -283,42 +288,102 @@
             结果
             <span class="meta" id="total"></span>
         </h2>
-        <div id="resultNote"></div>
-        <!-- 主要诊断覆盖率：紧贴表格之上。
-             放在这里而不是页脚，是因为它的作用就是解释这张表里那些「—」：
-             读者看到一列大半是空的，第一反应是「这些病人没有诊断」（临床结论），
-             而真实原因是早年没采集（数据缺口）。两者不能长得一样。 -->
-        <div id="coverageNote"></div>
-        <!-- 观察项 / 检验的装载覆盖率：与上面那条诊断覆盖率并列，但成因不同。
-             诊断的缺口是「早年没采集」，按年份一换就能察觉；
-             观察项的缺口是「整段时间根本没装载」（只到 2025-03-12、576 个停留），
-             用户按「乳酸 >2」筛出 300 人，唯一合理的解释会是
-             「这批病人里只有 300 个乳酸升高」——而真相是另外 6,000 个停留
-             一条观察项都没有。不给分母，这个错误无法被任何页面现象发现。 -->
-        <div id="itemCoverageNote"></div>
+        <!-- 表头之上只留一行摘要：给数字与分母，不给解释。
+             原来这一段是后端 note + 诊断覆盖率 + 观察项/检验覆盖率三块叠着，
+             1440×900 下约 200px，第一屏看不到任何一行数据。 -->
+        <div id="coverageStrip" class="coverage-strip" hidden></div>
         <div id="tableSlot"></div>
         <!-- 表注：按诊断筛选时说明命中依据（匹配全部诊断类型，而不是表里那一列）。
              放在表格之后，与全站「先看数字，再看口径」的顺序一致。 -->
         <div id="tableNote"></div>
+        <!-- 完整口径与覆盖率成因。数字已经在上面的摘要行里，这里回答的是
+             「怎么算的、缺口从哪来」，故默认收起：第一次读表的人不需要，
+             要核对分母、要写进论文方法学的人一定会展开。
+             三段里全为空时整块隐藏（见 syncNoteDetail）——点开是空的更糟。 -->
+        <details class="note-detail" id="noteDetail" hidden>
+            <summary>口径与覆盖率说明</summary>
+            <!-- 后端 cohortNote：口径说明（批次、时间窗之类）。原样渲染，不加工。 -->
+            <div id="resultNote"></div>
+            <!-- 主要诊断覆盖率的完整句：它的作用就是解释表里那些「—」。
+                 读者看到一列大半是空的，第一反应是「这些病人没有诊断」（临床结论），
+                 而真实原因是早年没采集（数据缺口）。两者不能长得一样。 -->
+            <div id="coverageNote"></div>
+            <!-- 观察项 / 检验的装载覆盖率：与上面那条诊断覆盖率并列，但成因不同。
+                 诊断的缺口是「早年没采集」，按年份一换就能察觉；
+                 观察项的缺口是「整段时间根本没装载」（只到 2025-03-12、576 个停留），
+                 用户按「乳酸 >2」筛出 300 人，唯一合理的解释会是
+                 「这批病人里只有 300 个乳酸升高」——而真相是另外 6,000 个停留
+                 一条观察项都没有。不给分母，这个错误无法被任何页面现象发现。 -->
+            <div id="itemCoverageNote"></div>
+        </details>
     </section>
 </main>
 </div>
 
 <style>
-    /* 11 个字段排成栅格，窄屏自动落成单列 */
-    .filter-grid {
-        display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
-        gap: 16px 20px;
-        align-items: end;
-        padding: 0 0 4px;
+    /* ---------- 结果区文字层次 ----------
+       表头之上只留一行摘要（.coverage-strip），完整口径收进表格之后的
+       <details>。左边一道 2px 细线把它与表格分开：它是表注的抬头，
+       不是又一段正文。不换底色、不加圆角——v4.0 的「细线分节」照旧。 */
+    .coverage-strip {
+        margin: 0 0 14px;
+        padding: 3px 0 3px 12px;
+        border-left: 2px solid var(--navy-line);
+        font-size: 12.5px;
+        line-height: 1.7;
+        color: var(--sub);
+        font-variant-numeric: tabular-nums;
+        /* 保持一行：它一旦折成两行就又开始挤压表格了。
+           窄屏放不下时给省略号，全句在 title 里。 */
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
     }
-    .filter-grid .field { margin: 0; }
-    .filter-grid .actions { display: flex; gap: 10px; }
+    .coverage-strip b { font-weight: 600; color: var(--text-2); }
+    .coverage-strip .sep { color: var(--muted); }
 
-    /* 观察项 / 检验要横跨整行：一条条件有四个控件，
-       塞进 230px 的单格里必然换行折成两截，读起来像两条不同条件 */
-    .filter-grid .field-wide { grid-column: 1 / -1; }
+    .note-detail {
+        margin-top: 18px;
+        padding-top: 10px;
+        border-top: 1px solid var(--line-2);
+    }
+    .note-detail > summary {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 2px 0;
+        font-size: 12.5px;
+        color: var(--sub);
+        cursor: pointer;
+        list-style: none;
+    }
+    /* 默认三角在某些浏览器里是方框，且与自绘的不一致：一律屏蔽，自己画 */
+    .note-detail > summary::-webkit-details-marker { display: none; }
+    .note-detail > summary::before {
+        content: '▸';
+        font-size: 10px;
+        color: var(--muted);
+    }
+    .note-detail[open] > summary::before { content: '▾'; }
+    .note-detail > summary:hover { color: var(--navy); }
+    .note-detail > summary:focus-visible {
+        outline: 2px solid var(--navy);
+        outline-offset: 1px;
+    }
+    /* 三个 div 可能只填了其中一个：空的那个不该留下 .caption 的上边距 */
+    .note-detail > div:empty { display: none; }
+    .note-detail[open] > summary { margin-bottom: 4px; }
+
+    /* ---------- 区间输入 ----------
+       年龄 / 性别 / SOFA / APACHE II / KDIGO / 日期 / 停留天数 按 12 栅格显式
+       分配宽度，最窄的 w2 在 1440 视口下是 163px。app.css 给 input[type=number]
+       的 min-width:88px 是为宽表单定的：两个数字框 + 连字符要 196px，
+       在这个格子里会溢出去撞右邻字段。故本页放开收缩，靠收窄内边距补回。 */
+    .fgrid .range input[type="number"],
+    .fgrid .range input[type="date"] {
+        min-width: 0;
+        padding: 0 9px;
+    }
 
     .item-rows { display: flex; flex-direction: column; gap: 8px; }
     .item-row {
@@ -356,7 +421,6 @@
         margin-top: 8px;
     }
     .item-match { font-size: 12px; color: var(--sub); }
-    .item-hint { font-size: 12px; color: var(--sub); margin-left: auto; }
     .item-empty { font-size: 12px; color: var(--sub); padding: 2px 0; }
 
     /* 展开/收起是一个正文里的动作，不是按钮：
@@ -881,17 +945,16 @@
             var qs = Object.keys(f).length
                 ? '?filter=' + encodeURIComponent(JSON.stringify(f))
                 : '';
-            var slot = document.getElementById('funnelSlot');
             try {
                 var d = await CCR.api('/api/cohort/funnel' + qs);
                 if (seq !== funnelSeq) return;
                 renderFunnel(d);
             } catch (e) {
                 if (seq !== funnelSeq) return;
-                document.getElementById('funnelMeta').textContent = '';
-                slot.innerHTML = '';
-                slot.appendChild(CCR.errorNotice(
-                    '纳排归因计算失败：' + (e.detail || e.message)));
+                // 走 renderFunnel 的错误分支，而不是在这里另写一份：那一份还要
+                // 负责把整节显示出来（条件为空时它是收起的），漏了就会把错误
+                // 写进一个看不见的区块——页面上表现为「纳排归因没出来」。
+                renderFunnel({ error: '纳排归因计算失败：' + (e.detail || e.message) });
             }
         }
 
@@ -938,8 +1001,13 @@
         function renderFunnel(d) {
             var meta = document.getElementById('funnelMeta');
             var slot = document.getElementById('funnelSlot');
+            var section = document.getElementById('funnelSection');
 
             if (d.error) {
+                // 出错时这一节必须留着：错误提示就挂在它下面。
+                if (section) {
+                    section.hidden = false;
+                }
                 meta.textContent = '';
                 slot.innerHTML = '';
                 slot.appendChild(CCR.errorNotice(d.error));
@@ -951,13 +1019,21 @@
 
             if (!steps.length) {
                 // 没设条件时不应画一条「100%」的假漏斗，那看起来像做过纳排分析。
+                //
+                // 也不要摆一句「尚未设置纳排条件」：这句话要说的正是「还没有东西
+                // 可看」，而它带标题加留白会占掉近一屏，把结果表推到首屏之外——
+                // 结果区的空态（没有匹配的记录 / 队列为空）已经交代了同一件事。
+                // 故整节收起：页面上不存在的区块，不会被读成「这里出错了」。
                 meta.textContent = '';
-                slot.innerHTML =
-                    '<div class="empty">' +
-                    '<div class="t">尚未设置纳排条件</div>' +
-                    '<div class="d">填写条件并查询后，这里会逐条列出每一步排除了多少人，' +
-                    '数字可直接用于 STROBE 流程图。</div></div>';
+                slot.innerHTML = '';
+                if (section) {
+                    section.hidden = true;
+                }
                 return;
+            }
+
+            if (section) {
+                section.hidden = false;
             }
 
             // 单位必须是「条停留」而不是「例」：这里的 base / finalCount 都是
@@ -1043,9 +1119,14 @@
          * 读者会以为查询出了问题，反而去排查接口。
          *
          * <p><b>与后端 note 的关系：同一句话只说一遍。</b>后端 cohortNote 也会在
-         * note 里写覆盖率（覆盖率低时还带更细的年份断层数字），而 note 同样渲染在
-         * 表格上方。两边都写就会出现两句几乎相同的覆盖率贴在表格上方。
+         * note 里写覆盖率（覆盖率低时还带更细的年份断层数字），而 note 与这一句
+         * 现在并排收在同一个 details 里。两边都写就会出现两句几乎相同的覆盖率
+         * 挨在一起——展开一次要读两遍同一件事。
          * 故先看 note 是否已经给出同一组分子分母：给了就以 note 为准，这里不再重复。
+         *
+         * <p><b>去重判据不要动</b>：它比对的是分子分母这两个数字而不是措辞，
+         * 措辞会改，数字不会。摘要行（{@link renderCoverageStrip}）不参与这条去重：
+         * 它只给数字、不给句子，与这句话不构成重复。
          *
          * @param {?{covered:number,total:number,percent:number}} cov 后端 diagnosisCoverage
          * @param {?string} note 后端返回的口径说明（resultNote 渲染的那一段）
@@ -1109,10 +1190,151 @@
         }
 
         /**
+         * 撤掉表头摘要。
+         *
+         * <p>查询发出的那一刻就要撤：上一次的数字留在「结果」标题下，
+         * 加载中的一两秒里会被读成本次条件的规模——这正是下面
+         * coverageNote / itemCoverageNote 那两行清空语句要防的事。
+         * 查询失败时同样要撤，否则一份没算出来的结果会挂着旧的分母。
+         */
+        function clearCoverageStrip() {
+            var slot = document.getElementById('coverageStrip');
+            if (!slot) {
+                return;
+            }
+            slot.innerHTML = '';
+            // 用空串而不是 removeAttribute：title 是「窄屏被截断时读全句」的兜底，
+            // 没有内容时留一个空 title 与移除它是同一个效果，少一个 API 依赖。
+            slot.title = '';
+            slot.hidden = true;
+        }
+
+        /**
+         * 覆盖率百分比：后端给了就用后端的，缺了按分子分母算。
+         *
+         * <p>必须先判 null / ''：{@code Number(null) === 0}，直接转换会把
+         * 「没给百分比」变成「覆盖 0%」。判据与 {@link renderCoverage}、
+         * {@link itemCoverageLine} 里的那两处一致——那两处各自还带着不同的
+         * 兜底分支，故不合并，这里只取百分比这一个数。
+         */
+        function coveragePercent(cov) {
+            var pct = (cov.percent === null || cov.percent === undefined || cov.percent === '')
+                ? NaN
+                : Number(cov.percent);
+            if (!isFinite(pct)) {
+                var total = Number(cov.total);
+                var covered = Number(cov.covered);
+                if (!isFinite(covered)) {
+                    covered = 0;
+                }
+                pct = total > 0 ? (covered / total) * 100 : 0;
+            }
+            // 一位小数，整数不留 .0：「100%」比「100.0%」更像结论。
+            return pct.toFixed(1).replace(/\.0$/, '') + '%';
+        }
+
+        /**
+         * 表格上方那一行摘要：只给数字与分母。
+         *
+         * <p><b>为什么要单独有这一层</b>：结果区原先在表头之上压了三段口径说明
+         * （后端 note、诊断覆盖率、观察项/检验覆盖率），1440×900 下约 200px，
+         * 打开页面第一屏看不到任何一行数据。但三段都不能删——它们回答的是
+         * 「这一列为什么大半是空的」「人为什么这么少」，删掉等于让人自己猜。
+         * 故拆成两层：规模留在这一行（读者先知道有多少、分母是多少），
+         * 成因留在表格之后的 details 里（怀疑时才展开）。
+         *
+         * <p><b>没有筛人条件时不显示</b>：全库口径下这几个覆盖率没有对照对象，
+         * 表头之上多一行只是噪声。
+         *
+         * @param {!Object} data 后端 /api/cohort 的响应
+         * @param {!Object} f 本次生效的条件
+         */
+        function renderCoverageStrip(data, f) {
+            clearCoverageStrip();
+            var slot = document.getElementById('coverageStrip');
+            if (!slot || !data || !hasRealFilter(f)) {
+                return;
+            }
+
+            // 同一句话写两份：一份纯文本给 title（窄屏被省略号截断时读全句），
+            // 一份带 <b> 给页面。由同一个入口生成，两处不会分叉。
+            var plain = [];
+            var marked = [];
+            function add(text, markedText) {
+                plain.push(text);
+                marked.push(markedText);
+            }
+
+            if (typeof data.total === 'number') {
+                add('共 ' + CCR.n(data.total) + ' 条停留',
+                    '共 <b>' + CCR.n(data.total) + '</b> 条停留');
+            }
+
+            var diag = data.diagnosisCoverage;
+            if (diag && diag.total) {
+                var diagPair = CCR.n(diag.covered || 0) + '/' + CCR.n(diag.total);
+                var diagPct = coveragePercent(diag);
+                add('主要诊断覆盖 ' + diagPair + '（' + diagPct + '）',
+                    '主要诊断覆盖 <b>' + diagPair + '</b>（' + CCR.escape(diagPct) + '）');
+            }
+
+            // 观察项 / 检验只在本次确实按它筛过时才进摘要：没筛的时候它不解释任何事。
+            var items = data.itemCoverage || {};
+            var blocks = [
+                { on: !!(f.observations && f.observations.length), cov: items.observations, label: '观察项' },
+                { on: !!(f.labs && f.labs.length), cov: items.labs, label: '检验' }
+            ];
+            blocks.forEach(function (b) {
+                if (!b.on || !b.cov || !b.cov.total) {
+                    return;
+                }
+                var pair = CCR.n(b.cov.covered || 0) + '/' + CCR.n(b.cov.total);
+                var pct = coveragePercent(b.cov);
+                add(b.label + '覆盖 ' + pair + '（' + pct + '）',
+                    b.label + '覆盖 <b>' + pair + '</b>（' + CCR.escape(pct) + '）');
+            });
+
+            if (!marked.length) {
+                return;
+            }
+
+            slot.innerHTML = marked.join('<span class="sep"> · </span>');
+            slot.title = plain.join(' · ');
+            slot.hidden = false;
+        }
+
+        /**
+         * 完整口径块的显隐。
+         *
+         * <p>三段里可能只有一段有内容（后端没给 note、覆盖率为 0/0、没按项目筛），
+         * 也可能三段全空。全空时必须把 details 整块收掉：一个点开是空的
+         * 「口径与覆盖率说明」比没有这一块更糟——读者会以为内容加载失败，
+         * 于是去排查接口，而其实是没有可说的。
+         */
+        function syncNoteDetail() {
+            var box = document.getElementById('noteDetail');
+            if (!box) {
+                return;
+            }
+            var hasContent = ['resultNote', 'coverageNote', 'itemCoverageNote']
+                .some(function (id) {
+                    var el = document.getElementById(id);
+                    return !!(el && el.innerHTML);
+                });
+            box.hidden = !hasContent;
+            // 块被收掉时顺手折回收起态：否则下次有内容时它带着上一次的展开状态，
+            // 一出现就是摊开的——那正是这一节要省的版面。
+            if (!hasContent) {
+                box.open = false;
+            }
+        }
+
+        /**
          * 观察项 / 检验的数据覆盖情况。
          *
          * <p><b>只在本次确实按观察项或检验筛过时才说话</b>：没筛的时候这段没有对象，
-         * 只是表上方多一段噪声；而这段话讲的是「为什么人这么少」，不筛的人不需要。
+         * 只是「口径与覆盖率说明」里多一段噪声；而这段话讲的是「为什么人这么少」，
+         * 不筛的人不需要。
          *
          * <p><b>成因必须写成「没装载」，不能写成「病人没做过」。</b>实测
          * {@code fact_observation} 只覆盖 576 / 6,623 条停留（8.7%）且只装到某个
@@ -1520,6 +1742,14 @@
             document.getElementById('itemCoverageNote').innerHTML = '';
             // 命中口径表注同理：上一组条件的说明不能留在新结果下面。
             document.getElementById('tableNote').innerHTML = '';
+            // 后端 note 同理：它和两个覆盖率并排收在同一个 details 里，
+            // 只清其中一个，展开时就会看到「上一组条件的解释 + 这一组还没算出来的空行」。
+            document.getElementById('resultNote').innerHTML = '';
+            // 表头摘要同理，而且它离表头最近，留着最容易被当成新结果。
+            clearCoverageStrip();
+            // 三处都清空了，details 的显隐也要跟着收：否则加载中的一两秒里
+            // 会挂着一个点开是空的「口径与覆盖率说明」。
+            syncNoteDetail();
 
             var data;
             try {
@@ -1529,7 +1759,14 @@
                 // 条件不合法时后端返回 400 并说明原因；把原因原样显示出来，
                 // 只显示「请求失败」会让用户不知道是哪个条件填错了。
                 showError(e.detail || e.message);
-                return;
+                // 上一次的口径也要撤掉：它挂在「结果」标题与被清空的表格下面，
+                // 留着就是一份没算出来的结果配着旧分母。
+                document.getElementById('resultNote').innerHTML = '';
+                clearCoverageStrip();
+                syncNoteDetail();
+                // 返回 false：调用方（提交处理）靠它区分"算出结果"与"没算出来"，
+                // 失败时不得收起表单——错误提示就在表单下面。
+                return false;
             }
 
             renderEcho(data.filter, data.filterEmpty);
@@ -1550,12 +1787,18 @@
             document.getElementById('resultNote').innerHTML =
                 data.note ? CCR.caption(CCR.escape(data.note)) : '';
 
-            // 覆盖率属于「这批数据是什么」，与 note 同级，都在表之前。
-            // 把 note 一起传进去：后端已在 note 里写过同一组数字时不再重复一遍。
+            // 覆盖率属于「这批数据是什么」，与 note 同级。完整句进 details，
+            // 表头只留一行摘要；note 一起传进去：后端已在 note 里写过同一组
+            // 数字时不再重复一遍（这条去重判据不动）。
             renderCoverage(data.diagnosisCoverage, data.note);
             // 观察项 / 检验的覆盖率与成因说明。只在本次真按项目筛过时才出现——
             // 它解释的是「人为什么这么少」，不筛的人不需要这一段。
             renderItemCoverage(data.itemCoverage, f);
+            // 表头那一行摘要：规模与分母。放在两个 render 之后，是因为它读的是
+            // 同一份后端数字，不自己算。
+            renderCoverageStrip(data, f);
+            // 三段全空时把「口径与覆盖率说明」整块收掉。
+            syncNoteDetail();
 
             // 漏斗与队列必须用同一份 filter：若两处各自拼条件，
             // 就会出现「漏斗末步 1807 / 队列 1805」，而两边单独看都正常。
@@ -1602,7 +1845,8 @@
                     '<div class="empty">' +
                     '<div class="t">没有匹配的记录</div>' +
                     '<div class="d">' + CCR.escape(emptyText) + '</div></div>';
-                return;
+                // 0 条也是一次算完的结果（0 是结论，不是失败）：调用方可以收起表单。
+                return true;
             }
 
             // 列名必须与后端 cohortRow 返回的键一致。
@@ -1686,6 +1930,8 @@
             // 表注解释的是「为什么命中行的主要诊断不是所筛的词」「命中的数在哪一列」，
             // 没有对应条件时它没有对象。故整份条件传进去，由它自己判断说哪几句。
             renderTableNote(f);
+            // 正常算完：调用方（提交处理）据此决定要不要收起表单。
+            return true;
         }
 
         /**
@@ -1735,6 +1981,35 @@
                 toggle.textContent = willOpen ? '收起' : '展开';
                 sessionStorage.setItem('ccr.cohort.filterOpen', willOpen ? '1' : '0');
             });
+
+            /**
+             * 查询成功后把表单收起，把版面让给结果。
+             *
+             * <p><b>为什么值得自动收</b>：6 行表单摊开约 420px。查完一次之后
+             * 用户的注意力已经在结果表上，表单留在原地会把表头推到首屏之外——
+             * 这正是这一页最初被抱怨的那件事。收起走的是同一个 sessionStorage
+             * 键（写成 '0'），与手动点「收起」完全等价，刷新或下次进来也一致；
+             * 不新造第二个状态，否则 reset / ?code= 进入 / 绑定队列这几条路径
+             * 都要各同步一次，迟早漏一处。
+             *
+             * <p><b>只在成功后调用</b>（见下面的 submit 处理）：条件不合法的 400
+             * 与后端 500 一律保持展开——错误提示就在表单下面，把表单收掉等于
+             * 让人对着一页结果猜自己填错了哪个字段。
+             *
+             * <p><b>不 scrollTo</b>：收起会让下方内容整体上移，读者此刻的视线
+             * 就在结果区；把人拽回页首等于让他再滚一遍。
+             *
+             * <p>已经收起时直接返回：重复写一次状态没有意义，也会把
+             * 「本来就没展开」误记成一次用户操作。
+             */
+            function collapseFilter() {
+                if (form.hidden) {
+                    return;
+                }
+                form.hidden = true;
+                toggle.textContent = '展开';
+                sessionStorage.setItem('ccr.cohort.filterOpen', '0');
+            }
 
             // 从课题工作台进来时带 ?code=；直接点主导航进来则没有。
             // 没有 code 时这一页仍然是原来的独立筛选工具，行为不变——
@@ -1806,7 +2081,13 @@
 
             form.addEventListener('submit', async function (e) {
                 e.preventDefault();
-                await render();
+                // 收起动作只挂在这里：提交是"用户要的这批人算完了"的唯一入口。
+                // 不能放进 render() 里——reset() 与首屏参数化进入都会调它，
+                // 那样一进页面或一点重置就会把表单收掉。
+                var ok = await render();
+                if (ok) {
+                    collapseFilter();
+                }
             });
 
             document.getElementById('resetBtn').addEventListener('click', async function () {

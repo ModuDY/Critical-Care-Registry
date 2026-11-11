@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>通知与提醒 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=4.7">
+    <link rel="stylesheet" href="/css/app.css?v=4.8">
 </head>
 <body>
 
@@ -26,10 +26,11 @@
 
         <div id="noticeSlot"></div>
 
-        <div class="page-actions" style="margin-bottom:24px">
-            <button class="btn" data-tab="inbox" type="button">我的通知</button>
-            <button class="btn" data-tab="rules" type="button">提醒规则</button>
-            <button class="btn" data-tab="channels" type="button">通知通道</button>
+        <!-- 页内切换条：.tabs 用下边线表达当前项，不再借用 .page-actions -->
+        <div class="tabs">
+            <button data-tab="inbox" type="button">我的通知</button>
+            <button data-tab="rules" type="button">提醒规则</button>
+            <button data-tab="channels" type="button">通知通道</button>
         </div>
 
         <!-- ============ 我的通知 ============ -->
@@ -53,12 +54,12 @@
                     手工发一条站内通知
                     <span class="count">只走站内：手工绕过规则直发短信等于把演练开关架空</span>
                 </h2>
-                <form id="sendForm" class="nt-form">
-                    <div class="field">
+                <form id="sendForm" class="fgrid">
+                    <div class="field w6">
                         <label for="sReceiver">收件人登录名 <span class="req">*</span></label>
                         <input id="sReceiver" type="text" maxlength="64" placeholder="如 li.ws">
                     </div>
-                    <div class="field">
+                    <div class="field w6">
                         <label for="sLevel">级别</label>
                         <select id="sLevel">
                             <option value="INFO">提示</option>
@@ -66,21 +67,20 @@
                             <option value="URGENT">需立即处理</option>
                         </select>
                     </div>
-                    <div class="field nt-span3">
+                    <div class="field w12">
                         <label for="sTitle">标题 <span class="req">*</span></label>
                         <input id="sTitle" type="text" maxlength="200" placeholder="一句话说清发生了什么">
                     </div>
-                    <div class="field nt-span3">
+                    <div class="field w12">
                         <label for="sContent">正文</label>
                         <textarea id="sContent" rows="3" maxlength="2000"
                                   placeholder="带上下文：哪个课题、哪个任务、下一步该做什么"></textarea>
                     </div>
-                    <div class="field">
+                    <div class="field w12">
                         <label for="sBiz">业务对象编码</label>
                         <input id="sBiz" type="text" maxlength="128" placeholder="课题/数据集/任务编码，可选">
                     </div>
-                    <div class="field nt-span2">
-                        <label>&nbsp;</label>
+                    <div class="acts">
                         <button class="btn btn-primary btn-sm" type="submit">发送</button>
                     </div>
                 </form>
@@ -99,16 +99,16 @@
 
             <div class="card">
                 <h2 class="card-title" id="ruleFormTitle">新增规则</h2>
-                <form id="ruleForm" class="nt-form">
-                    <div class="field">
+                <form id="ruleForm" class="fgrid">
+                    <div class="field w4">
                         <label for="rName">规则名称 <span class="req">*</span></label>
                         <input id="rName" type="text" maxlength="128" placeholder="如「出包完成通知课题负责人」">
                     </div>
-                    <div class="field">
+                    <div class="field w4">
                         <label for="rEvent">触发事件 <span class="req">*</span></label>
                         <select id="rEvent"></select>
                     </div>
-                    <div class="field">
+                    <div class="field w4">
                         <label for="rLevel">级别</label>
                         <select id="rLevel">
                             <option value="INFO">提示</option>
@@ -116,7 +116,7 @@
                             <option value="URGENT">需立即处理</option>
                         </select>
                     </div>
-                    <div class="field">
+                    <div class="field w4">
                         <label for="rChannels">渠道 <span class="req">*</span></label>
                         <select id="rChannels" multiple size="3">
                             <option value="SITE">站内</option>
@@ -124,33 +124,35 @@
                             <option value="EMAIL">邮件</option>
                         </select>
                     </div>
-                    <div class="field">
+                    <div class="field w4">
                         <label for="rReceivers">接收人</label>
                         <input id="rReceivers" type="text" maxlength="500"
                                placeholder="@owner / @members / @admins / 登录名或手机号，逗号分隔">
                     </div>
-                    <div class="field">
+                    <div class="field w4">
                         <label for="rDedup">去重窗口（分钟）</label>
                         <input id="rDedup" type="number" min="0" max="10080" value="0">
                     </div>
-                    <div class="field nt-span3">
+                    <div class="field w12">
                         <label for="rTitle">标题模板</label>
                         <input id="rTitle" type="text" maxlength="200" placeholder="出包完成：#projectName#">
                     </div>
-                    <div class="field nt-span3">
+                    <div class="field w12">
                         <label for="rContent">正文模板</label>
                         <textarea id="rContent" rows="3" maxlength="2000"
                                   placeholder="课题 #projectCode# 的研究包已生成（#packCode#），共 #fileCount# 个文件。#time#"></textarea>
+                        <!-- 说明文字紧贴被解释的模板框：占位符怎么写在原地说清楚，
+                             不再漂到动作行最右端（那里离模板框一整行宽） -->
+                        <span class="hint">占位符用 #变量名#；未定义的占位符会原样保留，便于发现拼错</span>
                     </div>
-                    <div class="field nt-span3">
+                    <div class="field w12">
                         <label for="rRemark">备注</label>
                         <input id="rRemark" type="text" maxlength="500" placeholder="这条规则为什么这样配">
                     </div>
-                    <div class="field nt-span3 nt-actions">
+                    <div class="acts">
                         <label class="chk"><input id="rEnabled" type="checkbox" checked> 启用</label>
-                        <button class="btn btn-primary btn-sm" type="submit">保存规则</button>
                         <button class="btn btn-sm" id="rReset" type="button">清空</button>
-                        <span class="nt-hint">占位符用 #变量名#；未定义的占位符会原样保留，便于发现拼错</span>
+                        <button class="btn btn-primary btn-sm" type="submit">保存规则</button>
                     </div>
                 </form>
             </div>
@@ -174,12 +176,12 @@
 
                 <div id="chWarnSlot"></div>
 
-                <form id="chForm" class="nt-form">
-                    <div class="field">
+                <form id="chForm" class="fgrid">
+                    <div class="field w4">
                         <label for="cName">通道名称 <span class="req">*</span></label>
                         <input id="cName" type="text" maxlength="128">
                     </div>
-                    <div class="field">
+                    <div class="field w4">
                         <label for="cProvider">接入方式</label>
                         <select id="cProvider">
                             <option value="INTEGRATION">医院集成平台</option>
@@ -187,17 +189,17 @@
                             <option value="SMTP">SMTP 邮件服务器</option>
                         </select>
                     </div>
-                    <div class="field">
+                    <div class="field w4">
                         <label for="cTimeout">超时（毫秒）</label>
                         <input id="cTimeout" type="number" min="500" max="60000" step="500">
                     </div>
 
-                    <div class="field nt-span2">
+                    <div class="field w8">
                         <label for="cEndpoint">接口地址</label>
                         <input id="cEndpoint" type="text" maxlength="500"
                                placeholder="http://10.x.x.x:8080/webservice 或 smtp.hospital.local:25">
                     </div>
-                    <div class="field">
+                    <div class="field w4">
                         <label for="cMethod">方法</label>
                         <select id="cMethod">
                             <option value="POST">POST</option>
@@ -205,49 +207,51 @@
                         </select>
                     </div>
 
-                    <div class="field nt-span2">
+                    <div class="field w8">
                         <label for="cContentType">Content-Type</label>
                         <input id="cContentType" type="text" maxlength="128"
                                placeholder="application/soap+xml;charset=utf-8">
                     </div>
-                    <div class="field">
+                    <div class="field w4">
                         <label for="cSuccess">成功标识</label>
                         <input id="cSuccess" type="text" maxlength="128" placeholder="返回体含该串即判成功，如 0000">
                     </div>
 
-                    <div class="field nt-span3">
+                    <div class="field w12">
                         <label for="cHeader">msgHeader 模板</label>
                         <textarea id="cHeader" rows="6" spellcheck="false"
                                   placeholder="平台路由与凭证所在；支持 #变量#"></textarea>
                     </div>
-                    <div class="field nt-span3">
+                    <div class="field w12">
                         <label for="cBody">msgBody 模板</label>
                         <textarea id="cBody" rows="5" spellcheck="false"
                                   placeholder="手机号与正文所在；支持 #变量#"></textarea>
                     </div>
-                    <div class="field nt-span3">
+                    <div class="field w12">
                         <label for="cEnvelope">信封模板</label>
                         <textarea id="cEnvelope" rows="8" spellcheck="false"
                                   placeholder="把两段包成最终报文，用 #msgHeader# / #msgBody# 占位"></textarea>
                     </div>
 
-                    <div class="field">
+                    <div class="field w6">
                         <label for="cCredential">凭证（只存掩码）</label>
                         <input id="cCredential" type="text" maxlength="200" placeholder="如 hip****9f2a">
                     </div>
-                    <div class="field">
+                    <div class="field w6">
                         <label for="cRemark">备注</label>
                         <input id="cRemark" type="text" maxlength="1000" placeholder="现场联系人、平台版本">
                     </div>
-                    <div class="field nt-actions">
+                    <!-- 两个开关并排：用 flex-hint-row 拿到 12px 间距与换行，
+                         不再靠页面自写的 .nt-actions -->
+                    <div class="field w12 flex-hint-row">
                         <label class="chk"><input id="cDryRun" type="checkbox"> 演练模式（不真发）</label>
                         <label class="chk"><input id="cEnabled" type="checkbox"> 启用</label>
                     </div>
 
-                    <div class="field nt-span3 nt-actions">
-                        <button class="btn btn-primary btn-sm" type="submit">保存通道</button>
+                    <div class="acts flex-hint-row">
                         <button class="btn btn-sm" id="btnPreview" type="button">渲染报文预览</button>
-                        <span class="nt-hint">预览只在本页显示报文，不向医院平台发出</span>
+                        <button class="btn btn-primary btn-sm" type="submit">保存通道</button>
+                        <span class="hint">预览只在本页显示报文，不向医院平台发出</span>
                     </div>
                 </form>
             </div>
@@ -286,12 +290,15 @@
     .nt-filter input[type="search"] {
         flex: 1;
         min-width: 240px;
-        height: 36px;
-        padding: 0 10px;
-        border: 1px solid var(--line);
+        /* 与 .field 里的控件同一档：38px 高、0 12px 内边距、--navy-line 边框。
+           此前这里是 36px + --line，同一页出现两种"输入框"，读者会以为
+           搜索框是另一个控件族。 */
+        height: 38px;
+        padding: 0 12px;
+        border: 1px solid var(--navy-line);
         border-radius: var(--r-sm);
         font: inherit;
-        font-size: 13.5px;
+        font-size: 13px;
     }
 
     /* 通知列表：一条一行，左侧色条表达级别。
@@ -326,25 +333,9 @@
     }
     .nt-ops { display: flex; flex-direction: column; gap: 6px; align-items: flex-end; }
 
-    .nt-form {
-        display: grid;
-        grid-template-columns: repeat(3, minmax(0, 1fr));
-        gap: 14px 16px;
-    }
-    .nt-span2 { grid-column: span 2; }
-    .nt-span3 { grid-column: span 3; }
-    .nt-actions { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
-    .nt-hint { font-size: var(--fs-note); color: var(--sub); }
-    .nt-form textarea {
-        width: 100%;
-        padding: 8px 10px;
-        border: 1px solid var(--line);
-        border-radius: var(--r-sm);
-        font: inherit;
-        font-size: 13px;
-        color: var(--text);
-        resize: vertical;
-    }
+    /* 表单栅格用 app.css 的 .fgrid（12 列 + 显式 span）；
+       本页此前的 .nt-form / .nt-span2 / .nt-span3 / .nt-actions / .nt-hint
+       与 .nt-form textarea 全部删除：栅格与控件规格只允许一处定义。 */
 
     /* 模板编辑框用等宽字：XML 的缩进是给人看的，比例字会让它错位 */
     #chHeader, #chBody, #chEnvelope {
@@ -391,11 +382,9 @@
     }
     .nt-pre-full { max-height: 420px; }
 
-    .nt-grid-note { font-size: var(--fs-note); color: var(--sub); margin: 0 0 12px; }
+    /* .nt-grid-note 已删：0 处引用（说明文字统一用 app.css 的 .hint） */
 
     @media (max-width: 1100px) {
-        .nt-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-        .nt-span3 { grid-column: span 2; }
         .nt-prev-grid { grid-template-columns: 1fr; }
     }
 </style>
@@ -415,8 +404,10 @@
             slot.innerHTML = '';
             if (!text) return;
             var el = document.createElement('div');
+            // 提示条契约见 app.css「10. 提示条」：.notice 容器 + .b 正文，
+            // 正文不用 <p>（.notice 是 flex 容器，<p> 的上下外边距会让提示条高出 32px）
             el.className = 'notice' + (bad ? ' n-bad' : '');
-            el.innerHTML = '<div class="notice-body"><p>' + CCR.escape(text) + '</p></div>';
+            el.innerHTML = '<span class="b">' + CCR.escape(text) + '</span>';
             slot.appendChild(el);
         }
 
@@ -433,7 +424,8 @@
         function activate(key) {
             panels.forEach(function (p) { p.hidden = p.getAttribute('data-panel') !== key; });
             tabs.forEach(function (t) {
-                t.classList.toggle('btn-primary', t.getAttribute('data-tab') === key);
+                // .tabs > button.on 是选中态（下边线），不再是 .btn-primary 色块
+                t.classList.toggle('on', t.getAttribute('data-tab') === key);
             });
             if (key === 'rules') loadRules();
             if (key === 'channels') loadChannels();
@@ -460,8 +452,8 @@
 
         function renderMessages(rows, total, truncated) {
             if (!rows.length) {
-                $('msgList').innerHTML = '<p class="empty" style="padding:32px 0">' +
-                    '没有通知。研究包完成、抽取失败、质量告警与数据集就绪会在这里出现。</p>';
+                $('msgList').innerHTML = '<div class="empty">' +
+                    '没有通知。研究包完成、抽取失败、质量告警与数据集就绪会在这里出现。</div>';
                 return;
             }
             var html = rows.map(function (m) {
@@ -553,8 +545,8 @@
         // ---------------- 规则 ----------------
         async function loadRules() {
             if (!IS_ADMIN) {
-                $('ruleTable').innerHTML = '<p class="empty" style="padding:24px 0">' +
-                    '提醒规则限管理员查看与修改。</p>';
+                $('ruleTable').innerHTML = '<div class="empty">' +
+                    '提醒规则限管理员查看与修改。</div>';
                 return;
             }
             try {
@@ -575,7 +567,7 @@
 
         function renderRules() {
             if (!RULES.length) {
-                $('ruleTable').innerHTML = '<p class="empty" style="padding:24px 0">还没有规则。</p>';
+                $('ruleTable').innerHTML = '<div class="empty">还没有规则。</div>';
                 return;
             }
             var html = '<table><thead><tr><th>规则</th><th>触发事件</th><th>渠道</th><th>接收人</th>' +
@@ -678,8 +670,8 @@
         // ---------------- 通道 ----------------
         async function loadChannels() {
             if (!IS_ADMIN) {
-                $('channelTabs').innerHTML = '<p class="empty" style="padding:24px 0">' +
-                    '通道配置限管理员。短信通道含网关地址与凭证，不对其他角色开放。</p>';
+                $('channelTabs').innerHTML = '<div class="empty">' +
+                    '通道配置限管理员。短信通道含网关地址与凭证，不对其他角色开放。</div>';
                 return;
             }
             try {

@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>研究包 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=4.7">
+    <link rel="stylesheet" href="/css/app.css?v=4.8">
 </head>
 <body>
 
@@ -28,8 +28,7 @@
     <!-- 课题口径条：带 ?code= 进来时由 CCR.ctx 渲染（为哪个课题出包、分母是哪批人、
          可否切回全库）；直接进入时不渲染，保持原来的独立工具形态。
          用 div 而不是 p：条里有按钮。 -->
-    <div class="filter-echo" id="projLine" hidden
-         style="margin:-10px 0 22px;border-top:0;padding-top:0"></div>
+    <div class="filter-echo ctx-bar" id="projLine" hidden></div>
 
     <!-- 区 1：服务状态。放在最前，因为「能不能创建」由它决定，
          用户先读表单、填完再被告知服务没起，等于白填一遍。 -->
@@ -43,43 +42,43 @@
             <span class="count">预检通过后才能出包</span>
         </h2>
 
-        <form id="packForm" class="pk-grid">
-            <div class="field">
+        <form id="packForm" class="fgrid">
+            <div class="field w4">
                 <label for="pkDataset">数据集编码 <span class="req">*</span></label>
                 <input id="pkDataset" type="text" list="dsOptions" maxlength="128"
                        placeholder="如：DS-20261107-001">
                 <datalist id="dsOptions"></datalist>
-                <p class="pk-hint" id="dsHint">可从建议里选，也可直接填编码。</p>
+                <p class="hint" id="dsHint">可从建议里选，也可直接填编码。</p>
             </div>
 
-            <div class="field">
+            <div class="field w4">
                 <label for="pkGroup">分组键</label>
                 <select id="pkGroup"></select>
-                <p class="pk-hint" id="groupHint">决定包内基线表按哪个变量分组。</p>
+                <p class="hint" id="groupHint">决定包内基线表按哪个变量分组。</p>
             </div>
 
-            <div class="field">
+            <div class="field w4">
                 <label for="pkRecipient">数据接收方 <span class="req">*</span></label>
                 <input id="pkRecipient" type="text" maxlength="255"
                        placeholder="如：心内科 张医生 / 某大学课题组">
             </div>
 
-            <div class="field">
+            <div class="field w6">
                 <label for="pkPurpose">数据用途 <span class="req">*</span></label>
                 <input id="pkPurpose" type="text" maxlength="255"
                        placeholder="如：ARDS 俯卧位通气与预后分析">
             </div>
 
-            <div class="field pk-wide">
+            <div class="field w6">
                 <label for="pkNote">备注</label>
                 <input id="pkNote" type="text" maxlength="2000" placeholder="可留空">
             </div>
 
-            <div class="field pk-wide">
+            <div class="field w12">
                 <label for="pkFilter">筛选条件（JSON）</label>
-                <textarea id="pkFilter" rows="3" spellcheck="false"
+                <textarea id="pkFilter" class="code" rows="3" spellcheck="false"
                           placeholder='留空表示全院口径；例如 {"ageMin":18,"sofaMin":8}'></textarea>
-                <p class="pk-hint">
+                <p class="hint">
                     与「队列检索」页的条件同一格式。高级用户可以直接粘贴筛选 JSON；
                     条件原文会原样进入审计与包内回显，故粘贴时不要手工改键序。
                 </p>
@@ -88,10 +87,12 @@
                 <div class="notice n-info" id="prefillNote" hidden style="margin-top:10px"></div>
             </div>
 
-            <div class="field pk-wide pk-actions">
-                <button class="btn btn-primary" type="submit" id="precheckBtn">预 检</button>
+            <div class="acts">
+                <!-- 与 datasets 同一形态：跨页链接在行首（.spacer 吃右侧空隙），
+                     次操作"清空"在左、主操作"预检"在最右。 -->
+                <a class="link-btn spacer" href="/app/cohort" id="toCohort">去队列检索试条件</a>
                 <button class="btn" type="button" id="resetBtn">清 空</button>
-                <a class="link-btn" href="/app/cohort" id="toCohort" style="margin-left:auto">去队列检索试条件</a>
+                <button class="btn btn-primary" type="submit" id="precheckBtn">预 检</button>
             </div>
         </form>
 
@@ -171,39 +172,14 @@
 </div>
 
 <style>
-    /* 表单排布沿用数据集页的网格：字段宽度随可用空间自适应，
-       不在这一页另造一套列宽规则。 */
-    .pk-grid {
-        display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-        gap: 16px 20px;
-        align-items: start;
-    }
-    .pk-grid .field { margin: 0; }
-    .pk-wide { grid-column: 1 / -1; }
+    /* 表单栅格用全站统一的 .fgrid（见 app.css）。
+       本页此前的 .pk-grid / .pk-wide / .pk-hint / .req 副本已删：
+       同一套列宽、说明小字、必填星号在 8 个页面各写一遍，
+       改一处就要改八处，最终总有两三页停在旧值上。 */
+
+    /* 预检/任务结果里的动作行：不在 .fgrid 里，仍需要自己的一行。
+       只保留 flex 一份，不重复定义按钮外观。 */
     .pk-actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
-    .pk-hint {
-        margin: 6px 0 0;
-        font-size: 11.5px;
-        line-height: 1.7;
-        color: var(--sub);
-    }
-
-    /* 条件输入是给机器读的 JSON：等宽 + 稍大行高，让它读起来像代码。
-       与数据集页的构建表单同一处理。 */
-    .pk-grid textarea {
-        width: 100%;
-        padding: 10px 11px;
-        border: 1px solid var(--line);
-        background: #FCFDFE;
-        font-family: var(--mono);
-        font-size: 12px;
-        line-height: 1.7;
-        color: var(--text-2);
-        resize: vertical;
-    }
-
-    .req { color: var(--bad-text); }
 
     /* 顶部服务状态：一行，不占整块提示条的位置。
        服务正常时它只是背景信息，用最轻的形态；不正常时才升级成提示条。 */
@@ -956,7 +932,7 @@
             var btn = el('precheckBtn');
             btn.disabled = true;
             btn.textContent = '预检中…';
-            showFormNote('<p class="pk-hint" style="margin-top:10px">'
+            showFormNote('<p class="hint" style="margin-top:10px">'
                 + '正在全量取数并逐项比对，可能需要几秒。</p>');
 
             try {

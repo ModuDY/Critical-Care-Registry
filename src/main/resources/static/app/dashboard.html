@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>数据概览 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=4.7">
+    <link rel="stylesheet" href="/css/app.css?v=4.8">
 </head>
 <body>
 
@@ -65,7 +65,9 @@
                 <div class="chart-wrap"><canvas id="trendChart"></canvas></div>
                 <div class="chart-legend">
                     <span><i></i>入 ICU 人次</span>
-                    <span style="margin-left:auto" id="trendCaption"></span>
+                    <!-- 区间说明跟着图走：原来用 margin-left:auto 把它推到图注行最右端，
+                         与被说明的那条折线相隔整幅图宽。.legend-note 强制换行到图例下方。 -->
+                    <span class="legend-note" id="trendCaption"></span>
                 </div>
                 <p class="caption" id="axisNote">
                     <b>纵轴不从零起</b>：为便于分辨月度波动，刻度区间贴合实际取值，
@@ -330,8 +332,12 @@
                     '<div class="d">新建一个课题后，工作台会带你把' +
                     '「立题 → 定队列 → 定变量 → 出表 → 出包」走一遍，' +
                     '每一步都有可核的判据。</div>' +
+                    // 出口收进 .acts：空态必须给出下一步，而它属于这个空态块。
+                    // 原来这个链接挂在 .empty 外面，两个块各自带自己的留白。
+                    '<div class="acts">' +
+                    '<a class="btn btn-primary" href="/app/projects">去新建课题</a>' +
                     '</div>' +
-                    '<a class="btn btn-primary" href="/app/projects">去新建课题</a>';
+                    '</div>';
                 return;
             }
 

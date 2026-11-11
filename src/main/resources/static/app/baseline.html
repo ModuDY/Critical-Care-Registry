@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>基线表 Table 1 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=4.7">
+    <link rel="stylesheet" href="/css/app.css?v=4.8">
 </head>
 <body>
 
@@ -24,8 +24,7 @@
     <!-- 课题口径条：带 ?code= 进来时由 CCR.ctx 渲染（正在为哪个课题、分母是哪批人、
          能不能切回全库）；从主导航直接进入时 CCR.ctx 不返回内容，保持隐藏。
          用 div 而不是 p：口径条里有按钮，块级容器才不会把它挤成另一行。 -->
-    <div class="filter-echo" id="projLine" hidden
-         style="margin:-10px 0 22px;border-top:0;padding-top:0"></div>
+    <div class="filter-echo ctx-bar" id="projLine" hidden></div>
 
     <div id="noticeSlot"></div>
 
@@ -38,22 +37,24 @@
             <span class="meta" id="scopeMeta"></span>
         </h2>
 
-        <form id="statForm" class="stat-form">
-            <div class="field">
+        <form id="statForm" class="fgrid">
+            <div class="field w6">
                 <label for="groupBy">分组变量</label>
                 <select id="groupBy">
                     <option value="">不分组（仅整体列）</option>
                 </select>
             </div>
 
-            <div class="field">
+            <div class="field w6">
                 <label for="keyword">关键词</label>
                 <input id="keyword" type="text" placeholder="患者号 / 住院次（留空则不限）">
             </div>
 
-            <div class="field actions">
+            <!-- 次操作在左、主操作在最右：进这一页的目的是"出一张表"，
+                 刷新只是把同一份条件再跑一次，不该占主位。 -->
+            <div class="acts">
+                <button class="btn" type="button" id="reloadBtn">刷 新</button>
                 <button class="btn btn-primary" type="submit">生成 Table 1</button>
-                <button class="btn" type="button" id="reloadBtn">刷新</button>
             </div>
         </form>
 
@@ -75,17 +76,6 @@
 </div>
 
 <style>
-    /* 条件区三列即可，窄屏落成单列 */
-    .stat-form {
-        display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-        gap: 16px 20px;
-        align-items: end;
-        padding: 0 0 4px;
-    }
-    .stat-form .field { margin: 0; }
-    .stat-form .actions { display: flex; gap: 10px; }
-
     /* ---------- Table 1 表格 ----------
        这张表与其它页面的表格不同：它天然是「变量名 | 整体 | 组1 | 组2 | 检验」的
        多列结构，且每组列内还要分两行（数值 + 分母）。
@@ -221,8 +211,11 @@
     .t1-cell .d {
         display: block;
         margin-top: 1px;
-        font-size: 10.5px;
-        color: var(--muted);
+        /* 分母（n=…）是判读这张表的前提：62.8% 配 5 例和配 500 例不是同一句话。
+           所以它属于"需要阅读的口径"，用 12.5px + --sub，不用微注档。 */
+        font-size: var(--fs-note);
+        line-height: 1.5;
+        color: var(--sub);
     }
 
     /* 分类变量的各类别明细：缩进 + 小字，与连续变量的单行数值区分开 */
@@ -272,10 +265,6 @@
 
     /* 窄屏：横向滚动而不是挤压列宽 */
     .t1-scroll { overflow-x: auto; }
-
-    @media (max-width: 900px) {
-        .stat-form { grid-template-columns: 1fr; }
-    }
 </style>
 
 <script src="/js/app.js?v=4.7"></script>

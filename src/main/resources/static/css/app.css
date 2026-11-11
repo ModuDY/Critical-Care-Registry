@@ -317,9 +317,6 @@ a:hover { color: var(--navy-hover); }
 
 .side-nav a.active .ico { color: var(--brass-soft); }
 
-/* 兼容旧标记：早期版本在导航项里放了圆点，已废弃 */
-.side-nav .dot { display: none; }
-
 /* 用户区：方形头像 + 姓名/角色 + 退出，三行两列。
    头像用首字衬线方块，与品牌方框同一形状语言；头像是装饰性的身份标识，
    不参与交互。
@@ -472,6 +469,48 @@ a:hover { color: var(--navy-hover); }
     padding-bottom: 3px;
 }
 
+/* ------------------------------------------------------------
+   页内切换条（账号 / 课题成员 / 数据集授权 这类同层视图）
+
+   此前三处（admin、notify、topics）把 .page-actions 当 tab 条用，
+   四个按钮全是 .btn，当前在哪一页没有任何标记——切了页只能靠内容猜。
+   这里用"下边线"表达当前项：一条 2px 墨蓝线，不做填充色块。
+   v4.0 的规矩是一屏不超过三种色块，多一个色块就多一个要解释的语义。
+   ------------------------------------------------------------ */
+.tabs {
+    display: flex;
+    align-items: stretch;
+    gap: 4px;
+    margin-bottom: 24px;
+    border-bottom: 1px solid var(--line);
+    flex-wrap: wrap;
+}
+
+.tabs > button {
+    height: 34px;
+    padding: 0 14px;
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: 400;
+    color: var(--sub);
+    background: none;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    margin-bottom: -1px;      /* 让 2px 下边线压在 1px 分隔线上，不留双线 */
+    cursor: pointer;
+    transition: color .14s, border-color .14s;
+    white-space: nowrap;
+}
+
+.tabs > button:hover { color: var(--text); }
+
+.tabs > button.on,
+.tabs > button[aria-selected="true"] {
+    color: var(--ink);
+    font-weight: 600;
+    border-bottom-color: var(--navy);
+}
+
 /* ============================================================
    4. 分节（原卡片）
    ============================================================ */
@@ -515,11 +554,6 @@ a:hover { color: var(--navy-hover); }
     color: var(--sub);
     letter-spacing: 0;
 }
-
-.card-body { padding: 0; }
-
-/* 顶线加强：一屏最多一处，用于当前最需要被读的那一节 */
-.card.lead { border-top: 2px solid var(--navy); }
 
 /* 表注：数字下面的口径说明。全站唯一允许的"小字一行"形态。 */
 .caption {
@@ -600,11 +634,6 @@ a:hover { color: var(--navy-hover); }
 .kpis.k3 { grid-auto-flow: row; grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .kpis.k3 .kpi:nth-child(3n+1) { border-left: none; padding-left: 0; }
 .kpis.k3 .kpi:nth-child(n+4) { border-top: 1px solid var(--line-2); }
-
-/* 彩色图标块整体废弃。它在八个页面里承载的是同一个单字（课/据/例/质），
-   既不传达信息，又把页面染成彩色。
-   保留 .ico 类名是为了让旧 HTML 不必逐页改结构，直接隐藏即可。 */
-.kpi .ico { display: none; }
 
 .kpi .t {
     font-size: 12px;
@@ -711,16 +740,6 @@ td.num, th.num { text-align: right; }
 /* 无外框：表格本来就长在纸上，再套一层容器只会多两条线 */
 .table-wrap { padding: 0; }
 
-/* 表尾：口径与出口，像论文的表注 */
-.table-foot {
-    margin-top: 14px;
-    padding-top: 12px;
-    border-top: 1px solid var(--line-2);
-    font-size: 11.5px;
-    line-height: 1.7;
-    color: var(--sub);
-}
-
 /* ============================================================
    7. 状态（原彩色药丸标签）
    ============================================================ */
@@ -774,57 +793,70 @@ td.num, th.num { text-align: right; }
 
 .chip-navy { border-color: var(--navy-line); color: var(--navy); background: var(--navy-tint); }
 .chip-ok { border-color: #C9DFD2; color: var(--ok-text); background: var(--ok-bg); }
-.chip-warn { border-color: #E3D2B4; color: var(--warn-text); background: var(--warn-bg); }
-.chip-bad { border-color: #E4C8C6; color: var(--bad-text); background: var(--bad-bg); }
 
 /* ============================================================
    8. 按钮
    ============================================================ */
-/* 按钮不用字距。中文按钮靠"查 询"里的那个空格分词就够了，
+/* 按钮基类。三档尺寸共用这一套"形状与外观"：
+   .btn 承担"这是一个按钮"，.btn-sm / .btn-xs 只回答"多大"。
+   把外观挪到这个共用选择器上，是因为图表页有 12 个导出按钮只写了
+   class="btn-xs"——外观挂在 .btn、尺寸挂在 .btn-xs 时，只写尺寸档会渲染成
+   浏览器默认按钮（无边框、无白底、字体不是 inherit），在一排细线按钮里格外扎眼。
+   共用之后"只写尺寸档"也合法，页面不必为了外观众筹去补一个 .btn。
+
+   按钮不用字距：中文按钮靠"查 询"里的那个空格分词就够了，
    再加 2px 字距会让两个字的按钮裂成两个独立方块。 */
-.btn {
+.btn,
+.btn-sm,
+.btn-xs {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    height: 34px;
-    padding: 0 15px;
-    font-size: 13px;
     font-family: inherit;
     font-weight: 400;
     color: var(--text-2);
     background: #FFFFFF;
-    border: 1px solid var(--line);
+    border: 1px solid var(--navy-line);
     border-radius: var(--r);
     cursor: pointer;
     transition: background-color .14s, border-color .14s, color .14s;
     white-space: nowrap;
 }
 
-.btn:hover { background: #F8FAFB; border-color: #C2CCD7; color: var(--text); }
-.btn:active { background: #F1F4F7; }
+/* 次操作：34px / 0 15px / 13px / 400 */
+.btn { height: 34px; padding: 0 15px; font-size: 13px; }
 
-/* 主按钮：墨蓝实底，无阴影、无渐变、无发光 */
+.btn:hover,
+.btn-sm:hover,
+.btn-xs:hover { background: #F8FAFB; border-color: #C2CCD7; color: var(--text); }
+.btn:active,
+.btn-sm:active,
+.btn-xs:active { background: #F1F4F7; }
+
+/* 主操作：墨蓝实底，无阴影、无渐变、无发光。
+   与次操作的差别必须同时落在三处——高度 +4px、左右内边距 +5px、字重 600 vs 400。
+   只换底色时，1 倍屏上「查询」与「重置」看起来是同一个按钮的两种颜色。 */
 .btn-primary {
     background: var(--navy);
     border-color: var(--navy);
     color: #FFFFFF;
-    font-weight: 500;
+    font-weight: 600;
 }
+
+.btn.btn-primary { height: 38px; padding: 0 20px; font-size: 13.5px; }
 
 .btn-primary:hover { background: var(--navy-hover); border-color: var(--navy-hover); color: #FFFFFF; }
 .btn-primary:active { background: var(--navy-active); border-color: var(--navy-active); }
 
 .btn-primary:disabled,
-.btn:disabled {
+.btn:disabled,
+.btn-sm:disabled,
+.btn-xs:disabled {
     background: #F0F2F5;
     border-color: var(--line);
     color: var(--muted);
     cursor: not-allowed;
 }
-
-/* 危险动作：先给次级外观，鼠标移上去才现红 */
-.btn-danger { color: var(--bad-text); }
-.btn-danger:hover { background: var(--bad-bg); border-color: #DDB5B2; color: var(--bad-text); }
 
 .btn-sm { height: 28px; padding: 0 10px; font-size: 12px; }
 
@@ -834,10 +866,18 @@ td.num, th.num { text-align: right; }
    要更轻就靠留白与描边，不靠字号。 */
 .btn-xs { height: 26px; padding: 0 9px; font-size: 12px; }
 
+/* 缩小档做主操作时必须把尺寸让回来：
+   .btn.btn-primary(0,2,0) 与 .btn-sm.btn-primary(0,2,0) 同权，
+   靠书写顺序决胜——所以这两条必须排在 .btn.btn-primary 之后。 */
+.btn-sm.btn-primary { height: 28px; padding: 0 10px; font-size: 12px; }
+.btn-xs.btn-primary { height: 26px; padding: 0 9px; font-size: 12px; }
+
 .btn-block { width: 100%; }
 
-/* 页头主按钮更高一档，与标题基线对齐 */
-.page-head .btn { height: 34px; }
+/* 页头动作区统一 34px，与标题基线对齐。
+   这一行里的主次由墨蓝底 + 600 字重承担，不再靠高度差——
+   页头是一排同级出口，高度不齐会让标题下沿出现一条锯齿。 */
+.page-head .btn { height: 34px; padding: 0 15px; font-size: 13px; }
 
 /* ============================================================
    9. 表单
@@ -854,6 +894,65 @@ td.num, th.num { text-align: right; }
 
 .field label .req { color: var(--bad-text); margin-left: 2px; }
 
+/* 标签内的补充定语（"不作判据""可选"这类）：跟着标签走，不进控件行。
+   此前这类文字是靠内联 style 手写一遍标签规格的。 */
+.label-note {
+    margin-left: 6px;
+    font-size: 11.5px;
+    font-weight: 400;
+    color: var(--muted);
+}
+
+/* ------------------------------------------------------------
+   字段级说明：解释它正上方那个控件怎么填
+
+   位置规则是这类的全部意义，写在样式里而不是写在文档里：
+   **必须紧贴被解释控件下方，不得用 margin-left:auto / float /
+   text-align:right 把它推离被解释对象。**
+   一旦被推走（例如推到 .item-foot 的最右端），读者会把它读成
+   "另一个控件的说明"，或者干脆当装饰跳过——而那行字往往正是
+   "留空等于什么"这种决定结果口径的关键。
+
+   需要换行独占一行时用 flex-basis:100%（见 .fgrid 内的用法），
+   不要用 order 或绝对定位。
+   ------------------------------------------------------------ */
+.hint {
+    display: block;
+    margin: 6px 0 0;
+    font-size: 11.5px;
+    line-height: 1.6;
+    color: var(--sub);
+}
+
+.hint-tight { margin-top: 4px; }
+
+/* flex 行（例如"＋ 添加观察项"按钮那一行）里的说明：
+   用 flex-basis:100% 强制换到下一行、从行首开始，
+   而不是靠 margin-left:auto 漂到行尾。 */
+.flex-hint-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.flex-hint-row > .hint { flex: 1 0 100%; margin-top: 8px; }
+
+/* 图表图例里的轴说明：同样是"解释上图"的小字，
+   换行到图例下方独占一行，跟着图走，不贴在行的最右端。 */
+.legend-note {
+    flex: 1 0 100%;
+    margin-top: 4px;
+    font-size: 11.5px;
+    line-height: 1.6;
+    color: var(--sub);
+}
+
+/* 轴说明由 JS 填（例如 #mortalityNote 在数据没回来之前是空的）。
+   空元素仍然占 flex-basis:100% 的一整行 + 4px margin-top，
+   图例下方会多出一条看不见的 4px 缝——空就不占位。 */
+.legend-note:empty { display: none; }
+
+/* 控件边框用 --navy-line(#C9D6E2) 而不是 --line(#D8DFE6)。
+   白纸上 --line 只有 1.28:1，四条边围合起来仍然读不到边界，
+   输入框看起来像"一段没有框的文字"——这是"控件没有边界感"的根因。
+   --navy-line 是既有令牌里唯一一档比 --line 更冷更深的边色，
+   只换这一档、不新增色值，也不给控件铺灰底（v4.0 的主区就是纸）。
+   分节线与表格线仍然用 --line：它们是"纸上的线"，不是"纸上的控件"。 */
 .field input[type=text],
 .field input[type=password],
 .field input[type=number],
@@ -862,13 +961,13 @@ td.num, th.num { text-align: right; }
 .field textarea,
 .form-input {
     width: 100%;
-    height: 36px;
-    padding: 0 10px;
+    height: 38px;
+    padding: 0 12px;
     font-size: 13px;
     font-family: inherit;
     color: var(--text);
     background: var(--input-bg);
-    border: 1px solid var(--line);
+    border: 1px solid var(--navy-line);
     border-radius: var(--r-sm);
     outline: none;
     transition: border-color .14s, box-shadow .14s;
@@ -876,17 +975,38 @@ td.num, th.num { text-align: right; }
     appearance: none;
 }
 
-.field textarea { height: auto; padding: 9px 10px; line-height: 1.65; resize: vertical; }
+/* 数字框给一个下限：区间输入里两个框各占一半时，
+   低于 88px 会把「上限」两个字挤成两行，或者把 130 显示成 1… */
+.field input[type=number] { min-width: 88px; }
+
+.field textarea {
+    height: auto;
+    min-height: 88px;
+    padding: 10px 12px;
+    line-height: 1.7;
+    resize: vertical;
+}
+
+/* 给机器读的输入（筛选条件 JSON）：等宽字 + 稍大行高，让它读起来像代码、
+   不像一段随手写的备注。datasets 与 pack 各写过一次同样的 8 行内联副本，
+   合并到这里；底色不再单独铺 #FCFDFE，主区就是纸，控件靠边框划界。 */
+.field textarea.code {
+    font-family: var(--mono);
+    font-size: 12px;
+    line-height: 1.7;
+    color: var(--text-2);
+}
 
 /* 下拉箭头用两条细线画，不用背景图：图形在 1 倍屏上不会糊 */
 .field select {
     background-image:
         linear-gradient(45deg, transparent 50%, var(--sub) 50%),
         linear-gradient(135deg, var(--sub) 50%, transparent 50%);
-    background-position: calc(100% - 14px) 15px, calc(100% - 9px) 15px;
+    /* 38px 高时箭头中心在 19px，5px 见方的两个三角要上移 2.5px → 17px 处落笔 */
+    background-position: calc(100% - 16px) 17px, calc(100% - 11px) 17px;
     background-size: 5px 5px, 5px 5px;
     background-repeat: no-repeat;
-    padding-right: 26px;
+    padding-right: 30px;
 }
 
 .field input:focus,
@@ -894,7 +1014,18 @@ td.num, th.num { text-align: right; }
 .field textarea:focus,
 .form-input:focus {
     border-color: var(--navy);
-    box-shadow: 0 0 0 3px rgba(27, 58, 92, .09);
+    /* ring 的 alpha 从 .09 提到 .14：白底上 .09 的墨蓝环几乎不可见，
+       等于没有 focus 反馈；同色提亮不改色相。 */
+    box-shadow: 0 0 0 3px rgba(27, 58, 92, .14);
+}
+
+/* 键盘焦点：appearance:none 之后部分浏览器会丢掉默认焦点环 */
+.field input:focus-visible,
+.field select:focus-visible,
+.field textarea:focus-visible,
+.form-input:focus-visible {
+    outline: 2px solid var(--navy);
+    outline-offset: 1px;
 }
 
 .field input::placeholder,
@@ -925,16 +1056,100 @@ td.num, th.num { text-align: right; }
     margin: 0;
 }
 
-/* 表单网格：常规两列，宽字段跨行 */
-.form-grid {
+/* 旧栅格 .form-grid（auto-fit + minmax(220px)）已整块删除：
+   workspace.html 是最后一个用它的页面，现已迁到 .fgrid。
+   删除时做过三重 grep（class 属性 / 脚本字符串拼接 / className·classList），
+   全站 0 引用。新代码一律用 .fgrid。 */
+
+/* ------------------------------------------------------------
+   表单栅格（全站唯一）：12 列 + 字段显式 span
+
+   为什么是 12 而不是 auto-fit：列数必须由"这一行放几个字段"决定，
+   不能由视口宽度决定。12 可被 2/3/4/6 整除，任何字段组合都能填满一行，
+   想留白就必须显式写出来——而不是算错列数被动留下半屏。
+
+   两条硬约束（写页面时按这个检查）：
+   1. 同一行所有字段的 span 之和必须等于 12。
+   2. 只有 .acts 允许独占整行；它是最右对齐的动作条，不是字段。
+
+   `> * { margin: 0 }` 是刻意的：.field 自带 margin-bottom:18px，
+   进网格后与 row-gap 叠加，纵向节奏会变成 18+gap、横向只有 gap——
+   行距是列距的两倍。各页此前靠逐个补 `.xx-grid .field { margin:0 }`，
+   notify / topics / settings 三页就是漏补的那三个。收在容器里补一次即可。
+   ------------------------------------------------------------ */
+.fgrid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-    gap: 18px 20px;
-    align-items: end;
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    gap: 20px;
+    align-items: start;          /* 统一 start：带 .hint 的字段不会把同行其它字段压到底部 */
 }
 
-.form-grid .field { margin: 0; }
-.form-grid .wide { grid-column: 1 / -1; }
+.fgrid > * { margin: 0; min-width: 0; }
+
+/* 上面那条会连直接子级的 .hint 一起归零，这里把它自己的间距还回来 */
+.fgrid > .hint { margin-top: 6px; }
+
+/* 默认中文短字段：一排 4 个（1080px 内容宽下每格 255px） */
+.fgrid > .field { grid-column: span 3; }
+
+/* 显式宽度档。写在 .field 之后，同权靠顺序生效。 */
+.fgrid > .w2  { grid-column: span 2; }    /* 一排 6 个：短数字 */
+.fgrid > .w3  { grid-column: span 3; }    /* 一排 4 个 */
+.fgrid > .w4  { grid-column: span 4; }    /* 一排 3 个 */
+.fgrid > .w6  { grid-column: span 6; }    /* 一排 2 个：区间、日期、排序 */
+.fgrid > .w8  { grid-column: span 8; }    /* 2/3 宽：主字段 + 侧字段同行 */
+.fgrid > .w12 { grid-column: span 12; }   /* 整行：观察项、检验、文本域 */
+
+/* 动作条：独占整行、右对齐。"重置在左、查询在右"是这里的约定，
+   主操作用 .btn.btn-primary，它在最右。 */
+.fgrid > .acts {
+    grid-column: span 12;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 10px;
+    padding-top: 4px;
+    flex-wrap: wrap;
+}
+
+/* 动作行里的"去某某页试一下"跨页链接（datasets/pack 的"去队列检索试条件"）：
+   放在行首、吃掉右侧全部空隙，于是后面的按钮被推到行尾，主操作落在最右。
+   此前这两页各写一次 style="margin-left:auto" 把链接推到行尾，
+   与"先填条件、再查"的阅读顺序正好相反，也让内联样式散在页面里。
+   只保留这一个方向（margin-right），不再提供 margin-left 版本——
+   两种方向并存时，谁生效取决于选择器顺序，改一次 CSS 就会互换位置。 */
+.spacer { margin-right: auto; }
+
+/* 半行动作条：一行里"字段 + 动作"各占 6 列时用（admin 的"初始口令 + 创建账号"、
+   "课题编码 + 载入成员"）。此时按钮贴着自己那颗字段的左边缘，
+   而不是漂到整行的右端——它解释的是左边那个输入，不是整页的主操作。 */
+.fgrid > .acts.w6 {
+    grid-column: span 6;
+    justify-content: flex-start;
+}
+
+@media (max-width: 1280px) {
+    .fgrid { gap: 20px 16px; }
+    .fgrid > .field { grid-column: span 4; }   /* 降为一排 3 个 */
+    .fgrid > .w2  { grid-column: span 4; }
+    .fgrid > .w3  { grid-column: span 4; }
+    .fgrid > .w4  { grid-column: span 6; }
+    .fgrid > .w6  { grid-column: span 6; }
+    .fgrid > .w8  { grid-column: span 12; }
+}
+@media (max-width: 980px) {
+    .fgrid { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+    .fgrid > .field,
+    .fgrid > .w2,
+    .fgrid > .w3,
+    .fgrid > .w4,
+    .fgrid > .w6,
+    .fgrid > .w8,
+    .fgrid > .w12 { grid-column: 1 / -1; }
+    .fgrid > .acts { justify-content: flex-start; }
+    /* .acts.w6 的权重(0,3,0)高于上面那条单类选择器，窄屏要显式退回整行 */
+    .fgrid > .acts.w6 { grid-column: 1 / -1; }
+}
 
 .form-actions {
     display: flex;
@@ -945,20 +1160,9 @@ td.num, th.num { text-align: right; }
     border-top: 1px solid var(--line-2);
 }
 
-.form-actions .spacer { margin-left: auto; }
-
-/* 表单错误：原因 + 出口。不使用纯红色块 */
-.form-error {
-    margin-top: 14px;
-    padding: 10px 12px;
-    font-size: 12.5px;
-    line-height: 1.65;
-    color: var(--bad-text);
-    background: var(--bad-bg);
-    border-left: 3px solid var(--bad);
-}
-
-/* 就地错误（筛选条件、构建失败）与 .form-error 同一形态 */
+/* 就地错误（筛选条件、构建失败、表单校验）：原因 + 左边一条红线。
+   全站只有这一个"坏消息"形态——两套并存时读者会以为它们语义不同。
+   此前另有一个 form-error 类与它逐字相同，但 0 处引用，已删。 */
 .filter-error {
     margin-top: 14px;
     padding: 10px 12px;
@@ -1025,42 +1229,44 @@ td.num, th.num { text-align: right; }
 /* ============================================================
    11. 空状态 / 加载
    ============================================================ */
+/* ------------------------------------------------------------
+   空状态：三档，按"这个区块此刻该不该存在"来选
+
+   1. .empty-line  前置条件未满足（没填条件、没点生成）→ 一行字，40px 高。
+                   这是绝大多数"未填条件"场景该用的形态，不是 .empty。
+   2. .empty       请求已发出、后端返回 0 条 → 区块级空态，总高 ≤120px。
+   3. .empty.empty-page  整页无数据 → 居中大留白。
+
+   .empty 的上下内边距从 56/48 收紧到 28/24：56+48 加上标题行共约 200px，
+   在"纳排归因""结果"两个区块叠在一起时能吃掉近一屏。
+   ------------------------------------------------------------ */
 .empty {
-    padding: 56px 0 48px;
+    padding: 28px 0 24px;
     text-align: left;
     color: var(--sub);
 }
 
-/* 空态紧跟在章节标题之后时，56px 的上内边距是多余的。
-   标题自身已有 14px 下沿留白，两者相加在「纳排归因」这种标题短、正文也短的
-   区块里会留下一段 80px 的纯白，读起来像标题和内容断开了。
-   收紧到 20px：标题到空态标题的距离变成 34px，与规范里「标题下 32px 起正文」
-   一致；空态位于整页中部时（前面没有标题）仍走上面的 56px。 */
-.card-title + div > .empty {
-    padding-top: 20px;
+/* 紧跟在章节标题之后的空态再收紧一档（标题自身已有 14px 下沿留白） */
+.card-title + div > .empty { padding-top: 20px; }
+
+/* 一行式空态：条件未满足时用它，不要撑开一个 .empty 区块 */
+.empty-line {
+    display: block;
+    padding: 10px 0;
+    font-size: 12.5px;
+    line-height: 1.7;
+    color: var(--sub);
 }
 
-/* 不用单字圆形徽章。一个空心方框 + 里面一条线，是排版意义上的"空"，
-   比"未""据""空"这种把答案写在图标里的做法更克制。 */
-.empty .icon {
-    width: 40px;
-    height: 30px;
-    margin: 0 0 14px;
-    border: 1px solid var(--line);
-    position: relative;
-    font-size: 0;
-    color: transparent;
+/* 弹层、侧栏、卡片角落里的空态：比 .empty 再矮一档，替代手写 padding */
+.empty-tight { padding: 16px 0; }
+
+.empty.empty-page {
+    padding: 88px 0;
+    text-align: center;
 }
 
-.empty .icon::after {
-    content: "";
-    position: absolute;
-    left: 10px;
-    right: 10px;
-    top: 50%;
-    height: 1px;
-    background: var(--line);
-}
+.empty.empty-page .d { margin-left: auto; margin-right: auto; }
 
 .empty .t {
     font-family: var(--serif);
@@ -1077,19 +1283,16 @@ td.num, th.num { text-align: right; }
     max-width: 52ch;
 }
 
-.empty .acts { margin-top: 16px; }
-
-/* 骨架屏：局部脉冲块，不用全屏转圈 */
-.skel {
-    height: 11px;
-    background: #EDF0F3;
-    animation: skelPulse 1.5s ease-in-out infinite;
+/* 空态必须给出下一步：没有出口的空态只是一个死胡同 */
+.empty .acts {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-top: 16px;
+    flex-wrap: wrap;
 }
 
-@keyframes skelPulse {
-    0%, 100% { opacity: 1; }
-    50% { opacity: .5; }
-}
+.empty.empty-page .acts { justify-content: center; }
 
 /* 「我的在研课题」列表（概览页顶部）。
    一行一个课题，右侧是继续入口。不做卡片网格：这里最多三条，
@@ -1134,9 +1337,6 @@ td.num, th.num { text-align: right; }
     background: var(--navy);
 }
 
-/* 表格内的进度条：更矮，因为它只是辅助说明，不是主角 */
-.bar.inline { width: 96px; height: 3px; margin-bottom: 5px; }
-
 /* 五步客观进度：一格一步，已确认的填实。
    用格而不用百分比，因为五步是二值判据——「3/5」本身就是全部信息，
    换算成 60% 反而多出一个需要解释、又能被拿去排序的数。 */
@@ -1178,6 +1378,7 @@ td.num, th.num { text-align: right; }
 .chart-legend {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;      /* 轴说明用 .legend-note 换行到下方，见 .legend-note */
     gap: 20px;
     padding: 12px 0 0;
     margin-top: 4px;
@@ -1193,49 +1394,6 @@ td.num, th.num { text-align: right; }
     margin-right: 6px;
     vertical-align: middle;
     background: var(--navy);
-}
-
-/* 纯 CSS 柱状图（保留给无图表库场景） */
-.chart {
-    display: flex;
-    align-items: flex-end;
-    gap: 10px;
-    height: 150px;
-    padding: 10px 0 0;
-    border-bottom: 1px solid var(--line);
-    position: relative;
-}
-
-.chart .col {
-    flex: 1;
-    display: flex;
-    flex-direction: column;
-    justify-content: flex-end;
-    align-items: center;
-    align-self: stretch;
-}
-
-.chart .col > b {
-    display: block;
-    width: 100%;
-    max-width: 42px;
-    background: var(--navy);
-    transition: height .2s;
-}
-
-.chart .col.n2 > b { background: var(--teal); }
-
-.chart-axis {
-    display: flex;
-    gap: 10px;
-    padding-top: 7px;
-}
-
-.chart-axis span {
-    flex: 1;
-    text-align: center;
-    font-size: 11px;
-    color: var(--sub);
 }
 
 /* ============================================================
@@ -1511,6 +1669,19 @@ td.num, th.num { text-align: right; }
 .filter-echo .lead-label {
     color: var(--muted);
     margin-right: 2px;
+}
+
+/* 课题口径条（"正在为哪个课题算"）。
+   此前五个页面各自写一串内联 style 覆盖 .filter-echo：
+   `margin:-10px 0 22px;border-top:0;padding-top:0` —— 同一视觉五处实现。
+   收成一个类：它紧贴页头，所以不要 .filter-echo 的顶部横线与上边距，
+   但保留 22px 的下沿，把它与下面的正文分开。
+   五处已全部改用本类（baseline / charts / datasets / pack / variables），
+   全站 grep `margin:-10px 0 22px` 应为 0（本注释除外）。 */
+.ctx-bar {
+    margin: -10px 0 22px;
+    padding-top: 0;
+    border-top: 0;
 }
 
 /* ============================================================

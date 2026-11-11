@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>课题工作台 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=4.7">
+    <link rel="stylesheet" href="/css/app.css?v=4.8">
     <style>
         /* 五步流程：左侧序号轨 + 右侧内容。不用进度百分比——
            一个 0–100 的自评数没有可核的定义，会被读成真值。
@@ -37,15 +37,18 @@
         .step.is-done .dot { background: var(--ok); border-color: var(--ok); color: #FFFFFF; }
         .step.is-now .dot { background: var(--navy); border-color: var(--navy); color: #FFFFFF; }
 
+        /* v4.0：不画盒子。一步 = 一条细线 + 一个标题，与全站 .card 同一语言。
+           原来是 1px 全框 + 10px 圆角 + 白底（v3.1 的卡片形态），全站只剩这一页
+           还在用它——同一站里并存两套视觉，比任何单页细节都刺眼。
+           左右内边距收掉：正文与步骤标题同在左栏的这一条竖线上。 */
         .step-body {
-            border: 1px solid var(--line);
-            border-radius: 10px;
-            background: #FFFFFF;
-            padding: 16px 18px;
+            border: 0;
+            border-top: 1px solid var(--line-2);
+            padding: 16px 0;
             margin-bottom: 14px;
         }
-        .step.is-now .step-body { border-color: var(--navy-line); box-shadow: 0 1px 0 var(--navy-tint); }
-        .step.is-done .step-body { background: #FCFDFC; }
+        /* 当前步只换那条细线的颜色；已完成步不加底色（底色是靠 dot 变绿表达的） */
+        .step.is-now .step-body { border-top-color: var(--navy-line); }
 
         .step-h { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
         .step-n { font-size: 15px; font-weight: 600; color: var(--ink); }
@@ -65,11 +68,18 @@
 
         .step-act { margin-top: 12px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 
-        /* 方向模板卡：新建课题时从已验证方向起步，而不是从空白开始 */
+        /* 方向模板卡：新建课题时从已验证方向起步，而不是从空白开始。
+           圆角用 --r(3px) 而不是 10px：主区是纸，卡片感的来源是"厚圆角 + 投影"，
+           这两样在本站只留给浮层（--shadow-pop）。选择态靠边色与底纹表达，
+           不靠把方块磨圆。 */
         .tpls { display: grid; grid-template-columns: repeat(auto-fill, minmax(258px, 1fr)); gap: 10px; }
+        /* 第 1 步的 PICO 表单（主终点 / 证据层级 / 不做的是什么）：与上面的方向卡之间留一档。
+           这条间距原本写成内联 style="margin-top:20px"，改成类是为了让"这一块的所有视觉
+           都在本页样式表里"这句话成立——内联一旦开了口子，下一步就会有人在同一块里再补一句。 */
+        .pico-form { margin-top: 20px; }
         .tpl {
-            border: 1px solid var(--line); border-radius: 10px;
-            padding: 12px 14px; background: #FFFFFF; cursor: pointer;
+            border: 1px solid var(--line); border-radius: var(--r);
+            padding: 12px 14px; background: var(--paper); cursor: pointer;
             transition: border-color .14s, background-color .14s;
         }
         .tpl:hover { border-color: var(--navy-line); background: var(--navy-tint); }
@@ -106,8 +116,6 @@
         }
         .verdict.ok { border-left-color: var(--ok); background: var(--ok-bg); color: var(--ok-text); }
         .verdict b { font-weight: 600; }
-
-        .empty-ws { padding: 40px 0; text-align: center; color: var(--sub); font-size: 13.5px; }
     </style>
 </head>
 <body>
@@ -538,9 +546,9 @@
                     '<div class="eyebrow">课题工作台</div>' +
                     '<h1 class="page-title">未找到课题</h1>' +
                 '</div></div>';
-            el('bodySlot').innerHTML = '<div class="card"><div class="empty-ws">' +
+            el('bodySlot').innerHTML = '<div class="card"><div class="empty empty-page">' +
                 CCR.escape(msg) +
-                '<div style="margin-top:16px"><a class="btn btn-primary" href="/app/projects">返回课题列表</a></div>' +
+                '<div class="acts"><a class="btn btn-primary" href="/app/projects">返回课题列表</a></div>' +
                 '</div></div>';
         }
 
@@ -609,6 +617,10 @@
         function renderPico(state) {
             var pico = picoValues(state);
             var chosen = state.tpl || '';
+            /* 注意：下面这个返回的卡片整块都是 JS 拼出来的，里面的 .fgrid 不在静态 HTML 里，
+               所以类名扫描与 tools/ui-mock/span-audit.js 都看不见它。
+               跨列必须手核：w8 + w4 = 12、w12 独占一行。
+               "先读方向、再写终点"的间隔由 .pico-form 给，不写内联 style。 */
             var tplHtml = '<div class="tpls">' + TEMPLATES.map(function (t) {
                 return '<div class="tpl' + (chosen === t.code ? ' on' : '') + '" data-tpl="' + t.code + '">' +
                     '<div class="tpl-code">' + t.code + '</div>' +
@@ -626,21 +638,21 @@
                     '点一个会自动填好主终点与红线，你可以在右边改。' +
                 '</p>' +
                 tplHtml +
-                '<div style="margin-top:20px" class="form-grid">' +
-                    '<div class="field" style="grid-column:1/-1">' +
+                '<div class="pico-form fgrid">' +
+                    '<div class="field w8">' +
                         '<label for="wOutcome">主终点（要交付的那个量）</label>' +
                         '<input id="wOutcome" type="text" maxlength="500" placeholder="如：差异的可加分解量表；不是「发生率差异」" value="' + CCR.escape(pico.outcome) + '">' +
                     '</div>' +
-                    '<div class="field">' +
+                    '<div class="field w4">' +
                         '<label for="wLevel">证据层级</label>' +
                         '<select id="wLevel">' + renderLevelOptions(pico.level) + '</select>' +
                     '</div>' +
-                    '<div class="field" style="grid-column:1/-1">' +
+                    '<div class="field w12">' +
                         '<label for="wAvoid">本课题不做的是什么（至少一条）</label>' +
                         '<input id="wAvoid" type="text" maxlength="500" placeholder="如：不得报两院 AKI 发生率差异" value="' + CCR.escape(pico.avoid) + '">' +
                     '</div>' +
                 '</div>' +
-                '<div class="form-actions" style="margin-top:14px;display:flex;gap:8px">' +
+                '<div class="form-actions">' +
                     '<button class="btn btn-primary" id="savePico" type="button">保存第 1 步</button>' +
                     '<button class="btn" id="pushDesc" type="button">同步到课题说明（列表页展示）</button>' +
                 '</div>' +

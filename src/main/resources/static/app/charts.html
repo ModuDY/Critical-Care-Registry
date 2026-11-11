@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>科研图表 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=4.7">
+    <link rel="stylesheet" href="/css/app.css?v=4.8">
 </head>
 <body>
 
@@ -28,8 +28,7 @@
          与下面那条 scopeBar 分工不同：scopeBar 说的是后端认下来的条件文本，
          这一条说的是课题上下文与分母规模，并给出「切回全库 / 改回队列」。
          没有 ?code= 时 CCR.ctx 返回空串，整条不渲染。 -->
-    <div class="filter-echo" id="ctxBar" hidden
-         style="margin:-10px 0 22px;border-top:0;padding-top:0"></div>
+    <div class="filter-echo ctx-bar" id="ctxBar" hidden></div>
 
     <!-- 口径横幅：告诉读者这三张图算的是「全部」还是「某个队列」。
          不写这一条时，图注里的分母看起来都一样（「分母 3,849 例」），
@@ -59,16 +58,19 @@
              右对齐则让它退到版心边缘，读图时几乎注意不到。 -->
         <div class="export-bar">
             <span class="export-hint">论文导出</span>
-            <button class="btn-xs" data-export="los" data-fmt="png">PNG 300dpi</button>
-            <button class="btn-xs" data-export="los" data-fmt="svg">SVG</button>
-            <button class="btn-xs" data-export="los" data-fmt="pdf">PDF</button>
-            <button class="btn-xs" data-export="los" data-fmt="csv">绘图数据</button>
+            <button class="btn btn-xs" data-export="los" data-fmt="png">PNG 300dpi</button>
+            <button class="btn btn-xs" data-export="los" data-fmt="svg">SVG</button>
+            <button class="btn btn-xs" data-export="los" data-fmt="pdf">PDF</button>
+            <button class="btn btn-xs" data-export="los" data-fmt="csv">绘图数据</button>
         </div>
         <div class="figure">
             <div class="chart-wrap"><canvas id="losChart"></canvas></div>
             <div class="chart-legend">
                 <span><i></i>停留例数</span>
-                <span style="margin-left:auto">纵轴为「例数」，横轴为分档区间</span>
+                <!-- 轴说明"解释上图"，必须跟着图走。原来用 margin-left:auto 把它
+                     推到图例行的最右端，与它解释的那条柱子相隔整幅图宽；
+                     .legend-note 用 flex-basis:100% 换行到图例下方、从行首开始。 -->
+                <span class="legend-note">纵轴为「例数」，横轴为分档区间</span>
             </div>
         </div>
         <div id="losSlots"></div>
@@ -83,16 +85,16 @@
         </h2>
         <div class="export-bar">
             <span class="export-hint">论文导出</span>
-            <button class="btn-xs" data-export="outcome" data-fmt="png">PNG 300dpi</button>
-            <button class="btn-xs" data-export="outcome" data-fmt="svg">SVG</button>
-            <button class="btn-xs" data-export="outcome" data-fmt="pdf">PDF</button>
-            <button class="btn-xs" data-export="outcome" data-fmt="csv">绘图数据</button>
+            <button class="btn btn-xs" data-export="outcome" data-fmt="png">PNG 300dpi</button>
+            <button class="btn btn-xs" data-export="outcome" data-fmt="svg">SVG</button>
+            <button class="btn btn-xs" data-export="outcome" data-fmt="pdf">PDF</button>
+            <button class="btn btn-xs" data-export="outcome" data-fmt="csv">绘图数据</button>
         </div>
         <div class="figure">
             <div class="chart-wrap outcome-wrap"><canvas id="outcomeChart"></canvas></div>
             <div class="chart-legend">
                 <span><i></i>例数</span>
-                <span style="margin-left:auto" id="mortalityNote"></span>
+                <span class="legend-note" id="mortalityNote"></span>
             </div>
         </div>
         <div id="outcomeSlots"></div>
@@ -107,10 +109,10 @@
         </h2>
         <div class="export-bar">
             <span class="export-hint">论文导出</span>
-            <button class="btn-xs" data-export="score" data-fmt="png">PNG 300dpi</button>
-            <button class="btn-xs" data-export="score" data-fmt="svg">SVG</button>
-            <button class="btn-xs" data-export="score" data-fmt="pdf">PDF</button>
-            <button class="btn-xs" data-export="score" data-fmt="csv">绘图数据</button>
+            <button class="btn btn-xs" data-export="score" data-fmt="png">PNG 300dpi</button>
+            <button class="btn btn-xs" data-export="score" data-fmt="svg">SVG</button>
+            <button class="btn btn-xs" data-export="score" data-fmt="pdf">PDF</button>
+            <button class="btn btn-xs" data-export="score" data-fmt="csv">绘图数据</button>
         </div>
         <div class="figure">
             <div class="chart-wrap"><canvas id="scoreChart"></canvas></div>
@@ -225,8 +227,11 @@
     .excluded .x .d {
         display: block;
         margin-top: 2px;
-        font-size: 10.5px;
-        color: var(--muted);
+        /* 「为什么不进图」是判据的一部分，读者必须读得清：
+           用 --fs-note 12.5px + --sub，不压到 10.5px 的微注档。 */
+        font-size: var(--fs-note);
+        line-height: 1.6;
+        color: var(--sub);
     }
 
     /* 完整度分层表：可用层用一条左侧标记，不可用层不加任何装饰。
@@ -437,9 +442,14 @@
         function renderCatalog(d) {
             document.getElementById('catalogMeta').textContent = d.note || '';
             var rows = (d.items || []).map(function (it) {
+                /* 两态必须一眼分得开：.tag 本身不设 color（app.css:748），
+                   颜色全靠 .tag-* 变体给。此前不可用态写的是 .tag.dim，
+                   而 .dim 全站不存在——于是「暂不可用」与「可出图」
+                   渲染成同一个颜色，读者只能靠字数猜。
+                   灰是"不是错误、只是还没有"的正确语气，不是红。 */
                 var mark = it.available
                     ? '<span class="tag">可出图</span>'
-                    : '<span class="tag dim">暂不可用</span>';
+                    : '<span class="tag tag-gray">暂不可用</span>';
                 return '<tr class="cat-tr' + (it.available ? '' : ' off') + '">' +
                     '<td class="cat-name">' + CCR.escape(it.label) + '</td>' +
                     '<td class="cat-stat">' + mark + '</td>' +

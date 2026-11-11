@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>用户与权限 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=4.7">
+    <link rel="stylesheet" href="/css/app.css?v=4.8">
 </head>
 <body>
 
@@ -23,18 +23,21 @@
 
         <div id="noticeSlot"></div>
 
-        <div class="page-actions" style="margin-bottom:24px">
-            <button class="btn" data-tab="users" type="button">账号</button>
-            <button class="btn" data-tab="members" type="button">课题成员</button>
-            <button class="btn" data-tab="acl" type="button">数据集授权</button>
-            <button class="btn" data-tab="audit" type="button">操作审计</button>
+        <!-- 页内切换条：用 .tabs 的下边线表达"当前在哪一页"，不再借用 .page-actions
+             （它是页头动作区，"次操作在左、主操作在右"，四个平级 tab 挤进去
+             既没有选中态，也和页头同名不同义）。 -->
+        <div class="tabs">
+            <button data-tab="users" type="button">账号</button>
+            <button data-tab="members" type="button">课题成员</button>
+            <button data-tab="acl" type="button">数据集授权</button>
+            <button data-tab="audit" type="button">操作审计</button>
         </div>
 
         <!-- 账号 -->
         <section data-panel="users">
             <div class="card">
                 <h2 class="card-title">新建账号 <span class="count">口令至少 8 位，只存摘要</span></h2>
-                <form id="userForm" class="pf-grid">
+                <form id="userForm" class="fgrid">
                     <div class="field">
                         <label for="uName">登录名 <span class="req">*</span></label>
                         <input id="uName" type="text" maxlength="32" placeholder="如 li.ws">
@@ -57,8 +60,10 @@
                         <label for="uPwd">初始口令 <span class="req">*</span></label>
                         <input id="uPwd" type="password" maxlength="64" autocomplete="new-password">
                     </div>
-                    <div class="field">
-                        <label>&nbsp;</label>
+                    <!-- 4 个字段：默认 span 3，一排 4 个恰好填满 12，不需要显式 span 类。
+                         动作行用 .acts（整行 + 右对齐），不再用空的 &nbsp; 标签
+                         骗出一行标签高度来对齐按钮。 -->
+                    <div class="acts">
                         <button class="btn btn-primary" id="uCreate" type="submit">创建账号</button>
                     </div>
                 </form>
@@ -74,13 +79,12 @@
         <section data-panel="members" hidden>
             <div class="card">
                 <h2 class="card-title">课题成员 <span class="count">未配置成员的课题对全员可见</span></h2>
-                <div class="pf-grid">
-                    <div class="field">
+                <div class="fgrid">
+                    <div class="field w6">
                         <label for="mProject">课题编码</label>
                         <input id="mProject" type="text" maxlength="64" placeholder="如 PRJ-20261109-001">
                     </div>
-                    <div class="field">
-                        <label>&nbsp;</label>
+                    <div class="acts w6">
                         <button class="btn" id="mLoad" type="button">载入成员</button>
                     </div>
                 </div>
@@ -88,12 +92,12 @@
 
             <div class="card" id="mAddCard" hidden>
                 <h2 class="card-title">添加成员</h2>
-                <form id="mForm" class="pf-grid">
-                    <div class="field">
+                <form id="mForm" class="fgrid">
+                    <div class="field w6">
                         <label for="mUser">登录名 <span class="req">*</span></label>
                         <input id="mUser" type="text" maxlength="64" placeholder="必须是已建账号">
                     </div>
-                    <div class="field">
+                    <div class="field w6">
                         <label for="mRole">项目角色</label>
                         <select id="mRole">
                             <option value="RA">研究助理</option>
@@ -103,8 +107,7 @@
                             <option value="VIEWER">只读</option>
                         </select>
                     </div>
-                    <div class="field">
-                        <label>&nbsp;</label>
+                    <div class="acts">
                         <button class="btn btn-primary" type="submit">添加</button>
                     </div>
                 </form>
@@ -119,13 +122,12 @@
         <section data-panel="acl" hidden>
             <div class="card">
                 <h2 class="card-title">数据集授权 <span class="count">READ &lt; EXPORT &lt; EDIT</span></h2>
-                <div class="pf-grid">
-                    <div class="field">
+                <div class="fgrid">
+                    <div class="field w6">
                         <label for="aDataset">数据集编码</label>
                         <input id="aDataset" type="text" maxlength="64" placeholder="如 DS-20261109-001">
                     </div>
-                    <div class="field">
-                        <label>&nbsp;</label>
+                    <div class="acts w6">
                         <button class="btn" id="aLoad" type="button">载入授权</button>
                     </div>
                 </div>
@@ -133,19 +135,19 @@
 
             <div class="card" id="aAddCard" hidden>
                 <h2 class="card-title">新增授权</h2>
-                <form id="aForm" class="pf-grid">
-                    <div class="field">
+                <form id="aForm" class="fgrid">
+                    <div class="field w4">
                         <label for="aType">对象类型</label>
                         <select id="aType">
                             <option value="USER">账号</option>
                             <option value="ROLE">角色</option>
                         </select>
                     </div>
-                    <div class="field">
+                    <div class="field w4">
                         <label for="aGrantee">对象 <span class="req">*</span></label>
                         <input id="aGrantee" type="text" maxlength="64" placeholder="登录名或角色码">
                     </div>
-                    <div class="field">
+                    <div class="field w4">
                         <label for="aLevel">访问级别</label>
                         <select id="aLevel">
                             <option value="READ">READ 可预览</option>
@@ -153,8 +155,7 @@
                             <option value="EDIT">EDIT 可重建删除</option>
                         </select>
                     </div>
-                    <div class="field">
-                        <label>&nbsp;</label>
+                    <div class="acts">
                         <button class="btn btn-primary" type="submit">授权</button>
                     </div>
                 </form>
@@ -169,16 +170,16 @@
         <section data-panel="audit" hidden>
             <div class="card">
                 <h2 class="card-title">操作审计 <span class="count">按 id 倒序，同秒内的先后也可辨</span></h2>
-                <form id="logForm" class="pf-grid">
-                    <div class="field">
+                <form id="logForm" class="fgrid">
+                    <div class="field w4">
                         <label for="lActor">操作人</label>
                         <input id="lActor" type="text" maxlength="64" placeholder="登录名，留空为全部">
                     </div>
-                    <div class="field">
+                    <div class="field w4">
                         <label for="lAction">动作</label>
                         <select id="lAction"><option value="">全部</option></select>
                     </div>
-                    <div class="field">
+                    <div class="field w4">
                         <label for="lResult">结果</label>
                         <select id="lResult">
                             <option value="">全部</option>
@@ -187,8 +188,7 @@
                             <option value="FAILED">失败</option>
                         </select>
                     </div>
-                    <div class="field">
-                        <label>&nbsp;</label>
+                    <div class="acts">
                         <button class="btn" type="submit">查询</button>
                     </div>
                 </form>
@@ -213,15 +213,19 @@
             slot.innerHTML = '';
             if (!text) return;
             var el = document.createElement('div');
-            el.className = 'notice' + (bad ? ' bad' : '');
-            el.innerHTML = '<div class="notice-body"><p>' + CCR.escape(text) + '</p></div>';
+            // 提示条的契约是 .notice > .b（见 app.css「10. 提示条」）：
+            // 外层 .notice 提供左侧色条与内边距，色变体是 .n-bad / .n-warn / .n-info，
+            // 正文放 .b。正文不能用 <p>：.notice 是 flex 容器，<p> 自带的上下外边距
+            // 会让提示条凭空高出 32px。
+            el.className = 'notice' + (bad ? ' n-bad' : '');
+            el.innerHTML = '<span class="b">' + CCR.escape(text) + '</span>';
             slot.appendChild(el);
         }
 
         function table(host, headers, rows, renderRow) {
             var el = document.getElementById(host);
             if (!rows.length) {
-                el.innerHTML = '<p class="muted" style="padding:16px 0">暂无记录</p>';
+                el.innerHTML = '<div class="empty empty-tight">暂无记录</div>';
                 return;
             }
             var html = '<table><thead><tr>';
@@ -238,7 +242,8 @@
         function activate(key) {
             panels.forEach(function (p) { p.hidden = p.getAttribute('data-panel') !== key; });
             tabs.forEach(function (t) {
-                t.classList.toggle('btn-primary', t.getAttribute('data-tab') === key);
+                // .tabs > button.on 是选中态（下边线），不再是 .btn-primary 色块
+                t.classList.toggle('on', t.getAttribute('data-tab') === key);
             });
         }
         tabs.forEach(function (t) {

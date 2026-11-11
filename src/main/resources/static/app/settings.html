@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>系统设置 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=4.7">
+    <link rel="stylesheet" href="/css/app.css?v=4.8">
 </head>
 <body>
 
@@ -89,85 +89,87 @@
             <div id="dsNotice"></div>
 
             <div class="ds-grid">
-                <form id="dsForm" class="ds-form">
-                    <div class="field">
+                <form id="dsForm" class="fgrid">
+                    <div class="field w6">
                         <label for="dName">配置名称 <span class="req">*</span></label>
                         <input id="dName" type="text" maxlength="128" placeholder="如「HIS 生产库（只读）」">
+                        <!-- 编辑态/新建态跟在名称下面：它标识的是「这条配置是哪一条」，
+                             原先挂在动作行三个按钮之后，读起来像「保存」按钮的注脚。 -->
+                        <span class="hint" id="dsEditHint">新配置；编码自动生成</span>
                     </div>
-                    <div class="field">
+                    <div class="field w6">
                         <label for="dType">数据库类型 <span class="req">*</span></label>
                         <select id="dType"></select>
                     </div>
-                    <div class="field">
+                    <div class="field w6">
                         <label for="dRole">用途</label>
                         <select id="dRole"></select>
                     </div>
-                    <div class="field">
+                    <div class="field w6">
                         <label for="dHost">主机</label>
                         <input id="dHost" type="text" maxlength="255" placeholder="192.0.2.11">
                     </div>
-                    <div class="field">
+                    <div class="field w4">
                         <label for="dPort">端口</label>
                         <input id="dPort" type="number" min="0" max="65535" placeholder="留空用默认端口">
                     </div>
-                    <div class="field">
+                    <div class="field w4">
                         <label for="dDb">数据库 / 服务名</label>
                         <input id="dDb" type="text" maxlength="128" placeholder="his 或 ORCLPDB1">
                     </div>
-                    <div class="field">
+                    <div class="field w4">
                         <label for="dSchema">模式（schema）</label>
                         <input id="dSchema" type="text" maxlength="128" placeholder="达梦/金仓/高斯填；MySQL 留空">
                     </div>
-                    <div class="field">
+                    <div class="field w4">
                         <label for="dUser">登录账号</label>
                         <input id="dUser" type="text" maxlength="128" placeholder="只读账号">
                     </div>
-                    <div class="field">
+                    <div class="field w4">
                         <label for="dPwd">口令（只存掩码）</label>
                         <input id="dPwd" type="text" maxlength="64" placeholder="如 cc****pp；真实口令走外挂配置">
                     </div>
-                    <div class="field">
+                    <div class="field w4">
                         <label for="dDriver">驱动类</label>
                         <input id="dDriver" type="text" maxlength="200" placeholder="留空自动按类型带出">
                     </div>
-                    <div class="field ds-span2">
+                    <div class="field w12">
                         <label for="dUrl">连接串 <span class="req">*</span></label>
                         <input id="dUrl" type="text" maxlength="1000" spellcheck="false"
                                placeholder="选择类型后可一键填入模板">
-                        <div class="ds-url-actions">
+                        <div class="ds-url-actions flex-hint-row">
                             <button class="btn btn-xs" id="dFillUrl" type="button">按主机/端口/库名生成</button>
-                            <span class="ds-hint">允许整串覆盖，以适配集群、代理与多实例部署</span>
+                            <span class="hint">允许整串覆盖，以适配集群、代理与多实例部署</span>
                         </div>
                     </div>
-                    <div class="field ds-span2">
+                    <div class="field w12">
                         <label for="dParams">附加参数</label>
                         <input id="dParams" type="text" maxlength="500" placeholder="useSSL=false&amp;serverTimezone=Asia/Shanghai">
                     </div>
-                    <div class="field">
+                    <div class="field w4">
                         <label for="dTimeout">连接超时（毫秒）</label>
                         <input id="dTimeout" type="number" min="1000" max="600000" step="1000" value="10000">
                     </div>
-                    <div class="field">
+                    <div class="field w4">
                         <label for="dPoolMax">池上限</label>
                         <input id="dPoolMax" type="number" min="1" max="200" value="8">
                     </div>
-                    <div class="field">
+                    <div class="field w4">
                         <label for="dPoolMin">池下限</label>
                         <input id="dPoolMin" type="number" min="0" max="100" value="1">
                     </div>
-                    <div class="field ds-checks">
+                    <div class="field ds-checks w12">
                         <label class="chk"><input id="dEnabled" type="checkbox" checked> 启用</label>
                         <label class="chk"><input id="dDefault" type="checkbox"> 设为该用途的默认</label>
                     </div>
-                    <div class="field ds-span2">
+                    <div class="field w12">
                         <label for="dRemark">备注</label>
                         <input id="dRemark" type="text" maxlength="1000" placeholder="只读账号申请单号、停机窗口、现场联系人">
                     </div>
-                    <div class="field ds-span2 ds-actions">
+                    <div class="acts">
                         <button class="btn btn-primary" type="submit" id="dSave">保存配置</button>
                         <button class="btn" id="dCheck" type="button">检测连接串</button>
                         <button class="btn" id="dReset" type="button">新建</button>
-                        <span class="ds-hint" id="dsEditHint">新配置；编码自动生成</span>
                     </div>
                 </form>
 
@@ -235,13 +237,10 @@
         align-items: start;
     }
 
-    .ds-form {
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 14px 16px;
-    }
-
-    .ds-span2 { grid-column: span 2; }
+    /* 表单栅格走 app.css 的 .fgrid（12 列 + 显式 span）。
+       本页原先自带 .ds-form = repeat(2, minmax(0,1fr)) 且缺 .field { margin:0 }，
+       于是纵向节奏是 14(row-gap)+18(field 下边距)=32px、横向只有 16px ——
+       行距是列距的两倍，整张表单看着像每行各自成段。 */
 
     .ds-url-actions {
         display: flex;
@@ -251,11 +250,7 @@
         flex-wrap: wrap;
     }
 
-    .ds-hint { font-size: var(--fs-note); color: var(--sub); }
-
     .ds-checks { display: flex; align-items: center; gap: 16px; }
-
-    .ds-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 
     .ds-aside {
         position: sticky;
@@ -284,7 +279,9 @@
         border: 1px solid var(--line-2);
         border-radius: var(--r-sm);
         font-family: var(--mono);
-        font-size: 11.5px;
+        /* 这一段是用户要照着填的 URL 模板 / 驱动类名，属于"需要阅读的口径"，
+           用 --fs-note 而不是微注档：11.5px 下 l/I/1 与路径分隔符已经分不清。 */
+        font-size: var(--fs-note);
         line-height: 1.65;
         color: var(--text);
         word-break: break-all;
@@ -352,8 +349,8 @@
 
             if (!r) {
                 document.getElementById('runtimeSlot').innerHTML =
-                    '<p class="empty" style="padding:16px 0">运行态不可用。' +
-                    '下方「数据源配置」仍可查看与维护。</p>';
+                    '<div class="empty empty-tight">运行态不可用。' +
+                    '下方「数据源配置」仍可查看与维护。</div>';
             } else {
                 renderRuntime(r);
             }
@@ -455,8 +452,8 @@
                 var t = typeOf(type);
                 var slot = $('dsExample');
                 if (!t) {
-                    slot.innerHTML = '<p class="empty" style="padding:20px 0">选择数据库类型后，' +
-                        '这里显示驱动类、连接串示例与现场注意事项。</p>';
+                    slot.innerHTML = '<div class="empty empty-tight">选择数据库类型后，' +
+                        '这里显示驱动类、连接串示例与现场注意事项。</div>';
                     return;
                 }
                 slot.innerHTML =
@@ -506,8 +503,8 @@
             function renderDsTable() {
                 var el = $('dsTable');
                 if (!DS_ROWS.length) {
-                    el.innerHTML = '<p class="empty" style="padding:24px 0">还没有登记任何数据源。' +
-                        '先填左侧表单保存一条，例如「HIS 生产库（只读）」。</p>';
+                    el.innerHTML = '<div class="empty">还没有登记任何数据源。' +
+                        '先填左侧表单保存一条，例如「HIS 生产库（只读）」。</div>';
                     return;
                 }
                 var h = '<table><thead><tr><th>名称</th><th>类型</th><th>用途</th>' +
