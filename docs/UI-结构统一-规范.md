@@ -427,6 +427,38 @@
 }
 ```
 
+**`.fgrid` 之上叠的三层结构**（`cohort` 已落地；字段数 ≥ 10 的页面可复用，否则不必）：
+
+```css
+/* ① 分组：一条细上边线 + 标题 + 一句「这组回答什么」。
+   border-top 只有组与组之间才有，首组去掉——否则表单顶部会多一条悬空的线。 */
+.fgroup { padding: 14px 0 6px; border-top: 1px solid var(--line-2); }
+.fcond > .fgroup:first-child { border-top: 0; padding-top: 2px; }
+.fgroup-h { display: flex; align-items: baseline; gap: 10px; margin-bottom: 12px; }
+.fgroup-t { font-size: 12.5px; font-weight: 600; color: var(--navy); }
+.fgroup-n { font-size: 11.5px; color: var(--muted); }
+
+/* ② 可重复项入口：span 12 的 flex 行，两个虚线按钮并排只占 34px。
+   .popen 是 span 12，在 Grid 自动放置里必然独占一行——它不能与前一项同行。 */
+.popen { grid-column: span 12; display: flex; flex-wrap: wrap; gap: 10px; }
+.popen-btn {
+    height: 34px; padding: 0 14px;
+    border: 1px dashed var(--navy-line);      /* 虚线 = 可以往里加，与实线输入框区分 */
+    border-radius: 6px; background: transparent; color: var(--ink-2);
+}
+
+/* ③ 常驻动作条：sticky 只在表单可见时起作用，表单收起来它自然消失。
+   底色必须盖住下方内容，否则滚过时会与字段文字叠在一起。 */
+.fbar {
+    position: sticky; bottom: 0; z-index: 3;
+    display: flex; align-items: center; justify-content: flex-end; gap: 10px;
+    padding: 14px 0 12px; border-top: 1px solid var(--line-2);
+    background: var(--paper);
+}
+```
+
+> 用了 `.fbar` 的页面不再写 `.field.acts`。两者语义相同（整行、右对齐、主操作最右），差别只有「滚不滚得走」；**同一页只能出现一个**，否则一行里会有两处主操作。
+
 **列宽实测（1080px 内容宽，gap 20）**：单列 = `(1080 − 11×20)/12 = 71.67px`。
 `span 2 = 163px`、`span 3 = 255px`、`span 4 = 347px`、`span 6 = 530px`、`span 8 = 713px`、`span 12 = 1080px`。
 
@@ -434,7 +466,7 @@
 
 | 页面 | 字段分配（按行，从左到右） |
 |---|---|
-| **cohort**（11 字段 + 动作） | ① 关键词 4 · 诊断 4 · 用药 4<br>② 观察项 `w12`<br>③ 检验 `w12`<br>④ 年龄 3 · 性别 3 · SOFA 3 · APACHE II 3<br>⑤ KDIGO 3 · 入 ICU 日期 `w6` · 停留天数 3<br>⑥ 排序 `w6` · 结局 `w6`<br>⑦ 动作 `acts`（整行、右对齐：重 置 · 查 询） |
+| **cohort**（三组 + 常驻动作条） | **组① 病种与暴露**　关键词 4 · 诊断 4 · 用药 4<br>**组② 指标与时间**（两行）　年龄 3 · 性别 3 · SOFA 3 · APACHE II 3<br>　　　　　　　　　　　　　KDIGO 3 · 入 ICU 日期 `w4` · 停留天数 3 · 结局 `w2`<br>**组③ 按项目筛**　入口行 `.popen`（`span 12`，两个虚线按钮并排）<br>　　　　　　　　　观察项 `w12`（默认 `hidden`）· 检验 `w12`（默认 `hidden`）<br>**动作条** `.fbar`（`span 12`、`sticky bottom`、右对齐：重 置 · 查 询） |
 | **baseline**（2 + 动作） | ① 分组变量 `w6` · 关键词 `w6`<br>② 动作 `acts` |
 | **datasets**（2 + 2 整行 + 动作） | ① 名称 `w6` · 课题编码 `w6`<br>② 说明 `w12`<br>③ 条件 JSON `w12`<br>④ 动作 `acts`（「去队列检索试条件」用 `.spacer` 放左端） |
 | **pack**（4 + 2 整行 + 动作） | ① 数据集编码 4 · 分组键 4 · 接收方 4<br>② 用途 `w6` · 备注 `w6`<br>③ 条件 JSON `w12`<br>④ 动作 `acts` |
@@ -445,6 +477,24 @@
 | **topics**（3 列表单） | 默认 `w4`；`.tp-span2` → `w8`；整行 → `w12`；动作 `acts` |
 
 > 关键约束写成一句话给改造者：**每行 `span` 之和必须等于 12，不允许出现"最后一格空着"**。做不到就说明这一行的字段该合并成 `w6`×2 或降为 3 个一排。
+
+**cohort 为什么是「三组 + 常驻动作条」**（2026-11 重设计，取代原先 7 行平铺）：
+
+原先把 14 个条件块按顺序铺进同一个栅格，问题不在跨列宽度，在**没有分组**：
+
+| 症状 | 后果 |
+|---|---|
+| 观察项、检验两块各占一整行（`w12`），空着时也占满 | 表单被撑到 500px 以上，主操作压在坑底 |
+| 排序和结局混在同一行 | 「怎么排」和「谁进来」写在同一份提交表单里，读起来像又一条筛人条件 |
+| 没有动作条 | 改一个条件要「滚到底 → 点查询 → 再滚回顶部」看结果 |
+
+改法三条，都是语义判断不是样式调整：
+
+1. **按「回答什么问题」分组**，不按字段类型排。组①=谁进这个队列（住院号/病种/药）；组②=生理与时间边界（年龄/评分/ICU 日期/结局）；组③=可选的明细项。
+2. **可重复项收成一个入口行**。`.popen` 是 `span 12` 的 flex 行，两个虚线按钮并排只占 34px；点一下直接添加一行（不是先展开再点「添加」），块里有内容时入口自动隐藏、内容块自动展开。虚线边框表示「这里可以往里加」，与实线输入框区分。
+3. **排序移出表单，动作条常驻**。排序决定的是「这批人怎么排」不是「谁进这批」，搬到结果标题右侧 `#sortBy/#sortDesc`，`change` 即重算；`.fbar` 用 `position: sticky; bottom: 0`，只在表单可见时起作用，收起后自然消失。
+
+配套的**条件回显改成可点的 chip**：回显在表单之上，每枚 chip 自带 `focus`（跳到哪个输入 id）与 `clear`（清哪几个控件）。注意 `data.filter` 是后端生成的「人读得懂」的文本，与页面控件没有映射关系——想「× 掉用药这一条」时不知道清哪个框，所以映射必须由前端 `chipSpecs()` 显式给出。两端措辞允许不同：一份是证据（进 `filter_json`、进研究包），一份是操作入口。
 
 **改造动作**（每页一行）：把 `<form class="filter-grid">` 改为 `<form class="fgrid">`，删掉页面内联的 `.filter-grid/.bf-grid/.pk-grid/.pf-grid/.stat-form/.ds-form/.tp-form/.nt-form` 定义，字段上加 `w2/w4/w6/w12`，整行类 `.field-wide/.bf-wide/.pk-wide/.pf-wide/.span2/.span3` 统一改 `w12`。
 
@@ -496,7 +546,7 @@
 
 **位置规则**：
 1. 页头动作区（`.page-actions`）：次操作在左、主操作在右；`.page-actions .btn { height: 34px }`（app.css:840 已有）。
-2. 表单动作行（`.fgrid > .field.acts`）：`justify-content: flex-end`，"重 置"在左、"查 询"在右。**主操作永远在最右**。
+2. 表单动作行（`.fgrid > .field.acts`，或表单需要常驻时用 `.fbar`）：`justify-content: flex-end`，"重 置"在左、"查 询"在右。**主操作永远在最右**。
 3. 表内动作：`.btn.btn-sm`，不出现 `.btn-primary`（表内一次出现 N 个主按钮等于没有主按钮）。
 4. **禁止**：`class="btn-xs"` 单独使用（charts 12 处）；`<label>&nbsp;</label>` 撑对齐（admin 6 处）；同一视图 ≥2 个 `.btn-primary`（cohort、workspace 各 2+）。
 

@@ -25,6 +25,11 @@ const PORT = 9333;
 const VIEWPORT = { width: 1440, height: 900 };
 // 队列检索这种真库大表查询要十几秒，上限留余量，否则会截到半截
 const WAIT_MAX = Number(process.env.WAIT_MAX || 9000);
+// 服务地址可换：本地开发常用 18080（预览桩）或 2003（application.yml 的正式端口）。
+// 写成环境变量而不是常量，是因为换端口就要改代码、改完还容易忘了改回去。
+// 注意：直接用 http:// 开头的完整 URL 也支持，但生成的文件名会把 URL 拼进去，
+// Windows 上冒号不能做文件名，写盘会 ENOENT —— 换端口请改这里，别改调用方式。
+const BASE = process.env.BASE || 'http://127.0.0.1:18080';
 
 const [token, outDir, ...pages] = process.argv.slice(2);
 if (!token || !outDir || pages.length === 0) {
@@ -109,7 +114,7 @@ function makeClient(ws) {
     });
 
     for (const p of pages) {
-        const url = p.startsWith('http') ? p : 'http://127.0.0.1:18080' + p;
+        const url = p.startsWith('http') ? p : BASE + p;
         console.log('[导航] ' + url);
         const before = cdp.events.length;
         const nav = await S('Page.navigate', { url });
@@ -140,6 +145,18 @@ function makeClient(ws) {
         }
         console.log('  画面稳定耗时 ' + waited + ' ms');
         await sleep(250);
+
+        if (process.env.PRE_JS) {
+            // 截图前先跑一段页面脚本，用来把「默认收起」的区块打开再截。
+            // 不开这个口子就只能截到首屏默认态，展开态永远没被看过。
+            const r = await S('Runtime.evaluate', {
+                expression: process.env.PRE_JS, awaitPromise: true, returnByValue: true,
+            });
+            if (r && r.exceptionDetails) {
+                console.log('  [PRE_JS 出错] ' + (r.exceptionDetails.text || ''));
+            }
+            await sleep(600);
+        }
 
         // 可选：量元素尺寸。截图能看出"窄"，看不出窄到多少 CSS 像素，
         // 而判据（比如"下拉至少要容下最长的选项"）是按 CSS 像素定的。
