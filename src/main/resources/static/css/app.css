@@ -64,6 +64,7 @@
     --line: #D8DFE6;
     --line-2: #EDF0F3;
     --paper: #FFFFFF;      /* 主区就是纸，不铺灰底 */
+    --paper-2: #F7F9FB;    /* 纸的次层：状态条、只读代码块与预览区的底 */
     --card: #FFFFFF;
     --input-bg: #FFFFFF;
 
@@ -1188,7 +1189,7 @@ td.num, th.num { text-align: right; }
     font-size: 12.5px;
     line-height: 1.7;
     color: var(--text-2);
-    background: #F7F9FB;
+    background: var(--paper-2);
     border-left: 3px solid var(--navy-line);
 }
 

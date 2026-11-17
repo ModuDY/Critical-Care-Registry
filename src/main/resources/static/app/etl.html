@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>ETL 任务 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=4.8">
+    <link rel="stylesheet" href="/css/app.css?v=4.9">
 </head>
 <body>
 
@@ -14,7 +14,7 @@
             <div>
                 <div class="eyebrow">平台运维</div>
                 <h1 class="page-title">ETL 任务</h1>
-                <p class="page-desc">抽取通道的执行状态与手动触发。窗口外的定时轮不执行，需用「立即执行一轮」绕过。</p>
+                <p class="page-desc">抽取通道的执行状态与手动触发。</p>
             </div>
             <div class="page-actions">
                 <button class="btn" id="refreshBtn" type="button">刷 新</button>
@@ -33,6 +33,11 @@
                 <span class="count" id="total"></span>
             </h2>
             <div id="tableSlot"></div>
+            <!-- 表注统一出口：读这张表前先知道的窗口约束，放在表格正下方。
+                 此前这句话挤在页头描述里，与"任务队列"这张表相隔一整屏的配置卡。 -->
+            <div id="tableNote">
+                <p class="caption">窗口外的定时轮不执行，需用「立即执行一轮」绕过。</p>
+            </div>
         </section>
 
         <!-- 运行配置：这是"约束"，不是"内容"。放在最后、缩成右侧一列，

@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>科研主题 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=4.8">
+    <link rel="stylesheet" href="/css/app.css?v=4.9">
 </head>
 <body>
 
@@ -23,6 +23,11 @@
                 <button class="btn btn-primary" id="btnNew" type="button">新建主题</button>
             </div>
         </div>
+
+        <!-- 课题口径条：带 ?code= 进来时由 CCR.ctx 渲染（从哪个课题进来、按哪批人）。
+             从主导航直接进入时 CCR.ctx 不返回内容，保持隐藏。
+             本页不按队列筛选主题树，口径条只读、不参与主题增删改。 -->
+        <div class="filter-echo ctx-bar" id="ctxBar" hidden></div>
 
         <div id="noticeSlot"></div>
 
@@ -328,6 +333,12 @@
 <script>
     (async function () {
         var session = await CCR.shell('topics');
+
+        // 口径条只读 CCR.ctx：五页共用一个「我现在在给哪个课题干活」的出口。
+        // 主题树本身是全站结构，不按课题队列取数，因此没有 rerun 回调——
+        // 切换口径只改变这句话，不该触发任何主题增删改或重新过滤树。
+        await CCR.ctx.load();
+        CCR.ctx.mountBar(document.getElementById('ctxBar'), { verb: '挂主题' });
 
         var TOPICS = [], TAGS = [], PROJECTS = [], CUR = null, DETAIL = null;
         var CAN_WRITE = false;
