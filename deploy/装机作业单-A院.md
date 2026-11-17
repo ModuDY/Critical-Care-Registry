@@ -287,11 +287,15 @@ curl -s http://127.0.0.1:2003/actuator/health
 # 期望 {"status":"UP",...}
 ```
 
+> **口令口径**：013 SQL 写入的是默认 `admin / zing@123`；部署时若设置了 `CCR_ADMIN_PASS`，
+> `install.sh` 会在建库后把它覆盖为部署口令。**上线前必须改口令**——默认值写在交付包内，
+> 拿到包的人都知道。验收时用实际部署时设定的口令登录，不要照抄默认值。
+
 | # | 判据 | 怎么验 |
 |---|---|---|
 | 1 | 进程在跑、健康 UP | `curl /actuator/health` 返回 `"status":"UP"` |
 | 2 | 未登录被拦 | 浏览器开 `http://<host>:2003/app/dashboard`，应跳登录页 |
-| 3 | 登录成功 | `admin` / `zing@123`，进后能看到用户名（账号在 `job_sys_user` 表，不是代码里写死的） |
+| 3 | 登录成功 | `admin` / 部署时设定的 `CCR_ADMIN_PASS`（未设置则为默认 `zing@123`），进后能看到用户名（账号在 `job_sys_user` 表，不是代码里写死的） |
 | 4 | **7 页都能开** | dashboard / cohort / variables / quality / datasets / projects / settings |
 | 5 | 日志无 ERROR 堆栈 | `grep ERROR logs/app-console.log` 应为空（除已知占位提示） |
 
@@ -315,7 +319,7 @@ curl -s http://127.0.0.1:2003/actuator/health
 | 建库/建表超时（rc=124） | 数据库端在等元数据锁 | 另开窗口 `SHOW FULL PROCESSLIST;` 查 `Waiting` 行；等批算结束再重跑 |
 | `deployment.mode=colocated 但三个数据源指纹不一致` | 实际是分机部署 | 配置改 `mode: separated` |
 | `datasources.icu.lis-sofa-codes 必须配置 3 个` | 漏填/填错 | A 院用 `502227`/`502330`/`502338` |
-| 登录失败、日志报 `读取 job_sys_user 失败` | 漏执行 `013_sys_user.sql` | 补执行该脚本（含初始管理员 `admin` / `zing@123`），再试登录 |
+| 登录失败、日志报 `读取 job_sys_user 失败` | 漏执行 `013_sys_user.sql` | 补执行该脚本（含默认管理员 `admin` / `zing@123`），再试登录；若部署时设了 `CCR_ADMIN_PASS`，还须按摘要 UPDATE `pwd_hash` 或去掉 `--skip-db` 重跑 |
 | `deid.hmac-key 未配置` 或长度不足 | `conf/ccr.env` 缺 `CCR_DEID_KEY` | 补至少 32 字节；**建库后不可更换** |
 
 ---
@@ -361,5 +365,6 @@ bash deploy/install.sh --skip-db                 # 重起（库不动）
 [ ] 9. --no-start 跑通，看到    → [完成] 建表后复核通过（14 张代表性表均存在）
 [ ]10. --skip-db 启动，健康检查 → "status":"UP"
 [ ]11. 建表总数                 → 34（少一张先查是不是漏了 013_sys_user / 014_fact_revision）
-[ ]12. 7 页 + 登录              → 全部 200，账号 admin / zing@123
+[ ]12. 7 页 + 登录              → 全部 200，账号 admin（默认 zing@123 / 已设 CCR_ADMIN_PASS 时为部署口令）
+[ ]13. 上线前口令               → 已设 CCR_ADMIN_PASS，不再用默认 zing@123
 ```

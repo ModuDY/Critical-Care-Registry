@@ -15,7 +15,8 @@
 --
 -- 【口令不存明文】
 -- 只存 SHA-256 摘要（与 AuthService 的比对逻辑一致，定长比对）。
--- 下面 INSERT 的摘要对应明文 zing@123，上线前必须改口令。
+-- 下面 INSERT 里的摘要是**默认口令**的哈希，明文写在注释里仅供首次登录；
+-- 部署时用 CCR_ADMIN_PASS 覆盖（见本文件 INSERT 上方的说明）。
 --
 -- 【本表属运维层，故用 job_ 前缀】
 -- 《表与字段命名规范》§2.2 只认 7 个层前缀，且禁止新增「看起来像层」的前缀。
@@ -52,9 +53,12 @@ COMMENT ON COLUMN zing_ccr_db_prod.job_sys_user.username IS '登录名，唯一'
 COMMENT ON COLUMN zing_ccr_db_prod.job_sys_user.pwd_hash IS 'SHA-256 口令摘要（64 位十六进制）';
 COMMENT ON COLUMN zing_ccr_db_prod.job_sys_user.role IS 'ADMIN / RESEARCHER / VIEWER';
 
--- 初始管理员：admin / zing@123
+-- 初始管理员：admin / zing@123（这是**默认值**，不是固定口令）
 -- 摘要 = SHA-256('zing@123')，与 AuthService 的比对方式一致。
--- ⚠️ 上线前必须改：这个口令写在交付包内。
+-- ⚠️ 部署时若设置了环境变量 CCR_ADMIN_PASS，install.sh 会在建库完成后
+--    UPDATE 本行的 pwd_hash（同样取 SHA-256，明文不写进 SQL 也不写进日志）；
+--    只有该变量为空时才沿用下面这条默认摘要。
+-- ⚠️ 上线前必须改：默认值写在交付包内。
 --
 -- 【为什么写成 INSERT ... SELECT ... WHERE NOT EXISTS，而不是裸 INSERT】
 -- 裸 INSERT 在「表已存在、admin 已存在」的重跑下必然撞 uq_job_sys_user_username，
@@ -71,4 +75,4 @@ SELECT 'admin',
        '系统管理员', 'ADMIN', '0', 'ACTIVE', 'install', CURRENT_TIMESTAMP
   FROM DUAL
  WHERE NOT EXISTS (SELECT 1 FROM zing_ccr_db_prod.job_sys_user
-                    WHERE username = 'admin');
+                   WHERE username = 'admin');

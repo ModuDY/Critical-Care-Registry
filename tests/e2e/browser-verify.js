@@ -9,6 +9,10 @@ const fs = require('fs');
 
 const AB = 'C:\\Users\\11515\\AppData\\Roaming\\npm\\agent-browser.cmd';
 const BASE = process.argv[2] || 'http://127.0.0.1:2010';
+// 与 e2e-test.js 同一口径：部署时用 CCR_ADMIN_PASS 改过口令后，
+// 用 CCR_TEST_PASS 指向同一个值（默认值来自 013_sys_user.sql 的初始 INSERT）。
+const TEST_USER = process.env.CCR_TEST_USER || 'admin';
+const TEST_PASS = process.env.CCR_TEST_PASS || 'zing@123';
 
 function run(args, timeoutMs = 25000) {
     return new Promise((resolve) => {
@@ -52,8 +56,8 @@ function run(args, timeoutMs = 25000) {
         process.exit(1);
     }
 
-    await run(['fill', refs.user, 'admin']);
-    await run(['fill', refs.pwd, 'zing@123']);
+    await run(['fill', refs.user, TEST_USER]);
+    await run(['fill', refs.pwd, TEST_PASS]);
     await run(['click', refs.btn]);
     await new Promise(res => setTimeout(res, 2500));
 

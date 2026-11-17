@@ -26,7 +26,7 @@
 | `mvn package` | 成功，`target/app.jar` 29.2 MB |
 | **无库模式启动** | `--deployment.skip-db-checks=true` 启动成功，健康检查 `UP` |
 | **7 个页面** | 未登录全部 302 到登录页；登录后 `dashboard/cohort/variables/quality/datasets/projects/settings` 全部 200 |
-| **登录** | `admin/zing@123` 返回 200 + HttpOnly cookie（账号来自 `job_sys_user` 表） |
+| **登录** | `admin` + 默认 `zing@123`（部署时若设了 `CCR_ADMIN_PASS` 则用该口令）返回 200 + HttpOnly cookie（账号来自 `job_sys_user` 表） |
 
 > 无库模式的启动成功是本次新增的修复。此前这个开关<b>从来没真正可用过</b>：
 > ETL 通道在构造期要求 schema 非空，启动自检又要求 url 非空，
@@ -231,11 +231,15 @@ curl -s http://127.0.0.1:2003/actuator/health
 
 ## 6. 验收（5 条，逐条打勾）
 
+> **口令口径**：013 SQL 写入的是默认 `admin / zing@123`；部署时若设置了 `CCR_ADMIN_PASS`，
+> `install.sh` 会在建库后把它覆盖为部署口令。**上线前必须改口令**——默认值写在交付包内，
+> 拿到包的人都知道。验收时用实际部署时设定的口令登录，不要照抄默认值。
+
 | # | 判据 | 怎么验 |
 |---|---|---|
 | 1 | 容器在跑且健康 | `docker ps` 显示 `healthy`；`curl /actuator/health` 返回 `"status":"UP"` |
 | 2 | 未登录被拦 | 浏览器打开 `http://<host>:2003/app/dashboard`，应跳到登录页 |
-| 3 | 登录成功 | `admin` / `zing@123`，进入后能看到用户名 |
+| 3 | 登录成功 | `admin` / 部署时设定的 `CCR_ADMIN_PASS`（未设置则为默认 `zing@123`），进入后能看到用户名 |
 | 4 | **7 个页面都能打开** | dashboard / cohort / variables / quality / datasets / projects / settings |
 | 5 | 日志无 ERROR 堆栈 | `docker logs ccr 2>&1 \| grep ERROR` 应为空（除已知的占位提示） |
 
@@ -256,7 +260,7 @@ curl -s http://127.0.0.1:2003/actuator/health
 | `/app/data 不可写` | 宿主机目录属主不对 | `chown -R 10001:10001 /opt/ccr/{data,logs}` |
 | **启动自检失败：`datasources.icu.url 仍含未替换的占位符`** | 还有 `<...>` 没改 | 全文搜 `<` 逐个替换 |
 | `datasources.icu.lis-sofa-codes 必须配置 3 个` | 漏填或填了 2 个 | 用 `200050` / `100010` / `100210` |
-| 登录失败、日志报 `读取 job_sys_user 失败` | 漏执行 `013_sys_user.sql` | 补执行该脚本（含初始管理员 `admin` / `zing@123`），再试登录 |
+| 登录失败、日志报 `读取 job_sys_user 失败` | 漏执行 `013_sys_user.sql` | 补执行该脚本（含默认管理员 `admin` / `zing@123`），再试登录；若设了 `CCR_ADMIN_PASS`，还须按摘要 UPDATE `pwd_hash` 或重跑 `install.sh` |
 | `schema 不存在或当前账号不可见` | 没执行 DDL，或账号无权限 | 先跑完 001–014 |
 | `deployment.mode=colocated 但三个数据源指纹不一致` | 实际是分机部署 | 改 `mode: separated` |
 | `research schema '...' 不是本系统自建对象` | 目标库名没以 `ZING_CCR_` 开头 | 必须是 `zing_ccr_db_prod` |

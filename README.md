@@ -66,6 +66,7 @@ node tests/e2e/browser-verify.js   # 真实 Chrome 逐页导航 11 页（需 age
 > 数据量会随 ETL 装载进度变化，把数量写进断言会导致每次装载都要改测试。
 > 它必须连真实库才有意义；只验证页面与样式时跑 `e2e-dom-test.js`。
 > 账号口令可用环境变量 `CCR_TEST_USER` / `CCR_TEST_PASS` 覆盖（默认 `admin` / `zing@123`）。
+> 若部署时用 `CCR_ADMIN_PASS` 改过管理员口令，这里要用同一口令设置 `CCR_TEST_PASS`，否则 e2e 会在登录那一步失败。
 
 前置：JDK 21、Maven 3.9+。达梦驱动不在 Maven 中央仓库，首次需装入本地仓库：
 
@@ -115,19 +116,25 @@ deployment:
 
 | 账号 | 密码 | 角色 | 来源 |
 |---|---|---|---|
-| `admin` | `zing@123` | ADMIN | `013_sys_user.sql` 的初始 INSERT |
+| `admin` | 默认 `zing@123`，部署时可用 `CCR_ADMIN_PASS` 覆盖 | ADMIN | `013_sys_user.sql` 的初始 INSERT（默认值）+ `install.sh` 的覆盖 UPDATE |
 
 登录时现查数据库，因此：账号可直接在表里停用（`status='DISABLED'`）或删除（`del_flag='1'`），
 改动立即生效，不需要重启服务。
 
-> **上线前必须改口令**：`zing@123` 写在交付包内，拿到包的人都知道。
-> 改法——算出新口令的 SHA-256 摘要，更新 `job_sys_user.pwd_hash`：
+**部署时改口令**：设置环境变量 `CCR_ADMIN_PASS` 后运行 `install.sh`，脚本会在建库完成后
+用同一 SHA-256 算法更新 `job_sys_user.pwd_hash`；明文不写进 SQL、命令行或日志。
+该变量为空时沿用上表默认值，`install.sh` 结尾会打印醒目提醒。
+
+> **上线前必须改口令**：默认的 `zing@123` 写在交付包内，拿到包的人都知道。
+> 已部署的环境要单独改时，才手工算摘要更新 `job_sys_user.pwd_hash`：
 > ```sql
 > -- 例：把 admin 的摘要改成新值（摘要算法见 AuthService.sha256）
 > UPDATE zing_ccr_db_prod.job_sys_user
 >    SET pwd_hash = '<新口令的 SHA-256 十六进制>', update_time = CURRENT_TIMESTAMP
 >  WHERE username = 'admin';
 > ```
+> 注意：`CCR_ADMIN_PASS` 是**应用登录**口令，与数据库的 `RESEARCH_PWD` / `INIT_PWD`
+> 不是一回事；后两者是连库凭证，改错位置会导致下一次连库直接失败。
 > 接院方统一认证（LDAP）后可整体替换本表读取逻辑（见任务 T5.5）。
 
 ## 铁律

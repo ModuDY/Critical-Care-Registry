@@ -12,6 +12,10 @@ const path = require('path');
 const vm = require('vm');
 
 const BASE = process.argv[2] || 'http://127.0.0.1:2010';
+// 与 e2e-test.js 同一口径：部署时用 CCR_ADMIN_PASS 改过口令后，
+// 用 CCR_TEST_PASS 指向同一个值（默认值来自 013_sys_user.sql 的初始 INSERT）。
+const TEST_USER = process.env.CCR_TEST_USER || 'admin';
+const TEST_PASS = process.env.CCR_TEST_PASS || 'zing@123';
 // 本脚本位于 tests/e2e/，静态资源在仓库根的 src/main/resources/static。
 // 用 __dirname 逐级回推，保证从任何工作目录执行都能定位（原写法假设脚本就在根目录）。
 const STATIC = path.resolve(__dirname, '../../src/main/resources/static');
@@ -517,7 +521,7 @@ function inlineScripts(html) {
     let r = await req('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: 'admin', password: 'zing@123' }),
+        body: JSON.stringify({ username: TEST_USER, password: TEST_PASS }),
     });
     ok('登录成功', r.status === 200);
 

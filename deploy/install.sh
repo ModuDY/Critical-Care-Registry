@@ -2407,6 +2407,55 @@ read_research_url(){
 }
 RESEARCH_URL_RESOLVED="${RESEARCH_URL:-$(read_research_url || true)}"
 
+# ---------- 应用登录口令：环境变量优先 ----------
+# 013_sys_user.sql 里的 admin 摘要只是**默认值**（交付包内公开，任何拿到包的人都知道）。
+# CCR_ADMIN_PASS 非空时，建库后用同一个 SHA-256 算法覆盖它；
+# 明文不进命令行、不进 SQL 文件、不进日志 —— SQL 里只出现 64 位十六进制摘要。
+# 注意这里的口令是**应用登录**口令；数据库 research 账号口令 RESEARCH_PWD 是另一回事，
+# 两者不能混用（改错对象会导致下一次连库直接失败）。
+ADMIN_PASS_APPLIED="no"
+
+admin_pass_hash(){
+  local plain="${CCR_ADMIN_PASS:-}" hex="" rc=0
+  [ -n "$plain" ] || return 1
+  if command -v sha256sum >/dev/null 2>&1; then
+    hex="$(printf '%s' "$plain" | sha256sum)" && hex="${hex%% *}" || rc=2
+  elif command -v openssl >/dev/null 2>&1; then
+    hex="$(printf '%s' "$plain" | openssl dgst -sha256)" && hex="${hex##* }" || rc=2
+  elif command -v python3 >/dev/null 2>&1; then
+    hex="$(CCR_PLAIN="$plain" python3 -c 'import hashlib,os,sys; sys.stdout.write(hashlib.sha256(os.environ["CCR_PLAIN"].encode("utf-8")).hexdigest())')" || rc=2
+  else
+    rc=2
+  fi
+  [ "$rc" = 0 ] || return "$rc"
+  # 摘要必须先验形状再拼进 SQL：64 位十六进制之外的一律拒绝，杜绝引号/反斜杠注入。
+  case "$hex" in ''|*[!0-9a-fA-F]*) return 2 ;; esac
+  [ "${#hex}" = 64 ] || return 2
+  printf '%s' "$hex"
+}
+
+# 只在 init_db() 内调用：这里 INIT_* 连接参数已就绪，且三通道（mysql / disql / JDBC）
+# 都复用现成的 db_exec，不必写第二套连接逻辑。
+apply_admin_pass(){
+  [ -n "${CCR_ADMIN_PASS:-}" ] || return 0
+  local hash rc=0 logfile="$LOG_DIR/admin-pass.log" sqlfile="$TMP_WORK/admin-pass.sql"
+  hash="$(admin_pass_hash)" || rc=$?
+  if [ "$rc" != 0 ]; then
+    err "已设置 CCR_ADMIN_PASS，但本机算不出 SHA-256 摘要（需 sha256sum / openssl / python3 之一）。"
+    err "  不能跳过——跳过就意味着部署后仍是交付包里公开的默认口令 zing@123。"
+    exit 1
+  fi
+  printf "UPDATE zing_ccr_db_prod.job_sys_user\n   SET pwd_hash = '%s', update_time = CURRENT_TIMESTAMP\n WHERE username = 'admin';\n" "$hash" > "$sqlfile"
+  db_exec "$logfile" "$sqlfile" || rc=$?
+  if [ "$rc" != 0 ]; then
+    err "按 CCR_ADMIN_PASS 覆盖 admin 口令失败（rc=$rc，详见 $logfile）。"
+    err "  库里的 admin 仍是默认口令，请勿对外提供服务；修好数据库通道后重跑本脚本。"
+    exit 1
+  fi
+  ADMIN_PASS_APPLIED="yes"
+  ok "admin 口令已按 CCR_ADMIN_PASS 覆盖（SQL 与日志中均无明文）"
+}
+
 init_db(){
   check_sql_manifest
   local files=()
@@ -2592,6 +2641,10 @@ init_db(){
     exit 1
   fi
   ok "建表后复核通过（$KEY_TOTAL 张代表性表均存在，${#SQL_FILES[@]} 份脚本都已生效）"
+
+  # 建库/复核都过了再覆盖口令：口令改成功才算这次部署收口；
+  # CCR_ADMIN_PASS 为空时什么也不做，沿用 013 的默认摘要。
+  apply_admin_pass
 }
 
 if [ "$SKIP_DB" = "yes" ]; then
@@ -3079,7 +3132,16 @@ kv "密钥文件" "$ENV_FILE"
 kv "目标库"   "$TARGET_DB"
 kv "日志查看" "$LOG_HINT"
 printf "\n"
-info "登录账号（已写入 job_sys_user 表）：admin / zing@123"
+if [ "$ADMIN_PASS_APPLIED" = "yes" ]; then
+  info "登录账号（已写入 job_sys_user 表）：admin / 口令由 CCR_ADMIN_PASS 指定（本次已写入库）"
+elif [ -n "${CCR_ADMIN_PASS:-}" ]; then
+  # --skip-db 会跳过 apply_admin_pass：此时 env 有值但库里没改，绝不能报"已覆盖"。
+  warn "已设置 CCR_ADMIN_PASS，但本次跳过了数据库初始化（--skip-db），口令尚未在库中生效"
+  warn "  按 SHA-256 摘要 UPDATE job_sys_user.pwd_hash，或去掉 --skip-db 重跑本脚本"
+else
+  info "登录账号（已写入 job_sys_user 表）：admin / zing@123（默认值）"
+  warn "当前使用默认口令 zing@123：上线前必须设置 CCR_ADMIN_PASS 并重跑部署，或手工改库内摘要"
+fi
 printf "\n"
 warn "首次登录后请先到「设置」页核对：方言判定、schema、实例指纹、ETL 窗口"
 warn "ETL 只在夜间 01:00–06:00 运行；白天联调请用「样本模式」（见 DBA作业单）"

@@ -31,7 +31,9 @@
 
 const BASE = process.argv[2] || 'http://127.0.0.1:2003';
 
-// 初始管理员，见 deploy/sql/mysql/013_sys_user.sql（admin / zing@123）
+// 初始管理员，见 deploy/sql/mysql/013_sys_user.sql（默认 admin / zing@123）。
+// 部署时若用 CCR_ADMIN_PASS 覆盖过口令，这里用 CCR_TEST_USER / CCR_TEST_PASS
+// 指向同一个值——三份 e2e 脚本共用这一口径，默认值保持一致。
 const USER = process.env.CCR_TEST_USER || 'admin';
 const PASS = process.env.CCR_TEST_PASS || 'zing@123';
 
