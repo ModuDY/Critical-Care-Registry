@@ -167,8 +167,28 @@ SOFA 六项齐全数（按批次）：
 | `fact_medication` 行数 | 223,360 |
 | 其中 `item_id IS NOT NULL AND item_id <> 0` | **0**（填充率 **0%**，与盘点一致） |
 
-> 说明：血气与药品两项在 B 院仍是数据缺口，不能靠派生重算补出来；
-> 需要院方确认血气模块是否接入、药品字典回填是否要重跑。
+> 说明：血气与药品两项在 B 院仍是数据缺口，不能靠派生重算补出来。
+
+**药品 `item_id` 全空不是装载器缺陷，是字典缺失的预期行为。** 代码侧已明确：
+`FactMedicationLoader.readItems()` 读 `dim_item WHERE source_module='drug'`，
+该字典（`config_drug`，实测 14,983 行）**只在 A 院存在**；B 院查不到字典时
+不抛异常、只 warn，因为 `item_id` 列本就允许 NULL，事实层以
+`drug_code / drug_name` 为准（A 院行级命中 97%，余 3% 是配方串，永远对不上）。
+见 `FactMedicationMapper` 类注释与 `FactMedicationLoader:301` 的 warn 文案。
+
+因此处置顺序是（**先确认院方，再动数据**）：
+
+1. 院方确认 B 院是否需要按项目名分组的报表。不需要 → `item_id` 为空不影响
+   `drug_code / drug_name` 的可用性，无需处理，不要为了填满而填 0（那会把
+   「未命中字典」伪造成「未知项目」，静默改数据）。
+2. 需要 → 先把 `config_drug` 字典同步到 B 院，再跑 `etl_dim_drug_items`
+   （任务码见 `DimItemEtlConfig:38`，即 `FactMedicationLoader:304` warn 里
+   点名的那个），最后**重跑 B 院 `fact_medication`**——字典是装载时一次性
+   读入内存的，只补字典不会回填已落库行的 `item_id`。
+3. 重跑前需院方确认 B 院本院库的写入窗口与对账口径（本轮只读核查未写任何数据）。
+
+血气同理：源表 `patient_abs_record_item` 在 B 院本身 0 行，属模块是否接入的
+业务决策，代码侧无可修之处。
 
 ---
 
