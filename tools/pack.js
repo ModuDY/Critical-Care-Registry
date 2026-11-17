@@ -596,6 +596,8 @@ const docFiles = [
   ['docs/打包与版本管理规范.md', '打包与版本管理规范.md'],
   // LIS 编码配置的功能设计与待实现项：现场实施时解释「这三项编码为什么必须自己填」
   ['docs/LIS项目编码配置功能设计.md', 'LIS项目编码配置功能设计.md'],
+  // 现场补数/派生重算的 runbook，含只读核查基线与对账 SQL：夜里补数时照它执行
+  ['docs/补数与派生重算-runbook.md', '补数与派生重算-runbook.md'],
 ];
 for (const [src, name] of docFiles) {
   const s = path.join(ROOT, src);
@@ -1033,7 +1035,9 @@ const versionTxt = [
   `build_time   = ${new Date().toISOString()}`,
   `build_host   = ${require('os').hostname()}`,
   `built_by     = ${process.env.USERNAME || process.env.USER || 'unknown'}`,
-  `java_version = ${(trySh('java -version').out.split('\n')[0] || '').replace(/"/g, '').trim()}`,
+  // JVM 把 -version 写到 stderr，execSync 只回传 stdout：不加 2>&1 时这一行是空的。
+  // 医疗软件审计要看版本文件，空版本行不能留在交付包里。
+  `java_version = ${(trySh('java -version 2>&1').out.split('\n')[0] || '').replace(/"/g, '').trim()}`,
   `pom_version  = ${pomVer}`,
   `jar_sha256   = ${jarSha}`,
   // 原来两个分支都写 'not-included'（三元两边一模一样），等于把「镜像从未进包」
