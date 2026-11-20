@@ -485,6 +485,13 @@ public class VisualizeService {
             scope.bind(ps);
             ps.setQueryTimeout(STATS_TIMEOUT_SECONDS);
             try (ResultSet rs = ps.executeQuery()) {
+                // 必须先 next() 才有「当前行」。COUNT(*) 一定返回一行，但
+                // 少了这一步不是「读到 0」而是直接抛：
+                //   SQLException: wrong row position
+                // （MariaDB 驱动在 currentRow 为空时读列就报这个）。
+                if (!rs.next()) {
+                    return new Meta(0L, 0L, 0L, 0L, null, null);
+                }
                 return new Meta(rs.getLong("totalRows"), rs.getLong("nullRows"),
                         rs.getLong("lowRows"), rs.getLong("highRows"),
                         decimal(rs, "vmin"), decimal(rs, "vmax"));
