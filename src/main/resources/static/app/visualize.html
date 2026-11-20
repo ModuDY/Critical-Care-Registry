@@ -1,0 +1,934 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>自助绘图 · 重症科研数据平台</title>
+    <link rel="stylesheet" href="/css/app.css?v=5.2">
+</head>
+<body>
+
+<div class="shell">
+    <main class="main">
+        <div class="page-head">
+            <div>
+                <div class="eyebrow">探索分析</div>
+                <h1 class="page-title">自助绘图</h1>
+                <p class="page-desc">从队列数据选字段出图。</p>
+            </div>
+            <div class="page-actions" id="pageActions"></div>
+        </div>
+
+        <div class="filter-echo ctx-bar" id="ctxBar" hidden></div>
+        <div id="noticeSlot"></div>
+        <div id="emptySlot"></div>
+
+        <!-- 第 1 步：选数据来源 -->
+        <section class="card vz-card" id="sourceCard">
+            <h2 class="card-title">数据来源</h2>
+            <div class="vz-form">
+                <label class="vz-field">
+                    <span>模块</span>
+                    <select id="moduleSel" class="form-input" aria-label="模块">
+                        <option value="">读取中…</option>
+                    </select>
+                </label>
+                <label class="vz-field">
+                    <span>变量</span>
+                    <select id="codeSel" class="form-input" aria-label="变量">
+                        <option value="">先选模块</option>
+                    </select>
+                </label>
+                <div class="vz-field vz-scope-field">
+                    <span>队列口径</span>
+                    <div class="vz-scope" id="scopeLine">正在读取队列口径…</div>
+                </div>
+            </div>
+        </section>
+
+        <!-- 第 2、3 步：图型与字段 + 唯一主操作 -->
+        <section class="card vz-card" id="configCard" style="margin-top:24px">
+            <h2 class="card-title">图型与字段</h2>
+            <div class="vz-form">
+                <label class="vz-field">
+                    <span>图型</span>
+                    <select id="chartType" class="form-input" aria-label="图型">
+                        <option value="bar">柱状</option>
+                    </select>
+                </label>
+                <label class="vz-field" id="yFieldWrap" hidden>
+                    <span>Y 字段</span>
+                    <select id="yCode" class="form-input" aria-label="Y 字段">
+                        <option value="">选变量</option>
+                    </select>
+                </label>
+                <label class="vz-field" id="groupWrap" hidden>
+                    <span>分组字段</span>
+                    <select id="seriesCode" class="form-input" aria-label="分组字段">
+                        <option value="">不分组</option>
+                    </select>
+                </label>
+            </div>
+            <p class="vz-hint" id="typeHint" hidden></p>
+            <div class="vz-actions">
+                <button class="btn btn-primary" id="generateBtn" type="button" disabled>生成图</button>
+            </div>
+        </section>
+
+        <!-- 出图区：口径条常显，图注不靠 hover -->
+        <section class="card vz-card" id="resultCard" style="margin-top:24px" hidden>
+            <h2 class="card-title">图结果<span class="meta" id="chartMeta"></span></h2>
+            <div class="ctx-bar vz-caliber" id="caliberBar"></div>
+            <div class="chart-wrap vz-chart-wrap" id="chartWrap">
+                <canvas id="chart"></canvas>
+            </div>
+            <div id="chartEmpty" hidden></div>
+            <p class="caption" id="chartCaption"></p>
+            <div class="vz-export" id="exportBar">
+                <button class="btn" id="exportPng" type="button" disabled>导出图片</button>
+                <button class="btn" id="exportCsv" type="button" disabled>导出 CSV</button>
+            </div>
+        </section>
+    </main>
+</div>
+
+<style>
+    /* 本页样式一律加 vz- 前缀，只描述本页布局，不覆盖 app.css 的既有类。 */
+    .vz-card[hidden], .vz-field[hidden], .vz-chart-wrap[hidden],
+    #chartEmpty[hidden], .vz-hint[hidden], .vz-export[hidden] { display: none !important; }
+
+    .vz-form {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 14px 18px;
+        align-items: end;
+        padding-top: 2px;
+    }
+    .vz-field {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        min-width: 0;
+        font-size: 12px;
+        color: var(--sub);
+    }
+    .vz-field .form-input { height: 34px; }
+    .vz-field select { max-width: 100%; }
+
+    .vz-scope {
+        min-height: 34px;
+        padding: 7px 10px;
+        font-size: 12px;
+        line-height: 1.6;
+        color: var(--text-2);
+        background: var(--surface-2);
+        border-left: 2px solid var(--line-strong);
+        word-break: break-word;
+    }
+
+    .vz-hint {
+        margin: 14px 0 0;
+        font-size: 12px;
+        line-height: 1.7;
+        color: var(--warn-text);
+    }
+    .vz-actions {
+        display: flex;
+        justify-content: flex-end;
+        margin-top: 20px;
+    }
+
+    /* 口径条：分母 / 进图 / 排除 / 口径 / 注，五段信息同屏，不必悬停 */
+    .vz-caliber {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        gap: 6px 22px;
+        margin: 4px 0 16px;
+        padding: 12px 14px;
+        background: var(--surface-2);
+        border: 1px solid var(--line-2);
+        border-radius: var(--r-xs);
+        font-size: 12.5px;
+    }
+    .vz-caliber .vz-k { color: var(--sub); margin-right: 5px; }
+    .vz-caliber .vz-v { color: var(--ink); font-weight: 600; }
+    .vz-caliber .vz-note {
+        flex: 1 0 100%;
+        color: var(--sub);
+        font-size: 11.5px;
+        line-height: 1.75;
+    }
+    .vz-chart-wrap { height: 360px; }
+    .vz-export {
+        display: flex;
+        justify-content: flex-end;
+        gap: 10px;
+        margin-top: 16px;
+    }
+    .vz-export .vz-note { align-self: center; font-size: 12px; color: var(--sub); }
+
+    @media (max-width: 1280px) {
+        .vz-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+</style>
+
+<script src="/js/vendor/chart.umd.js?v=4.7"></script>
+<script src="/js/app.js?v=5.2"></script>
+<script>
+    (function () {
+        'use strict';
+
+        /** 字典未声明类型时的固定提示，与后端 VisualizeService.UNKNOWN_TYPE_HINT 同文。 */
+        var UNKNOWN_HINT = '字典未声明 is_number,按事实表数值列处理';
+
+        /** 图型清单。value 同时是 Chart.js 的 type（bar/pie/scatter/line）。 */
+        var CHART_TYPES = [
+            { key: 'bar', label: '柱状' },
+            { key: 'pie', label: '饼图' },
+            { key: 'scatter', label: '散点' },
+            { key: 'line', label: '折线' }
+        ];
+
+        /** 字段类型三态 → 允许图型。number 的柱状按分档直方图解释。 */
+        var ALLOWED = {
+            number: ['bar', 'scatter', 'line'],
+            category: ['bar', 'pie'],
+            unknown: ['bar', 'pie', 'scatter', 'line']
+        };
+
+        /** 与 charts.html 同一套配色令牌，避免同平台两种图的视觉分叉。 */
+        var C = {
+            main: '#1A5C97',
+            soft: 'rgba(26, 92, 151, .18)',
+            axis: '#D2DAE3',
+            grid: '#EEF2F6',
+            tick: '#5D6B7A',
+            series: ['#1A5C97', '#0F7B6C', '#B07520', '#7B4FA0', '#B0473F', '#5D6B7A']
+        };
+
+        var S = {
+            groups: [],
+            module: '',
+            xCode: '',
+            yCode: '',
+            seriesCode: '',
+            chartType: 'bar',
+            result: null,
+            chart: null,
+            loading: false,
+            canExport: true
+        };
+
+        function el(id) { return document.getElementById(id); }
+        function esc(v) { return CCR.escape(v === null || v === undefined ? '' : String(v)); }
+        function fmtNum(v) { return CCR.n(v === null || v === undefined ? 0 : v); }
+        function typeName(key) {
+            for (var i = 0; i < CHART_TYPES.length; i++) {
+                if (CHART_TYPES[i].key === key) return CHART_TYPES[i].label;
+            }
+            return '柱状';
+        }
+
+        /** /api/variables 的 type 是中文三态文案；收敛成 number/category/unknown。 */
+        function itemType(item) {
+            if (!item || !item.type) return 'unknown';
+            if (item.type === '未声明') return 'unknown';
+            if (String(item.type).indexOf('数值') === 0) return 'number';
+            if (item.type === '文本') return 'category';
+            return 'unknown';
+        }
+
+        /** 权威类型：以最近一次取数的 type 为准，取数前用字典类型收敛下拉。 */
+        function activeType() {
+            if (S.result && S.result.code === S.xCode && S.result.type) {
+                return ALLOWED[S.result.type] ? S.result.type : 'unknown';
+            }
+            return itemType(findItem(S.module, S.xCode));
+        }
+
+        function currentGroup() {
+            for (var i = 0; i < S.groups.length; i++) {
+                if (S.groups[i].module === S.module) return S.groups[i];
+            }
+            return null;
+        }
+
+        function findItem(module, code) {
+            if (!code) return null;
+            for (var g = 0; g < S.groups.length; g++) {
+                if (S.groups[g].module !== module) continue;
+                var items = S.groups[g].items || [];
+                for (var i = 0; i < items.length; i++) {
+                    if (items[i].code === code) return items[i];
+                }
+            }
+            return null;
+        }
+
+        function itemLabel(item) {
+            if (!item) return '';
+            return item.name || item.code;
+        }
+
+        /**
+         * 折线的 Y 字段不是第二个数值轴：折线仍按 X 字段分档、纵轴为行数。
+         * 未另选分组字段时，把 Y 字段当分组序列用，避免它成为一个空摆设。
+         */
+        function effectiveSeriesCode() {
+            if (S.chartType === 'bar') return S.seriesCode || '';
+            if (S.chartType === 'line') return S.seriesCode || S.yCode || '';
+            return '';
+        }
+
+        function fillSelect(sel, items, placeholder) {
+            sel.innerHTML = '';
+            var ph = document.createElement('option');
+            ph.value = '';
+            ph.textContent = placeholder;
+            sel.appendChild(ph);
+            var frag = document.createDocumentFragment();
+            (items || []).forEach(function (it) {
+                var opt = document.createElement('option');
+                opt.value = it.code;
+                opt.textContent = itemLabel(it) + '（' + it.code + '）';
+                frag.appendChild(opt);
+            });
+            sel.appendChild(frag);
+        }
+
+        function showEmpty(title, detail) {
+            el('emptySlot').innerHTML = '<div class="empty">' +
+                '<div class="t">' + esc(title) + '</div>' +
+                '<div class="d">' + esc(detail) + '</div></div>';
+        }
+
+        function clearEmpty() { el('emptySlot').innerHTML = ''; }
+
+        function showError(prefix, err) {
+            var msg = (err && (err.detail || err.message)) || '未知错误';
+            el('noticeSlot').appendChild(CCR.errorNotice(prefix + '：' + msg));
+        }
+
+        /** 页头口径条与第 1 步的口径摘要，均只从 CCR.ctx 取，不自行读 URL。 */
+        function mountContext() {
+            var st = CCR.ctx.get();
+            if (st.code) {
+                var back = document.createElement('a');
+                back.className = 'btn';
+                back.href = '/app/workspace?code=' + encodeURIComponent(st.code);
+                back.textContent = '回工作台';
+                el('pageActions').appendChild(back);
+            }
+            CCR.ctx.mountBar(el('ctxBar'), {
+                verb: '出图',
+                rerun: function () {
+                    renderScopeLine();
+                    clearChart();
+                }
+            });
+            renderScopeLine();
+        }
+
+        function renderScopeLine() {
+            var st = CCR.ctx.get();
+            var text = '';
+            if (st.filter) {
+                var src = st.filterFrom === 'project' ? '课题快照' : '页面条件';
+                var f = String(st.filter);
+                if (f.length > 120) f = f.substring(0, 120) + '…';
+                text = st.scope === 'cohort' ? '队列口径' : '全库口径';
+                text += ' · 来源：' + src + ' · 条件：' + f;
+            } else if (st.code) {
+                text = '全库口径 · 课题 ' + (st.name || st.code) + ' 尚未绑定队列快照';
+            } else {
+                text = '全库口径 · 未设队列条件';
+            }
+            if (st.snapshotBatch) {
+                text += ' · 派生批次：' + st.snapshotBatch;
+            } else if (st.filterFrom === 'project') {
+                text += ' · 未记录派生批次';
+            }
+            el('scopeLine').textContent = text;
+        }
+
+        /** 选了字段后，图型下拉只保留该类型允许项；未知类型四项全开。 */
+        function convergeTypes() {
+            var allowed = ALLOWED[activeType()] || ALLOWED.unknown;
+            var sel = el('chartType');
+            sel.innerHTML = '';
+            allowed.forEach(function (key) {
+                var opt = document.createElement('option');
+                opt.value = key;
+                opt.textContent = key === 'bar' && activeType() === 'number'
+                    ? '直方图（柱状）' : typeName(key);
+                sel.appendChild(opt);
+            });
+            if (allowed.indexOf(S.chartType) < 0) S.chartType = allowed[0];
+            sel.value = S.chartType;
+            if (S.chartType === 'pie') S.seriesCode = '';
+            el('seriesCode').value = S.seriesCode;
+            updateFields();
+        }
+
+        function updateFields() {
+            var withY = S.chartType === 'scatter' || S.chartType === 'line';
+            var withGroup = S.chartType === 'bar' || S.chartType === 'line';
+            el('yFieldWrap').hidden = !withY;
+            el('groupWrap').hidden = !withGroup;
+
+            var hint = '';
+            if (activeType() === 'unknown') {
+                hint = S.result && S.result.typeHint ? S.result.typeHint : UNKNOWN_HINT;
+            }
+            el('typeHint').textContent = hint;
+            el('typeHint').hidden = !hint;
+
+            var ready = !!(S.module && S.xCode) && (!withY || !!S.yCode);
+            el('generateBtn').disabled = S.loading || !ready;
+        }
+
+        function bindEvents() {
+            el('moduleSel').addEventListener('change', function () {
+                S.module = this.value;
+                var g = currentGroup();
+                var items = g ? (g.items || []) : [];
+                fillSelect(el('codeSel'), items, '选变量');
+                fillSelect(el('yCode'), items, '选 Y 字段');
+                fillSelect(el('seriesCode'), items, '不分组');
+                S.xCode = '';
+                S.yCode = '';
+                S.seriesCode = '';
+                S.result = null;
+                clearChart();
+                if (!items.length) {
+                    showEmpty('该模块没有可用变量', '换一个模块，或先到变量字典核对字段装载情况。');
+                } else {
+                    clearEmpty();
+                }
+                updateFields();
+            });
+
+            el('codeSel').addEventListener('change', function () {
+                S.xCode = this.value;
+                S.result = null;
+                clearChart();
+                convergeTypes();
+            });
+
+            el('yCode').addEventListener('change', function () {
+                S.yCode = this.value;
+                S.result = null;
+                clearChart();
+                updateFields();
+            });
+
+            el('seriesCode').addEventListener('change', function () {
+                S.seriesCode = this.value;
+                S.result = null;
+                clearChart();
+                updateFields();
+            });
+
+            el('chartType').addEventListener('change', function () {
+                S.chartType = this.value;
+                if (S.chartType === 'pie') {
+                    S.seriesCode = '';
+                    el('seriesCode').value = '';
+                }
+                S.result = null;
+                clearChart();
+                updateFields();
+            });
+
+            el('generateBtn').addEventListener('click', generate);
+            el('exportPng').addEventListener('click', exportPng);
+            el('exportCsv').addEventListener('click', exportCsv);
+        }
+
+        /** 接口查询串。参数名与 /api/visualize 的契约逐字一致。 */
+        function queryString() {
+            var qs = ['module=' + encodeURIComponent(S.module)];
+            if (S.chartType === 'scatter') {
+                qs.push('xCode=' + encodeURIComponent(S.xCode));
+                qs.push('yCode=' + encodeURIComponent(S.yCode));
+                qs.push('limit=5000');
+            } else {
+                qs.push('code=' + encodeURIComponent(S.xCode));
+                var series = effectiveSeriesCode();
+                if (series) qs.push('seriesCode=' + encodeURIComponent(series));
+            }
+            var filter = CCR.ctx.effectiveFilter();
+            if (filter) qs.push('filter=' + encodeURIComponent(filter));
+            var project = CCR.ctx.scopeProjectCode();
+            if (project) qs.push('projectCode=' + encodeURIComponent(project));
+            return qs.join('&');
+        }
+
+        function clearChart() {
+            if (S.chart) {
+                S.chart.destroy();
+                S.chart = null;
+            }
+            S.result = null;
+            el('resultCard').hidden = true;
+            el('chartCaption').textContent = '';
+            el('chartMeta').textContent = '';
+            el('exportPng').disabled = true;
+            el('exportCsv').disabled = true;
+        }
+
+        async function generate() {
+            if (el('generateBtn').disabled) return;
+            var btn = el('generateBtn');
+            S.loading = true;
+            btn.disabled = true;
+            btn.textContent = '生成中…';
+            clearChart();
+
+            var scatter = S.chartType === 'scatter';
+            var path = scatter
+                ? '/api/visualize/pairs?' + queryString()
+                : '/api/visualize/aggregate?' + queryString();
+            var data;
+            try {
+                data = await CCR.api(path);
+            } catch (e) {
+                showError('出图失败', e);
+                S.loading = false;
+                btn.textContent = '生成图';
+                updateFields();
+                return;
+            }
+            if (!data || data.error) {
+                showError('出图失败', { message: (data && data.error) || '未返回结果' });
+                S.loading = false;
+                btn.textContent = '生成图';
+                updateFields();
+                return;
+            }
+
+            S.result = data;
+            S.loading = false;
+            btn.textContent = '生成图';
+            updateFields();
+            renderResult(data);
+        }
+
+        /** 口径条常显：分母、进图、排除、口径、注，一个都不靠 hover。 */
+        function renderCaliber(data) {
+            var excluded = data.excluded;
+            var excludedText = excluded === null || excluded === undefined
+                ? '—（成对接口未返回）' : fmtNum(excluded);
+            var html =
+                '<span><span class="vz-k">分母</span><span class="vz-v num">' + fmtNum(data.total) + '</span></span>' +
+                '<span><span class="vz-k">进图</span><span class="vz-v num">' + fmtNum(data.counted) + '</span></span>' +
+                '<span><span class="vz-k">排除</span><span class="vz-v">' + excludedText + '</span></span>' +
+                '<span><span class="vz-k">口径</span><span class="vz-v">' +
+                    esc(data.scope || (data.filtered ? '队列条件' : '全库')) + '</span></span>';
+            if (data.typeHint) {
+                html += '<span><span class="vz-k">类型</span><span class="vz-v">' +
+                    esc(data.typeHint) + '</span></span>';
+            }
+            if (data.note) {
+                html += '<div class="vz-note">' + esc(data.note) + '</div>';
+            }
+            el('caliberBar').innerHTML = html;
+        }
+
+        function renderResult(data) {
+            el('resultCard').hidden = false;
+            renderCaliber(data);
+
+            var xItem = findItem(S.module, S.xCode);
+            var yItem = findItem(S.module, S.yCode);
+            var xName = itemLabel(xItem) || data.label || data.xLabel || S.xCode;
+            var yName = itemLabel(yItem) || data.yLabel || S.yCode;
+            var unit = data.unit ? '（' + data.unit + '）' : '';
+            el('chartMeta').textContent = xName + ' · ' + typeName(S.chartType) + unit;
+
+            var caption = '口径：' + (data.scope || '全库') + '；分母 ' + fmtNum(data.total) +
+                '，进图 ' + fmtNum(data.counted) + '；' + typeName(S.chartType) + '。';
+            if (data.sampled) {
+                caption += ' 抽样 ' + fmtNum(data.counted) + ' / 总数 ' + fmtNum(data.candidatePairs) + '。';
+            }
+            if (data.typeHint) caption += ' ' + data.typeHint;
+            el('chartCaption').textContent = caption;
+
+            var empty = S.chartType === 'scatter'
+                ? !(data.points && data.points.length)
+                : !(data.buckets && data.buckets.length);
+            if (empty) {
+                el('chartWrap').hidden = true;
+                el('chartEmpty').hidden = false;
+                el('chartEmpty').innerHTML = '<div class="empty">' +
+                    '<div class="t">当前口径下没有可绘图的数据</div>' +
+                    '<div class="d">换一个字段，或到队列页放宽筛选条件后再生成。</div></div>';
+                el('exportPng').disabled = true;
+                el('exportCsv').disabled = true;
+                return;
+            }
+            el('chartWrap').hidden = false;
+            el('chartEmpty').hidden = true;
+            draw(buildConfig(data, xName, yName));
+            el('exportPng').disabled = !S.canExport;
+            el('exportCsv').disabled = !S.canExport;
+        }
+
+        /** 分档 key 的数值部分：形如 "[1.2, 3.4)" 取 1.2，便于折线按档排序。 */
+        function keyNumber(key) {
+            var s = String(key).replace(/^\s*[\[\(]?\s*/, '');
+            var m = s.match(/-?\d+(?:\.\d+)?/);
+            return m ? Number(m[0]) : NaN;
+        }
+
+        function compareKey(a, b) {
+            var na = keyNumber(a.key);
+            var nb = keyNumber(b.key);
+            if (isFinite(na) && isFinite(nb) && na !== nb) return na - nb;
+            return String(a.key).localeCompare(String(b.key), 'zh-CN');
+        }
+
+        function fmtCount(v) { return fmtNum(v); }
+
+        function baseOptions(showLegend) {
+            return {
+                responsive: true,
+                maintainAspectRatio: false,
+                animation: { duration: 0 },
+                interaction: { mode: 'nearest', intersect: false },
+                layout: { padding: { top: 8, right: 8, left: 2, bottom: 4 } },
+                plugins: {
+                    legend: {
+                        display: !!showLegend,
+                        position: 'bottom',
+                        labels: { color: C.tick, boxWidth: 12, font: { size: 11 } }
+                    },
+                    tooltip: {
+                        padding: 10,
+                        backgroundColor: '#0B131C',
+                        titleFont: { size: 11, weight: '400' },
+                        bodyFont: { size: 12 }
+                    }
+                }
+            };
+        }
+
+        function categoryScales(xName, labelCount) {
+            return {
+                x: {
+                    grid: { display: false },
+                    border: { color: C.axis },
+                    offset: true,
+                    title: {
+                        display: !!xName,
+                        text: xName,
+                        color: C.tick,
+                        font: { size: 11 }
+                    },
+                    ticks: {
+                        color: C.tick,
+                        font: { size: 11 },
+                        maxRotation: labelCount > 10 ? 35 : 0,
+                        autoSkip: labelCount > 10,
+                        maxTicksLimit: labelCount > 10 ? 12 : undefined,
+                        padding: 6
+                    }
+                },
+                y: {
+                    beginAtZero: true,
+                    grace: '8%',
+                    grid: { color: C.grid, drawTicks: false },
+                    border: { display: false },
+                    ticks: { color: C.tick, font: { size: 11 }, callback: fmtCount }
+                }
+            };
+        }
+
+        function scatterScales(xName, yName) {
+            return {
+                x: {
+                    type: 'linear',
+                    grid: { color: C.grid, drawTicks: false },
+                    border: { display: false },
+                    title: { display: !!xName, text: xName, color: C.tick, font: { size: 11 } },
+                    ticks: { color: C.tick, font: { size: 11 } }
+                },
+                y: {
+                    type: 'linear',
+                    beginAtZero: true,
+                    grid: { color: C.grid, drawTicks: false },
+                    border: { display: false },
+                    title: { display: !!yName, text: yName, color: C.tick, font: { size: 11 } },
+                    ticks: { color: C.tick, font: { size: 11 } }
+                }
+            };
+        }
+
+        /** 四种图型 → Chart.js type：柱状 bar、饼图 pie、散点 scatter、折线 line。 */
+        function buildConfig(data, xName, yName) {
+            if (S.chartType === 'scatter') {
+                var points = (data.points || []).map(function (p) {
+                    return { x: Number(p[0]), y: Number(p[1]) };
+                }).filter(function (p) {
+                    return isFinite(p.x) && isFinite(p.y);
+                });
+                var scatterCfg = baseOptions(false);
+                scatterCfg.type = 'scatter';
+                scatterCfg.data = {
+                    datasets: [{
+                        label: xName + ' × ' + yName,
+                        data: points,
+                        backgroundColor: C.soft,
+                        borderColor: C.main,
+                        pointBackgroundColor: C.main,
+                        pointRadius: 2.5,
+                        pointHoverRadius: 4,
+                        showLine: false
+                    }]
+                };
+                scatterCfg.options.scales = scatterScales(data.xLabel || xName, data.yLabel || yName);
+                return scatterCfg;
+            }
+
+            var buckets = (data.buckets || []).slice();
+            if (S.chartType === 'line') buckets.sort(compareKey);
+            var labels = [];
+            var indexOfKey = {};
+            buckets.forEach(function (b) {
+                var k = String(b.key);
+                if (indexOfKey[k] === undefined) {
+                    indexOfKey[k] = labels.length;
+                    labels.push(k);
+                }
+            });
+
+            var grouped = !!data.seriesCode;
+            var datasets = [];
+            if (grouped) {
+                var bySeries = {};
+                buckets.forEach(function (b) {
+                    var s = String(b.series === undefined || b.series === null ? '未分组' : b.series);
+                    if (!bySeries[s]) {
+                        bySeries[s] = new Array(labels.length);
+                        for (var i = 0; i < labels.length; i++) bySeries[s][i] = 0;
+                    }
+                    bySeries[s][indexOfKey[String(b.key)]] = Number(b.count) || 0;
+                });
+                var names = Object.keys(bySeries);
+                datasets = names.map(function (name, i) {
+                    var color = C.series[i % C.series.length];
+                    return {
+                        label: name,
+                        data: bySeries[name],
+                        backgroundColor: color,
+                        borderColor: color,
+                        borderWidth: S.chartType === 'line' ? 2 : 1,
+                        pointRadius: S.chartType === 'line' ? 2.5 : 0,
+                        fill: false,
+                        tension: 0
+                    };
+                });
+            } else {
+                var values = new Array(labels.length);
+                for (var j = 0; j < labels.length; j++) values[j] = 0;
+                buckets.forEach(function (b) {
+                    values[indexOfKey[String(b.key)]] = Number(b.count) || 0;
+                });
+                datasets = [{
+                    label: '例数',
+                    data: values,
+                    backgroundColor: S.chartType === 'pie' ? C.series : C.main,
+                    borderColor: C.main,
+                    borderWidth: S.chartType === 'line' ? 2 : 1,
+                    pointRadius: S.chartType === 'line' ? 2.5 : 0,
+                    fill: false,
+                    tension: 0
+                }];
+            }
+
+            var cfg = baseOptions(S.chartType === 'pie' || grouped);
+            cfg.type = S.chartType === 'pie' ? 'pie' : S.chartType;
+            cfg.data = { labels: labels, datasets: datasets };
+            if (S.chartType === 'pie') {
+                cfg.options.plugins.tooltip.callbacks = {
+                    label: function (ctx) {
+                        return ctx.label + '：' + fmtNum(ctx.parsed) + ' 行';
+                    }
+                };
+            } else {
+                cfg.options.scales = categoryScales(xName, labels.length);
+            }
+            return cfg;
+        }
+
+        function draw(config) {
+            var canvas = el('chart');
+            if (!canvas) return;
+            if (S.chart) {
+                S.chart.destroy();
+                S.chart = null;
+            }
+            S.chart = new Chart(canvas.getContext('2d'), config);
+        }
+
+        function safeName(v) {
+            return String(v === null || v === undefined ? 'chart' : v)
+                .replace(/[^\w\u4e00-\u9fa5-]+/g, '_').slice(0, 60);
+        }
+
+        function fileName(ext) {
+            var d = new Date();
+            var stamp = d.getFullYear() +
+                String(d.getMonth() + 1).padStart(2, '0') +
+                String(d.getDate()).padStart(2, '0') + '_' +
+                String(d.getHours()).padStart(2, '0') +
+                String(d.getMinutes()).padStart(2, '0') +
+                String(d.getSeconds()).padStart(2, '0');
+            return 'visualize_' + safeName(S.module) + '_' + safeName(S.xCode) + '_' +
+                S.chartType + '_' + stamp + '.' + ext;
+        }
+
+        function download(href, name) {
+            var a = document.createElement('a');
+            a.href = href;
+            a.download = name;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+        }
+
+        function exportPng() {
+            if (!S.result || el('exportPng').disabled) return;
+            var src = el('chart');
+            var out = document.createElement('canvas');
+            out.width = src.width;
+            out.height = src.height;
+            var c = out.getContext('2d');
+            c.fillStyle = '#FFFFFF';
+            c.fillRect(0, 0, out.width, out.height);
+            c.drawImage(src, 0, 0);
+            download(out.toDataURL('image/png'), fileName('png'));
+        }
+
+        function csvCell(v) {
+            var s = v === null || v === undefined ? '' : String(v);
+            return '"' + s.replace(/"/g, '""') + '"';
+        }
+
+        function csvHeader() {
+            var d = S.result;
+            var st = CCR.ctx.get();
+            var lines = [
+                ['# 自助绘图数据'],
+                ['# 模块', S.module],
+                ['# 主字段', S.xCode],
+                ['# 图型', S.chartType],
+                ['# 口径', d.scope || ''],
+                ['# 分母', d.total],
+                ['# 进图', d.counted],
+                ['# 排除', d.excluded === null || d.excluded === undefined ? '不适用' : d.excluded],
+                ['# 队列条件', st.filter || '全库'],
+                ['# 派生批次', st.snapshotBatch || '未记录'],
+                ['# 注', d.note || '']
+            ];
+            return lines.map(function (row) {
+                return row.length === 1 ? row[0] : row[0] + ',' + row.slice(1).map(csvCell).join(',');
+            }).join('\r\n') + '\r\n';
+        }
+
+        function exportCsv() {
+            if (!S.result || el('exportCsv').disabled) return;
+            var d = S.result;
+            var rows = [];
+            if (S.chartType === 'scatter') {
+                rows.push([d.xLabel || S.xCode, d.yLabel || S.yCode].map(csvCell).join(','));
+                (d.points || []).forEach(function (p) {
+                    rows.push(csvCell(p[0]) + ',' + csvCell(p[1]));
+                });
+            } else {
+                rows.push(d.seriesCode
+                    ? [d.label || S.xCode, 'count', 'series'].map(csvCell).join(',')
+                    : [d.label || S.xCode, 'count'].map(csvCell).join(','));
+                (d.buckets || []).forEach(function (b) {
+                    rows.push(csvCell(b.key) + ',' + csvCell(b.count) +
+                        (d.seriesCode ? ',' + csvCell(b.series === undefined ? '' : b.series) : ''));
+                });
+            }
+            var blob = new Blob(['\uFEFF' + csvHeader() + rows.join('\r\n') + '\r\n'], {
+                type: 'text/csv;charset=utf-8'
+            });
+            var url = URL.createObjectURL(blob);
+            download(url, fileName('csv'));
+            setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+        }
+
+        /** 只读账号不显示导出：先藏起来，避免填完才被后端 403 拒绝。 */
+        async function loadRole() {
+            try {
+                var s = await CCR.api('/api/auth/status');
+                S.canExport = s.role === 'ADMIN' || s.role === 'RESEARCHER';
+            } catch (e) {
+                S.canExport = true;
+            }
+            if (!S.canExport) {
+                el('exportBar').innerHTML =
+                    '<span class="vz-note">当前角色不可导出</span>';
+            }
+        }
+
+        async function loadCatalog() {
+            var data;
+            try {
+                data = await CCR.api('/api/variables');
+            } catch (e) {
+                showError('变量字典加载失败', e);
+                showEmpty('变量字典加载失败', '刷新页面重试；若仍失败，请联系管理员检查字典服务。');
+                return;
+            }
+            if (!data || data.error) {
+                showError('变量字典加载失败', {
+                    message: (data && data.error) || '未返回结果'
+                });
+                showEmpty('变量字典加载失败', '刷新页面重试。');
+                return;
+            }
+            S.groups = data.groups || [];
+            var usable = S.groups.filter(function (g) { return (g.items || []).length > 0; });
+            var sel = el('moduleSel');
+            sel.innerHTML = '';
+            if (!usable.length) {
+                var none = document.createElement('option');
+                none.value = '';
+                none.textContent = '无可用模块';
+                sel.appendChild(none);
+                showEmpty('没有可绘图的变量', '请先在变量字典中确认模块与字段已装载。');
+                return;
+            }
+            usable.forEach(function (g) {
+                var opt = document.createElement('option');
+                opt.value = g.module;
+                opt.textContent = g.name + '（' + CCR.n(g.count) + '）';
+                sel.appendChild(opt);
+            });
+            sel.value = usable[0].module;
+            sel.dispatchEvent(new Event('change'));
+        }
+
+        async function init() {
+            await CCR.shell('visualize');
+            await CCR.ctx.load();
+            mountContext();
+            bindEvents();
+            loadRole();
+            await loadCatalog();
+        }
+
+        init().catch(function (e) {
+            showError('页面初始化失败', e);
+            showEmpty('页面初始化失败', '刷新页面重试。');
+        });
+    })();
+</script>
+</body>
+</html>
