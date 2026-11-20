@@ -349,7 +349,7 @@ public class VisualizeService {
         String lowCase = low == null ? "1 = 0" : v + " < " + low.toPlainString();
         String highCase = high == null ? "1 = 0" : v + " > " + high.toPlainString();
         String valid = validExpr(v, low, high);
-        return "SELECT COUNT(*) AS rows,"
+        return "SELECT COUNT(*) AS totalRows,"
                 + " SUM(CASE WHEN " + v + " IS NULL THEN 1 ELSE 0 END) AS nullRows,"
                 + " SUM(CASE WHEN " + lowCase + " THEN 1 ELSE 0 END) AS lowRows,"
                 + " SUM(CASE WHEN " + highCase + " THEN 1 ELSE 0 END) AS highRows,"
@@ -485,7 +485,7 @@ public class VisualizeService {
             scope.bind(ps);
             ps.setQueryTimeout(STATS_TIMEOUT_SECONDS);
             try (ResultSet rs = ps.executeQuery()) {
-                return new Meta(rs.getLong("rows"), rs.getLong("nullRows"),
+                return new Meta(rs.getLong("totalRows"), rs.getLong("nullRows"),
                         rs.getLong("lowRows"), rs.getLong("highRows"),
                         decimal(rs, "vmin"), decimal(rs, "vmax"));
             }

@@ -605,6 +605,35 @@ function section(t) { console.log('\n' + t); }
     ok('预检缺数据集编码时 400 且说明原因', r.status === 400,
         'status=' + r.status);
 
+    // 自助绘图：取数接口必须能真的跑通 SQL。
+    // 【为什么这条断言必须存在】visualize 的两个接口此前完全没有自动化覆盖，
+    // 页面 200、DOM 挂载点齐全、脚本无报错，全都通过，而接口一直是 500：
+    // metaSql 把 COUNT(*) 的别名写成 rows，ROWS 是 MySQL/MariaDB 与 DM8 的
+    // 保留字，SQL 解析阶段就报语法错。四条 e2e 断言都没碰过这个接口，
+    // 于是「页面能打开、就是画不出图」这种状态可以一路绿到交付。
+    // 断言只断结构（200 + 关键字段存在），不断具体档数与数值——与本文开头
+    // 「只断结构、不断数量」的口径一致。
+    r = await req('/api/variables');
+    const vars = json(r.text);
+    let probe = null;
+    if (vars && Array.isArray(vars.groups)) {
+        for (const g of vars.groups) {
+            const it = (g.items || [])[0];
+            if (it && it.code) { probe = { module: g.module, code: it.code }; break; }
+        }
+    }
+    ok('变量清单可取到可绘图的字段', !!probe);
+    if (probe) {
+        r = await req('/api/visualize/aggregate?module=' + encodeURIComponent(probe.module)
+            + '&code=' + encodeURIComponent(probe.code));
+        ok('绘图聚合接口 200', r.status === 200,
+            'status=' + r.status + ' ' + String(r.text).slice(0, 120).replace(/\s+/g, ' '));
+        const agg = json(r.text);
+        ok('聚合返回 buckets 数组', agg && Array.isArray(agg.buckets));
+        ok('聚合返回 counted 与 total', agg && typeof agg.counted === 'number'
+            && typeof agg.total === 'number');
+    }
+
     // ============ 7. 静态资源 ============
     section('[7] 静态资源');
 
