@@ -14,16 +14,13 @@
             <div>
                 <div class="eyebrow">方法学</div>
                 <h1 class="page-title">变量字典</h1>
-                <p class="page-desc">可用研究变量与方法学定义，含类型、单位、参考区间。覆盖率需按模块单独计算，因为它要扫事实表。</p>
+                <p class="page-desc">变量定义与字段覆盖率。</p>
             </div>
             <!-- 带 ?code= 进来时（从课题工作台第 3 步），这里补一个回工作台的出口。
                  从主导航直接进来时它是空的，页面与升级前完全一致。 -->
             <div class="page-actions" id="pageActions"></div>
         </div>
 
-        <!-- 课题口径条：带 ?code= 进来时由 CCR.ctx 渲染。
-             覆盖率的分母是「这批人」还是「全库」，必须写在页面上——
-             同一个 8.8% 在两种口径下的含义完全不同。 -->
         <div class="filter-echo ctx-bar" id="projLine" hidden></div>
 
         <div id="noticeSlot"></div>
@@ -37,8 +34,6 @@
                 <span class="count" id="vFilterInfo"></span>
             </h2>
 
-            <!-- 筛选栏：搜索框与模块选择排在同一行，右侧显示当前结果数。
-                 搜索框不放在页头，因为它只作用于本节。 -->
             <div class="v-toolbar">
                 <input id="vSearch" type="text" class="form-input" placeholder="按变量名或编码筛选">
                 <select id="vModule" class="form-input v-select">

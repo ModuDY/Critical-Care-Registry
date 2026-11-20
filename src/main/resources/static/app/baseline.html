@@ -14,23 +14,17 @@
         <div>
             <div class="eyebrow">群体统计</div>
             <h1 class="page-title">基线表 Table 1</h1>
-            <p class="page-desc">按分组描述队列的基线特征。每个数字标注本行的分母与缺失率，可直接用于论文表 1。</p>
+            <p class="page-desc">按分组生成论文表 1。</p>
         </div>
         <div class="page-actions" id="pageActions">
             <a class="btn" href="/app/cohort" id="adjustCohort">调整队列</a>
         </div>
     </div>
 
-    <!-- 课题口径条：带 ?code= 进来时由 CCR.ctx 渲染（正在为哪个课题、分母是哪批人、
-         能不能切回全库）；从主导航直接进入时 CCR.ctx 不返回内容，保持隐藏。
-         用 div 而不是 p：口径条里有按钮，块级容器才不会把它挤成另一行。 -->
     <div class="filter-echo ctx-bar" id="projLine" hidden></div>
 
     <div id="noticeSlot"></div>
 
-    <!-- 条件区：本页的输入只有一个 filter_json + 一个分组变量。
-         不复刻队列页那 11 个筛选字段——研究者通常在队列页调好条件，
-         到这里只换分组变量看不同切法。 -->
     <section class="card">
         <h2 class="card-title">
             统计条件
@@ -437,14 +431,11 @@
             return out;
         }
 
-        /** 变量名格：主名 + 单位 + 口径备注 */
+        /** 变量名格：主名 + 单位 */
         function variableCell(row) {
             var html = '<span class="nm">' + CCR.escape(row.label) + '</span>';
             if (row.unit) {
                 html += '<span class="un">' + CCR.escape(row.unit) + '</span>';
-            }
-            if (row.note) {
-                html += '<span class="nt">' + CCR.escape(row.note) + '</span>';
             }
             return html;
         }

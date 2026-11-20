@@ -14,15 +14,13 @@
             <div>
                 <div class="eyebrow">数据资产</div>
                 <h1 class="page-title">数据集</h1>
-                <p class="page-desc">七个前缀的数据分层，以及由队列条件生成的研究宽表。宽表只含脱敏标识，不含源患者号。</p>
+                <p class="page-desc">数据分层与研究宽表。</p>
             </div>
             <div class="page-actions" id="pageActions">
                 <button class="btn btn-primary" id="buildBtn" type="button">构建数据集</button>
             </div>
         </div>
 
-        <!-- 课题口径条：带 ?code= 进来时由 CCR.ctx 渲染（为哪个课题建数据集、
-             分母是哪批人）；直接进入时不渲染，保持原来的工具形态。 -->
         <div class="filter-echo ctx-bar" id="ctxBar" hidden></div>
 
         <div id="noticeSlot"></div>
@@ -36,10 +34,8 @@
                 <span class="count">由筛选条件生成宽表</span>
             </h2>
             <p class="page-desc" style="margin:0 0 20px">
-                条件会被保存，可用于复现同一批患者。条件 JSON 与「队列检索」同构。
+                条件会保存，可复现同一批患者。
             </p>
-            <!-- 预填来源说明：条件不是凭空出现的，必须说清它是从课题快照还是
-                 上一页 URL 来的——否则用户会以为是自己上次填的。 -->
             <div class="notice n-info" id="buildNote" hidden style="margin-bottom:16px"></div>
             <form id="buildForm" class="fgrid">
                 <div class="field w6">
@@ -64,7 +60,7 @@
                          再读"取消 / 构建"。.spacer 吃掉右侧空隙，把按钮推到行尾。 -->
                     <a class="link-btn spacer" href="/app/cohort">去队列检索试条件</a>
                     <button class="btn" type="button" id="bCancelBtn">取 消</button>
-                    <button class="btn btn-primary" type="submit" id="bSaveBtn">构 建</button>
+                    <button class="btn" type="submit" id="bSaveBtn">构 建</button>
                 </div>
             </form>
             <div id="buildError" class="filter-error" hidden></div>
@@ -218,10 +214,6 @@
             // 清空而不是追加：否则每次刷新都在旧提示下面叠一条新提示
             slot.innerHTML = '';
 
-            // 提示条不再在这里追加：数据来源说明与「行数是估算」原本是两条
-            // 40px 的横条，各占一行，首屏被它们切掉近 90px，而两张表反而不见了。
-            // 两句都是"看表前要知道的事"，合并到请求之后一次输出（见下方）。
-
             CCR.skeleton.band(document.getElementById('kpis'), 4);
             CCR.skeleton.table(document.getElementById('tableSlot'), 7,
                 [10, 22, 12, 14, 16, 10]);
@@ -238,15 +230,6 @@
                 slot.appendChild(CCR.errorNotice('数据集信息加载失败：' + data.error));
                 return;
             }
-
-            // 一条提示条说完两件事：数据来自哪里、行数为什么是估算的。
-            // 行数是估算值这件事必须写在页面上，不能只写在代码注释里——
-            // 把估算值当精确值展示，与不展示是同一类错误。
-            var notices = ['数据集登记与分层统计来自当前库，构建功能仅用于流程验证。'];
-            if (data.note) {
-                notices.push(data.note);
-            }
-            slot.appendChild(CCR.warnNotice(notices.join(' ')));
 
             var layers = data.layers || [];
 
@@ -711,7 +694,7 @@
                 '</div>' +
                 '<div id="exError" class="filter-error" hidden></div>' +
                 '<div class="form-actions">' +
-                '<button class="btn btn-primary" id="exGo" type="button">开始导出</button>' +
+                '<button class="btn" id="exGo" type="button">开始导出</button>' +
                 '<button class="btn" id="exCancel" type="button">取 消</button>' +
                 '</div></div></div>';
             document.body.appendChild(mask);
