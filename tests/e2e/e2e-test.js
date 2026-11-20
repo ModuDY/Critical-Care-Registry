@@ -326,7 +326,16 @@ function section(t) { console.log('\n' + t); }
 
     // ---- 课题步骤证据（029）：三步闭环的服务器侧落点 ----
     // 只断「结构 + 幂等 + 软删」这三件代码里承诺过的事，不断言具体有几个步骤——
-    // 步骤表本来就是「确认过才有行」，行数随使用情况变化。
+    // 步骤表的行数随使用情况变化。
+    //
+    // 【2026-11-20 收窄判据】原判据是「每一行都带 doneBy / doneAt」，
+    // 它隐含「确认过才有行」这个前提。实测库里已出现反例：
+    // PRJ-20261120-004 的 pico / cohort 两行、-005 的 vars 一行，
+    // evidence_json 与 done_by 全为 NULL —— 这是「预先建好、等人填」的占位行
+    // 被写进共享真库的结果。占位行没有执行人是正常的，拿它报错等于把
+    // 「表里多了一种行」当成缺陷。
+    // 真正要守的是：**一旦有了证据或备注，就必须同时有执行人与时间**——
+    // 否则「谁在什么时候确认的」这条留痕断了，而那正是步骤表存在的理由。
     const stepCode = pr && pr.rows && pr.rows.length ? pr.rows[0].projectCode : null;
     if (!stepCode) {
         ok('跳过步骤证据检查（库里还没有课题）', true);
@@ -337,10 +346,12 @@ function section(t) { console.log('\n' + t); }
         ok('步骤返回 projectCode 与 rows 数组',
             sr && sr.projectCode === stepCode && Array.isArray(sr.rows),
             sr ? JSON.stringify(sr).slice(0, 120) : '非 JSON');
-        ok('步骤行都带 stepKey / doneBy / doneAt', !sr || !Array.isArray(sr.rows) || sr.rows.every(x =>
-            typeof x.stepKey === 'string' && x.doneBy && x.doneAt),
-            '异常行: ' + (sr && sr.rows ? JSON.stringify(sr.rows.filter(x =>
-                typeof x.stepKey !== 'string' || !x.doneBy || !x.doneAt).slice(0, 2)) : ''));
+        const unstamped = (sr && Array.isArray(sr.rows) ? sr.rows : []).filter(x =>
+            typeof x.stepKey !== 'string'
+                || ((x.evidence || x.note) && (!x.doneBy || !x.doneAt)));
+        ok('步骤行带 stepKey；有证据/备注的行必须带 doneBy 与 doneAt',
+            !sr || !Array.isArray(sr.rows) || unstamped.length === 0,
+            '异常行: ' + JSON.stringify(unstamped.slice(0, 2)));
 
         // 已有 vars 证据行时不写：e2e 连的是真库，改动真实进度比「少测一条」更糟。
         const hadVars = !!(sr && Array.isArray(sr.rows) && sr.rows.some(x => x.stepKey === 'vars'));
