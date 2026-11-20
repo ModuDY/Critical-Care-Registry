@@ -6,9 +6,6 @@
     <title>课题工作台 · 重症科研数据平台</title>
     <link rel="stylesheet" href="/css/app.css?v=5.0">
     <style>
-        /* 五步流程：左侧序号轨 + 右侧内容。不用进度百分比——
-           一个 0–100 的自评数没有可核的定义，会被读成真值。
-           这里只用「已完成 n/5 步」和「当前卡在第几步」。 */
         .flow { display: flex; flex-direction: column; gap: 0; }
 
         .step { display: grid; grid-template-columns: 64px 1fr; position: relative; }
@@ -37,10 +34,6 @@
         .step.is-done .dot { background: var(--ok); border-color: var(--ok); color: #FFFFFF; }
         .step.is-now .dot { background: var(--navy); border-color: var(--navy); color: #FFFFFF; }
 
-        /* v4.0：不画盒子。一步 = 一条细线 + 一个标题，与全站 .card 同一语言。
-           原来是 1px 全框 + 10px 圆角 + 白底（v3.1 的卡片形态），全站只剩这一页
-           还在用它——同一站里并存两套视觉，比任何单页细节都刺眼。
-           左右内边距收掉：正文与步骤标题同在左栏的这一条竖线上。 */
         .step-body {
             border: 0;
             border-top: 1px solid var(--line-2);
@@ -544,11 +537,11 @@
             el('wsHead').innerHTML =
                 '<div class="page-head"><div>' +
                     '<div class="eyebrow">课题工作台</div>' +
-                    '<h1 class="page-title">未找到课题</h1>' +
+                    '<h1 class="page-title">没有指定课题</h1>' +
                 '</div></div>';
             el('bodySlot').innerHTML = '<div class="card"><div class="empty empty-page">' +
                 CCR.escape(msg) +
-                '<div class="acts"><a class="btn btn-primary" href="/app/projects">返回课题列表</a></div>' +
+                '<div class="acts"><a class="btn" href="/app/projects">去课题列表</a></div>' +
                 '</div></div>';
         }
 
@@ -577,15 +570,12 @@
 
                 var action;
                 if (s.key === 'pico') {
-                    // 这句必须写实：改造后「只是填在框里」不再算完成，
-                    // 否则卡片会告诉用户一个页面并不认的判据。
-                    action = '<span class="muted" style="font-size:12.5px">在下方填齐三项并点「保存第 1 步」，写入服务器后才算完成</span>';
+                    action = '<span class="muted" style="font-size:12.5px">填齐三项后点「保存第 1 步」</span>';
                 } else if (s.key === 'cohort' && hasCohortSnapshot()) {
                     action = '<span class="muted" style="font-size:12.5px">已存队列 '
                         + CCR.n(currentProj.cohortSize) + ' 例（以服务器记录为准，不可手改）</span>';
                 } else {
-                    action = '<button class="btn btn-sm' + (done ? '' : ' btn-primary')
-                        + '" data-toggle="' + s.key + '">'
+                    action = '<button class="btn btn-sm" data-toggle="' + s.key + '">'
                         + (done ? '撤销完成' : '标记为完成') + '</button>';
                 }
 
@@ -653,7 +643,7 @@
                     '</div>' +
                 '</div>' +
                 '<div class="form-actions">' +
-                    '<button class="btn btn-primary" id="savePico" type="button">保存第 1 步</button>' +
+                    '<button class="btn" id="savePico" type="button">保存第 1 步</button>' +
                     '<button class="btn" id="pushDesc" type="button">同步到课题说明（列表页展示）</button>' +
                 '</div>' +
                 '<div class="filter-error" id="picoErr" hidden></div>' +
@@ -936,7 +926,7 @@
 
             var code = new URLSearchParams(location.search).get('code');
             if (!code) {
-                renderEmpty('这个页面要从课题列表进入。点列表中任意课题的「工作台」即可。');
+                location.replace('/app/projects');
                 return;
             }
 

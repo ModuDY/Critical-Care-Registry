@@ -14,24 +14,15 @@
         <div>
             <div class="eyebrow">研究产出</div>
             <h1 class="page-title">研究包</h1>
-            <p class="page-desc">
-                把一份研究数据连同它的口径、逐项校验记录与缺口声明打成一个压缩包，用于对外提供或随投稿附交。
-                出包前必须先预检：预检会重算各处分母并逐项比对，不通过就不出包——
-                一份数字之间对不上的包，比没有包更难收场。
-            </p>
+            <p class="page-desc">预检通过后生成研究包。</p>
         </div>
         <div class="page-actions" id="pageActions">
-            <a class="btn" href="/app/datasets" id="toDatasets">看数据集</a>
+            <a class="link-btn" href="/app/datasets" id="toDatasets">看数据集</a>
         </div>
     </div>
 
-    <!-- 课题口径条：带 ?code= 进来时由 CCR.ctx 渲染（为哪个课题出包、分母是哪批人、
-         可否切回全库）；直接进入时不渲染，保持原来的独立工具形态。
-         用 div 而不是 p：条里有按钮。 -->
     <div class="filter-echo ctx-bar" id="projLine" hidden></div>
 
-    <!-- 区 1：服务状态。放在最前，因为「能不能创建」由它决定，
-         用户先读表单、填完再被告知服务没起，等于白填一遍。 -->
     <div id="serviceBar"></div>
     <div id="noticeSlot"></div>
 
@@ -54,7 +45,7 @@
             <div class="field w4">
                 <label for="pkGroup">分组键</label>
                 <select id="pkGroup"></select>
-                <p class="hint" id="groupHint">决定包内基线表按哪个变量分组。</p>
+                <p class="hint" id="groupHint"></p>
             </div>
 
             <div class="field w4">
@@ -78,12 +69,7 @@
                 <label for="pkFilter">筛选条件（JSON）</label>
                 <textarea id="pkFilter" class="code" rows="3" spellcheck="false"
                           placeholder='留空表示全院口径；例如 {"ageMin":18,"sofaMin":8}'></textarea>
-                <p class="hint">
-                    与「队列检索」页的条件同一格式。高级用户可以直接粘贴筛选 JSON；
-                    条件原文会原样进入审计与包内回显，故粘贴时不要手工改键序。
-                </p>
-                <!-- 条件预填的来源（课题快照 / 上一页 URL）。没有预填时不占位：
-                     一条空白的「条件来源」会让人以为来源没读到。 -->
+                <p class="hint">从「队列检索」带入，或粘贴条件 JSON</p>
                 <div class="notice n-info" id="prefillNote" hidden style="margin-top:10px"></div>
             </div>
 
@@ -145,10 +131,7 @@
             判定规则说明
             <span class="meta">每条校验拦什么、这次的值是多少</span>
         </h2>
-        <p class="page-desc" style="margin:0 0 16px">
-            说明里的数字来自一次实时预检，故读取需要几秒。规则表不是静态模板：
-            每条都带着本次的实测值，脱离数据的模板会被读成「这些规则与我无关」。
-        </p>
+        <p class="page-desc" style="margin:0 0 16px">读取需几秒，每条规则带本次实测值。</p>
         <div class="pk-actions" style="margin-top:0">
             <button class="btn" type="button" id="verdictBtn">读取判定说明</button>
         </div>
@@ -825,7 +808,7 @@
             };
             var sync = function () {
                 var n = noteOf(sel.value);
-                hint.textContent = '决定包内基线表按哪个变量分组。' + (n ? n : '');
+                hint.textContent = n ? n : '';
             };
             sel.addEventListener('change', sync);
             sync();
@@ -1012,7 +995,7 @@
 
             html += '<div class="pk-actions">';
             if (r.ok) {
-                html += '<button class="btn btn-primary" type="button" id="createBtn">开始出包</button>';
+                html += '<button class="btn" type="button" id="createBtn">开始出包</button>';
             }
             html += '<a class="btn" id="csvBtn" href="#">下载差别表</a>';
             html += '</div>';
@@ -1466,7 +1449,7 @@
             el('dlMeta').textContent = d.packId ? ('包 ' + d.packId) : '';
             el('downloadBody').innerHTML =
                 '<div class="pk-actions" style="margin-top:0">' +
-                '<button class="btn btn-primary" type="button" id="dlBtn">下载压缩包</button>' +
+                '<button class="btn" type="button" id="dlBtn">下载压缩包</button>' +
                 '<button class="btn" type="button" id="filesBtn">包内文件清单</button>' +
                 '</div>' +
                 '<p class="caption" style="margin-top:12px">' +
@@ -1573,7 +1556,7 @@
                 CCR.escape(d.message || '') +
                 '</div>' +
                 '<div class="pk-actions">' +
-                '<button class="btn btn-primary" type="button" id="regenBtn">重新生成并下载</button>' +
+                '<button class="btn" type="button" id="regenBtn">重新生成并下载</button>' +
                 '</div>' +
                 '<p class="caption">重新生成用的是登记时的条件与同一批次号。' +
                 '若数据在出包之后被重建过，重算会被拒绝——那不是同一份包，' +

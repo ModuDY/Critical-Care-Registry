@@ -14,33 +14,19 @@
         <div>
             <div class="eyebrow">群体构成</div>
             <h1 class="page-title">科研图表</h1>
-            <p class="page-desc">
-                停留时长、结局构成与评分分项的分布。
-                每张图下方注明分母、缺失与被排除的条数——数字能被引用，是因为它旁边写了它是怎么算出来的。
-            </p>
+            <p class="page-desc">停留、结局与评分分布。</p>
         </div>
         <div class="page-actions" id="pageActions">
             <a class="btn" href="/app/baseline" id="toBaseline">看基线表</a>
         </div>
     </div>
 
-    <!-- 课题口径条：说明「这三张图算的是哪个课题的哪批人」。
-         与下面那条 scopeBar 分工不同：scopeBar 说的是后端认下来的条件文本，
-         这一条说的是课题上下文与分母规模，并给出「切回全库 / 改回队列」。
-         没有 ?code= 时 CCR.ctx 返回空串，整条不渲染。 -->
     <div class="filter-echo ctx-bar" id="ctxBar" hidden></div>
 
-    <!-- 口径横幅：告诉读者这三张图算的是「全部」还是「某个队列」。
-         不写这一条时，图注里的分母看起来都一样（「分母 3,849 例」），
-         而读者无从知道 3,849 是筛出来的还是全部——这两种情况
-         在论文的样本描述里是完全不同的两句话。 -->
     <div id="scopeBar"></div>
 
     <div id="noticeSlot"></div>
 
-    <!-- 图目录：先把"哪些图画了、哪些图没画、为什么没画"摆在最前。
-         不画图不是遗漏，是当前数据不足以支撑可辩护的图。
-         把这句话放在页首，比放在页尾更有效——读者通常在页首就决定要不要往下读。 -->
     <section class="card">
         <h2 class="card-title">图目录<span class="meta" id="catalogMeta"></span></h2>
         <div id="catalogSlot"></div>
