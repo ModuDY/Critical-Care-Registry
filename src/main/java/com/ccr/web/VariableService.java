@@ -531,7 +531,7 @@ public class VariableService {
      * 的 {@code cohortFromLite()} 一致：用 {@code INNER JOIN} 会让
      * 患者维表缺行的那部分停留被静默剔出分母，而它们在队列页是算在内的。
      */
-    private static final class Scope {
+    public static final class Scope {
         private final String db;
         private final CohortFilter filter;
         private final CohortFilterSql.Compiled compiled;
@@ -556,7 +556,7 @@ public class VariableService {
          *              于是本页的分母与队列页的人数可能不是同一批人。
          *              按课题快照取数时应由调用方传入该课题记录的批次。
          */
-        static Scope of(Connection c, CohortFilter f, String db, String batch) {
+        public static Scope of(Connection c, CohortFilter f, String db, String batch) {
             if (f == null || f.isEmpty()) {
                 return new Scope(db, CohortFilter.empty(),
                         new CohortFilterSql.Compiled("", List.of()), true);
@@ -568,7 +568,7 @@ public class VariableService {
             return new Scope(db, f, CohortFilterSql.compile(f, db, mysql, batch), false);
         }
 
-        boolean global() {
+        public boolean global() {
             return global;
         }
 
@@ -579,13 +579,13 @@ public class VariableService {
          * 队列页、图表页、出包页都在用那一份措辞，各写一套的后果是
          * 「同一个条件在三个页面叫三个名字」，用户会以为是三件事。
          */
-        String label() {
+        public String label() {
             return global ? "全库（未按队列筛选）"
                     : String.join("；", filter.describe());
         }
 
         /** 事实表侧的队列谓词：{@code " AND stay_id IN (…)"}；全库口径返回空串 */
-        String coveragePredicate(VariableCatalog.Grain g) {
+        public String coveragePredicate(VariableCatalog.Grain g) {
             if (global) {
                 return "";
             }
@@ -596,7 +596,7 @@ public class VariableService {
          * 分母侧（维表）的队列谓词。维表主键两张表都叫 {@code id}，
          * 故这里的列名固定，只有子查询选出的键随粒度变化。
          */
-        String basePredicate(VariableCatalog.Grain g) {
+        public String basePredicate(VariableCatalog.Grain g) {
             if (global || g == null) {
                 return "";
             }
@@ -604,7 +604,7 @@ public class VariableService {
         }
 
         /** 绑定队列条件参数。全库口径无参数，调用它也不会出错 */
-        void bind(PreparedStatement ps) throws SQLException {
+        public void bind(PreparedStatement ps) throws SQLException {
             List<Object> params = compiled.params();
             for (int i = 0; i < params.size(); i++) {
                 ps.setObject(i + 1, params.get(i));

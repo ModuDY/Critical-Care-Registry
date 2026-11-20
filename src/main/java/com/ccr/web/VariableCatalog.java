@@ -28,7 +28,7 @@ import java.util.Map;
  * 一个住院可以对应多次 ICU 停留，这个比值可能大于 1，
  * 而页面上没有任何东西提示它无意义。
  */
-final class VariableCatalog {
+public final class VariableCatalog {
 
     /**
      * 事实表里的数值列名。
@@ -55,8 +55,8 @@ final class VariableCatalog {
      * @param valueExpr   数值列名：所有事实表统一为 item_value（见下方说明）
      * @param ioType      仅 io 模块使用：i=入量 / o=出量；其它模块为 null
      */
-    record Grain(String module, String factTable, String grainColumn,
-                 String baseTable, String valueExpr, String ioType) {
+    public record Grain(String module, String factTable, String grainColumn,
+                        String baseTable, String valueExpr, String ioType) {
 
         /** 覆盖率分母的 SQL。按维表真实行数，不是估算 */
         String baseCountSql(String db) {
@@ -119,7 +119,7 @@ final class VariableCatalog {
                     NUMERIC_COLUMN, null));
 
     /** 按模块名 + io 方向找口径 */
-    static Grain grain(String module, String ioType) {
+    public static Grain grain(String module, String ioType) {
         if (module == null) {
             return null;
         }
