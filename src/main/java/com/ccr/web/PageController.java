@@ -84,6 +84,21 @@ public class PageController {
         return "forward:/app/charts.html";
     }
 
+    /**
+     * 自助绘图：选字段画柱状、折线、散点、饼图。
+     *
+     * <p>与 {@code /app/charts} 的区别：那里是"平台定好的三张图"，
+     * 这里是"用户自己选字段、自己挑图型"。前者回答"整体构成是什么样的"，
+     * 后者回答"我想看这两个变量之间的关系"。同属图表入口，但前者只需读，
+     * 后者要配字段与口径，合在一页会让"读结论"与"配图表"互相打断。
+     *
+     * <p>接口在 {@code /api/visualize} 下（{@code VisualizeController}）。
+     */
+    @GetMapping("/app/visualize")
+    public String visualize() {
+        return "forward:/app/visualize.html";
+    }
+
     @GetMapping("/app/quality")
     public String quality() {
         return "forward:/app/quality.html";
