@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>数据概览 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=5.2">
+    <link rel="stylesheet" href="/css/app.css?v=5.6">
 </head>
 <body>
 
@@ -20,6 +20,21 @@
 
     <div id="noticeSlot"></div>
 
+    <!-- 待回执的紧急通知：唯一一个「必须先处理再往下看」的块，
+         因此放在标题之下、所有内容之前，且不可折叠。 -->
+    <div id="urgentSlot"></div>
+
+    <!-- 运营位：公告 / 热点 / 重点课题。三者同一张卡片，因为读者对它们的
+         动作是同一个——「扫一眼有没有跟我相关的事」，拆成三张卡片会占掉
+         半屏却只说了三句话。 -->
+    <section class="card" id="opContent" style="margin-bottom:28px" hidden>
+        <h2 class="card-title">
+            平台公告与推荐
+            <span class="count" id="opMeta"></span>
+        </h2>
+        <div id="opList"></div>
+    </section>
+
     <section class="card" id="myWork" style="margin-bottom:28px" hidden>
         <h2 class="card-title">
             我的在研课题
@@ -28,22 +43,37 @@
         <div id="myWorkList"></div>
     </section>
 
-    <div class="band-head">
-        队列与评分
-        <span class="band-u">以 ICU 停留为单位 · 三项分母同为 6,623</span>
-    </div>
-    <div class="kpis" id="kpisStay"></div>
+    <!-- 推荐课题：只在真的有推荐时出现。空着不显示，是因为「没有推荐」
+         对读者没有信息量，而空态卡片会让人以为是加载失败。 -->
+    <section class="card" id="recCard" style="margin-bottom:28px" hidden>
+        <h2 class="card-title">
+            可能相关的研究
+            <span class="count" id="recMeta"></span>
+        </h2>
+        <div id="recList"></div>
+    </section>
 
-    <div class="band-head">
-        事实记录
-        <span class="band-u">以记录条数为单位，不是人数</span>
-    </div>
-    <div class="kpis" id="kpisFact"></div>
+    <!-- KPI 与趋势各自可被用户隐藏（偏好里的 hiddenCards）：
+         同一页对不同角色关注点不同——做队列的人天天看 KPI，
+         做统计分析的人只想看趋势。故各自包一层，便于整块收起。 -->
+    <div id="kpiBlock">
+        <div class="band-head">
+            队列与评分
+            <span class="band-u">以 ICU 停留为单位 · 三项分母同为 6,623</span>
+        </div>
+        <div class="kpis" id="kpisStay"></div>
 
-    <div id="kpiNote"></div>
+        <div class="band-head">
+            事实记录
+            <span class="band-u">以记录条数为单位，不是人数</span>
+        </div>
+        <div class="kpis" id="kpisFact"></div>
+
+        <div id="kpiNote"></div>
+    </div>
 
     <!-- 本节是这一页的重心：入 ICU 人次的时间序列。 -->
-    <section class="card" style="margin-top:44px">
+    <section class="card" style="margin-top:44px" id="trendCard">
         <h2 class="card-title" id="trendTitle">
             入 ICU 人次
             <span class="meta" id="trendMeta"></span>
@@ -140,6 +170,127 @@
         color: var(--muted);
     }
 
+    /* ---------------- 待回执的紧急通知 ----------------
+       用一条左侧色条 + 浅底，不用整块高饱和红：这一页是"读结论"，
+       整块红会把视线从数据上抢走，而待办只有一两行。 */
+    .ug-band {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        margin-bottom: 26px;
+        padding: 4px 0 4px 16px;
+        border-left: 3px solid var(--bad);
+        background: linear-gradient(90deg, var(--bad-bg), transparent 72%);
+    }
+
+    .ug-head {
+        font-size: 11.5px;
+        font-weight: 600;
+        color: var(--bad-text);
+        letter-spacing: .02em;
+        padding: 8px 0 4px;
+    }
+
+    .ug-row {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        padding: 8px 0;
+        border-top: 1px solid rgba(0, 0, 0, .05);
+    }
+
+    .ug-row:first-of-type { border-top: 0; }
+
+    .ug-main { flex: 1; min-width: 0; }
+
+    .ug-title {
+        font-size: 13px;
+        font-weight: 500;
+        color: var(--ink-2);
+        line-height: 1.5;
+    }
+
+    .ug-sub {
+        margin-top: 2px;
+        font-size: 11px;
+        color: var(--sub);
+    }
+
+    /* ---------------- 运营位 ----------------
+       公告/热点/重点课题共用一套行结构：左侧一个小标签说明"这是什么"，
+       右侧一行字。不做卡片网格——三块内容量差异大，网格会出现大面积空白。 */
+    .op-row {
+        display: flex;
+        align-items: baseline;
+        gap: 12px;
+        padding: 10px 0;
+        border-top: 1px solid var(--line-2);
+    }
+
+    .op-row:first-child { border-top: 0; }
+
+    .op-kind {
+        flex: 0 0 auto;
+        width: 56px;
+        font-size: 10.5px;
+        letter-spacing: .04em;
+        color: var(--muted);
+    }
+
+    .op-body { flex: 1; min-width: 0; }
+
+    .op-title {
+        font-size: 13px;
+        font-weight: 500;
+        color: var(--ink-2);
+        text-decoration: none;
+        line-height: 1.55;
+    }
+
+    a.op-title:hover { color: var(--a1); text-decoration: underline; text-underline-offset: 3px; }
+
+    .op-text {
+        margin-top: 3px;
+        font-size: 12px;
+        line-height: 1.72;
+        color: var(--sub);
+    }
+
+    .op-when {
+        flex: 0 0 auto;
+        font-family: var(--mono);
+        font-size: 11px;
+        color: var(--muted);
+    }
+
+    /* 推荐理由跟着课题名后面，用小号标签：读者要先看"是什么课题"，
+       再看"为什么推给我"。顺序反了会读成"因为你参与过 XX，所以..." */
+    .rec-row {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        padding: 11px 0;
+        border-top: 1px solid var(--line-2);
+    }
+
+    .rec-row:first-child { border-top: 0; }
+
+    .rec-main { flex: 1; min-width: 0; }
+
+    .rec-name {
+        color: var(--ink-2);
+        font-weight: 500;
+        text-decoration: none;
+    }
+
+    .rec-name:hover { color: var(--a1); text-decoration: underline; text-underline-offset: 3px; }
+
+    .rec-why {
+        margin-left: 8px;
+        font-size: 11px;
+        color: var(--muted);
+    }
+
     @media (max-width: 1100px) {
         .trend-layout { grid-template-columns: 1fr; gap: 28px; }
         .trend-side {
@@ -156,7 +307,7 @@
 </style>
 
 <script src="/js/vendor/chart.umd.js?v=4.7"></script>
-<script src="/js/app.js?v=5.2"></script>
+<script src="/js/app.js?v=5.6"></script>
 <script>
     (function () {
         'use strict';
@@ -166,8 +317,8 @@
         /* 图表配色取自令牌：线用墨蓝，网格用最浅一条，
            刻度字用次级字色。图表里出现四种以上颜色，读者就分不清哪个是重点。 */
         var C = {
-            line: '#0E6E63',
-            fill: 'rgba(14, 110, 99, .08)',
+            line: '#1A5C97',
+            fill: 'rgba(26, 92, 151, .08)',
             grid: '#EEF2F6',
             axis: '#D2DAE3',
             tick: '#5D6B7A'
@@ -285,24 +436,206 @@
             document.getElementById('trendSide').hidden = false;
         }
 
+        // ---------------- 用户偏好 ----------------
+
+        /**
+         * 读取首页偏好；失败一律按默认值走。
+         *
+         * <p>为什么要 try 吞掉：偏好是「锦上添花」，表没建（033 未执行）时
+         * 整页不该白屏。后端已经返回 degraded 标记，这里再兜一层网络异常。
+         */
+        async function loadPrefs() {
+            try {
+                return await CCR.api('/api/home/prefs');
+            } catch (e) {
+                console.warn('首页偏好读取失败，按默认展示', e);
+                return { pinnedProjects: [], hiddenCards: [], degraded: true };
+            }
+        }
+
+        /** 卡片是否被用户隐藏。隐藏只影响本页展示，不删数据。 */
+        function isHidden(prefs, key) {
+            var list = (prefs && prefs.hiddenCards) || [];
+            return list.indexOf(key) > -1;
+        }
+
+        // ---------------- 待回执的紧急通知 ----------------
+
+        /**
+         * 首页顶部的「待确认」块。
+         *
+         * <p>只显示 need_ack='1' 且未回执的站内通知（后端已按此过滤）。
+         * 这里不提供「忽略」：紧急通知的意义就是必须有人认领，
+         * 给一个忽略按钮等于把它变回普通通知。
+         */
+        async function loadUrgent() {
+            var slot = document.getElementById('urgentSlot');
+            var d;
+            try {
+                d = await CCR.api('/api/home/banner');
+            } catch (e) {
+                return;
+            }
+            var items = (d && d.items) || [];
+            if (!items.length) {
+                slot.innerHTML = '';
+                return;
+            }
+            var head = '待确认 ' + CCR.n(d.urgentPending || items.length) + ' 条紧急通知';
+            slot.innerHTML = '<div class="ug-band">' +
+                '<div class="ug-head">' + head + '</div>' +
+                items.map(function (it) {
+                    return '<div class="ug-row">' +
+                        '<div class="ug-main">' +
+                        '<div class="ug-title">' + CCR.escape(it.title) + '</div>' +
+                        '<div class="ug-sub">' +
+                        (it.bizCode ? CCR.escape(it.bizCode) + '　' : '') +
+                        CCR.time(it.createTime) + '</div>' +
+                        '</div>' +
+                        '<button class="btn btn-sm" type="button" data-ack="' + it.id + '">确认收到</button>' +
+                        '</div>';
+                }).join('') +
+                '</div>';
+        }
+
+        document.getElementById('urgentSlot').addEventListener('click', async function (ev) {
+            var b = ev.target.closest('button[data-ack]');
+            if (!b) return;
+            b.disabled = true;
+            try {
+                var r = await CCR.api('/api/notify/' + b.getAttribute('data-ack') + '/ack',
+                    { method: 'POST' });
+                if (!r.ok) {
+                    // 已经被别处确认过（多标签页）时后端返回 ok:false，
+                    // 这不是错误：重新拉一遍，横幅自然消失即可。
+                    document.getElementById('noticeSlot').appendChild(
+                        CCR.warnNotice(r.message || '确认未生效'));
+                }
+            } catch (e) {
+                document.getElementById('noticeSlot').appendChild(
+                    CCR.errorNotice('确认失败：' + (e.detail || e.message)));
+            }
+            await loadUrgent();
+        });
+
+        // ---------------- 运营位 ----------------
+
+        var OP_KIND = { ANNOUNCE: '公告', HOT: '热点', KEY_PROJECT: '重点课题' };
+
+        /**
+         * 公告 / 热点 / 重点课题。
+         *
+         * <p>三类内容后端已按「生效期 + 目标角色」过滤，前端不再判断时间——
+         * 两端各判一次必然出现"页面显示但点进去已下线"的不一致。
+         */
+        async function loadOpContent(prefs) {
+            var box = document.getElementById('opContent');
+            if (isHidden(prefs, 'ANNOUNCE') && isHidden(prefs, 'PROMO')) return;
+
+            var d;
+            try {
+                d = await CCR.api('/api/home/content');
+            } catch (e) {
+                return;
+            }
+            var groups = [
+                { kind: 'ANNOUNCE', rows: (d && d.announces) || [] },
+                { kind: 'HOT', rows: (d && d.hots) || [] },
+                { kind: 'KEY_PROJECT', rows: (d && d.keyProjects) || [] }
+            ];
+            var html = '';
+            var total = 0;
+            groups.forEach(function (g) {
+                // 公告与推广各自可被单独隐藏
+                if (g.kind === 'ANNOUNCE' && isHidden(prefs, 'ANNOUNCE')) return;
+                if (g.kind !== 'ANNOUNCE' && isHidden(prefs, 'PROMO')) return;
+                g.rows.forEach(function (r) {
+                    total++;
+                    var href = r.linkUrl || (r.refCode ? refHref(g.kind, r.refCode) : '');
+                    var title = '<span class="op-title">' + CCR.escape(r.title) + '</span>';
+                    if (href) {
+                        title = '<a class="op-title" href="' + CCR.escape(href) + '">' +
+                            CCR.escape(r.title) + '</a>';
+                    }
+                    html += '<div class="op-row">' +
+                        '<span class="op-kind">' + OP_KIND[g.kind] + '</span>' +
+                        '<div class="op-body">' + title +
+                        (r.body ? '<div class="op-text">' + CCR.escape(r.body) + '</div>' : '') +
+                        '</div>' +
+                        '<span class="op-when">' + (r.effectStart ? CCR.time(r.effectStart) : '') +
+                        '</span>' +
+                        '</div>';
+                });
+            });
+            if (!total) {
+                box.hidden = true;
+                return;
+            }
+            document.getElementById('opMeta').textContent = '共 ' + total + ' 条';
+            document.getElementById('opList').innerHTML = html;
+            box.hidden = false;
+        }
+
+        /** 运营内容没填跳转地址时，按引用编码猜一个落点，猜不到就不给链接。 */
+        function refHref(kind, code) {
+            if (kind === 'KEY_PROJECT') {
+                return '/app/workspace?code=' + encodeURIComponent(code);
+            }
+            if (kind === 'HOT') {
+                return '/app/projects';
+            }
+            return '';
+        }
+
+        // ---------------- 推荐课题 ----------------
+
+        async function loadRecommendations(prefs) {
+            if (isHidden(prefs, 'RECOMMEND')) return;
+            var box = document.getElementById('recCard');
+            var d;
+            try {
+                d = await CCR.api('/api/home/recommendations');
+            } catch (e) {
+                return;
+            }
+            var rows = (d && d.rows) || [];
+            if (!rows.length) return;
+            document.getElementById('recMeta').textContent =
+                (d.note ? '' : '') + '按同主题 → 同负责人 → 最近活跃补位';
+            document.getElementById('recList').innerHTML = rows.map(function (r) {
+                var href = '/app/workspace?code=' + encodeURIComponent(r.projectCode);
+                return '<div class="rec-row">' +
+                    '<div class="rec-main">' +
+                    '<a class="rec-name" href="' + href + '">' + CCR.escape(r.projectName) + '</a>' +
+                    CCR.tag(r.reason || '', 'gray') +
+                    '<div class="cell-sub">' + CCR.escape(r.reasonDetail || '') + '</div>' +
+                    '</div>' +
+                    '<a class="btn btn-sm" href="' + href + '">查看</a>' +
+                    '</div>';
+            }).join('');
+            box.hidden = false;
+        }
+
+        // ---------------- 我的在研课题 ----------------
+
         /**
          * 「我的在研课题」：把「继续做哪一个」摆在概览页最上面。
          *
-         * <p>为什么进度只报 n/5、不报百分比：五步是二值判据，n/5 本身就是
-         * 全部信息；百分比需要一个没有人定义过的换算，还会被当成可排序的
-         * 质量分数——本项目明令禁止把质量做成单一分数。
+         * <p>排序由后端给：置顶优先（按用户拖过的顺序），其余按活跃倒序。
+         * 前端不再自己 sort——两处各排一次，页面顺序和设置页里看到的
+         * 置顶顺序就会对不上。
          *
-         * <p>为什么下一步用「第 N 步」而不写步骤名：步骤名与顺序定义在
-         * 工作台的 STEPS 里，这里再抄一份就会出现两处不一致（改了流程名，
-         * 概览页还说着旧名字）。编号取自 CCR.STEP_ORDER，那是共享的。
+         * <p>步骤进度取自 /api/projects（那里带 stepKeys）。首页接口只负责
+         * 「哪些课题、什么顺序」，不该为了补一个进度字段把整套步骤定义搬过来。
          */
-        async function loadMyWork() {
+        async function loadMyWork(prefs) {
+            if (isHidden(prefs, 'MY_PROJECTS')) return;
             var box = document.getElementById('myWork');
             var list = document.getElementById('myWorkList');
             var meta = document.getElementById('myWorkMeta');
             var d;
             try {
-                d = await CCR.api('/api/projects');
+                d = await CCR.api('/api/home/projects');
             } catch (e) {
                 // 课题接口挂了不该拖垮概览页：这一块是附加通道，不是页面主体。
                 // 静默隐藏比报一个红框更合适——数据概览本身仍然可用。
@@ -321,8 +654,6 @@
                     '<div class="d">新建一个课题后，工作台会带你把' +
                     '「立题 → 定队列 → 定变量 → 出表 → 出包」走一遍，' +
                     '每一步都有可核的判据。</div>' +
-                    // 出口收进 .acts：空态必须给出下一步，而它属于这个空态块。
-                    // 原来这个链接挂在 .empty 外面，两个块各自带自己的留白。
                     '<div class="acts">' +
                     '<a class="link-btn" href="/app/projects">去新建课题</a>' +
                     '</div>' +
@@ -330,35 +661,51 @@
                 return;
             }
 
-            // 最近建的排前面。科研课题通常只有几个，用户要的是「我刚才那个」，
-            // 不是「按拼音排序的第一个」。结题的已在上一步滤掉。
-            rows.sort(function (a, b) {
-                return String(b.createTime || '').localeCompare(String(a.createTime || ''));
-            });
-            var shown = rows.slice(0, 3);
-            meta.textContent = rows.length > shown.length
-                ? '共 ' + rows.length + ' 个，这里列最近 ' + shown.length + ' 个'
+            // 步骤信息：失败不影响主列表，只是不显示 n/5
+            var byCode = {};
+            try {
+                var all = await CCR.api('/api/projects');
+                ((all && all.rows) || []).forEach(function (p) { byCode[p.projectCode] = p; });
+            } catch (e) {
+                byCode = {};
+            }
+
+            var pinnedCount = rows.filter(function (p) { return p.pinned; }).length;
+            // 置顶的一律显示（置顶本身就是用户说"这个我要常看见"），
+            // 剩余名额补到 3 个
+            var shown = rows.slice(0, Math.max(3, pinnedCount));
+            meta.textContent = pinnedCount
+                ? '共 ' + rows.length + ' 个 · 置顶 ' + pinnedCount + ' 个'
                 : '共 ' + rows.length + ' 个';
 
             list.innerHTML = shown.map(function (p) {
                 var code = p.projectCode;
-                var sp = CCR.stepProgress(p, p.stepKeys || [], null);
+                var full = byCode[code];
+                var sub;
                 var next = -1;
-                for (var i = 0; i < CCR.STEP_ORDER.length; i++) {
-                    if (sp.keys.indexOf(CCR.STEP_ORDER[i]) < 0) {
-                        next = i;
-                        break;
+                if (full && full.stepKeys && full.stepKeys.length) {
+                    var sp = CCR.stepProgress(full, full.stepKeys, null);
+                    for (var i = 0; i < CCR.STEP_ORDER.length; i++) {
+                        if (sp.keys.indexOf(CCR.STEP_ORDER[i]) < 0) {
+                            next = i;
+                            break;
+                        }
                     }
+                    sub = '已确认 ' + sp.done + '/' + sp.total + ' 步' +
+                        (next < 0
+                            ? ' · 五步已齐，可以出包交付'
+                            : ' · 下一步：第 ' + (next + 1) + ' 步');
+                } else {
+                    // 拿不到步骤定义时只报阶段，不编一个进度出来
+                    sub = '阶段：' + (p.stage || '—') +
+                        (p.lastActiveTime ? ' · 最近活动 ' + CCR.time(p.lastActiveTime) : '');
                 }
                 var href = '/app/workspace?code=' + encodeURIComponent(code);
                 return '<div class="mywork-row">' +
                     '<div class="mw-main">' +
                     '<a class="mw-name" href="' + href + '">' + CCR.escape(p.projectName) + '</a>' +
-                    '<div class="cell-sub">已确认 ' + sp.done + '/' + sp.total + ' 步' +
-                    (next < 0
-                        ? ' · 五步已齐，可以出包交付'
-                        : ' · 下一步：第 ' + (next + 1) + ' 步') +
-                    '</div>' +
+                    (p.pinned ? CCR.tag('置顶', 'blue') : '') +
+                    '<div class="cell-sub">' + sub + '</div>' +
                     '</div>' +
                     '<a class="btn btn-sm' + (next < 0 ? '' : ' btn-primary') + '" href="' + href + '">' +
                     (next < 0 ? '查看' : '继续') + '</a>' +
@@ -397,62 +744,76 @@
         (async function () {
             await CCR.shell('dashboard');
 
-            // 与下面的 KPI 请求并行发出：这一块在页面顶部，但它不该让
-            // 数据概览等它。失败已在 loadMyWork 内部吞掉，这里再兜一层
-            // 是防渲染期异常冒出未处理的 rejection。
-            loadMyWork().catch(function (e) {
-                console.warn('我的课题加载失败', e);
-            });
+            // 偏好先取：四块附加内容的"显不显示"都取决于它，
+            // 先发出去再并发三个内容请求，比每个请求各判一次快得多。
+            var prefs = await loadPrefs();
+
+            // 四块附加内容并行发出：它们互不依赖，串行会让首屏多等三个来回。
+            // 每块内部都已吞掉自己的失败，这里再兜一层是防渲染期异常冒出
+            // 未处理的 rejection。
+            loadUrgent().catch(function (e) { console.warn('紧急通知加载失败', e); });
+            loadOpContent(prefs).catch(function (e) { console.warn('运营位加载失败', e); });
+            loadMyWork(prefs).catch(function (e) { console.warn('我的课题加载失败', e); });
+            loadRecommendations(prefs).catch(function (e) { console.warn('推荐加载失败', e); });
 
             var slot = document.getElementById('noticeSlot');
 
-            // 九项度量在真实库上要 1–2 秒。先按真实项数铺骨架：
-            // 项数一致，数据到达时列数不变，页面不会横向跳一次。
-            CCR.skeleton.band(document.getElementById('kpisStay'), 4);
-            CCR.skeleton.band(document.getElementById('kpisFact'), 5);
-
-            var k = await CCR.api('/api/dashboard/kpis');
-            if (k.error) {
-                slot.appendChild(CCR.errorNotice('KPI 数据加载失败：' + k.error));
+            if (isHidden(prefs, 'KPI')) {
+                // 收起整块，连骨架都不铺：铺了再隐藏会闪一下
+                document.getElementById('kpiBlock').hidden = true;
             } else {
-                // dataNote 说明的是「哪张事实表还空着」——这是真实运行状态，不是缺陷提示，
-                // 故用 warnNotice（说明）而不是 errorNotice（失败）
-                if (k.degraded && k.note) {
-                    slot.appendChild(CCR.warnNotice(k.note));
-                }
+                // 九项度量在真实库上要 1–2 秒。先按真实项数铺骨架：
+                // 项数一致，数据到达时列数不变，页面不会横向跳一次。
+                CCR.skeleton.band(document.getElementById('kpisStay'), 4);
+                CCR.skeleton.band(document.getElementById('kpisFact'), 5);
 
-                var items = k.items || [];
-                // 分组依据是 unit，不是 label 白名单：
-                // 这一页九项的语义就只有两类——「以 ICU 停留计（例）」与
-                // 「以事实记录计（条）」。label 会随文案调整，量词不会。
-                // 出现第三类单位时自然落到事实记录这一条，仍然显示得出来。
-                var stayItems = items.filter(function (it) { return it.unit === '例'; });
-                var factItems = items.filter(function (it) { return it.unit !== '例'; });
+                var k = await CCR.api('/api/dashboard/kpis');
+                if (k.error) {
+                    slot.appendChild(CCR.errorNotice('KPI 数据加载失败：' + k.error));
+                } else {
+                    // dataNote 说明的是「哪张事实表还空着」——这是真实运行状态，不是缺陷提示，
+                    // 故用 warnNotice（说明）而不是 errorNotice（失败）
+                    if (k.degraded && k.note) {
+                        slot.appendChild(CCR.warnNotice(k.note));
+                    }
 
-                var toBand = function (list) {
-                    return list.map(function (it) {
-                        return {
-                            label: it.label,
-                            value: CCR.escape(it.value) +
-                                (it.unit ? '<small>' + CCR.escape(it.unit) + '</small>' : ''),
-                            note: it.delta ? CCR.escape(it.delta) : '',
-                            tone: /^\-|减少|下降/.test(it.delta || '') ? 'down' : ''
-                        };
-                    });
-                };
+                    var items = k.items || [];
+                    // 分组依据是 unit，不是 label 白名单：
+                    // 这一页九项的语义就只有两类——「以 ICU 停留计（例）」与
+                    // 「以事实记录计（条）」。label 会随文案调整，量词不会。
+                    // 出现第三类单位时自然落到事实记录这一条，仍然显示得出来。
+                    var stayItems = items.filter(function (it) { return it.unit === '例'; });
+                    var factItems = items.filter(function (it) { return it.unit !== '例'; });
 
-                // 后端给的是 "较上月 +37" 这类文案，直接落在第三行当口径用。
-                // 量词（例/条/个）必须渲染成小一号的字：1,130,878 后面若跟同字号
-                // 的"条"，读者会把它读成数字的一部分。
-                CCR.renderKpiBand(document.getElementById('kpisStay'), toBand(stayItems));
-                CCR.renderKpiBand(document.getElementById('kpisFact'), toBand(factItems));
+                    var toBand = function (list) {
+                        return list.map(function (it) {
+                            return {
+                                label: it.label,
+                                value: CCR.escape(it.value) +
+                                    (it.unit ? '<small>' + CCR.escape(it.unit) + '</small>' : ''),
+                                note: it.delta ? CCR.escape(it.delta) : '',
+                                tone: /^\-|减少|下降/.test(it.delta || '') ? 'down' : ''
+                            };
+                        });
+                    };
 
-                if (k.dataNote) {
-                    document.getElementById('kpiNote').innerHTML =
-                        CCR.caption(CCR.escape(k.dataNote));
+                    // 后端给的是 "较上月 +37" 这类文案，直接落在第三行当口径用。
+                    // 量词（例/条/个）必须渲染成小一号的字：1,130,878 后面若跟同字号
+                    // 的"条"，读者会把它读成数字的一部分。
+                    CCR.renderKpiBand(document.getElementById('kpisStay'), toBand(stayItems));
+                    CCR.renderKpiBand(document.getElementById('kpisFact'), toBand(factItems));
+
+                    if (k.dataNote) {
+                        document.getElementById('kpiNote').innerHTML =
+                            CCR.caption(CCR.escape(k.dataNote));
+                    }
                 }
             }
 
+            if (isHidden(prefs, 'TREND')) {
+                document.getElementById('trendCard').hidden = true;
+                return;
+            }
             await loadTrend();
         })();
     })();

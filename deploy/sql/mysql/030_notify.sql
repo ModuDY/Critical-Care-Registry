@@ -33,7 +33,14 @@ CREATE TABLE zing_ccr_db_prod.job_notify_message (
     -- 收件人登录名。不存 display_name：改了显示名，历史通知应跟着变
     receiver     VARCHAR(64)  NOT NULL COMMENT '收件人登录名，引用 job_sys_user.username；不冗余显示名——改名后历史通知应跟着变',
     title        VARCHAR(200) NOT NULL COMMENT '通知标题，一句话说清发生了什么',
-    content      VARCHAR(2000) COMMENT '通知正文；超过 2000 字符截断，完整内容看关联对象',
+    -- 正文用 TEXT 而不是 VARCHAR(2000)：这一列装的是「模板渲染后的成品正文」，
+    -- 长度由规则模板决定，不由本表决定。MULTI-CHANNEL 聚合类模板
+    -- （把多渠道渲染结果拼成一段）可能一次超过 2000 字符，而截断一条通知正文
+    -- 比「换个更宽的列」危险得多：收件人看到的是被切掉一半的报文，
+    -- 却没有迹象表明它被切过。应用侧仍保留 2000 字符的防御上限
+    -- （NotifyEngine.insertRow 的 clip），那是「不该发这么长的通知」，
+    -- 与列宽是两件事：前者是可观测的降级，后者是静默失败。
+    content      TEXT COMMENT '通知正文（模板渲染后的成品；超长由应用侧截断并留痕），完整内容看关联对象',
     level        VARCHAR(16)  DEFAULT 'INFO' NOT NULL COMMENT '级别：INFO 提示 / WARN 需关注 / URGENT 需立即处理',
     -- 渠道：SITE 站内信 / SMS 短信 / EMAIL 邮件 / HIS 集成平台。
     -- 一条通知可以多渠道，但本表一行对应一个渠道的一次投递，
@@ -150,66 +157,63 @@ CREATE TABLE zing_ccr_db_prod.job_notify_channel (
 
 -- ---------- 初始配置 ----------
 -- 站内通道：平台自带的投递方式，无外部依赖，默认启用
+-- 【种子为什么写成 INSERT ... SELECT ... WHERE NOT EXISTS】
+-- 裸 INSERT 在「表已存在、种子已存在」的重跑下必然撞唯一键，建库整轮以 rc=1
+-- 结束。而其余语句都已幂等（对象存在即跳过），只有种子会让「断了就重跑」在
+-- 最后一步前功尽弃 —— 现场看到的是「关键表几乎全命中、只报一个唯一键冲突」，
+-- 很难相信是种子那一行造成的（013 当年就是这样改的）。
+-- 不用 INSERT IGNORE / ON DUPLICATE KEY UPDATE：那是 MySQL 专有写法
+-- （DM8 实测报 -2007），两版脚本就无法保持同构了。
 INSERT INTO zing_ccr_db_prod.job_notify_channel
-    (channel_code, channel_name, channel_type, provider, endpoint, http_method, content_type,
-     success_key, timeout_ms, dry_run, enabled, remark, create_by, create_time, sort_no)
-VALUES
-    ('SITE', '站内通知', 'SITE', 'HTTP', NULL, NULL, NULL, NULL, 3000, '0', '1',
-     '平台内置：直接写 job_notify_message，不依赖任何外部服务', 'system', CURRENT_TIMESTAMP, 10);
+    (channel_code, channel_name, channel_type, provider, endpoint, http_method, content_type, success_key, timeout_ms, dry_run, enabled, remark, create_by, create_time, sort_no)
+SELECT 'SITE', '站内通知', 'SITE', 'HTTP', NULL, NULL, NULL, NULL, 3000, '0', '1', '平台内置：直接写 job_notify_message，不依赖任何外部服务', 'system', CURRENT_TIMESTAMP, 10
+  FROM DUAL
+ WHERE NOT EXISTS (SELECT 1 FROM zing_ccr_db_prod.job_notify_channel WHERE channel_code = 'SITE');
 
 -- 短信通道：按集成平台 WebService 预置好信封与两段模板，现场改地址与凭证即可联调。
 -- 默认 dry_run='1'（演练），确认号码与文案后再关。
 INSERT INTO zing_ccr_db_prod.job_notify_channel
-    (channel_code, channel_name, channel_type, provider, endpoint, http_method, content_type,
-     envelope_template, header_template, body_template, success_key, credential, timeout_ms,
-     dry_run, enabled, remark, create_by, create_time, sort_no)
-VALUES
-    ('SMS', '医院短信平台', 'SMS', 'INTEGRATION', '', 'POST', 'application/soap+xml;charset=utf-8',
-     '<?xml version="1.0" encoding="UTF-8"?>\n<soap:Envelope xmlns:soap="http://www.w3.org/2003/05/soap-envelope" xmlns:zys="http://www.zysoft.com.cn/">\n  <soap:Header/>\n  <soap:Body>\n    <zys:CallInterface>\n      <zys:msgHeader><![CDATA[#msgHeader#]]></zys:msgHeader>\n      <zys:msgBody><![CDATA[#msgBody#]]></zys:msgBody>\n    </zys:CallInterface>\n  </soap:Body>\n</soap:Envelope>',
-     '<msgHeader>\n  <serverName>sendMessagesToCenterPlatform</serverName>\n  <serviceId>sendMessagesToCenterPlatform</serviceId>\n  <callOperator>#operator#</callOperator>\n  <hipToken>#credential#</hipToken>\n  <visitorIp>#visitorIp#</visitorIp>\n  <senderCode>CCR</senderCode>\n  <receivedCode>MP</receivedCode>\n  <format>HL7V3</format>\n</msgHeader>',
-     '<msgBody>\n  <mobile>#mobile#</mobile>\n  <content>#content#</content>\n  <sendTime>#time#</sendTime>\n</msgBody>',
-     '0000', 'hip****0000', 5000, '1', '1',
-     '预置的是集成平台 SOAP 1.2 报文骨架：现场只需改 endpoint、hipToken 与两个业务码（senderCode/receivedCode）。默认演练，不外发。',
-     'system', CURRENT_TIMESTAMP, 20);
+    (channel_code, channel_name, channel_type, provider, endpoint, http_method, content_type, envelope_template, header_template, body_template, success_key, credential, timeout_ms, dry_run, enabled, remark, create_by, create_time, sort_no)
+SELECT 'SMS', '医院短信平台', 'SMS', 'INTEGRATION', '', 'POST', 'application/soap+xml;charset=utf-8', '<?xml version="1.0" encoding="UTF-8"?>\n<soap:Envelope xmlns:soap="http://www.w3.org/2003/05/soap-envelope" xmlns:zys="http://www.zysoft.com.cn/">\n  <soap:Header/>\n  <soap:Body>\n    <zys:CallInterface>\n      <zys:msgHeader><![CDATA[#msgHeader#]]></zys:msgHeader>\n      <zys:msgBody><![CDATA[#msgBody#]]></zys:msgBody>\n    </zys:CallInterface>\n  </soap:Body>\n</soap:Envelope>', '<msgHeader>\n  <serverName>sendMessagesToCenterPlatform</serverName>\n  <serviceId>sendMessagesToCenterPlatform</serviceId>\n  <callOperator>#operator#</callOperator>\n  <hipToken>#credential#</hipToken>\n  <visitorIp>#visitorIp#</visitorIp>\n  <senderCode>CCR</senderCode>\n  <receivedCode>MP</receivedCode>\n  <format>HL7V3</format>\n</msgHeader>', '<msgBody>\n  <mobile>#mobile#</mobile>\n  <content>#content#</content>\n  <sendTime>#time#</sendTime>\n</msgBody>', '0000', 'hip****0000', 5000, '1', '1', '预置的是集成平台 SOAP 1.2 报文骨架：现场只需改 endpoint、hipToken 与两个业务码（senderCode/receivedCode）。默认演练，不外发。', 'system', CURRENT_TIMESTAMP, 20
+  FROM DUAL
+ WHERE NOT EXISTS (SELECT 1 FROM zing_ccr_db_prod.job_notify_channel WHERE channel_code = 'SMS');
 
 -- 邮件通道：多数院内环境不发外网邮件，先停用，需要时再开
 INSERT INTO zing_ccr_db_prod.job_notify_channel
-    (channel_code, channel_name, channel_type, provider, endpoint, http_method, content_type,
-     success_key, timeout_ms, dry_run, enabled, remark, create_by, create_time, sort_no)
-VALUES
-    ('EMAIL', '院内邮件', 'EMAIL', 'SMTP', '', NULL, 'text/plain;charset=utf-8',
-     NULL, 10000, '1', '0',
-     '院内 SMTP 中继。默认停用：多数站点只需站内通知，邮件在需要外发时再配置',
-     'system', CURRENT_TIMESTAMP, 30);
+    (channel_code, channel_name, channel_type, provider, endpoint, http_method, content_type, success_key, timeout_ms, dry_run, enabled, remark, create_by, create_time, sort_no)
+SELECT 'EMAIL', '院内邮件', 'EMAIL', 'SMTP', '', NULL, 'text/plain;charset=utf-8', NULL, 10000, '1', '0', '院内 SMTP 中继。默认停用：多数站点只需站内通知，邮件在需要外发时再配置', 'system', CURRENT_TIMESTAMP, 30
+  FROM DUAL
+ WHERE NOT EXISTS (SELECT 1 FROM zing_ccr_db_prod.job_notify_channel WHERE channel_code = 'EMAIL');
 
 -- 提醒规则：只种四条最常见的，其余由现场按需加。
 -- 接收人用 @owner / @admins 这类占位，避免把某个人写死在规则里。
 INSERT INTO zing_ccr_db_prod.job_notify_rule
-    (rule_code, rule_name, event_type, channel_codes, receivers, level,
-     title_template, content_template, dedup_minutes, enabled, remark, create_by, create_time, sort_no)
-VALUES
-    ('RULE-PACK-DONE', '研究包出包完成', 'PACK_DONE', 'SITE', '@owner,@members', 'INFO',
-     '研究包出包完成：#projectName#',
-     '课题 #projectCode# 的研究包已生成（#packCode#），共 #fileCount# 个文件。#time#',
-     0, '1', '出包是长任务，完成即通知，避免用户反复刷新页面', 'system', CURRENT_TIMESTAMP, 10),
-    ('RULE-ETL-FAILED', '抽取任务失败', 'ETL_FAILED', 'SITE,SMS', '@admins', 'URGENT',
-     '抽取任务失败：#taskName#',
-     '任务 #taskCode# 批次 #batchNo# 失败：#errorMsg#。请到 ETL 任务页查看并补跑。#time#',
-     30, '1', '失败会每分钟重试并重复触发，故设 30 分钟去重；短信只对管理员', 'system', CURRENT_TIMESTAMP, 20),
-    ('RULE-DQ-ALERT', '数据质量告警', 'DQ_ALERT', 'SITE', '@owner', 'WARN',
-     '质量规则告警：#ruleName#',
-     '规则 #ruleCode# 命中 #hitCount# 行，超出阈值 #threshold#。检查时段：#time#。',
-     60, '1', '质量告警按小时聚合，避免同一规则整天刷屏', 'system', CURRENT_TIMESTAMP, 30),
-    ('RULE-DATASET-READY', '数据集就绪', 'DATASET_READY', 'SITE', '@members', 'INFO',
-     '数据集已就绪：#datasetName#',
-     '数据集 #datasetCode# 构建完成，共 #rowCount# 行。可在数据集页预览或直接出基线表。#time#',
-     0, '1', '课题成员都要知道数据可用，否则会重复构建', 'system', CURRENT_TIMESTAMP, 40);
+    (rule_code, rule_name, event_type, channel_codes, receivers, level, title_template, content_template, dedup_minutes, enabled, remark, create_by, create_time, sort_no)
+SELECT 'RULE-PACK-DONE', '研究包出包完成', 'PACK_DONE', 'SITE', '@owner,@members', 'INFO', '研究包出包完成：#projectName#', '课题 #projectCode# 的研究包已生成（#packCode#），共 #fileCount# 个文件。#time#', 0, '1', '出包是长任务，完成即通知，避免用户反复刷新页面', 'system', CURRENT_TIMESTAMP, 10
+  FROM DUAL
+ WHERE NOT EXISTS (SELECT 1 FROM zing_ccr_db_prod.job_notify_rule WHERE rule_code = 'RULE-PACK-DONE');
+
+INSERT INTO zing_ccr_db_prod.job_notify_rule
+    (rule_code, rule_name, event_type, channel_codes, receivers, level, title_template, content_template, dedup_minutes, enabled, remark, create_by, create_time, sort_no)
+SELECT 'RULE-ETL-FAILED', '抽取任务失败', 'ETL_FAILED', 'SITE,SMS', '@admins', 'URGENT', '抽取任务失败：#taskName#', '任务 #taskCode# 批次 #batchNo# 失败：#errorMsg#。请到 ETL 任务页查看并补跑。#time#', 30, '1', '失败会每分钟重试并重复触发，故设 30 分钟去重；短信只对管理员', 'system', CURRENT_TIMESTAMP, 20
+  FROM DUAL
+ WHERE NOT EXISTS (SELECT 1 FROM zing_ccr_db_prod.job_notify_rule WHERE rule_code = 'RULE-ETL-FAILED');
+
+INSERT INTO zing_ccr_db_prod.job_notify_rule
+    (rule_code, rule_name, event_type, channel_codes, receivers, level, title_template, content_template, dedup_minutes, enabled, remark, create_by, create_time, sort_no)
+SELECT 'RULE-DQ-ALERT', '数据质量告警', 'DQ_ALERT', 'SITE', '@owner', 'WARN', '质量规则告警：#ruleName#', '规则 #ruleCode# 命中 #hitCount# 行，超出阈值 #threshold#。检查时段：#time#。', 60, '1', '质量告警按小时聚合，避免同一规则整天刷屏', 'system', CURRENT_TIMESTAMP, 30
+  FROM DUAL
+ WHERE NOT EXISTS (SELECT 1 FROM zing_ccr_db_prod.job_notify_rule WHERE rule_code = 'RULE-DQ-ALERT');
+
+INSERT INTO zing_ccr_db_prod.job_notify_rule
+    (rule_code, rule_name, event_type, channel_codes, receivers, level, title_template, content_template, dedup_minutes, enabled, remark, create_by, create_time, sort_no)
+SELECT 'RULE-DATASET-READY', '数据集就绪', 'DATASET_READY', 'SITE', '@members', 'INFO', '数据集已就绪：#datasetName#', '数据集 #datasetCode# 构建完成，共 #rowCount# 行。可在数据集页预览或直接出基线表。#time#', 0, '1', '课题成员都要知道数据可用，否则会重复构建', 'system', CURRENT_TIMESTAMP, 40
+  FROM DUAL
+ WHERE NOT EXISTS (SELECT 1 FROM zing_ccr_db_prod.job_notify_rule WHERE rule_code = 'RULE-DATASET-READY');
 
 -- 一条真实的系统通知（不是示例数据）：告诉第一个打开通知页的人这里是干什么的
 INSERT INTO zing_ccr_db_prod.job_notify_message
-    (msg_code, receiver, title, content, level, channel, biz_type, biz_code,
-     read_flag, send_status, sent_time, send_detail, create_by, create_time)
-VALUES
-    ('N-20261109-0001', 'admin', '通知中心已启用',
-     '这里汇总研究包、抽取任务、数据质量与数据集四类提醒。点「提醒规则」可改「什么事件通知谁」，点「通知通道」可配短信平台。短信通道默认处于演练模式，不会真正外发。',
-     'INFO', 'SITE', 'SYSTEM', NULL, '0', 'SENT', CURRENT_TIMESTAMP, '站内直投', 'system', CURRENT_TIMESTAMP);
+    (msg_code, receiver, title, content, level, channel, biz_type, biz_code, read_flag, send_status, sent_time, send_detail, create_by, create_time)
+SELECT 'N-20261109-0001', 'admin', '通知中心已启用', '这里汇总研究包、抽取任务、数据质量与数据集四类提醒。点「提醒规则」可改「什么事件通知谁」，点「通知通道」可配短信平台。短信通道默认处于演练模式，不会真正外发。', 'INFO', 'SITE', 'SYSTEM', NULL, '0', 'SENT', CURRENT_TIMESTAMP, '站内直投', 'system', CURRENT_TIMESTAMP
+  FROM DUAL
+ WHERE NOT EXISTS (SELECT 1 FROM zing_ccr_db_prod.job_notify_message WHERE msg_code = 'N-20261109-0001');

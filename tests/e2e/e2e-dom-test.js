@@ -145,21 +145,26 @@ function inlineScripts(html) {
     const css = fs.readFileSync(path.join(STATIC, 'css/app.css'), 'utf8');
     const cssCode = css.replace(/\/\*[\s\S]*?\*\//g, '');
 
-    // 主题令牌。v5.0 的主色是深青 #0E6E63；v4 的墨蓝 #1B3A5C 与
-    // v3.1 的亮蓝 #1668DC 都已退役。强调色只允许一套——
-    // v4 曾在主色之外另挂一套古铜，两套并列时"哪个是重点"没有答案。
-    ok('主色为深青 #0E6E63', /--a1:\s*#0E6E63/.test(cssCode));
+    // 主题令牌。v5.1 的主色是医疗蓝 #1A5C97；v5.0 的深青 #0E6E63、
+    // v4 的墨蓝 #1B3A5C 与 v3.1 的亮蓝 #1668DC 都已退役。
+    // 强调色只允许一套——v4 曾在主色之外另挂一套古铜，
+    // 两套并列时"哪个是重点"没有答案。
+    ok('主色为医疗蓝 #1A5C97', /--a1:\s*#1A5C97/.test(cssCode));
     ok('旧古铜配色已退场', !cssCode.includes('#9A7B3F') && !cssCode.includes('#8F7238'));
     ok('使用系统字体栈', cssCode.includes('Microsoft YaHei'));
     ok('标题改用无衬线族', /--serif:\s*var\(--sans\)/.test(cssCode));
     ok('数字用 Consolas', cssCode.includes('Consolas'));
     ok('未使用外部字体/CDN', !cssCode.includes('@import') && !cssCode.includes('fonts.googleapis') && !cssCode.includes('cdn.'));
-    ok('深青文字档可承载正文', /--a1-hover:\s*#0B5A51/.test(cssCode));
+    ok('主色加深档可承载正文', /--a1-hover:\s*#16507F/.test(cssCode));
     ok('必读说明用 sub', /--sub:\s*#5D6B7A/.test(cssCode));
 
     // 旧主题的亮蓝不得回流：它曾同时用于导航/按钮/链接/图标/图表，
     // 是全站"AI 味"的主要来源之一。
     ok('不再使用 v3.1 亮蓝 #1668DC', !cssCode.toUpperCase().includes('1668DC'));
+
+    // v5.0 的深青也不得回流——本轮换到蓝色系，青色与蓝并置时会读成
+    // "另一种强调色"，破坏"只有一个强调色"这条。
+    ok('v5.0 深青已退役', !cssCode.toUpperCase().includes('0E6E63'));
 
     // muted 按规范应存在（占位符/时间戳），但不得用于必读说明类
     // 判定方式：找到所有使用 var(--muted) 的声明块，确认其选择器不属于必读文本类
@@ -222,7 +227,7 @@ function inlineScripts(html) {
     ok('状态带圆点', /\.tag::before/.test(cssCode) && /border-radius:\s*50%/.test(cssCode));
 
     // 强调色只允许一套。换色改一处令牌，页面里不得再写死第二套主色。
-    ok('强调色单一定义', /--a1:\s*#0E6E63/.test(cssCode));
+    ok('强调色单一定义', /--a1:\s*#1A5C97/.test(cssCode));
     ok('旧铜色不再作为文字色', !/color:\s*var\(--brass\)/.test(cssCode));
 
     // ---------- 字号阶梯：规范 §3.2 与代码必须逐值一致 ----------
@@ -368,11 +373,11 @@ function inlineScripts(html) {
     ok('出包页能回到工作台', fs.readFileSync(path.join(appDir, 'pack.html'), 'utf8')
         .indexOf('/app/workspace?code=') >= 0);
 
-    // v5.0 的侧栏不再有铜色下沿（那是 v4 品牌区的收笔）。
-    // 取而代之要守的是两件事：品牌区收起时只露方章、展开时才出全称。
+    // v5.1 的侧栏常显，品牌区不再有"收起/展开"两态：
+    // 方章与全称同时在场，这是固定侧栏最基本的可读性。
     const brandName = (cssCode.match(/\.side-brand \.name\s*\{[^}]*\}/) || [''])[0];
-    ok('品牌全称收起时不可见', /opacity:\s*0/.test(brandName));
-    ok('品牌全称随轨展开', /\.side:hover \.side-brand \.name/.test(cssCode));
+    ok('品牌全称常显（无收起态）', brandName.length > 0 && !/opacity:\s*0\b/.test(brandName));
+    ok('不再有轨展开的品牌规则', !/\.side:hover \.side-brand/.test(cssCode));
 
     // 头像不得跨行：跨行会让后续单元格落点不可预期，实测把退出按钮甩到中间列
     ok('用户区头像不跨行', !/grid-row:\s*1\s*\/\s*span\s*2/.test(
@@ -466,17 +471,20 @@ function inlineScripts(html) {
     // （实测被压到 256px），所以 grid-column 必须显式指定。
     const v44Shell = (cssCode.match(/\.shell\s*\{[^}]*\}/) || [''])[0];
     ok('.shell 改为两列 grid', /display:\s*grid/.test(v44Shell) &&
-        /grid-template-columns:\s*var\(--rail-w\)\s+minmax\(0,\s*1fr\)/.test(v44Shell));
+        /grid-template-columns:\s*var\(--side-w\)\s+minmax\(0,\s*1fr\)/.test(v44Shell));
     ok('.shell 第一列铺侧栏底色', /background:\s*linear-gradient/.test(v44Shell) &&
         /var\(--side-bg\)/.test(v44Shell));
-    ok('定义轨道宽度令牌', /--rail-w:\s*72px/.test(cssCode));
+    ok('定义侧栏宽度令牌', /--side-w:\s*232px/.test(cssCode));
 
-    // v5.0：轨展开是覆盖层。栅格列宽只认 --rail-w，展开宽度 --rail-open
-    // 只能出现在 .side 自身。写进 grid-template-columns 的那一刻，
-    // 展开侧栏就会推着内容横向移动 —— 正是 v4.4 修掉的那个抖动。
-    ok('栅格列宽不随展开变化', !/grid-template-columns:[^;}]*--rail-open/.test(cssCode));
-    const v50Hover = (cssCode.match(/\.side:hover[^{]*\{[^}]*\}/) || [''])[0];
-    ok('展开只改自身宽度', /width:\s*var\(--rail-open\)/.test(v50Hover));
+    // v5.1：侧栏改回固定常显，栅格列宽与视觉宽度是同一个值。
+    // v5.0 那套 72px 轨 + 悬停展开（--rail-open 覆盖层）已撤掉：
+    // 入口名要靠"摸一下"才出现，导航就不再是可扫读的地图。
+    ok('侧栏不再有悬停展开', !/\.side:hover[^{]*\{[^}]*width:/.test(cssCode) &&
+        !/--rail-open/.test(cssCode));
+    const v51Side = (cssCode.match(/\n\.side\s*\{[^}]*\}/) || [''])[0];
+    ok('.side 宽度取固定令牌', /width:\s*var\(--side-w\)/.test(v51Side) &&
+        /min-width:\s*var\(--side-w\)/.test(v51Side));
+    ok('.side 不再有宽度过渡', !/transition:[^;]*width/.test(v51Side));
 
     const v44Main = (cssCode.match(/\n\.main\s*\{[^}]*\}/) || [''])[0];
     ok('.main 钉在第 2 列', /grid-column:\s*2/.test(v44Main));
@@ -505,8 +513,8 @@ function inlineScripts(html) {
     // 久了只会训练出「这条红了不用管」的习惯。真正要守的是三件事：
     //   ① 每页都带版本串（缺了浏览器用启发式缓存，升级后看不到变化）；
     //   ② 全站版本串一致（不一致会让某些页拿到旧 CSS 配新 HTML）；
-    //   ③ 不低于本轮基线 5.0（防止有人把版本倒退回去）。
-    const VERSION_BASELINE = 5.0;
+    //   ③ 不低于本轮基线 5.2（防止有人把版本倒退回去）。
+    const VERSION_BASELINE = 5.2;
     const v44Pages = pageSlugs.map(f => 'app/' + f + '.html').concat('login.html');
     const pageVers = {};
     const v44NoVer = [];
@@ -520,12 +528,48 @@ function inlineScripts(html) {
         const all = (h.match(/app\.(?:css|js)\?v=([0-9.]+)/g) || []).map(s => s.split('=')[1]);
         if (new Set(all).size > 1) v44NoVer.push(f + '(同页版本不一致:' + all.join('/') + ')');
     }
-    ok('资源版本串升到 5.0', v44NoVer.length === 0, '仍是旧版本串: ' + v44NoVer.join(','));
+    ok('资源版本串已统一', v44NoVer.length === 0, '仍是旧版本串: ' + v44NoVer.join(','));
     const v44Set = Array.from(new Set(Object.values(pageVers)));
     ok('全站资源版本串一致', v44Set.length === 1, '发现多套版本: ' + v44Set.join(','));
-    ok('资源版本串不低于 5.0', v44Set.every(v => parseFloat(v) >= VERSION_BASELINE),
+    ok('资源版本串不低于 5.2', v44Set.every(v => parseFloat(v) >= VERSION_BASELINE),
         '版本回退到 ' + v44Set.join(',') + '（基线 ' + VERSION_BASELINE + '）');
 
+
+    // ---------- [5C] 用户视角体验改造 ----------
+    // 这一批不是新功能，而是把「页面看着正常、实际会误导」的入口收紧：
+    // 空队列仍可出表、窄屏课题列逐字竖排、必须手写 JSON、搜索结果被药名淹没。
+    section('[5C] 用户视角体验改造');
+
+    const uxCohort = fs.readFileSync(path.join(STATIC, 'app/cohort.html'), 'utf8');
+    ok('空队列禁用下游入口', /lastTotal !== null && lastTotal > 0/.test(uxCohort)
+        && /0 例，无法存为课题队列/.test(uxCohort));
+    ok('空队列在结果区说明恢复动作', /当前队列为 0 例，已停用/.test(uxCohort));
+
+    const uxProjects = fs.readFileSync(path.join(STATIC, 'app/projects.html'), 'utf8');
+    ok('课题表有横向滚动容器', /table-wrap.*project-table/.test(uxProjects));
+    ok('课题表窄屏收起次要列', /@media \(max-width: 1100px\)/.test(uxProjects)
+        && /nth-child\(7\)/.test(uxProjects));
+
+    const uxDatasets = fs.readFileSync(path.join(STATIC, 'app/datasets.html'), 'utf8');
+    const uxPack = fs.readFileSync(path.join(STATIC, 'app/pack.html'), 'utf8');
+    ok('数据集提供常用条件表单', /id="bFilterBuilder"/.test(uxDatasets)
+        && /data-filter-key="ageMin"/.test(uxDatasets));
+    ok('研究包提供常用条件表单', /id="pkFilterBuilder"/.test(uxPack)
+        && /data-filter-key="ageMin"/.test(uxPack));
+    ok('数据集不再强制手写 JSON', !/筛选条件（JSON）/.test(uxDatasets)
+        && /高级：其他条件（JSON）/.test(uxDatasets));
+    ok('研究包不再强制手写 JSON', !/筛选条件（JSON）/.test(uxPack)
+        && /高级：其他条件（JSON）/.test(uxPack));
+    ok('条件表单读写集中在共享脚本', /CCR\.filterForm =/.test(appJs)
+        && /data-filter-key/.test(appJs));
+
+    const uxVariables = fs.readFileSync(path.join(STATIC, 'app/variables.html'), 'utf8');
+    ok('变量搜索按相关度排序', /function matchScore/.test(uxVariables)
+        && /groups\.sort/.test(uxVariables));
+
+    const uxQuality = fs.readFileSync(path.join(STATIC, 'app/quality.html'), 'utf8');
+    ok('数据质量先暴露最高单条失败率', /最高单条失败率/.test(uxQuality)
+        && /severe/.test(uxQuality) && /高风险/.test(uxQuality));
 
     // ---------- 6. 服务端静态资源可达（含实际渲染验证） ----------
     section('[6] 服务端渲染');

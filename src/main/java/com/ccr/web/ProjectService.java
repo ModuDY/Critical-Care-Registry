@@ -15,11 +15,13 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Timestamp;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -72,6 +74,21 @@ public class ProjectService {
      * 而真实情况是「表没建、功能不可用」—— 这两种状态必须区分。
      */
     public Map<String, Object> list() {
+        return list(null);
+    }
+
+    /**
+     * 课题列表，可按里程碑状态筛选（批次 2）。
+     *
+     * @param due {@code null} 全部；{@code due7} 七天内到期；{@code overdue} 已逾期
+     *
+     * <p><b>为什么筛选在 Java 做而不是拼 SQL</b>：判据是「该项目<b>最靠前的一个
+     * 未完成步骤</b>的计划日期」，需要按 project 分组聚合，再和课题表比对。
+     * 写成子查询要 GROUP BY + MIN + 再 JOIN，两端方言的差别（尤其是日期减法的写法）
+     * 会把一条本来很清楚的逻辑变成两份脚本。课题总数是两位数，
+     * 在内存里筛完全够用。
+     */
+    public Map<String, Object> list(String due) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("placeholder", false);
         List<Map<String, Object>> rows = new ArrayList<>();
@@ -109,6 +126,46 @@ public class ProjectService {
                 r.put("stepKeys", stepKeys.getOrDefault(
                         String.valueOf(r.get("projectCode")), List.of()));
             }
+
+            // ---- 里程碑筛选（批次 2） ----
+            // 只看「未完成且已排期」的步骤：plan_date IS NULL 表示还没排期，
+            // 不能算成逾期。漏掉这一步，列表筛选会把没排期的课题全塞进「已逾期」。
+            if (due != null && !due.isBlank()) {
+                String mode = due.trim().toLowerCase(Locale.ROOT);
+                if (!"due7".equals(mode) && !"overdue".equals(mode)) {
+                    m.put("error", "due 只支持 due7 或 overdue，收到：" + due);
+                } else {
+                    Map<String, StepPlan> pending = loadPendingPlans(c, m);
+                    LocalDate today = LocalDate.now();
+                    List<Map<String, Object>> filtered = new ArrayList<>();
+                    for (Map<String, Object> r : rows) {
+                        String code = String.valueOf(r.get("projectCode"));
+                        StepPlan p = pending.get(code);
+                        if (p == null) {
+                            continue;
+                        }
+                        long days = java.time.temporal.ChronoUnit.DAYS.between(today, p.planDate());
+                        if ("due7".equals(mode)) {
+                            // days ∈ [0,7]：今天到期算「即将到期」，昨天到期算逾期
+                            if (days < 0 || days > 7) {
+                                continue;
+                            }
+                            r.put("dueDays", days);
+                        } else {
+                            if (days >= 0) {
+                                continue;
+                            }
+                            r.put("overdueDays", -days);
+                        }
+                        r.put("nextDueDate", p.planDate().toString());
+                        r.put("nextDueStep", p.stepKey());
+                        filtered.add(r);
+                    }
+                    rows = filtered;
+                    m.put("due", mode);
+                }
+            }
+
             m.put("rows", rows);
             m.put("total", rows.size());
 
@@ -172,6 +229,58 @@ public class ProjectService {
     }
 
     /**
+     * 一个课题的下一个里程碑：最靠前的「未完成且已排期」步骤。
+     *
+     * <p>只保留最早的那一个：列表页要回答的是「这个课题下一件要到期的事是什么」，
+     * 而不是把五个步骤全部展开——展开会让同一课题在筛选结果里出现多行，
+     * 而用户以为那是多个课题。
+     */
+    private record StepPlan(String stepKey, LocalDate planDate) {
+    }
+
+    /**
+     * 一次取出所有课题的「下一个里程碑」。
+     *
+     * <p>一条 SQL 全取再在内存取最早，不做「每课题一条 MIN 查询」：
+     * 课题数是两位数，N+1 次往返在院内网络上是可感知的。
+     *
+     * <p>表或列缺失时降级为空表并往 {@code out} 里写 {@code degraded}：
+     * 筛选条件本身失效，但列表仍要能打开——「多了个筛选器打不开课题列表」
+     * 比「筛选结果为空」糟糕得多。
+     */
+    private Map<String, StepPlan> loadPendingPlans(Connection c, Map<String, Object> out) {
+        Map<String, StepPlan> map = new LinkedHashMap<>();
+        String sql = "SELECT project_code, step_key, plan_date FROM " + db + ".research_project_step"
+                + " WHERE del_flag = '0' AND done_time IS NULL AND plan_date IS NOT NULL"
+                + " ORDER BY plan_date, step_key";
+        try (Statement st = c.createStatement();
+             ResultSet rs = st.executeQuery(sql)) {
+            while (rs.next()) {
+                String code = rs.getString("project_code");
+                if (code == null || map.containsKey(code)) {
+                    continue;
+                }
+                java.sql.Date d = rs.getDate("plan_date");
+                if (d == null) {
+                    continue;
+                }
+                map.put(code, new StepPlan(rs.getString("step_key"), d.toLocalDate()));
+            }
+        } catch (SQLException e) {
+            if (isMissingTable(e) || e.getErrorCode() == 1054) {
+                out.put("degraded", true);
+                out.put("note", "步骤计划日期不可用（请确认 029_project_step.sql 与 036_etl_ctrl.sql "
+                        + "已执行），到期筛选暂不可用");
+            } else {
+                log.warn("读取步骤计划日期失败，到期筛选暂不可用", e);
+                out.put("degraded", true);
+                out.put("note", "读取步骤计划日期失败：" + e.getMessage());
+            }
+        }
+        return map;
+    }
+
+    /**
      * 把 (课题编码, 步骤键) 二元组按课题分组，组内按五步流程排序。
      *
      * <p>抽成 {@code static} 是为了能单测：这里出错的后果很隐蔽——某个课题的
@@ -209,8 +318,27 @@ public class ProjectService {
         return out;
     }
 
-    /** 新建课题。返回新课题的编码，供前端跳转或提示。 */
+    /**
+     * 兼容旧调用：无会话上下文时（单测、内部任务）沿用历史默认值。
+     *
+     * <p>保留这个重载是为了不改动既有调用方与测试；写入口径一律走
+     * {@link #create(Map, String)}。
+     */
     public Map<String, Object> create(Map<String, String> body) {
+        return create(body, "web");
+    }
+
+    /**
+     * 新建课题。返回新课题的编码，供前端跳转或提示。
+     *
+     * @param actor 会话登录名，写进 {@code research_project.create_by}。
+     *              <b>这一列不只是审计留痕</b>：{@code NotifyEngine.resolveOwner}
+     *              的第四级回退是 {@code JOIN job_sys_user ON username = create_by}，
+     *              用于「owner 填了没开账号的人名、又没配 PI 成员」的课题组把临期
+     *              提醒投给建题人。若这里恒写 {@code "web"}（该值不是账号），
+     *              第四级永远落空，DUE 级提醒会静默丢失。
+     */
+    public Map<String, Object> create(Map<String, String> body, String actor) {
         String name = trim(body.get("projectName"));
         if (name == null || name.isEmpty()) {
             return fail("课题名称不能为空");
@@ -278,7 +406,7 @@ public class ProjectService {
             } else {
                 ps.setTimestamp(12, Timestamp.valueOf(now));
             }
-            ps.setString(13, "web");
+            ps.setString(13, actor == null || actor.isBlank() ? "web" : actor);
             ps.setTimestamp(14, Timestamp.valueOf(now));
             ps.executeUpdate();
 
@@ -750,7 +878,7 @@ public class ProjectService {
         List<Map<String, Object>> rows = new ArrayList<>();
         m.put("rows", rows);
 
-        String sql = "SELECT step_key, evidence_json, note, done_by, done_time "
+        String sql = "SELECT step_key, evidence_json, note, done_by, done_time, plan_date "
                 + "FROM " + db + ".research_project_step "
                 + "WHERE project_code = ? AND del_flag = '0'";
         try (Connection c = registry.getResearch().getConnection();
@@ -769,6 +897,11 @@ public class ProjectService {
                     r.put("doneBy", rs.getString("done_by"));
                     Timestamp t = rs.getTimestamp("done_time");
                     r.put("doneAt", t == null ? null : t.toLocalDateTime().toString());
+                    // plan_date 是批次 2 新增列（036 的 ALTER 段）。它可空，
+                    // NULL 的含义是「还没排期」而不是「已逾期」——
+                    // 里程碑扫描里必须显式排除 NULL（见 MilestoneScanner 类注释）
+                    java.sql.Date plan = rs.getDate("plan_date");
+                    r.put("planDate", plan == null ? null : plan.toLocalDate().toString());
                     rows.add(r);
                 }
             }
@@ -950,6 +1083,87 @@ public class ProjectService {
     }
 
     /**
+     * 设置某一步的计划完成日期（里程碑的输入）。
+     *
+     * <p><b>为什么单独一个方法，而不是塞进 {@link #markStep}</b>：那个方法里
+     * 有一段很细的逻辑（「内容一字未变且未撤销 → 什么都不做」），
+     * 目的是不让 {@code done_time} 跟着每次点击往后走。把「改计划日期」
+     * 混进去，就会让「只改日期」也走那条分支 —— 而改日期恰恰是应该写库的。
+     * 两件事分开，各自只有一条路径。
+     *
+     * <p>{@code planDate} 传空串或 null 表示<b>取消排期</b>（置 NULL），
+     * 而不是「不改」：否则页面上把日期清空后保存，日期会原地复活。
+     *
+     * <p>先 UPDATE、0 行才 INSERT（软删可能触发过，且唯一键不含 {@code del_flag}）。
+     */
+    public Map<String, Object> setStepPlan(String code, String key, String planDate) {
+        if (code == null || code.isBlank()) {
+            return fail("缺少课题编码");
+        }
+        if (key == null || !STEP_KEYS.contains(key)) {
+            return fail("步骤键不合法，允许：" + String.join(" / ", STEP_KEYS));
+        }
+        java.sql.Date target = null;
+        String raw = trim(planDate);
+        if (raw != null && !raw.isEmpty()) {
+            try {
+                target = java.sql.Date.valueOf(raw.substring(0, 10));
+            } catch (IllegalArgumentException e) {
+                return fail("计划日期格式应为 yyyy-MM-dd：" + planDate);
+            }
+        }
+        Timestamp now = Timestamp.valueOf(LocalDateTime.now().withNano(0));
+        String table = db + ".research_project_step";
+        try (Connection c = registry.getResearch().getConnection()) {
+            int n = 0;
+            try (PreparedStatement u = c.prepareStatement(
+                    "UPDATE " + table + " SET plan_date = ?, del_flag = '0',"
+                            + " update_by = ?, update_time = ?"
+                            + " WHERE project_code = ? AND step_key = ?")) {
+                u.setDate(1, target);
+                u.setString(2, "web");
+                u.setTimestamp(3, now);
+                u.setString(4, code);
+                u.setString(5, key);
+                n = u.executeUpdate();
+            }
+            if (n == 0) {
+                // 该步骤还没有任何行：插一行只有计划日期的记录。
+                // done_time 保持 NULL —— 排期不等于完成。
+                try (PreparedStatement i = c.prepareStatement(
+                        "INSERT INTO " + table + " (project_code, step_key, plan_date,"
+                                + " del_flag, create_by, create_time) VALUES (?,?,?,'0',?,?)")) {
+                    i.setString(1, code);
+                    i.setString(2, key);
+                    i.setDate(3, target);
+                    i.setString(4, "web");
+                    i.setTimestamp(5, now);
+                    i.executeUpdate();
+                }
+            }
+            Map<String, Object> ok = new LinkedHashMap<>();
+            ok.put("projectCode", code);
+            ok.put("stepKey", key);
+            ok.put("planDate", target == null ? null : target.toLocalDate().toString());
+            ok.put("planDateCleared", target == null);
+            return ok;
+        } catch (SQLException e) {
+            if (isMissingTable(e)) {
+                return fail("步骤表尚未创建，请先执行 029_project_step.sql");
+            }
+            // 1054 = Unknown column plan_date：036 的 ALTER 段没执行
+            if (e.getErrorCode() == 1054 || String.valueOf(e.getMessage()).toLowerCase()
+                    .contains("plan_date")) {
+                Map<String, Object> m = fail("步骤表缺少 plan_date 列，请先执行 036_etl_ctrl.sql");
+                m.put("degraded", true);
+                return m;
+            }
+            log.error("设置步骤计划日期失败", e);
+            return fail("设置计划日期失败：" + e.getMessage());
+        }
+    }
+
+    /**
      * 立题三项的完整性校验。合法返回 {@code null}，不合法返回给用户看的原因。
      *
      * <p><b>为什么校验必须在这里而不是只在前端：</b>「立题完成」的唯一内容就是
@@ -1017,6 +1231,55 @@ public class ProjectService {
             if (n == 0) {
                 return fail("未找到课题：" + code);
             }
+            // 标签绑定必须一起软删：research_tag_bind 的引用计数按
+            // obj_type/obj_code 统计，课题删了而绑定还在，标签就永远显示
+            // 「正被 N 个对象使用」并拒绝删除 —— 而那 N 个对象已经不存在了。
+            // TopicService.delete 对 TOPIC 做同样的处理。
+            // 单独 try：035 未执行时这里报 1146（表不存在），不能因此让整次删除失败。
+            try (PreparedStatement ps2 = c.prepareStatement(
+                    "UPDATE " + db + ".research_tag_bind SET del_flag = '1', del_by = ?, del_time = ?"
+                            + " WHERE obj_type = 'PROJECT' AND obj_code = ? AND del_flag = '0'")) {
+                ps2.setString(1, "web");
+                ps2.setTimestamp(2, Timestamp.valueOf(LocalDateTime.now()));
+                ps2.setString(3, code);
+                ps2.executeUpdate();
+            } catch (SQLException ignore) {
+                log.debug("课题标签绑定清理跳过（research_tag_bind 不可用）：{}", ignore.getMessage());
+            }
+            // 步骤行一起软删（保留行与内容，只置删除标志：它仍是结题证据）。
+            // 不清理的后果不只是「孤儿行难看」：MilestoneScanner.scan() 只按
+            // del_flag / done_time / plan_date 三列筛选，课题删了它照样按旧
+            // 排期发逾期提醒 —— 一条指向不存在课题的催办。扫描器侧另有
+            // EXISTS 兜底（防直连改库造成的孤儿），这里负责正常删除路径。
+            // 单独 try：029 未执行时这里报 1146，不能因此让整次删除失败。
+            try (PreparedStatement ps3 = c.prepareStatement(
+                    "UPDATE " + db + ".research_project_step SET del_flag = '1', del_by = ?, del_time = ?"
+                            + " WHERE project_code = ? AND del_flag = '0'")) {
+                ps3.setString(1, "web");
+                ps3.setTimestamp(2, Timestamp.valueOf(LocalDateTime.now()));
+                ps3.setString(3, code);
+                ps3.executeUpdate();
+            } catch (SQLException ignore) {
+                log.debug("课题步骤清理跳过（research_project_step 不可用）：{}", ignore.getMessage());
+            }
+            // 成员行一起软删。**这一条不是清理卫生，是收权**：
+            // UserService.datasetAccess 的第 3 条走
+            // 「dataset_code → project_code → member_role」，成员行还在，
+            // 已删课题的成员就继续拿 PI→EDIT / RA→EXPORT 去读写那份数据集。
+            // 课题删了而数据集还在（数据集不随课题删除），授权链就成了
+            // 「从一个不存在的课题继承权限」——比步骤孤儿行危险得多：
+            // 孤儿行只会多一条催办，孤儿授权能让已经退出课题的人继续导数据。
+            // 单独 try：027 未执行时这里报 1146，不能因此让整次删除失败。
+            try (PreparedStatement ps4 = c.prepareStatement(
+                    "UPDATE " + db + ".research_project_member SET del_flag = '1', del_by = ?, del_time = ?"
+                            + " WHERE project_code = ? AND del_flag = '0'")) {
+                ps4.setString(1, "web");
+                ps4.setTimestamp(2, Timestamp.valueOf(LocalDateTime.now()));
+                ps4.setString(3, code);
+                ps4.executeUpdate();
+            } catch (SQLException ignore) {
+                log.debug("课题成员清理跳过（research_project_member 不可用）：{}", ignore.getMessage());
+            }
             Map<String, Object> ok = new LinkedHashMap<>();
             ok.put("projectCode", code);
             ok.put("deleted", n);
@@ -1032,9 +1295,16 @@ public class ProjectService {
     /**
      * 生成下一个课题编码：PRJ-yyyyMMdd-NNN，NNN 是当天序号。
      *
-     * <p>不用「查最大 id +1」：并发创建时会撞号，而 UNIQUE 约束会让
-     * 第二个请求直接失败。这里在 INSERT 失败时由调用方报错即可 ——
-     * 单机单用户场景并发建课题极少，为它加分布式锁不值得。
+     * <p><b>取当天「最大序号 + 1」，不是「当天行数 + 1」</b>：编码的 UNIQUE
+     * 约束只建在 {@code project_code} 上（{@code del_flag} 不进唯一键），
+     * 所以软删的课题仍然占着它那个号。用 COUNT+1 时，只要当天有过软删或
+     * 物理清理，算出来的号就可能指向一个已存在的编码 —— 现场表现是
+     * 「新建课题报 Duplicate entry 'PRJ-20261120-016'」，而且因为
+     * 每次算出来都是同一个号，<b>再点也没有用</b>（本批实测踩到过）。
+     * 空号不复用是可接受的：编码只用于对外引用，不要求连续。
+     *
+     * <p>仍然不做分布式锁：并发创建时后到的那个会撞唯一键并报错，
+     * 单机单用户场景为此加锁不值得。
      */
     private String nextProjectCode() {
         String day = LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd"));
@@ -1042,11 +1312,11 @@ public class ProjectService {
         int n = 1;
         try (Connection c = registry.getResearch().getConnection();
              PreparedStatement ps = c.prepareStatement(
-                     "SELECT COUNT(*) FROM " + db + ".research_project WHERE project_code LIKE ?")) {
+                     "SELECT project_code FROM " + db + ".research_project WHERE project_code LIKE ?")) {
             ps.setString(1, prefix + "%");
             try (ResultSet rs = ps.executeQuery()) {
-                if (rs.next()) {
-                    n = rs.getInt(1) + 1;
+                while (rs.next()) {
+                    n = Math.max(n, seqOf(rs.getString(1), prefix) + 1);
                 }
             }
         } catch (SQLException e) {
@@ -1054,6 +1324,23 @@ public class ProjectService {
             return "PRJ-" + day + "-" + System.currentTimeMillis() % 10000;
         }
         return String.format("%s%03d", prefix, n);
+    }
+
+    /**
+     * 从 {@code PRJ-yyyyMMdd-NNN} 里取出 NNN。
+     *
+     * <p>解析不出来返回 0（当作「这个号没被占用」）：历史数据里若有人手工
+     * 改过编码，宁可少算一个号也不要让整个新建流程抛异常。
+     */
+    private static int seqOf(String code, String prefix) {
+        if (code == null || !code.startsWith(prefix)) {
+            return 0;
+        }
+        try {
+            return Integer.parseInt(code.substring(prefix.length()).trim());
+        } catch (RuntimeException e) {
+            return 0;
+        }
     }
 
     private String normalizeStage(String raw) {

@@ -13,7 +13,7 @@
  *        -d '{"username":"admin","password":"…"}' | grep -i set-cookie
  *
  * 环境变量（都可选）：
- *   SHOT_HOVER=1        先把鼠标移到图标轨上（看展开态）
+ *   SHOT_HOVER=1        先把鼠标移到侧栏上（检查悬停态用）
  *   SHOT_SCROLL=<y>     先滚到 y 再拍（看首屏以下；不要用 clip + captureBeyondViewport，
  *                       那会把 canvas 里的图表拍成空白）
  *   SHOT_CLIP=x,y,w,h,s 只拍该区域，s 为放大倍数
@@ -172,7 +172,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
             await sleep(600);
         }
 
-        // 需要看轨展开态时，把鼠标移到轨上再拍。
+        // 需要检查悬停态时，把鼠标移到侧栏中部再拍。
         if (process.env.SHOT_HOVER === '1') {
             await send('Input.dispatchMouseEvent', {
                 type: 'mouseMoved', x: 36, y: 300, button: 'none'
@@ -227,7 +227,8 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
         const shotParams = { format: 'jpeg', quality: 82 };
         if (process.env.SHOT_CLIP === 'rail') {
-            shotParams.clip = { x: 0, y: 0, width: 260, height: 520, scale: 2 };
+            // 侧栏整条：232px 宽 × 900px 高（1440×900 视口下 100vh）
+            shotParams.clip = { x: 0, y: 0, width: 232, height: 900, scale: 2 };
         } else if (process.env.SHOT_CLIP) {
             // x,y,w,h,scale —— 放大看局部时用，JPEG 全页缩放会糊。
             // captureBeyondViewport 必须开：否则视口之外的区域只回一张底色，

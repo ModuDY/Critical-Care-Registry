@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>系统设置 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=5.2">
+    <link rel="stylesheet" href="/css/app.css?v=5.6">
 </head>
 <body>
 
@@ -69,8 +69,56 @@
             </table>
         </section>
 
+        <!-- 我的偏好 ------------------------------------------------------
+             放在「部署约束」之后、「数据源配置」之前：前者是读约定，
+             后者是动全院配置，中间这段是「只改我自己看到的东西」，
+             夹在两者之间最不容易被误当成全局开关。 -->
+        <section class="card" id="prefCard">
+            <h2 class="card-title">
+                我的首页偏好
+                <span class="count">只影响我自己的数据概览</span>
+            </h2>
+            <p class="page-desc" style="margin:0 0 20px">
+                落地页、置顶课题与卡片显隐都按账号保存，换一台机器登录也一样。
+            </p>
+
+            <div id="prefNotice"></div>
+
+            <form id="prefForm" class="fgrid">
+                <div class="field w6">
+                    <label for="pDefaultPage">登录后落地页</label>
+                    <select id="pDefaultPage"></select>
+                    <span class="hint">登录成功后直接进这一页，不经过概览</span>
+                </div>
+                <div class="field w6">
+                    <label for="pFocus">关注主题</label>
+                    <input id="pFocus" type="text" maxlength="500" placeholder="用逗号分隔，如 脓毒症, ARDS">
+                    <span class="hint">填写后，概览页会把同主题的在研课题排在推荐前面</span>
+                </div>
+                <div class="field w6">
+                    <label>置顶课题</label>
+                    <div id="pPinned" class="pref-checks"></div>
+                    <span class="hint">勾选的课题排在概览页「我的在研课题」最前，最多 5 个</span>
+                </div>
+                <div class="field w6">
+                    <label>首页隐藏卡片</label>
+                    <div id="pHidden" class="pref-checks"></div>
+                    <span class="hint">只影响自己的显示，不改动任何数据</span>
+                </div>
+
+                <div class="acts flex-hint-row">
+                    <!-- 本页的主行动是「保存配置」（数据源台账），同屏只允许一个 primary。
+                         偏好这块用普通按钮：它属于"顺手调一下"，不该和主行动抢焦点。 -->
+                    <button class="btn" id="prefSave" type="submit">保存偏好</button>
+                    <button class="btn" id="prefReset" type="button">还原为当前已保存</button>
+                    <span class="hint" id="prefHint"></span>
+                </div>
+            </form>
+        </section>
+
+
         <!-- 数据源配置 ------------------------------------------------------
-             放在「部署约束」之后：先读约定，再动手填。 -->
+             放在「我的首页偏好」之后：先调好自己看到的东西，再动全院台账。 -->
         <section class="card" id="dsCard">
             <h2 class="card-title">
                 数据源配置
@@ -219,6 +267,43 @@
         .rt-grid { grid-template-columns: 1fr; gap: 16px; }
     }
 
+    /* 偏好里的勾选清单：两列贴齐。
+       用 grid 而不是 flex-wrap：课题名长短差很多，flex 换行会让左右两列
+       对不齐；`auto-rows` 固定行高，20 个课题也不会撑成一面墙。 */
+    .pref-checks {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 6px 18px;
+        max-height: 168px;
+        overflow-y: auto;
+        padding: 10px 12px;
+        border: 1px solid var(--line-2);
+        border-radius: var(--r-sm);
+        background: var(--paper-2);
+    }
+
+    .pref-checks label {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        font-size: 12.5px;
+        color: var(--text-2);
+        line-height: 1.5;
+        cursor: pointer;
+    }
+
+    .pref-checks label span {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    .pref-checks .pref-empty {
+        grid-column: 1 / -1;
+        font-size: 12px;
+        color: var(--muted);
+    }
+
     /* ---------------- 数据源配置 ----------------
        左表单右示例：填字段时眼睛不用来回跳。
        示例列 sticky，滚到表单下半部分时仍能看到驱动类与 URL 模板。 */
@@ -290,6 +375,31 @@
 
     .ds-ex-notes li { margin-bottom: 6px; }
 
+    /* 可用性徽标：这一行决定「配置留档」还是「真的能连」。
+       做成实心小条而不是普通文字，是因为它必须在整屏的驱动类、URL 模板、
+       注意事项之间第一眼被看见 —— 那些内容都很像样，只有它在说「连不上」。 */
+    .ds-ex-badge {
+        display: inline-block;
+        margin-bottom: 12px;
+        padding: 3px 9px;
+        border-radius: 3px;
+        font-size: 11.5px;
+        letter-spacing: .02em;
+    }
+    .ds-ex-badge.ok { background: var(--navy-tint); color: var(--a1); }
+    .ds-ex-badge.off { background: #FDF3E7; color: var(--warn-text); }
+
+    /* 缺什么：紧贴徽标下方，左竖线与徽标对齐，读作「这一条的解释」 */
+    .ds-ex-miss {
+        margin: 0 0 14px;
+        padding-left: 10px;
+        border-left: 2px solid var(--warn-text);
+        font-size: var(--fs-note);
+        line-height: 1.7;
+        color: var(--text-2);
+        max-width: 620px;
+    }
+
     /* 校验结果：三态用左侧色条与字色表达，不用整块撞色 */
     .ds-check-row {
         display: grid;
@@ -314,7 +424,7 @@
     }
 </style>
 
-<script src="/js/app.js?v=5.2"></script>
+<script src="/js/app.js?v=5.6"></script>
 <script>
     (function () {
         function fmtUptime(s) {
@@ -448,7 +558,15 @@
                         '这里显示驱动类、连接串示例与现场注意事项。</div>';
                     return;
                 }
-                slot.innerHTML =
+                // 可用性徽标必须排在最前面：下面的驱动类与示例串看上去都很像样，
+                // 而「这个类型现在根本连不上」这件事只在这一行里。
+                // 不标出来的后果是现场按示例配完、保存成功、以为接好了，
+                // 直到真正要用它抽数的那天启动日志里出现 ClassNotFoundException。
+                var badge = t.runtimeSupported
+                    ? '<div class="ds-ex-badge ok">运行期可用</div>'
+                    : '<div class="ds-ex-badge off">仅配置留档，运行时未适配</div>' +
+                      '<div class="ds-ex-miss">' + CCR.escape(t.runtimeNote || '') + '</div>';
+                slot.innerHTML = badge +
                     '<div class="ds-ex-label">驱动类</div>' +
                     '<pre class="ds-ex-code">' + CCR.escape(t.driverClass) + '</pre>' +
                     '<div class="ds-ex-label">连接串示例</div>' +
@@ -509,7 +627,14 @@
                     h += '<tr>' +
                         '<td><div>' + CCR.escape(r.dsName) + '</div>' +
                         '<div class="cell-code">' + CCR.escape(r.dsCode) + '</div></td>' +
-                        '<td>' + CCR.escape(r.dbLabel || r.dbType) + '</td>' +
+                        '<td>' + CCR.escape(r.dbLabel || r.dbType) +
+                        // 台账上直接标「仅配置留档」：扫一眼就该看出
+                        // 哪几条现在其实连不上库
+                        (function () {
+                            var t = typeOf(r.dbType);
+                            return (t && t.runtimeSupported === false)
+                                ? ' ' + CCR.tag('仅配置留档', 'gray') : '';
+                        })() + '</td>' +
                         '<td>' + CCR.escape(r.roleLabel || r.dbRole) +
                         (r.isDefault === '1' ? ' ' + CCR.tag('默认', 'blue') : '') + '</td>' +
                         '<td class="cell-code">' + CCR.escape(addr) + '</td>' +
@@ -650,6 +775,151 @@
                 }
             });
 
+            // ---------------- 我的首页偏好 ----------------
+            // 卡片编码 → 人话。编码是后端契约（HomeService.CARD_KEYS），
+            // 这里只负责翻译，不再新增编码。
+            var CARD_LABELS = {
+                ANNOUNCE: '平台公告',
+                PROMO: '热点与重点课题',
+                MY_PROJECTS: '我的在研课题',
+                RECOMMEND: '推荐课题',
+                KPI: '关键指标',
+                TREND: '入 ICU 人次趋势'
+            };
+
+            // 当前已保存的偏好快照：用于「还原」按钮，也用于保存后回填。
+            var HOME_PREFS = { pinnedProjects: [], hiddenCards: [], focusTopics: [] };
+            // 置顶勾选清单的展示顺序：已置顶的按其保存顺序在前，其余按活跃倒序。
+            var PIN_ORDER = [];
+
+            function prefNotice(text, kind) {
+                var slot = $('prefNotice');
+                slot.innerHTML = '';
+                if (!text) return;
+                var d = document.createElement('div');
+                d.className = 'notice n-' + (kind || 'warn');
+                d.innerHTML = '<span class="k">' + (kind === 'bad' ? '不可用' : '说明') +
+                    '</span><span class="b">' + CCR.escape(text) + '</span>';
+                slot.appendChild(d);
+            }
+
+            async function prefLoad() {
+                var d;
+                try {
+                    d = await CCR.api('/api/home/prefs');
+                } catch (e) {
+                    prefNotice('偏好读取失败：' + (e.detail || e.message), 'bad');
+                    return;
+                }
+                HOME_PREFS = {
+                    defaultPage: d.defaultPage || 'dashboard',
+                    pinnedProjects: d.pinnedProjects || [],
+                    hiddenCards: d.hiddenCards || [],
+                    focusTopics: d.focusTopics || []
+                };
+                if (d.degraded) {
+                    prefNotice(d.note || '偏好表不可读，保存会失败。请确认 033_home.sql 已执行。', 'bad');
+                }
+
+                // 落地页选项由后端给（与侧栏导航同一份清单），前端不另抄表
+                $('pDefaultPage').innerHTML = (d.defaultPages || []).map(function (p) {
+                    return '<option value="' + CCR.escape(p) + '"' +
+                        (p === HOME_PREFS.defaultPage ? ' selected' : '') + '>' +
+                        CCR.escape(p) + '</option>';
+                }).join('');
+                $('pFocus').value = HOME_PREFS.focusTopics.join(', ');
+
+                // 隐藏卡片：清单同样来自后端
+                $('pHidden').innerHTML = (d.cardKeys || []).map(function (k) {
+                    return '<label><input type="checkbox" data-card="' + CCR.escape(k) + '"' +
+                        (HOME_PREFS.hiddenCards.indexOf(k) > -1 ? ' checked' : '') + '>' +
+                        '<span>' + CCR.escape(CARD_LABELS[k] || k) + '</span></label>';
+                }).join('') || '<div class="pref-empty">没有可隐藏的卡片</div>';
+
+                await prefPins(d);
+            }
+
+            /** 置顶课题清单：取自首页接口，顺序即后端给出的展示顺序。 */
+            async function prefPins(prefsResp) {
+                var rows = [];
+                try {
+                    var d = await CCR.api('/api/home/projects');
+                    rows = (d && d.rows) || [];
+                } catch (e) {
+                    $('pPinned').innerHTML =
+                        '<div class="pref-empty">课题清单读取失败，置顶暂不可改</div>';
+                    return;
+                }
+                if (!rows.length) {
+                    $('pPinned').innerHTML =
+                        '<div class="pref-empty">还没有在研课题，无需置顶</div>';
+                    PIN_ORDER = [];
+                    return;
+                }
+                // 后端已按「置顶顺序 + 活跃倒序」排好，勾选顺序天然就是用户期望的顺序
+                PIN_ORDER = rows.map(function (p) { return p.projectCode; });
+                $('pPinned').innerHTML = rows.map(function (p) {
+                    var on = HOME_PREFS.pinnedProjects.indexOf(p.projectCode) > -1;
+                    return '<label title="' + CCR.escape(p.projectCode) + '">' +
+                        '<input type="checkbox" data-pin="' + CCR.escape(p.projectCode) + '"' +
+                        (on ? ' checked' : '') + '>' +
+                        '<span>' + CCR.escape(p.projectName) + '</span></label>';
+                }).join('');
+            }
+
+            function prefPicked(attr) {
+                // 按 DOM 顺序读勾选：置顶顺序就是用户看到的顺序
+                var out = [];
+                Array.prototype.forEach.call(
+                    document.querySelectorAll('#' + (attr === 'data-pin' ? 'pPinned' : 'pHidden') +
+                        ' input[' + attr + ']'),
+                    function (b) {
+                        if (b.checked) out.push(b.getAttribute(attr));
+                    });
+                return out;
+            }
+
+            function prefFocus() {
+                return $('pFocus').value.split(/[,，;；\s]+/).filter(function (s) {
+                    return s && s.trim();
+                }).map(function (s) { return s.trim(); });
+            }
+
+            $('prefForm').addEventListener('submit', async function (ev) {
+                ev.preventDefault();
+                var pins = prefPicked('data-pin');
+                if (pins.length > 5) {
+                    prefNotice('置顶最多 5 个，当前勾了 ' + pins.length + ' 个。', 'bad');
+                    return;
+                }
+                var body = {
+                    defaultPage: $('pDefaultPage').value,
+                    pinnedProjects: pins,
+                    hiddenCards: prefPicked('data-card'),
+                    focusTopics: prefFocus()
+                };
+                try {
+                    var r = await CCR.api('/api/home/prefs', {
+                        method: 'PUT',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(body)
+                    });
+                    prefNotice(r.message, r.ok ? 'warn' : 'bad');
+                    if (r.ok) {
+                        $('prefHint').textContent = '已保存';
+                        await prefLoad();
+                    }
+                } catch (e) {
+                    prefNotice('保存失败：' + (e.detail || e.message), 'bad');
+                }
+            });
+
+            $('prefReset').addEventListener('click', async function () {
+                $('prefHint').textContent = '';
+                await prefLoad();
+                prefNotice('已还原为上次保存的值。', 'warn');
+            });
+
             async function dsLoad() {
                 var d;
                 try {
@@ -671,8 +941,11 @@
                 DS_ROWS = d.rows || [];
 
                 $('dType').innerHTML = (d.types || []).map(function (t) {
+                    // 下拉里就标出「仅配置留档」：不要等到选中、看右侧示例
+                    // 才发现这个类型连不上
                     return '<option value="' + CCR.escape(t.type) + '">' +
-                        CCR.escape(t.label) + '（' + CCR.escape(t.vendor) + '）</option>';
+                        CCR.escape(t.label) + '（' + CCR.escape(t.vendor) + '）' +
+                        (t.runtimeSupported === false ? ' · 仅配置留档' : '') + '</option>';
                 }).join('');
 
                 $('dRole').innerHTML = Object.keys(d.roles || {}).map(function (k) {
@@ -684,7 +957,11 @@
                 if (!DS_CUR) fillForm(null); else fillForm(DS_CUR);
             }
 
-            await dsLoad();
+            // 偏好与数据源并行加载：两者互不依赖，任何一个慢都不该拖住另一个
+            await Promise.all([
+                prefLoad().catch(function (e) { prefNotice('偏好加载失败：' + e.message, 'bad'); }),
+                dsLoad()
+            ]);
         })();
     })();
 </script>

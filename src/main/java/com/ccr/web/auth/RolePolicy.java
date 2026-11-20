@@ -33,7 +33,8 @@ import java.util.Locale;
 public final class RolePolicy {
 
     /** 可分配给账号的角色，顺序即前端下拉顺序 */
-    public static final List<String> ROLES = List.of("ADMIN", "PI", "RA", "ANALYST", "VIEWER");
+    public static final List<String> ROLES =
+            List.of("ADMIN", "PI", "RA", "ANALYST", "VIEWER", "ENTERER");
 
     /** 能力点。新增能力时在此加一项，并在 {@link #can} 的 switch 里显式给结论 */
     public enum Capability {
@@ -56,7 +57,31 @@ public final class RolePolicy {
         /** 管理项目成员与数据集授权 */
         ACL_MANAGE,
         /** 通用写操作（沿用旧的 requireWriter 语义：能产生数据资产） */
-        WRITE
+        WRITE,
+        /**
+         * 研究侧录入（录入目标是一张受限的研究录入表，<b>不落 {@code fact_*} 事实表</b>）。
+         *
+         * <p><b>它和 {@link #WRITE} 是两件事</b>：WRITE 意味着「能建数据集、能出包、
+         * 能改课题」，而 DATA_ENTRY 只意味着「能往一个受限入口写几行录入数据」。
+         * 把 DATA_ENTRY 等同于 WRITE 会让数据录入员拿到建表与导出的能力，
+         * 那正好是甲方最不想要的那个组合。
+         *
+         * <p><b>当前没有端点消费它</b>（录入范围与字段尚未确认）。它只通过
+         * {@code GET /api/auth/status} 的 {@code capabilities} 下发，
+         * 供前端决定是否显示「数据录入」入口；接口侧仍逐个用
+         * {@link #can} 校验，隐藏按钮不等于鉴权。
+         */
+        DATA_ENTRY,
+        /**
+         * 变量字典定义（显示名 / 单位 / 分组 / 排序 / 是否启用）。
+         *
+         * <p><b>为什么不是 {@link #WRITE}：</b>这一层配置是<b>全院共用</b>的 ——
+         * 改一个变量的中文名，所有课题的变量清单与出包字典同时变。
+         * 让 PI/RA/ANALYST 都能改，等于让「某个人顺手改个单位」变成
+         * 「所有人下次出包的单位都换了」，而这个改动不会出现在任何课题记录里。
+         * 故只给 ADMIN。
+         */
+        VARIABLE_DEF_MANAGE
     }
 
     private RolePolicy() {
@@ -87,6 +112,7 @@ public final class RolePolicy {
             case "PI" -> "首席研究员";
             case "RA" -> "研究助理";
             case "ANALYST" -> "数据分析师";
+            case "ENTERER" -> "数据录入员";
             default -> "只读";
         };
     }
@@ -114,6 +140,32 @@ public final class RolePolicy {
             case ETL_RUN -> false;
             case ACL_MANAGE -> "PI".equals(r);
             case WRITE -> "PI".equals(r) || "RA".equals(r) || "ANALYST".equals(r);
+            // ENTERER 是「只能往一个受限入口写」的角色，不是「VIEWER + 写」：
+            // 它拿不到 WRITE / EXPORT / DATASET_BUILD / PACK_CREATE 中的任何一项。
+            // PI 与 RA 顺手也有录入能力——他们本来就能建数据集，
+            // 挡住录入只会让他们改用「先建一个一人数据集」的绕路。
+            case DATA_ENTRY -> "ENTERER".equals(r) || "PI".equals(r) || "RA".equals(r);
+            // 变量字典定义是全院共用的显示层配置：只有 ADMIN 能改。
+            // 理由见 Capability.VARIABLE_DEF_MANAGE 的注释
+            case VARIABLE_DEF_MANAGE -> false;
         };
+    }
+
+    /**
+     * 当前角色的能力快照，供 {@code GET /api/auth/status} 下发。
+     *
+     * <p><b>下发的用途只是「裁按钮」</b>，不是鉴权。每个接口仍然各自调
+     * {@link #can} 校验 —— 隐藏按钮挡住的是「误点」，不是「越权」。
+     *
+     * <p>键名用能力枚举名（{@code WRITE}/{@code DATA_ENTRY}…），前端按名取，
+     * 不在前端维护第二份角色-能力矩阵：那份表迟早与这里不一致，
+     * 而不一致的表现是「按钮能点但点了 403」。
+     */
+    public static java.util.Map<String, Boolean> capabilities(String role) {
+        java.util.Map<String, Boolean> m = new java.util.LinkedHashMap<>();
+        for (Capability cap : Capability.values()) {
+            m.put(cap.name(), can(role, cap));
+        }
+        return m;
     }
 }

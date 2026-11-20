@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>用户与权限 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=5.2">
+    <link rel="stylesheet" href="/css/app.css?v=5.6">
 </head>
 <body>
 
@@ -25,6 +25,7 @@
             <button data-tab="members" type="button">课题成员</button>
             <button data-tab="acl" type="button">数据集授权</button>
             <button data-tab="audit" type="button">操作审计</button>
+            <button data-tab="content" type="button">运营内容</button>
         </div>
 
         <!-- 账号 -->
@@ -47,6 +48,7 @@
                             <option value="PI">首席研究员</option>
                             <option value="ANALYST">数据分析师</option>
                             <option value="VIEWER">只读</option>
+                            <option value="ENTERER">数据录入员</option>
                             <option value="ADMIN">管理员</option>
                         </select>
                     </div>
@@ -63,6 +65,64 @@
             <div class="card">
                 <h2 class="card-title">账号清单</h2>
                 <div class="table-wrap" id="userTable"></div>
+            </div>
+
+            <!-- 角色能力说明。
+                 刻意做成静态文字而不是从接口拉：能力矩阵的判据只有一份
+                 （RolePolicy.can），接口只能给出"当前登录人"的快照。
+                 为了让管理员看到全貌而新增一个端点是过度设计；
+                 这里写清"能做什么/不能做什么"，与 RolePolicy 一一对应。 -->
+            <div class="card">
+                <h2 class="card-title">角色能力 <span class="count">判据只有一处：RolePolicy.can</span></h2>
+                <div class="table-wrap">
+                    <table>
+                        <thead>
+                        <tr>
+                            <th style="width:120px">角色</th>
+                            <th style="width:100px">角色码</th>
+                            <th>能做什么</th>
+                        </tr>
+                        </thead>
+                        <tbody>
+                        <tr>
+                            <td>管理员</td>
+                            <td><span class="tag tag-gray">ADMIN</span></td>
+                            <td>全部能力，含账号管理、数据集授权、ETL 运行与运营内容</td>
+                        </tr>
+                        <tr>
+                            <td>首席研究员</td>
+                            <td><span class="tag tag-gray">PI</span></td>
+                            <td>建数据集、检索、导出、出包、维护课题；可录入（见下）</td>
+                        </tr>
+                        <tr>
+                            <td>研究助理</td>
+                            <td><span class="tag tag-gray">RA</span></td>
+                            <td>建数据集、检索、导出、出包、维护课题；可录入（见下）</td>
+                        </tr>
+                        <tr>
+                            <td>数据分析师</td>
+                            <td><span class="tag tag-gray">ANALYST</span></td>
+                            <td>检索、图表、导出；不能建数据集、不能改课题</td>
+                        </tr>
+                        <tr>
+                            <td>只读</td>
+                            <td><span class="tag tag-gray">VIEWER</span></td>
+                            <td>只能看；任何写操作都返回 403</td>
+                        </tr>
+                        <tr>
+                            <td>数据录入员</td>
+                            <td><span class="tag tag-gray">ENTERER</span></td>
+                            <td>
+                                仅「数据录入」一项能力，<b>不含</b>检索、导出、建数据集、出包。
+                                <div class="cell-sub">
+                                    录入功能待确认范围后开通；当前平台没有任何录入端点消费这项能力，
+                                    因此不会显示录入入口，也不会因为缺入口而报错。
+                                </div>
+                            </td>
+                        </tr>
+                        </tbody>
+                    </table>
+                </div>
             </div>
         </section>
 
@@ -188,10 +248,88 @@
                 <div class="table-wrap" id="logTable"></div>
             </div>
         </section>
+
+        <!-- ============ 运营内容 ============ -->
+        <section data-panel="content" hidden>
+            <div class="card">
+                <h2 class="card-title">
+                    新建 / 编辑运营内容
+                    <span class="count">公告、热点与重点课题</span>
+                </h2>
+                <p class="page-desc" style="margin:0 0 20px">
+                    内容按「生效期 + 目标角色」出现在用户的数据概览页；正文只支持纯文本。
+                </p>
+
+                <form id="ctForm" class="fgrid">
+                    <div class="field w4">
+                        <label for="ctType">类型</label>
+                        <select id="ctType">
+                            <option value="ANNOUNCE">公告</option>
+                            <option value="HOT">热点</option>
+                            <option value="KEY_PROJECT">重点课题</option>
+                        </select>
+                    </div>
+                    <div class="field w4">
+                        <label for="ctSort">排序号</label>
+                        <input id="ctSort" type="number" min="0" max="9999" value="100">
+                    </div>
+                    <div class="field w4">
+                        <label for="ctRef">引用编码</label>
+                        <input id="ctRef" type="text" maxlength="64" placeholder="重点课题填 PRJ-…，可不填">
+                    </div>
+                    <div class="field w12">
+                        <label for="ctTitle">标题 <span class="req">*</span></label>
+                        <input id="ctTitle" type="text" maxlength="200" placeholder="一句话说清这件事">
+                    </div>
+                    <div class="field w12">
+                        <label for="ctBody">正文</label>
+                        <textarea id="ctBody" rows="3" maxlength="2000"
+                                  placeholder="纯文本，不要写 HTML 标签"></textarea>
+                    </div>
+                    <div class="field w4">
+                        <label for="ctStart">生效时间</label>
+                        <input id="ctStart" type="text" maxlength="19" placeholder="2026-11-20 00:00:00">
+                    </div>
+                    <div class="field w4">
+                        <label for="ctEnd">失效时间</label>
+                        <input id="ctEnd" type="text" maxlength="19" placeholder="留空为长期有效">
+                        <span class="hint">留空表示不自动下线</span>
+                    </div>
+                    <div class="field w4">
+                        <label for="ctLink">跳转地址</label>
+                        <input id="ctLink" type="text" maxlength="500" placeholder="/app/notify">
+                        <span class="hint">只支持站内路径（以 / 开头）</span>
+                    </div>
+                    <div class="field w6">
+                        <label for="ctRoles">目标角色</label>
+                        <input id="ctRoles" type="text" maxlength="200" placeholder="如 ADMIN,RA（留空=所有人）">
+                        <span class="hint">多个角色用逗号分隔</span>
+                    </div>
+                    <div class="field w6 flex-hint-row">
+                        <label class="chk"><input id="ctEnabled" type="checkbox" checked> 启用</label>
+                        <span class="hint" id="ctEditing">新内容；编码自动生成</span>
+                    </div>
+
+                    <div class="acts flex-hint-row">
+                        <button class="btn btn-primary" type="submit">保存内容</button>
+                        <button class="btn" id="ctReset" type="button">新建</button>
+                        <span class="hint" id="ctHint"></span>
+                    </div>
+                </form>
+            </div>
+
+            <div class="card">
+                <h2 class="card-title">
+                    内容清单
+                    <span class="count">含未生效与已过期</span>
+                </h2>
+                <div class="table-wrap" id="ctTable"></div>
+            </div>
+        </section>
     </main>
 </div>
 
-<script src="/js/app.js?v=5.2"></script>
+<script src="/js/app.js?v=5.6"></script>
 <script>
     (async function () {
         await CCR.shell('admin');
@@ -235,6 +373,9 @@
             tabs.forEach(function (t) {
                 t.classList.toggle('on', t.getAttribute('data-tab') === key);
             });
+            // 运营内容按需拉：管理员打开这一页多半是为了看账号，
+            // 一进页就多发一个查询是没有意义的开销
+            if (key === 'content') loadContent();
         }
         tabs.forEach(function (t) {
             t.addEventListener('click', function () {
@@ -510,6 +651,138 @@
         document.getElementById('logForm').addEventListener('submit', function (ev) {
             ev.preventDefault();
             loadLogs();
+        });
+
+        // ---------------- 运营内容 ----------------
+        // CT_ROWS 是「库里现在是什么」的快照，CT_EDIT 是正在编辑的编码（空=新建）。
+        // 两者分开，是为了让「点编辑」不改动列表、改动也不影响列表——
+        // 共用一份状态的话，改到一半点另一行会丢掉未保存的输入。
+        var CT_ROWS = [];
+        var CT_EDIT = '';
+
+        var CT_TYPE_LABEL = { ANNOUNCE: '公告', HOT: '热点', KEY_PROJECT: '重点课题' };
+        var CT_STATE_TONE = { '生效中': 'green', '未开始': 'amber', '已过期': 'gray' };
+
+        function ctNotice(text, bad) {
+            var slot = document.getElementById('ctHint');
+            slot.textContent = text || '';
+            slot.style.color = bad ? 'var(--bad-text)' : '';
+        }
+
+        async function loadContent() {
+            var d;
+            try {
+                d = await CCR.api('/api/home/content/all');
+            } catch (e) {
+                notice(e.detail || e.message, true);
+                return;
+            }
+            if (d.degraded) notice(d.note || '内容表不可读', true);
+            CT_ROWS = d.rows || [];
+            table('ctTable',
+                ['编码', '类型', '标题', '生效期', '状态', '目标角色', '操作'],
+                CT_ROWS, function (r) {
+                    var span = (r.effectStart || '立即') + ' → ' + (r.effectEnd || '长期');
+                    return '<tr>' +
+                        '<td class="mono">' + CCR.escape(r.contentCode) + '</td>' +
+                        '<td>' + CCR.escape(CT_TYPE_LABEL[r.contentType] || r.contentType) + '</td>' +
+                        '<td>' + CCR.escape(r.title) + '</td>' +
+                        '<td>' + CCR.escape(span) + '</td>' +
+                        '<td>' + CCR.tag(r.state || '—', CT_STATE_TONE[r.state] || 'gray') +
+                        (r.enabled === '1' ? '' : ' ' + CCR.tag('已停用', 'gray')) + '</td>' +
+                        '<td>' + CCR.escape(r.targetRoles || '所有人') + '</td>' +
+                        '<td>' +
+                        '<button class="btn" data-ctedit="' + CCR.escape(r.contentCode) + '" type="button">编辑</button> ' +
+                        '<button class="btn" data-ctdel="' + CCR.escape(r.contentCode) + '" type="button">删除</button>' +
+                        '</td></tr>';
+                });
+        }
+
+        function fillContent(r) {
+            CT_EDIT = r ? (r.contentCode || '') : '';
+            document.getElementById('ctType').value = r ? (r.contentType || 'ANNOUNCE') : 'ANNOUNCE';
+            document.getElementById('ctTitle').value = r ? (r.title || '') : '';
+            document.getElementById('ctBody').value = r ? (r.body || '') : '';
+            document.getElementById('ctLink').value = r ? (r.linkUrl || '') : '';
+            document.getElementById('ctRef').value = r ? (r.refCode || '') : '';
+            document.getElementById('ctStart').value = r ? (r.effectStart || '') : '';
+            document.getElementById('ctEnd').value = r ? (r.effectEnd || '') : '';
+            document.getElementById('ctRoles').value = r ? (r.targetRoles || '') : '';
+            document.getElementById('ctSort').value = r && r.sortNo != null ? r.sortNo : 100;
+            document.getElementById('ctEnabled').checked = r ? r.enabled !== '0' : true;
+            document.getElementById('ctEditing').textContent = CT_EDIT
+                ? '正在编辑 ' + CT_EDIT
+                : '新内容；编码自动生成';
+            ctNotice('');
+        }
+
+        document.getElementById('ctForm').addEventListener('submit', async function (ev) {
+            ev.preventDefault();
+            var roles = document.getElementById('ctRoles').value
+                .split(/[,，;；\s]+/).filter(function (s) { return s && s.trim(); })
+                .map(function (s) { return s.trim().toUpperCase(); });
+            var body = {
+                contentType: document.getElementById('ctType').value,
+                title: document.getElementById('ctTitle').value.trim(),
+                body: document.getElementById('ctBody').value.trim(),
+                linkUrl: document.getElementById('ctLink').value.trim(),
+                refCode: document.getElementById('ctRef').value.trim(),
+                effectStart: document.getElementById('ctStart').value.trim(),
+                effectEnd: document.getElementById('ctEnd').value.trim(),
+                targetRoles: roles,
+                sortNo: Number(document.getElementById('ctSort').value),
+                enabled: document.getElementById('ctEnabled').checked
+            };
+            var url = '/api/home/content' + (CT_EDIT ? '/' + encodeURIComponent(CT_EDIT) : '');
+            try {
+                var r = await CCR.api(url, {
+                    method: CT_EDIT ? 'PUT' : 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(body)
+                });
+                ctNotice(r.message, !r.ok);
+                if (r.ok) {
+                    await loadContent();
+                    // 保存后不重置表单：管理员常连着改同一条的生效时间，
+                    // 清空等于让他重新找一遍刚写的那条
+                    CT_EDIT = r.contentCode || CT_EDIT;
+                    document.getElementById('ctEditing').textContent =
+                        CT_EDIT ? '正在编辑 ' + CT_EDIT : '新内容；编码自动生成';
+                }
+            } catch (e) {
+                ctNotice(e.detail || e.message, true);
+            }
+        });
+
+        document.getElementById('ctReset').addEventListener('click', function () {
+            fillContent(null);
+        });
+
+        document.getElementById('ctTable').addEventListener('click', async function (ev) {
+            var b = ev.target.closest('button');
+            if (!b) return;
+            if (b.getAttribute('data-ctedit')) {
+                var code = b.getAttribute('data-ctedit');
+                var row = CT_ROWS.filter(function (x) { return x.contentCode === code; })[0];
+                if (row) {
+                    fillContent(row);
+                    document.getElementById('ctForm').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+                }
+                return;
+            }
+            if (b.getAttribute('data-ctdel')) {
+                var code2 = b.getAttribute('data-ctdel');
+                if (!window.confirm('删除运营内容「' + code2 + '」？\n\n首页将不再显示它，历史记录仍保留在审计里。')) return;
+                try {
+                    var r = await CCR.api('/api/home/content/' + encodeURIComponent(code2),
+                        { method: 'DELETE' });
+                    notice(r.message, !r.ok);
+                    if (r.ok) {
+                        if (CT_EDIT === code2) fillContent(null);
+                        await loadContent();
+                    }
+                } catch (e) { notice(e.detail || e.message, true); }
+            }
         });
 
         await loadUsers();

@@ -61,6 +61,17 @@ public class DatasetBuilderService {
     private final ManifestService manifest;
     private final String db;
 
+    /**
+     * 通知引擎。可空（setter 注入）：数据集构建与通知是两件事，
+     * 没有通知引擎时构建必须照常可用。
+     */
+    private com.ccr.web.notify.NotifyEngine notifyEngine;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setNotifyEngine(com.ccr.web.notify.NotifyEngine notifyEngine) {
+        this.notifyEngine = notifyEngine;
+    }
+
     public DatasetBuilderService(DataSourceRegistry registry, DataSourceProperties props,
                                  ManifestService manifest) {
         this.registry = registry;
@@ -186,6 +197,32 @@ public class DatasetBuilderService {
                 // 数据集已经建好，因为「自证材料」取不到就报失败，等于让研究者
                 // 无法使用数据。缺失会挂在数据集的 evidence_status 上，导出可见。
                 recordManifest(c, code, tableName, filterJson, where, batch);
+
+                // 数据集就绪 → 通知课题成员。
+                // 【为什么在这里】此刻宽表已存在、行数已确定，通知里说的"共 N 行"
+                // 与用户点进去看到的完全一致；放在 createWideTable 之后、countRows
+                // 之前就会报一个还没数出来的行数。
+                // 整块 try/catch：通知失败不许让一次成功的构建变成失败。
+                try {
+                    if (notifyEngine != null) {
+                        java.util.Map<String, Object> ctx = new java.util.LinkedHashMap<>();
+                        ctx.put("bizType", "DATASET");
+                        ctx.put("bizCode", code);
+                        ctx.put("datasetCode", code);
+                        ctx.put("projectCode", projectCode);
+                        java.util.Map<String, Object> vars = new java.util.LinkedHashMap<>();
+                        vars.put("datasetCode", code);
+                        vars.put("datasetName", name);
+                        if (projectCode != null && !projectCode.isBlank()) {
+                            vars.put("projectCode", projectCode);
+                        }
+                        vars.put("rowCount", rows);
+                        ctx.put("vars", vars);
+                        notifyEngine.emit("DATASET_READY", ctx);
+                    }
+                } catch (Exception ignored) {
+                    log.warn("数据集就绪通知未发出（不影响构建结果）: datasetCode={}", code);
+                }
 
                 Map<String, Object> ok = new LinkedHashMap<>();
                 ok.put("datasetCode", code);
@@ -741,6 +778,45 @@ public class DatasetBuilderService {
                 ps.setTimestamp(2, Timestamp.from(Instant.now()));
                 ps.setString(3, code);
                 ps.executeUpdate();
+            }
+            // 标签绑定一起软删：research_topic_dataset 与 research_tag_bind 的
+            // 引用计数都按 dataset_code 统计，数据集删了而绑定还在，
+            // 标签/主题就会一直显示「正被 N 个对象使用」并拒绝清理。
+            // 两条都单独 try：035 未执行时报 1146，不能因此让删除失败。
+            try (PreparedStatement ps = c.prepareStatement(
+                    "UPDATE " + db + ".research_tag_bind SET del_flag = '1', del_by = ?, del_time = ?"
+                            + " WHERE obj_type = 'DATASET' AND obj_code = ? AND del_flag = '0'")) {
+                ps.setString(1, "web");
+                ps.setTimestamp(2, Timestamp.from(Instant.now()));
+                ps.setString(3, code);
+                ps.executeUpdate();
+            } catch (SQLException ignore) {
+                log.debug("数据集标签绑定清理跳过（research_tag_bind 不可用）：{}", ignore.getMessage());
+            }
+            try (PreparedStatement ps = c.prepareStatement(
+                    "UPDATE " + db + ".research_topic_dataset SET del_flag = '1', del_by = ?, del_time = ?"
+                            + " WHERE dataset_code = ? AND del_flag = '0'")) {
+                ps.setString(1, "web");
+                ps.setTimestamp(2, Timestamp.from(Instant.now()));
+                ps.setString(3, code);
+                ps.executeUpdate();
+            } catch (SQLException ignore) {
+                log.debug("主题数据集关联清理跳过（research_topic_dataset 不可用）：{}", ignore.getMessage());
+            }
+            // 授权记录同样软删。research_dataset_acl 不参与当前任何查询的
+            // 结果正确性（datasetAccess 只对现存数据集调用），但「资产删了、
+            // 谁还能看的记录还在」会让将来的授权清单审计出现幽灵条目 ——
+            // 一份指向不存在数据集的授权，既不会被回收也不会被发现。
+            // 单独 try：027 未执行时这里报 1146，不能因此让整次删除失败。
+            try (PreparedStatement ps = c.prepareStatement(
+                    "UPDATE " + db + ".research_dataset_acl SET del_flag = '1', del_by = ?, del_time = ?"
+                            + " WHERE dataset_code = ? AND del_flag = '0'")) {
+                ps.setString(1, "web");
+                ps.setTimestamp(2, Timestamp.from(Instant.now()));
+                ps.setString(3, code);
+                ps.executeUpdate();
+            } catch (SQLException ignore) {
+                log.debug("数据集授权清理跳过（research_dataset_acl 不可用）：{}", ignore.getMessage());
             }
             m.put("datasetCode", code);
             m.put("droppedTable", tableName);

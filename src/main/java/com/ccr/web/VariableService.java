@@ -60,6 +60,19 @@ public class VariableService {
     private final DataSourceRegistry registry;
     private final String db;
 
+    /**
+     * 变量定义覆盖层。
+     *
+     * <p><b>字段注入而不是构造器参数</b>：{@link VariableService} 的构造器是
+     * 两参数，{@code PackDictionaryGuardTest} 等用例直接 {@code new} 它。
+     * 加第三个位置参数要改所有调用点，而位置错位不会报错（都是服务对象）——
+     * 这类「静默用错服务」的错在本项目出现过，故沿用按需注入。
+     *
+     * <p>为 null（单测未注入）时一律走代码兜底：输出与改动前逐字段相同。
+     */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private VariableDefService defs;
+
     public VariableService(DataSourceRegistry registry, DataSourceProperties props) {
         this.registry = registry;
         this.db = props.getResearch().getSchemas().getCore();
@@ -79,6 +92,14 @@ public class VariableService {
         m.put("placeholder", false);
         List<Map<String, Object>> groups = new ArrayList<>();
 
+        // 【DB 配置优先、代码兜底】
+        // 038 未执行或表内无数据时 loadDefsSafe() 返回空 Map，
+        // 下面的循环一个分支都不会进 —— 输出与改动前逐字段相同。
+        // 这条是硬要求：一次未执行的迁移脚本不许让变量字典页变样。
+        Map<String, VariableDefService.Def> defsByKey =
+                defs == null ? Map.of() : defs.loadDefsSafe();
+        int defApplied = 0;
+
         String sql = "SELECT source_module, item_code, item_name, item_unit, is_number,"
                 + " val_min, val_max, risk_min, risk_max, io_type"
                 + " FROM " + db + ".dim_item WHERE del_flag = '0'"
@@ -93,13 +114,26 @@ public class VariableService {
             Map<String, Long> counts = new LinkedHashMap<>();
             while (rs.next()) {
                 String module = rs.getString("source_module");
+                String code = rs.getString("item_code");
+                VariableDefService.Def def = defsByKey.get(module + "|" + code);
+                // 配成「停用」的变量既不进清单也不计入条目数：
+                // 计入会让组头写着「1,200 项」而下表只有 1,180 行，
+                // 读的人会以为表格少渲染了
+                if (def != null && !def.enabled()) {
+                    continue;
+                }
                 List<Map<String, Object>> list = buckets.computeIfAbsent(module,
                         k -> new ArrayList<>());
                 counts.merge(module, 1L, Long::sum);
                 if (list.size() >= MAX_ITEMS_PER_MODULE) {
                     continue;
                 }
-                list.add(variableRow(rs));
+                Map<String, Object> row = variableRow(rs);
+                if (def != null) {
+                    VariableDefService.applyDef(row, def);
+                    defApplied++;
+                }
+                list.add(row);
             }
 
             for (Map.Entry<String, List<Map<String, Object>>> e : buckets.entrySet()) {
@@ -123,6 +157,12 @@ public class VariableService {
             log.error("变量目录查询失败", e);
             m.put("error", "数据库查询失败：" + e.getMessage());
             m.put("groups", List.of());
+        }
+        // 只有真的用了配置才下发这个计数：无配置时不加键，
+        // 「清空配置后输出与改动前逐字段一致」才对得上
+        if (defApplied > 0) {
+            m.put("defApplied", defApplied);
+            m.put("defSource", "DB");
         }
         return m;
     }

@@ -185,9 +185,9 @@
                 '</div>';
             g.items.forEach(function (n) {
                 const isActive = n[0] === activeKey;
-                // 用 aria-label 而不是 title：v5.0 的轨在悬停时会自己展开出
-                // 文字标签，原生 title 提示会晚一步弹出并盖住它，同一行出现
-                // 两遍同一个词。收起状态下读屏靠 aria-label 仍读得出入口名。
+                // aria-label 带上副标题（如"数据概览，全院指标"），
+                // 读屏时比只念可见文字多一点上下文。
+                // 可见文字必须完整包含在 label 里（WCAG 2.5.3），此处满足。
                 navHtml += '<a' + (isActive ? ' class="active" aria-current="page"' : '') +
                     ' href="/app/' + n[0] + '"' +
                     ' aria-label="' + CCR.escape(n[1] + (n[2] ? '，' + n[2] : '')) + '">' +
@@ -226,19 +226,9 @@
             location.href = '/login.html';
         });
 
-        // v5.0 的侧栏是 72px 图标轨，靠 :hover / :focus-within 展开。
-        // 触屏没有 hover 也没有键盘焦点，图标就永远只有图形没有名字——
-        // 点一下品牌章把轨钉开（再点收起），Esc 关闭。
-        // 鼠标用户不受影响：悬停已展开，点一下只是"钉住"，导航不会被挡住。
-        side.querySelector('.side-brand').addEventListener('click', function () {
-            side.classList.toggle('open');
-        });
-
-        document.addEventListener('keydown', function (e) {
-            if (e.key === 'Escape') {
-                side.classList.remove('open');
-            }
-        });
+        // v5.1 起侧栏是固定 232px 常显，没有展开/收起这回事，
+        // 所以这里不需要钉住开关，也不需要 Esc 收起。
+        // （v5.0 那套 .open 逻辑随图标轨一起去掉了。）
 
         // 侧栏已经成形，再去取身份。慢的是这一步，但它不再影响宽度与位置。
         const session = await CCR.api('/api/auth/status');
@@ -265,6 +255,8 @@
         return {
             ADMIN: '管理员', PI: '首席研究员', RA: '研究助理',
             ANALYST: '数据分析师', VIEWER: '只读',
+            // 批次 2 新增：只有 DATA_ENTRY 一项能力，且当前没有任何录入端点消费它
+            ENTERER: '数据录入员',
             // 旧值：升级前只有三种角色，历史会话/旧数据仍可能带它
             RESEARCHER: '科研人员'
         }[role] || role;
@@ -483,6 +475,160 @@
     };
 
     /**
+     * 常用队列条件的表单读写。
+     *
+     * <p>数据集与研究包原先要求手填整段 JSON。对研究者来说，那是一道
+     * 「先学会数据结构」的门槛，而且语法错误只有提交后才暴露。这里把
+     * 最常用的几项做成普通表单；表单覆盖不到的字段仍可写进「高级条件」，
+     * 两边合并后再提交，原有接口与条件语义不变。
+     *
+     * <p>约定：根节点内的输入用 {@code data-filter-key} 标字段；常用字段
+     * 永远以表单为准，高级 JSON 只承载表单没有的键，避免同一字段出现两个值。
+     * 空值不写入结果（「不限」与「≥0」是两件不同的事）。
+     */
+    CCR.filterForm = (function () {
+        const TEXT_KEYS = ['drugKeyword'];
+        const NUMBER_KEYS = ['ageMin', 'ageMax', 'sofaMin', 'sofaMax'];
+        const DATE_KEYS = ['inDepartFrom', 'inDepartTo'];
+        const KNOWN = {
+            diagnosisKeywords: 1, diagnosisMode: 1,
+            drugKeyword: 1, ageMin: 1, ageMax: 1, sofaMin: 1, sofaMax: 1,
+            inDepartFrom: 1, inDepartTo: 1, onlyDeceased: 1
+        };
+
+        function field(root, key) {
+            return root ? root.querySelector('[data-filter-key="' + key + '"]') : null;
+        }
+
+        function trim(v) {
+            return v == null ? '' : String(v).trim();
+        }
+
+        function splitDiags(raw) {
+            const out = [];
+            trim(raw).split(/[,，、;；\n\r]+/).forEach(function (s) {
+                const t = s.trim();
+                if (t && out.indexOf(t) < 0) out.push(t);
+            });
+            return out;
+        }
+
+        function reset(root) {
+            if (!root) return;
+            root.querySelectorAll('[data-filter-key]').forEach(function (el) {
+                if (el.type === 'checkbox') {
+                    el.checked = false;
+                } else {
+                    el.value = '';
+                }
+            });
+            const mode = field(root, 'diagnosisMode');
+            if (mode) mode.value = 'ALL';
+        }
+
+        /**
+         * 写入条件对象。已知字段进表单，其余字段原样留在高级 JSON。
+         * @returns {string} 高级区域剩余的 JSON 文本（空表示没有额外条件）
+         */
+        function set(root, extraEl, obj) {
+            reset(root);
+            if (extraEl) extraEl.value = '';
+            if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+                return '';
+            }
+            NUMBER_KEYS.concat(DATE_KEYS, TEXT_KEYS).forEach(function (k) {
+                const el = field(root, k);
+                if (el && obj[k] != null && obj[k] !== '') {
+                    el.value = String(obj[k]);
+                }
+            });
+
+            const diag = field(root, 'diagnosisKeywords');
+            if (diag && obj.diagnosisKeywords) {
+                diag.value = Array.isArray(obj.diagnosisKeywords)
+                    ? obj.diagnosisKeywords.join('，')
+                    : String(obj.diagnosisKeywords);
+            }
+            const mode = field(root, 'diagnosisMode');
+            if (mode && obj.diagnosisMode === 'ANY') {
+                mode.value = 'ANY';
+            }
+            const deceased = field(root, 'onlyDeceased');
+            if (deceased) deceased.checked = obj.onlyDeceased === true;
+
+            const extras = {};
+            Object.keys(obj).forEach(function (k) {
+                if (!KNOWN[k]) extras[k] = obj[k];
+            });
+            const text = Object.keys(extras).length
+                ? JSON.stringify(extras, null, 2)
+                : '';
+            if (extraEl) extraEl.value = text;
+            return text;
+        }
+
+        /**
+         * 读取表单为条件对象。
+         * @throws {Error} 高级条件不是合法 JSON 对象时抛出，文案可直接展示
+         */
+        function collect(root, extraEl) {
+            const out = {};
+            const extraText = extraEl ? trim(extraEl.value) : '';
+            if (extraText) {
+                let extra;
+                try {
+                    extra = JSON.parse(extraText);
+                } catch (e) {
+                    throw new Error('高级条件不是合法 JSON：' + e.message);
+                }
+                if (!extra || typeof extra !== 'object' || Array.isArray(extra)) {
+                    throw new Error('高级条件必须是 JSON 对象，例如 {"apache2Min":12}');
+                }
+                Object.keys(extra).forEach(function (k) {
+                    if (!KNOWN[k]) out[k] = extra[k];
+                });
+            }
+
+            const diags = splitDiags(field(root, 'diagnosisKeywords')
+                ? field(root, 'diagnosisKeywords').value : '');
+            if (diags.length) {
+                out.diagnosisKeywords = diags;
+                if (diags.length > 1) {
+                    const mode = field(root, 'diagnosisMode');
+                    out.diagnosisMode = mode && mode.value === 'ANY' ? 'ANY' : 'ALL';
+                }
+            }
+
+            const drug = field(root, 'drugKeyword');
+            if (drug && trim(drug.value)) out.drugKeyword = trim(drug.value);
+
+            NUMBER_KEYS.forEach(function (k) {
+                const el = field(root, k);
+                if (!el || trim(el.value) === '') return;
+                const n = Number(el.value);
+                if (!isFinite(n)) {
+                    throw new Error('「' + (el.getAttribute('data-label') || k)
+                        + '」必须是数字');
+                }
+                out[k] = n;
+            });
+            DATE_KEYS.forEach(function (k) {
+                const el = field(root, k);
+                if (el && trim(el.value)) out[k] = trim(el.value);
+            });
+            const deceased = field(root, 'onlyDeceased');
+            if (deceased && deceased.checked) out.onlyDeceased = true;
+            return out;
+        }
+
+        function isEmpty(obj) {
+            return !obj || Object.keys(obj).length === 0;
+        }
+
+        return { collect: collect, set: set, reset: reset, isEmpty: isEmpty };
+    })();
+
+    /**
      * 从课题说明里只读解析立题三项。
      *
      * <p>旧路径把三项拼成「【主终点】X　【证据层级】Y　【不做】Z」写进
@@ -511,6 +657,28 @@
 
     /** 五步流程的固定顺序。判据只认这五个键，分母恒为 5。 */
     CCR.STEP_ORDER = ['pico', 'cohort', 'vars', 'table', 'pack'];
+
+    /**
+     * 五步键 → 中文名。
+     *
+     * <p>里程碑提示里只有步骤键（{@code plan_date} 存在
+     * {@code research_project_step.step_key}），而人要看的是「立题」。
+     * 放在这里而不是各页面各写一份：三处（工作台、课题列表、通知正文）
+     * 各写一份就一定会有一处把「定队列」写成「建队列」。
+     */
+    CCR.STEP_NAME = {
+        pico: '立题',
+        cohort: '定队列',
+        vars: '定变量',
+        table: '出表',
+        pack: '出包'
+    };
+
+    /** 步骤键取中文名；未知键原样返回（宁可露出键名，也不要显示成空白） */
+    CCR.stepName = function (key) {
+        if (!key) return '';
+        return CCR.STEP_NAME[key] || String(key);
+    };
 
     /**
      * 五步完成度的<b>唯一实现</b>。工作台与课题列表页都调它。

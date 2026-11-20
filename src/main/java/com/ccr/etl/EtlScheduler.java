@@ -50,6 +50,33 @@ public class EtlScheduler {
     private final EtlTaskStore store;
     private final Map<String, EtlTaskHandler> handlers;
 
+    /**
+     * 通知引擎。可空 —— setter 注入而不是构造参数，因为既有
+     * {@code EtlSchedulerTest} 用四参构造器造替身，加参数会连带改测试；
+     * 而没有通知引擎时抽取必须照常跑。
+     */
+    private com.ccr.web.notify.NotifyEngine notifyEngine;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setNotifyEngine(com.ccr.web.notify.NotifyEngine notifyEngine) {
+        this.notifyEngine = notifyEngine;
+    }
+
+    /**
+     * 运行控制（暂停 / 停用）。可空 —— setter 注入，理由同 {@link #notifyEngine}：
+     * 既有 {@code EtlSchedulerTest} 用四参构造器造替身，加构造参数会连带改测试。
+     *
+     * <p><b>为什么用 setter 而不是构造参数</b>：这不是「调度器需要控制服务才能工作」，
+     * 而是「控制服务在场时，调度器要多尊重一件事（暂停）」。缺省为 null 时
+     * 调度行为与批次 1 完全一致，这一条是可验证的向后兼容。
+     */
+    private com.ccr.etl.control.EtlControlService control;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setControl(com.ccr.etl.control.EtlControlService control) {
+        this.control = control;
+    }
+
     /** 测试可替换：窗口判定依赖时区，用 UTC 断言比依赖机器时区可靠 */
     private ZoneId zone = ZoneId.systemDefault();
 
@@ -289,6 +316,14 @@ public class EtlScheduler {
         int claimed = 0;
         int succeeded = 0;
         int failed = 0;
+        int pausedSkipped = 0;
+
+        // 【每轮查一次暂停集合，而不是每个任务查一次】
+        // 本轮最多处理 50 个任务，逐条查库就是 50 次往返；而暂停状态的粒度
+        // 是「通道」不是「任务」，同一轮内它不会变（变了下一轮生效）。
+        // 真相源仍在库（见 EtlControlService 类注释），这里只是把读取频率
+        // 从「每任务」降到「每轮」。
+        java.util.Set<String> paused = control == null ? java.util.Set.of() : control.pausedCodes();
 
         while (claimed < MAX_TASKS_PER_TICK) {
             // 【每个任务各自取时刻，不能整轮共用一个 now】
@@ -309,12 +344,27 @@ public class EtlScheduler {
             EtlTask task = next.get();
             claimed++;
 
+            // 【暂停要和「失败」分开】暂停是运维主动的决定，不是数据问题：
+            // 计入 failed 会让界面红一片，掩盖真正的失败；不计入任何计数又会
+            // 让「本轮领了 1 条、却什么都没发生」看起来像丢了任务。
+            // 故单独计数并在日志里说明。置 paused 后 CAS 只认 ready，
+            // 下一轮不会再领到它，不会死循环。
+            if (control != null && paused.contains(task.taskCode())) {
+                String reason = "通道已暂停（" + task.taskCode() + "），本批不执行；"
+                        + "恢复后该任务回到 ready";
+                control.markPaused(task.id(), reason);
+                pausedSkipped++;
+                log.info("任务 {}（{}）因通道暂停跳过执行", task.id(), task.taskCode());
+                continue;
+            }
+
             EtlTaskHandler handler = handlers.get(task.taskCode());
             if (handler == null) {
                 // 队列里有任务但没有对应处理器：多为配置/部署不一致。
                 // 置为 failed 而不是留 running，否则要等租约到期才会重试，且日志上看不出原因。
-                store.markFailed(task.id(), workerId,
-                        "未注册该通道的处理器: " + task.taskCode(), Instant.now());
+                String reason = "未注册该通道的处理器: " + task.taskCode();
+                store.markFailed(task.id(), workerId, reason, Instant.now());
+                emitFailed(task, reason);
                 failed++;
                 log.warn("任务 {} 的通道 {} 没有对应处理器", task.id(), task.taskCode());
                 continue;
@@ -328,6 +378,7 @@ public class EtlScheduler {
                 if (!missing.isEmpty()) {
                     String reason = "前置通道未成功，跳过执行: " + missing;
                     store.markFailed(task.id(), workerId, reason, Instant.now());
+                    emitFailed(task, reason);
                     failed++;
                     log.error("任务 {}（{}）{}", task.id(), task.taskCode(), reason);
                     continue;
@@ -344,6 +395,7 @@ public class EtlScheduler {
                 if (rec != null && !rec.balanced()) {
                     String reason = rec.describeImbalance();
                     store.markFailed(task.id(), workerId, reason, Instant.now());
+                    emitFailed(task, reason);
                     failed++;
                     log.error("任务 {}（{}）对账未通过: {}（本通道耗时 {} 秒）",
                             task.id(), task.taskCode(), reason,
@@ -353,19 +405,92 @@ public class EtlScheduler {
 
                 if (store.markSuccess(task.id(), workerId, Instant.now())) {
                     succeeded++;
+                    // 抽取完成 → 通知。放在 markSuccess 返回 true 之后：CAS 失败的
+                    // 那一次（别人已写成功）不该再发一条，否则同一任务会通知两次
+                    emitDone(task);
                     log.info("任务 {}（{}，批次 {}）执行完成，耗时 {} 秒",
                             task.id(), task.taskCode(), task.loadBatch(),
                             (System.currentTimeMillis() - t0) / 1000);
                 }
             } catch (Exception e) {
                 store.markFailed(task.id(), workerId, e.toString(), Instant.now());
+                emitFailed(task, e.toString());
                 failed++;
                 log.error("任务 {}（{}）执行失败: {}", task.id(), task.taskCode(), e.toString());
             }
         }
 
+        if (pausedSkipped > 0) {
+            // 不塞进 RunResult：那个 record 是批次 1 的公开契约（测试按字段断言），
+            // 为一个日志用途加一个 component 会让所有构造点跟着改。
+            // 暂停条数只在日志里体现——它本来也只对排障有意义。
+            log.info("本轮因通道暂停跳过 {} 条任务", pausedSkipped);
+        }
         return new RunResult(reclaimed, enqueued, skippedStale,
                 claimed, succeeded, failed, null);
+    }
+
+    /**
+     * 抽取失败 → 通知。
+     *
+     * <p><b>为什么收成一个私有方法</b>：本轮有四个失败分支（无处理器 / 前置未成功 /
+     * 对账不平 / 执行抛异常），正文完全相同。抄四遍之后一定会有一条被漏改，
+     * 症状是"某些失败能通知、某些不能"。
+     *
+     * <p><b>{@code bizCode} 用 taskCode 而不是 id</b>：同一通道同一批失败会每分钟
+     * 重试并重复触发，去重窗口（030 种子里是 30 分钟）要按"哪条通道"算，
+     * 用自增 id 每次重试都是新行，去重会完全失效。
+     *
+     * <p>整块 try/catch：通知失败不许拖垮抽取（这是全系统最敏感的路径，
+     * 夜间唯一的更新途径）。NotifyEngine 内部已全包，这里是第二道防线。
+     */
+    private void emitFailed(EtlTask task, String reason) {
+        try {
+            if (notifyEngine != null) {
+                java.util.Map<String, Object> ctx = new java.util.LinkedHashMap<>();
+                ctx.put("bizType", "ETL");
+                ctx.put("bizCode", task.taskCode());
+                ctx.put("taskCode", task.taskCode());
+                ctx.put("actor", "system");
+                java.util.Map<String, Object> vars = new java.util.LinkedHashMap<>();
+                vars.put("taskCode", task.taskCode());
+                // 任务表里只有编码没有中文名：把编码同时当作 #taskName# 填进去，
+                // 否则规则模板里的 #taskName# 会原样显示成占位符
+                vars.put("taskName", task.taskCode());
+                vars.put("batchNo", task.loadBatch());
+                vars.put("errorMsg", reason);
+                ctx.put("vars", vars);
+                notifyEngine.emit("ETL_FAILED", ctx);
+            }
+        } catch (Exception ignored) {
+            log.warn("抽取失败通知未发出（任务状态已落库，不受影响）: taskCode={}", task.taskCode());
+        }
+    }
+
+    /**
+     * 抽取完成 → 通知。
+     *
+     * <p><b>只在这条通道成功时发</b>：030 没有为此事件种规则（默认不发），
+     * 需要"跑完告诉我一声"的院方在页面上加一条规则即可，不必改代码。
+     */
+    private void emitDone(EtlTask task) {
+        try {
+            if (notifyEngine != null) {
+                java.util.Map<String, Object> ctx = new java.util.LinkedHashMap<>();
+                ctx.put("bizType", "ETL");
+                ctx.put("bizCode", task.taskCode());
+                ctx.put("taskCode", task.taskCode());
+                ctx.put("actor", "system");
+                java.util.Map<String, Object> vars = new java.util.LinkedHashMap<>();
+                vars.put("taskCode", task.taskCode());
+                vars.put("taskName", task.taskCode());
+                vars.put("batchNo", task.loadBatch());
+                ctx.put("vars", vars);
+                notifyEngine.emit("ETL_DONE", ctx);
+            }
+        } catch (Exception ignored) {
+            log.warn("抽取完成通知未发出（任务状态已落库，不受影响）: taskCode={}", task.taskCode());
+        }
     }
 
     /**
@@ -399,8 +524,16 @@ public class EtlScheduler {
         Instant start = windowStartOf(now);
         Instant end = windowEndOf(now);
 
+        // 停用的通道「不再登记新批次」，但历史与统计全留（见 036 文件头的两个概念）。
+        // 注意：这里跳过的是「登记」，不是「执行」——已经在队列里的行不受影响，
+        // 因为它们代表「上一次已经决定要跑」这个事实。要立刻停住当前批用暂停。
+        java.util.Set<String> disabled = control == null ? java.util.Set.of() : control.disabledCodes();
+
         int n = 0;
         for (String code : handlers.keySet()) {
+            if (disabled.contains(code)) {
+                continue;
+            }
             if (store.enqueue(code, batch, start, end, now)) {
                 n++;
             }

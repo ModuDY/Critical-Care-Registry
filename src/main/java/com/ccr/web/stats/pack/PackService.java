@@ -176,6 +176,23 @@ public class PackService {
     private final Path storageDir;
 
     /**
+     * 通知引擎。可空 —— 用 setter 注入而不是构造参数，理由有二：
+     * <ol>
+     *   <li>既有单测用包级构造器（{@code new PackService(store, checker, engine, audit, dir)}）
+     *       造替身，加构造参数会把十几个测试一起改；</li>
+     *   <li>出包与通知是两件事：没有通知引擎时出包必须照常可用，
+     *       而不是启动失败。</li>
+     * </ol>
+     * 空值一律走"不发通知"，绝不 NPE。
+     */
+    private com.ccr.web.notify.NotifyEngine notifyEngine;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setNotifyEngine(com.ccr.web.notify.NotifyEngine notifyEngine) {
+        this.notifyEngine = notifyEngine;
+    }
+
+    /**
      * 生产装配。
      *
      * <p><b>为什么这里收 {@code ExportService} 与 {@code ChartExportService}、
@@ -376,6 +393,32 @@ public class PackService {
 
         // 审计在 ready 之后写：反过来会得到「审计已记外发、任务却标失败」的不可撤状态
         writeAudit(row, spec, built, items, zip.length, computedAt, null);
+
+        // 出包完成 → 通知课题组。
+        // 【为什么放在 markReady 之后】只有库里已经是 ready 的包才该出现在通知里；
+        // 放在前面的话，用户点通知进去会看到一个还在"排队中"的任务。
+        // 【为什么整块包 try/catch】通知失败不许拖垮出包 —— 用户会重新出一次包，
+        // 而第二次也会因为同一个通知缺陷再失败一次（NotifyEngine 内部已全包，
+        // 这里是第二道防线：字段拼错、Map 构造是非受检异常也算）。
+        try {
+            if (notifyEngine != null) {
+                java.util.Map<String, Object> ctx = new java.util.LinkedHashMap<>();
+                ctx.put("bizType", "PACK");
+                ctx.put("bizCode", built.packId());
+                ctx.put("datasetCode", spec.datasetCode());
+                ctx.put("packCode", built.packId());
+                ctx.put("actor", spec.user());
+                java.util.Map<String, Object> vars = new java.util.LinkedHashMap<>();
+                vars.put("packCode", built.packId());
+                vars.put("fileCount", built.fileCount());
+                vars.put("datasetCode", spec.datasetCode());
+                vars.put("groupKey", spec.groupKey());
+                ctx.put("vars", vars);
+                notifyEngine.emit("PACK_DONE", ctx);
+            }
+        } catch (Exception ignored) {
+            log.warn("出包完成通知未发出（不影响出包结果）: taskId={}", taskId);
+        }
 
         log.info("任务 {} 出包完成（包 {}，{} 件，{} 字节）", taskId, built.packId(),
                 built.fileCount(), zip.length);

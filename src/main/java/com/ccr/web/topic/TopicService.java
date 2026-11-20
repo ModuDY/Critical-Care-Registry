@@ -45,12 +45,45 @@ public class TopicService {
     /** 层级上限。超过三级时树在 1280px 画布上已经缩进到无空间可用 */
     private static final int MAX_LEVEL = 3;
 
+    /**
+     * 主题↔数据集的关系类型。
+     *
+     * <p>三值封闭，与 {@code 035_tags.sql} 的列注释逐字一致。放常量而不是
+     * 在 Controller 里散写：这个值决定详情页的阅读顺序（CORE 在前），
+     * 散开写必然出现「脚本写 REFERENCE、代码校验只认 REFER」的错配。
+     */
+    private static final List<String> DATASET_RELATIONS = List.of("CORE", "RELATED", "REFERENCE");
+
     private final DataSourceRegistry registry;
     private final String db;
 
-    public TopicService(DataSourceRegistry registry, DataSourceProperties props) {
+    /**
+     * 标签绑定（三类对象统一表）。构造注入而不是 setter：
+     * 它与主题模块同属「研究侧元数据」，没有它主题详情就读不出标签，
+     * 不存在「没有它也要能用」的场景，故不给可空分支。
+     */
+    private final TagBindService tagBind;
+
+    /** 数据集可见性判定。用于主题详情里的「数据集」块（无 READ 不给行数） */
+    private final com.ccr.web.auth.UserService users;
+
+    /**
+     * 通知引擎。可空（setter 注入）：主题模块与通知是两件事，
+     * 没有通知引擎时主题页必须照常可用；既有测试也不因为多一个构造参数而改。
+     */
+    private com.ccr.web.notify.NotifyEngine notifyEngine;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setNotifyEngine(com.ccr.web.notify.NotifyEngine notifyEngine) {
+        this.notifyEngine = notifyEngine;
+    }
+
+    public TopicService(DataSourceRegistry registry, DataSourceProperties props,
+                        TagBindService tagBind, com.ccr.web.auth.UserService users) {
         this.registry = registry;
         this.db = props.getResearch().getSchemas().getCore();
+        this.tagBind = tagBind;
+        this.users = users;
     }
 
     /** 惰性构造：无库启动（skip-db-checks）时不在容器启动阶段就碰连接池 */
@@ -366,6 +399,17 @@ public class TopicService {
                 + " WHERE topic_code = ?", now, code);
         j.update("UPDATE " + db + ".research_topic_project SET del_flag = '1', del_time = ?"
                 + " WHERE topic_code = ?", now, code);
+        // 批次 2 新增的两处关联：标签绑定（新表）与数据集。
+        // 不级联删数据集本身——数据集是独立资产，主题分类错了不该让数据集消失，
+        // 只解除「这个主题引用它」这一层关系。
+        tagBind.softDeleteAll("TOPIC", code);
+        try {
+            j.update("UPDATE " + db + ".research_topic_dataset SET del_flag = '1', del_time = ?"
+                    + " WHERE topic_code = ?", now, code);
+        } catch (Exception e) {
+            // 035 未执行时这行会失败；主题删除本身不该因此失败
+            log.warn("主题数据集关联软删失败（不影响删除结果）: topicCode={}, {}", code, e.getMessage());
+        }
         // 成果保留，只解除归属
         j.update("UPDATE " + db + ".research_topic_achievement SET topic_code = '', update_time = ?"
                 + " WHERE topic_code = ?", now, code);
@@ -403,37 +447,190 @@ public class TopicService {
     public Map<String, Object> deleteTag(String tagCode) {
         JdbcTemplate j = jdbc();
         Timestamp now = Timestamp.valueOf(LocalDateTime.now());
-        Integer used = j.queryForObject("SELECT COUNT(*) FROM " + db + ".research_topic_tag_rel"
-                + " WHERE del_flag = '0' AND tag_code = ?", Integer.class, tagCode);
-        if (used != null && used > 0) {
-            return fail("该标签正被 " + used + " 个主题使用，请先移除后再删");
+        // 批次 2 起标签可打在主题/课题/数据集三类对象上，计数必须跨三类。
+        // 只数主题会放过「正被 5 个数据集用着」的标签，删完之后数据集详情
+        // 只剩一行空白——比删不掉更难查。
+        int used;
+        try {
+            used = tagBind.activeCount(tagCode);
+        } catch (RuntimeException e) {
+            // 表不可读时不放行删除：按「无人使用」处理会做出不可逆的误删
+            Map<String, Object> m = fail("标签绑定表不可读，暂不能删除标签（请确认 035_tags.sql 已执行）");
+            m.put("degraded", true);
+            m.put("note", "标签绑定表不可读，暂不能删除标签（请确认 035_tags.sql 已执行）");
+            return m;
+        }
+        if (used > 0) {
+            Map<String, Object> m = fail("该标签正被 " + used + " 个对象使用，请先移除后再删");
+            m.put("refCount", used);
+            return m;
         }
         j.update("UPDATE " + db + ".research_topic_tag SET del_flag = '1', del_time = ?"
                 + " WHERE tag_code = ?", now, tagCode);
+        // 老表里的存量行一并软删：035 的迁移只搬过一次，之后老表不再被写，
+        // 但回滚时若老表仍留着 del_flag='0' 的行，会「删掉的标签在回滚后复活」。
+        try {
+            j.update("UPDATE " + db + ".research_topic_tag_rel SET del_flag = '1', del_time = ?"
+                    + " WHERE tag_code = ? AND del_flag = '0'", now, tagCode);
+        } catch (Exception ignored) {
+            log.warn("老标签关联表软删失败（不影响删除结果）: tagCode={}", tagCode);
+        }
         return ok("已删除标签：" + tagCode);
     }
 
-    /** 打标。重复打同一个标签不报错（幂等），因为前端是多选，重提一次不该中断 */
+    /**
+     * 打标（主题，兼容批次 1 的路径 {@code POST /api/topics/{code}/tags}）。
+     *
+     * <p>实现下沉到 {@link TagBindService#bind}：三类对象共用同一套
+     * 「先复活再插入」逻辑。老写法在这里重复一遍，就必然出现
+     * 「主题上修好了、数据集上还留着 bug」的分叉。
+     */
     public Map<String, Object> addTag(String topicCode, String tagCode) {
-        JdbcTemplate j = jdbc();
-        Integer exists = j.queryForObject("SELECT COUNT(*) FROM " + db + ".research_topic_tag_rel"
-                        + " WHERE topic_code = ? AND tag_code = ? AND del_flag = '0'",
-                Integer.class, topicCode, tagCode);
-        if (exists != null && exists > 0) {
-            return ok("该主题已有此标签");
-        }
-        Timestamp now = Timestamp.valueOf(LocalDateTime.now());
-        j.update("INSERT INTO " + db + ".research_topic_tag_rel"
-                + " (topic_code, tag_code, create_time, del_flag) VALUES (?,?,?,'0')",
-                topicCode, tagCode, now);
-        return ok("已打标");
+        return tagBind.bind("TOPIC", topicCode, tagCode, "web");
+    }
+
+    /** 打标（通用：三类对象一个入口）。{@code objType} 由 {@link TagBindService#OBJ_TYPES} 校验 */
+    public Map<String, Object> addTag(String objType, String objCode, String tagCode, String actor) {
+        return tagBind.bind(objType, objCode, tagCode, actor);
     }
 
     public Map<String, Object> removeTag(String topicCode, String tagCode) {
+        return tagBind.unbind("TOPIC", topicCode, tagCode);
+    }
+
+    /** 移除打标（通用：三类对象一个入口） */
+    public Map<String, Object> removeTag(String objType, String objCode, String tagCode) {
+        return tagBind.unbind(objType, objCode, tagCode);
+    }
+
+    /** 某标签的引用计数（三类合计），供页面显示「被 N 个对象使用」 */
+    public Map<String, Object> tagUsage(String tagCode) {
+        return tagBind.usage(tagCode);
+    }
+
+    // ================================================================
+    // 主题 ↔ 数据集（批次 2）
+    // ================================================================
+
+    /**
+     * 主题下的数据集清单。
+     *
+     * <p><b>无 READ 权限时不给行数</b>：{@code rowCount=null} + {@code accessible=false}。
+     * 行数本身就是「这批人有多大」的样本量信息，对无权访问的人披露它，
+     * 等于用一行数字绕过了 ACL。故不是「显示了但灰掉」，而是根本不下发。
+     *
+     * <p>关联存在但数据集被软删时仍列出（{@code accessible=false}、名称置「已删除」），
+     * 而不是静默过滤：主题页写着「关联了 4 个数据集」、下面只列 3 个，
+     * 是让人反复追问的那类不一致。
+     */
+    public Map<String, Object> datasets(String topicCode, String username, String role) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("topicCode", topicCode);
+        List<Map<String, Object>> rows = new ArrayList<>();
+        try {
+            JdbcTemplate j = jdbc();
+            List<Map<String, Object>> links = j.queryForList("SELECT td.dataset_code,"
+                    + " td.relation_type, d.dataset_name, d.row_count, d.column_count,"
+                    + " d.build_status, d.last_build_time, d.del_flag AS ds_del_flag"
+                    + " FROM " + db + ".research_topic_dataset td"
+                    + " LEFT JOIN " + db + ".research_dataset d"
+                    + "   ON d.dataset_code = td.dataset_code"
+                    + " WHERE td.del_flag = '0' AND td.topic_code = ?"
+                    + " ORDER BY CASE td.relation_type WHEN 'CORE' THEN 0 WHEN 'RELATED' THEN 1 ELSE 2 END,"
+                    + " td.dataset_code", topicCode);
+            for (Map<String, Object> r : links) {
+                String datasetCode = str(r.get("dataset_code"));
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("datasetCode", datasetCode);
+                m.put("relationType", r.get("relation_type"));
+                boolean deleted = "1".equals(str(r.get("ds_del_flag"))) || r.get("dataset_name") == null;
+                String level = deleted ? null : users.datasetAccess(datasetCode, username, role);
+                boolean accessible = level != null;
+                m.put("datasetName", deleted ? "（数据集已删除）" : r.get("dataset_name"));
+                m.put("buildStatus", deleted ? "deleted" : r.get("build_status"));
+                m.put("rowCount", accessible ? r.get("row_count") : null);
+                m.put("columnCount", accessible ? r.get("column_count") : null);
+                m.put("lastBuildTime", accessible ? ts(r.get("last_build_time")) : null);
+                m.put("accessible", accessible);
+                m.put("accessLevel", level);
+                rows.add(m);
+            }
+            out.put("degraded", false);
+        } catch (Exception e) {
+            log.warn("主题数据集读取失败：{}", e.getMessage());
+            out.put("degraded", true);
+            out.put("note", "主题数据集关联表不可读：" + e.getMessage()
+                    + "（请确认 035_tags.sql 已执行）");
+        }
+        out.put("rows", rows);
+        return out;
+    }
+
+    /**
+     * 关联数据集到主题。
+     *
+     * <p>用「先复活再插入」而不是「先查后插」：{@code uq(topic_code,dataset_code)}
+     * 不含 {@code del_flag}（028 惯例），解除过关联再关联回来时，
+     * 「先查 del_flag='0' 是否存在」会把已软删的行判成不存在而去 INSERT，
+     * 直接撞唯一键。
+     */
+    public Map<String, Object> linkDataset(String topicCode, Map<String, Object> body, String actor) {
+        String datasetCode = trim(str(body, "datasetCode"));
+        if (datasetCode == null || datasetCode.isEmpty()) {
+            return fail("数据集编码不能为空");
+        }
+        String relationType = coalesce(trim(str(body, "relationType")), "CORE");
+        if (!DATASET_RELATIONS.contains(relationType)) {
+            return fail("关系类型不合法，允许：" + String.join(" / ", DATASET_RELATIONS));
+        }
+        JdbcTemplate j = jdbc();
         Timestamp now = Timestamp.valueOf(LocalDateTime.now());
-        jdbc().update("UPDATE " + db + ".research_topic_tag_rel SET del_flag = '1', del_time = ?"
-                + " WHERE topic_code = ? AND tag_code = ?", now, topicCode, tagCode);
-        return ok("已移除标签");
+        try {
+            Integer ds = j.queryForObject("SELECT COUNT(*) FROM " + db + ".research_dataset"
+                    + " WHERE del_flag = '0' AND dataset_code = ?", Integer.class, datasetCode);
+            if (ds == null || ds == 0) {
+                return fail("数据集不存在：" + datasetCode);
+            }
+            int revived = j.update("UPDATE " + db + ".research_topic_dataset"
+                            + " SET del_flag = '0', del_time = NULL, relation_type = ?,"
+                            + " update_by = ?, update_time = ?"
+                            + " WHERE topic_code = ? AND dataset_code = ? AND del_flag = '1'",
+                    relationType, actor, now, topicCode, datasetCode);
+            if (revived > 0) {
+                return ok("已恢复关联：" + datasetCode);
+            }
+            Integer dup = j.queryForObject("SELECT COUNT(*) FROM " + db + ".research_topic_dataset"
+                    + " WHERE topic_code = ? AND dataset_code = ? AND del_flag = '0'",
+                    Integer.class, topicCode, datasetCode);
+            if (dup != null && dup > 0) {
+                return fail("该数据集已关联到此主题");
+            }
+            j.update("INSERT INTO " + db + ".research_topic_dataset"
+                            + " (topic_code, dataset_code, relation_type, create_by, create_time, del_flag)"
+                            + " VALUES (?,?,?,?,?,'0')",
+                    topicCode, datasetCode, relationType, actor, now);
+            return ok("已关联数据集：" + datasetCode);
+        } catch (Exception e) {
+            log.warn("关联主题数据集失败：{}", e.getMessage());
+            Map<String, Object> m = fail("关联失败：" + e.getMessage());
+            m.put("degraded", true);
+            m.put("note", "主题数据集关联表不可读（请确认 035_tags.sql 已执行）");
+            return m;
+        }
+    }
+
+    public Map<String, Object> unlinkDataset(String topicCode, String datasetCode) {
+        try {
+            jdbc().update("UPDATE " + db + ".research_topic_dataset SET del_flag = '1', del_time = ?"
+                            + " WHERE topic_code = ? AND dataset_code = ?",
+                    Timestamp.valueOf(LocalDateTime.now()), topicCode, datasetCode);
+            return ok("已解除关联");
+        } catch (Exception e) {
+            Map<String, Object> m = fail("解除关联失败：" + e.getMessage());
+            m.put("degraded", true);
+            m.put("note", "主题数据集关联表不可读（请确认 035_tags.sql 已执行）");
+            return m;
+        }
     }
 
     // ================================================================
@@ -495,6 +692,28 @@ public class TopicService {
                 decimalOrNull(body.get("impactFactor")), trim(str(body, "note")), actor, now);
         Map<String, Object> ok = ok("已登记成果：" + code);
         ok.put("achieveCode", code);
+        // 成果登记 → 通知关注该主题的人。
+        // 【为什么 bizCode 用 achieve_code】一篇论文只登记一次，按它去重正好；
+        // 用 topic_code 会把同一主题下的两篇论文当成"重复触发"吞掉第二篇。
+        // 整块 try/catch：通知失败不许让一次成功的成果登记变成失败。
+        try {
+            if (notifyEngine != null) {
+                Map<String, Object> ctx = new LinkedHashMap<>();
+                ctx.put("bizType", "TOPIC");
+                ctx.put("bizCode", code);
+                ctx.put("topicCode", topicCode);
+                ctx.put("actor", actor);
+                Map<String, Object> vars = new LinkedHashMap<>();
+                vars.put("achieveCode", code);
+                vars.put("title", title);
+                vars.put("achieveType", coalesce(str(body, "achieveType"), "PAPER"));
+                vars.put("journal", trim(str(body, "journal")));
+                ctx.put("vars", vars);
+                notifyEngine.emit("TOPIC_ACHIEVEMENT", ctx);
+            }
+        } catch (Exception ignored) {
+            log.warn("成果登记通知未发出（不影响登记结果）: achieveCode={}", code);
+        }
         return ok;
     }
 
@@ -509,22 +728,19 @@ public class TopicService {
     // 工具
     // ================================================================
 
+    /**
+     * 按主题分组的标签。
+     *
+     * <p><b>批次 2 起改读 {@code research_tag_bind}（{@code obj_type='TOPIC'}）</b>：
+     * 标签不再只打在主题上，课题与数据集也共用同一张绑定表。若这里继续读老表，
+     * 就会出现「在课题页打的标签，主题页看不到；而主题页打的标签，删标签时的
+     * 引用计数少算」——两份口径。035 的迁移 INSERT 已把老表存量搬成
+     * {@code obj_type='TOPIC'}，故读新表不会丢历史数据。
+     *
+     * <p>老表 {@code research_topic_tag_rel} 只读保留（回滚依据），代码不再写它。
+     */
     private Map<String, List<Map<String, Object>>> tagsByTopic(JdbcTemplate j) {
-        Map<String, List<Map<String, Object>>> map = new LinkedHashMap<>();
-        List<Map<String, Object>> rows = j.queryForList(
-                "SELECT r.topic_code, t.tag_code, t.tag_name, t.tag_color"
-                        + " FROM " + db + ".research_topic_tag_rel r"
-                        + " JOIN " + db + ".research_topic_tag t ON t.tag_code = r.tag_code AND t.del_flag = '0'"
-                        + " WHERE r.del_flag = '0' ORDER BY t.sort_no, t.tag_code");
-        for (Map<String, Object> r : rows) {
-            String topic = str(r.get("topic_code"));
-            Map<String, Object> tag = new LinkedHashMap<>();
-            tag.put("tagCode", r.get("tag_code"));
-            tag.put("tagName", r.get("tag_name"));
-            tag.put("tagColor", r.get("tag_color"));
-            map.computeIfAbsent(topic, k -> new ArrayList<>()).add(tag);
-        }
-        return map;
+        return tagBind.tagsByObj("TOPIC");
     }
 
     private Map<String, Integer> countBy(JdbcTemplate j, String sql) {

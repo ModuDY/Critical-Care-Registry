@@ -28,7 +28,19 @@
 ```bash
 node tools/pack.js              # 正式出包（要求 pom.xml 已定版，无 -SNAPSHOT）
 node tools/pack.js --dev        # 开发期试打包（允许 -SNAPSHOT，包名带 -dev）
+node tools/pack.js --check-jar  # 只校验 target/app.jar 完整性，不发包
 ```
+
+`--check-jar` 读 jar 的中央目录，断言三件事：`META-INF/MANIFEST.MF` 里
+`Main-Class` 是 Spring Boot 启动器、`BOOT-INF/classes/com/ccr/` 条目数 > 300、
+`BOOT-INF/lib/` 非空；任一不满足就退出码 1。**它只在 jar 真的坏了时才失败**，
+失败文案会指向处置方式。
+
+这条校验是踩出来的：一次打包过程中 `target/app.jar` 有几十秒是 1.66 MB 的
+瘦包（依赖还没 repackage 进去、没有 `BOOT-INF`、没有 `Main-Class`），恰好在这个
+窗口被复制出去当验证对象；更早一次是 `BOOT-INF/classes` 只有 377 个条目
+（`DataSourceRegistry` 缺失），启动报 `NoClassDefFoundError`，靠人数条目才发现。
+所以校验**不允许降级成警告** —— 这类问题漏到现场的表现是「启动即崩」。
 
 产物在 `dist/`：`zing-ccr-platform-v<版本>.zip` 与同名 `.sha256`。
 
@@ -38,9 +50,9 @@ node tools/pack.js --dev        # 开发期试打包（允许 -SNAPSHOT，包名
 |---|---|---|
 | 1 | 版本一致性 | `-SNAPSHOT` 不许交付；包名与 pom 版本必须一致 |
 | 2 | 仓库门禁 | 命名 / 行尾 / 涉密已有问题时，包也不该出 |
-| 3 | 构建 + 驱动完整性 | jar 内缺 mariadb / dm 驱动时，无客户端现场就装不上 |
+| 3 | 构建 + 成品完整性 + 驱动完整性 | 瘦包/半包会「启动即崩」；jar 内缺 mariadb / dm 驱动时，无客户端现场就装不上 |
 | 4 | 编译 `DbInit.class` | `.gitignore` 排除了 `*.class`，不显式编译则包内无 JDBC 兜底通道 |
-| 5-6 | 结构 + SQL 17 份齐全 | 少一份脚本会静默少表，装完才发现 |
+| 5-6 | 结构 + SQL 脚本齐全 | 少一份脚本会静默少表，装完才发现（份数以脚本内的 `expected` 清单为准） |
 | 7 | VERSION.txt / sha256.txt | **在压缩前生成**，否则进不了包 |
 | 8 | 打包 | 自写 ZIP 写入器（UTF-8 标志位），`jar` 命令会把中文名压成乱码 |
 | 9 | 解压回验 | 真解一次，确认关键文件与中文文件名在 zip 里没丢没坏 |
@@ -432,6 +444,163 @@ etl_core_dims
 
 **架构**：`VERSION.txt` 的 `image_arch` 记录了镜像架构（`pack.js` 从 `docker image inspect` 读）。
 ARM 机型（飞腾 / 鲲鹏）必须在同架构机器上出包，或 `docker buildx --platform linux/arm64`（需 QEMU，且构建慢）。
+
+## 离线添加数据库驱动（《离线添加驱动的步骤》）
+
+**当前运行期只支持两种库：MariaDB 与达梦 DM8。** 判断依据是 `pom.xml` 里内置了
+`org.mariadb.jdbc:mariadb-java-client` 与 `com.dameng:DmJdbcDriver18` —— 不是"文档说支持"，
+而是"jar 在包里"。
+
+页面上 `设置 → 数据源配置` 的其余九种类型仍可**登记、校验、导出**，但它们带
+`仅配置留档，运行时未适配` 徽标。这个徽标不是保守，是实测口径：
+
+> **无法实测的驱动等于制造"已支持"的假象，而打包漏驱动比根本没有驱动更糟。**
+> 「没有」至少会在第一次选它的时候暴露；「漏打包」会在本地一切正常、交付到院方
+> 一启动就 `ClassNotFoundException`，而那时已经没人记得当初为什么以为它支持。
+
+### 步骤
+
+1. **把 jar 拿到现场**（两条路，按驱动是否在中央仓库选）
+   - 中央仓库有（Oracle / SQL Server / PostgreSQL / openGauss / SQLite / OceanBase）：
+     在有外网的机器上 `mvn dependency:get -Dartifact=<group>:<artifact>:<version>`，
+     从本地仓库 `~/.m2/repository/...` 取那个 jar。
+   - 中央仓库没有（人大金仓 `kingbase8`、南大通用 GBase 8a）：只能向厂商或院方索取，
+     版本必须与现场集群版本对应（金仓 V8 与 V7 的驱动类名不同）。
+2. **进 pom 二选一，`scope` 必须是 `runtime`**
+
+   ```xml
+   <!-- 方式 A：jar 放到部署目录 lib/ 并用 system scope —— 不推荐，system 已废弃 -->
+   <!-- 方式 B（推荐）：先装进本地仓库，再按普通依赖声明 -->
+   ```
+
+   ```bash
+   mvn install:install-file \
+     -Dfile=/path/ojdbc11.jar \
+     -DgroupId=com.oracle.database.jdbc -DartifactId=ojdbc11 \
+     -Dversion=23.4.0.24.05 -Dpackaging=jar
+   ```
+
+   ```xml
+   <dependency>
+     <groupId>com.oracle.database.jdbc</groupId>
+     <artifactId>ojdbc11</artifactId>
+     <version>23.4.0.24.05</version>
+     <!-- 必须 runtime：既要在打包时进 BOOT-INF/lib，又不该被业务代码编译期引用 -->
+     <scope>runtime</scope>
+   </dependency>
+   ```
+
+3. **确认真的进了包**（这一步不能省，它就是本节存在的理由）
+
+   ```bash
+   unzip -l target/app.jar | grep -i ojdbc        # 期望看到 BOOT-INF/lib/ojdbc11-*.jar
+   unzip -l dist/zing-ccr-platform-v*.zip | grep -i app.jar
+   ```
+
+   `mvn dependency:tree -Dincludes=<group>` 显示有依赖**不等于**进了包：
+   `scope=provided`、`optional=true`、或 `spring-boot-maven-plugin` 的
+   `<excludes>` 里写了它，都会让 jar 在编译期存在、运行期消失。
+
+4. **补 `DatabaseCatalog` 的登记**（否则页面仍显示"未适配"）
+   在 `src/main/java/com/ccr/web/settings/DatabaseCatalog.java` 里把对应那一行的
+   `runtimeSupported` 改成 `true`，`runtimeNote` 改成实际驱动版本；
+   若该库与 MySQL 的方言差异较大（分页、标识符引号、日期字面量、空串即 NULL），
+   还要在 `QueryDialect` 里补方言分支 —— **只补驱动不补方言，症状是某一页
+   偶发 SQL 语法错误，而不是启动失败。**
+
+5. **实测三项**（本地跑通不算）
+   - `GET /api/settings/datasources` 里该类型不再带徽标；
+   - `POST /api/settings/datasources/check` 用真实地址能连上（不是只看配置合法）；
+   - 用该库做一次真实抽取，确认分页与日期列没有偏移。
+
+> ⚠️ **不要**为了让打包命令通过而把 `scope` 改成 `provided` 或加 `optional`。
+> 包能出来、本地能跑、现场起不来 —— 这是最难查的一类交付事故。
+
+## DM 侧列宽：研究侧 1:1 的已知偏差与现成 ALTER
+
+**结论先说**：临床数据层（004/005/006）的 DM 脚本一直按「中文字符数 × 3」声明
+`VARCHAR`（`LENGTH_IN_CHAR=0` 按字节计，依据
+`docs/事实层与DQ列契约.md`「DM 侧长度一律是 MySQL 侧的 3 倍」）。
+**研究侧（028/030）历史上是 1:1**，即 DM 的 `VARCHAR(128)` 只容 42 个汉字。
+033/034/035/036/038 自本批起已按 ×3 对齐；**030 只有一个例外列
+`job_notify_message.content` 改成了大文本**（见下），其余仍 1:1 ——
+028/030 的**表结构未改**（已上线脚本不在这轮改整族结构，
+避免既有库出现「脚本与库不一致」）。
+
+**影响面**：真正的风险只在承载中文自由文本的列。各类 `*_code`、`status`、
+`tenant_id`、`*_by` 都是 ASCII，按字节与按字符同宽，1:1 无风险 ——
+所以下面的附录只列中文列。
+
+**真正会撞的两处**：
+
+1. `job_home_content.body`：原本 `VARCHAR(2000)`，DM 只容 666 个汉字，
+   贴一条 700 字公告就会「MySQL 院正常、DM 院截断报错」。
+   该列已改为 MySQL `TEXT` / DM `CLOB`（公告正文长度不可预估，用大文本比调大
+   VARCHAR 更诚实），并在 `HomeService.saveContent` 补了标题 100 字、正文 20000 字
+   的上限校验 —— 超限返回明确文案，不再让 DM 的截断错误顶到用户脸上。
+2. `job_notify_message.content`：这一列装的是**模板渲染后的成品正文**，
+   长度由规则模板决定：`MULTI-CHANNEL` 聚合类模板把多渠道报文拼成一段，
+   轻易超过 666 个汉字。**截断一条通知正文比换个更宽的列危险得多** ——
+   收件人看到的是被切掉一半的报文，且没有任何迹象表明它被切过。
+   该列已改为 MySQL `TEXT` / DM `CLOB`；应用侧仍保留 2000 字符的防御上限
+   （`NotifyEngine.insertRow` 的 `clip`），那是「本来就不该发这么长的通知」，
+   与列宽是两件事：前者可观测，后者静默。
+
+**需要现场手工执行时的现成语句**（DM8，`MODIFY` 是 Oracle 风格，本仓库
+`dm/024_stay_flags_unknown.sql` 已在用）。改列宽会重写表，**先在备库跑、
+确认耗时与锁影响**，再上生产：
+
+```sql
+-- 028 主题与成果（只列中文列）
+ALTER TABLE zing_ccr_db_prod.research_topic MODIFY (topic_name VARCHAR(384));       -- MySQL 128
+ALTER TABLE zing_ccr_db_prod.research_topic MODIFY (research_field VARCHAR(192));   -- MySQL 64
+ALTER TABLE zing_ccr_db_prod.research_topic MODIFY (topic_desc VARCHAR(3000));      -- MySQL 1000
+ALTER TABLE zing_ccr_db_prod.research_topic_tag MODIFY (tag_name VARCHAR(192));     -- MySQL 64
+ALTER TABLE zing_ccr_db_prod.research_topic_tag MODIFY (tag_desc VARCHAR(1500));    -- MySQL 500
+ALTER TABLE zing_ccr_db_prod.research_topic_achievement MODIFY (title VARCHAR(900));     -- MySQL 300
+ALTER TABLE zing_ccr_db_prod.research_topic_achievement MODIFY (authors VARCHAR(1500));  -- MySQL 500
+ALTER TABLE zing_ccr_db_prod.research_topic_achievement MODIFY (journal VARCHAR(600));   -- MySQL 200
+ALTER TABLE zing_ccr_db_prod.research_topic_achievement MODIFY (note VARCHAR(3000));     -- MySQL 1000
+
+-- 030 通知（只列中文列；content 不在其中，见下面单独一段）
+ALTER TABLE zing_ccr_db_prod.job_notify_message MODIFY (title VARCHAR(600));        -- MySQL 200
+ALTER TABLE zing_ccr_db_prod.job_notify_message MODIFY (send_detail VARCHAR(3000)); -- MySQL 1000
+ALTER TABLE zing_ccr_db_prod.job_notify_rule MODIFY (rule_name VARCHAR(384));       -- MySQL 128
+ALTER TABLE zing_ccr_db_prod.job_notify_rule MODIFY (title_template VARCHAR(600));  -- MySQL 200
+ALTER TABLE zing_ccr_db_prod.job_notify_rule MODIFY (content_template VARCHAR(6000)); -- MySQL 2000
+ALTER TABLE zing_ccr_db_prod.job_notify_rule MODIFY (remark VARCHAR(1500));         -- MySQL 500
+ALTER TABLE zing_ccr_db_prod.job_notify_channel MODIFY (channel_name VARCHAR(384)); -- MySQL 128
+ALTER TABLE zing_ccr_db_prod.job_notify_channel MODIFY (remark VARCHAR(3000));      -- MySQL 1000
+```
+
+`job_notify_message.content` 的宽列变更**不能**混进上面那段：
+MySQL 一条 `MODIFY content TEXT` 就够，DM8 上 VARCHAR→CLOB 多数版本
+不允许原地改（会报 ORA-22858 那一类错），需按「加临时列 → 搬数据 → 删旧列 → 改名」走：
+
+```sql
+-- MySQL / MariaDB（一条即可）
+ALTER TABLE zing_ccr_db_prod.job_notify_message MODIFY content TEXT;
+
+-- DM8：先试原地改
+ALTER TABLE zing_ccr_db_prod.job_notify_message MODIFY (content CLOB);
+-- 若报「不能更改数据类型」之类，改走四步（顺序不能换：
+-- 先加列搬数据，再删旧列，最后一刻才改名，中途失败也能回退）
+ALTER TABLE zing_ccr_db_prod.job_notify_message ADD (content_clob CLOB);
+UPDATE zing_ccr_db_prod.job_notify_message SET content_clob = content;
+COMMIT;
+ALTER TABLE zing_ccr_db_prod.job_notify_message DROP COLUMN content;
+ALTER TABLE zing_ccr_db_prod.job_notify_message ALTER COLUMN content_clob RENAME TO content;
+COMMENT ON COLUMN zing_ccr_db_prod.job_notify_message.content
+    IS '通知正文（CLOB；模板渲染后的成品，超长由应用侧截断并留痕），完整内容看关联对象';
+```
+
+改完用 `SELECT * FROM ALL_COL_COMMENTS WHERE TABLE_NAME='...'` 核对注释还在
+（`MODIFY` 不会清掉注释，但重写表时值得看一眼），并按
+`node tools/check-dbinit.js` 与一次真实写入回归。
+
+> 新建库**不需要**执行上面这段：033/034/035/036/038 的 DM 脚本已经是 ×3，
+> 030 的 `content` 建库就是 `CLOB`，028/030 其余列在建库时仍 1:1 ——
+> 若这台库是本次新建且只装研究侧，直接按附录补齐即可。
 
 ## 尚未验证
 

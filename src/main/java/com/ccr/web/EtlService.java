@@ -62,7 +62,10 @@ public class EtlService {
 
         List<Map<String, Object>> rows = new ArrayList<>();
         Map<String, Integer> byStatus = new LinkedHashMap<>();
-        for (String s : List.of("ready", "running", "success", "failed", "skipped")) {
+        // paused 是批次 2 新增的状态（通道暂停后本批被置为 paused）。
+        // 预置这一项而不是让它「有才出现」：页面顶部的计数条按固定分组渲染，
+        // 少一个键会让那一条时有时无，看起来像布局在跳
+        for (String s : List.of("ready", "running", "success", "failed", "skipped", "paused")) {
             byStatus.put(s, 0);
         }
 
@@ -108,6 +111,37 @@ public class EtlService {
                     }
                 }
             }
+            // 【批次 2】把控制状态并到每一行上。
+            // 不 JOIN：控制表是新表（036），漏执行时 JOIN 会让整个任务列表查不出来 ——
+            // 页面会从「队列正常但少了暂停标记」退化成「队列打不开」。
+            // 故独立读一次、读不到就按默认值（启用、未暂停）处理。
+            Map<String, Map<String, String>> ctrl = new LinkedHashMap<>();
+            try (Statement cst = c.createStatement();
+                 ResultSet crs = cst.executeQuery("SELECT task_code, enabled, paused, pause_by,"
+                         + " pause_time FROM " + db + ".job_etl_task_ctrl WHERE del_flag = '0'")) {
+                while (crs.next()) {
+                    Map<String, String> cell = new LinkedHashMap<>();
+                    cell.put("enabled", crs.getString("enabled"));
+                    cell.put("paused", crs.getString("paused"));
+                    cell.put("pauseBy", crs.getString("pause_by"));
+                    java.sql.Timestamp pt = crs.getTimestamp("pause_time");
+                    cell.put("pauseTime", pt == null ? null : pt.toLocalDateTime().toString());
+                    ctrl.put(crs.getString("task_code"), cell);
+                }
+            } catch (SQLException e) {
+                // 036 未执行：降级为「全部启用、未暂停」，不影响任务列表本身
+                log.warn("ETL 控制表不可读（请确认 036_etl_ctrl.sql 已执行）：{}", e.getMessage());
+                m.put("controlDegraded", true);
+                m.put("controlNote", "ETL 控制表不可读，暂停/停用状态不可见（请确认 036_etl_ctrl.sql 已执行）");
+            }
+            for (Map<String, Object> r : rows) {
+                Map<String, String> cell = ctrl.get(String.valueOf(r.get("taskCode")));
+                r.put("enabled", cell == null || cell.get("enabled") == null ? "1" : cell.get("enabled"));
+                r.put("paused", cell == null || cell.get("paused") == null ? "0" : cell.get("paused"));
+                r.put("pauseBy", cell == null ? null : cell.get("pauseBy"));
+                r.put("pauseTime", cell == null ? null : cell.get("pauseTime"));
+            }
+
             m.put("rows", rows);
             m.put("byStatus", byStatus);
             m.put("total", rows.size());

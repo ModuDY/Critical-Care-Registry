@@ -12,6 +12,7 @@
  *   node tools/pack.js --no-build         # 复用已有的 target/app.jar
  *   node tools/pack.js --no-image         # 不出镜像（仅当确认只做宿主机直连部署）
  *   node tools/pack.js --out=<目录>       # 指定输出目录（默认 dist/）
+ *   node tools/pack.js --check-jar        # 只校验 target/app.jar 完整性，不发包
  *
  * ⚠️ 默认会 docker build + docker save 把镜像打进包（规范 §3.3）。
  *    容器模式是默认部署方式，缺 image/*.tar 的包到现场必然卡住。
@@ -254,6 +255,160 @@ function sha256(file) {
 function sizeMB(file) {
   return (fs.statSync(file).size / (1024 * 1024)).toFixed(1) + ' MB';
 }
+
+// ---------- jar（zip）结构读取 ----------
+// 为什么自己解析中央目录，而不调 jar/unzip：
+//   出包机上少一个命令就整包出不来，而本机已经踩过（无 zip 命令）。
+//   另外「raw 字节 includes() 找某个字符串」只能回答「有没有」，
+//   答不了「BOOT-INF/classes 下有几个条目」—— 而那正是
+//   一次真实事故的判据（377 个条目、启动 NoClassDefFoundError）。
+//
+// 只解析中央目录（EOCD → 条目名 + 本地头偏移 + 压缩方法 + 压缩后长度），
+// 需要读内容时再按本地头定位并 inflate。
+// 校验报错时用「相对仓库根的路径」指认产物，别把 thin-test.jar 说成 app.jar。
+let JAR_LABEL = 'target/app.jar';
+const ZIP_EOCD_SIG = 0x06054b50;
+const ZIP_CEN_SIG = 0x02014b50;
+const ZIP_LOC_SIG = 0x04034b50;
+
+/**
+ * 找到 EOCD（中央目录结束记录）。
+ *
+ * <p>EOCD 在文件末尾，但后面可以跟一段最大 65535 字节的注释，所以要从尾部
+ * 往前找签名，不能假定它就在最后 22 字节处。
+ */
+function findEocd(buf) {
+  const maxComment = 65535;
+  const start = Math.max(0, buf.length - 22 - maxComment);
+  for (let p = buf.length - 22; p >= start; p--) {
+    if (buf.readUInt32LE(p) === ZIP_EOCD_SIG) return p;
+  }
+  return -1;
+}
+
+/**
+ * 读中央目录。
+ *
+ * @param {Buffer} buf jar 文件内容
+ * @returns {{entries: Array<{name:string,method:number,compressedSize:number,localOffset:number}>, total:number}}
+ */
+function readCentralDirectory(buf) {
+  const eocd = findEocd(buf);
+  if (eocd < 0) die(`${JAR_LABEL} 不是合法 zip（找不到中央目录结束记录）`,
+      '产物可能被截断：常见于打包途中被中断、或磁盘写满（docker build 与 mvn 同时跑时更易发生）。');
+  const declared = buf.readUInt16LE(eocd + 10);
+  const cdOffset = buf.readUInt32LE(eocd + 16);
+  if (cdOffset === 0xffffffff || declared === 0xffff) {
+    die(`${JAR_LABEL} 是 ZIP64 结构，本校验暂不支持`,
+        '条目数超过 65535 时才会出现；若确实如此，请改用 `unzip -l` 人工核对 BOOT-INF/classes 条目数。');
+  }
+  if (cdOffset >= buf.length) {
+    die(`${JAR_LABEL} 中央目录偏移越界（${cdOffset} >= ${buf.length}）`,
+        '文件被截断或不是 zip。');
+  }
+  const entries = [];
+  let p = cdOffset;
+  while (p + 46 <= buf.length && buf.readUInt32LE(p) === ZIP_CEN_SIG) {
+    const method = buf.readUInt16LE(p + 10);
+    const compressedSize = buf.readUInt32LE(p + 20);
+    const nameLen = buf.readUInt16LE(p + 28);
+    const extraLen = buf.readUInt16LE(p + 30);
+    const commentLen = buf.readUInt16LE(p + 32);
+    const localOffset = buf.readUInt32LE(p + 42);
+    const name = buf.slice(p + 46, p + 46 + nameLen).toString('utf8');
+    entries.push({ name, method, compressedSize, localOffset });
+    p += 46 + nameLen + extraLen + commentLen;
+  }
+  // 声明数与实读数不一致 = 中央目录被破坏。宁可现在失败，
+  // 也不要让一个「少了一半条目」的包上车。
+  if (entries.length !== declared) {
+    die(`${JAR_LABEL} 中央目录条目数不符（声明 ${declared}，实读 ${entries.length}）`,
+        '产物不完整或被截断，重打包前请先删掉该 jar。');
+  }
+  return { entries, total: declared };
+}
+
+/** 按中央目录条目读出文本内容（支持 stored 与 deflate）。 */
+function readZipEntryText(buf, entry) {
+  const lo = entry.localOffset;
+  if (lo + 30 > buf.length || buf.readUInt32LE(lo) !== ZIP_LOC_SIG) {
+    die(`${JAR_LABEL} 内 ${entry.name} 的本地头损坏`, '产物不完整，重打包前请先删掉该 jar。');
+  }
+  const nameLen = buf.readUInt16LE(lo + 26);
+  const extraLen = buf.readUInt16LE(lo + 28);
+  const dataStart = lo + 30 + nameLen + extraLen;
+  const data = buf.slice(dataStart, dataStart + entry.compressedSize);
+  if (entry.method === 0) return data.toString('utf8');
+  if (entry.method === 8) return zlib.inflateRawSync(data).toString('utf8');
+  die(`${JAR_LABEL} 内 ${entry.name} 使用未知压缩方法 ${entry.method}`,
+      '只支持 stored(0) 与 deflate(8)；出现其它方法说明打包工具变了。');
+  return '';
+}
+
+/**
+ * 校验成品 jar 的完整性。
+ *
+ * <p>这里必须**失败即退出**，不能警告后继续：这类问题漏到现场的表现是
+ * 「启动即崩」。一次真实事故里 `target/app.jar` 有几十秒是 1.66MB 的瘦包
+ * （依赖还没 repackage 进去、没有 BOOT-INF、没有 Main-Class），恰好在这个
+ * 窗口被复制出去当验证对象；更早一次是 `BOOT-INF/classes` 只有 377 个条目
+ * （缺 DataSourceRegistry），启动报 NoClassDefFoundError 才发现。
+ * 打包失败比装到现场再排查便宜得多。
+ *
+ * @param {string} file jar 路径
+ * @returns {{entries:number,bootClasses:number,libs:number,mainClass:string}}
+ */
+function verifyJar(file) {
+  JAR_LABEL = path.relative(ROOT, file).replace(/\\/g, '/') || file;
+  const buf = fs.readFileSync(file);
+  const { entries, total } = readCentralDirectory(buf);
+  const names = entries.map((e) => e.name);
+
+  const bootClasses = names.filter(
+      (n) => n.startsWith('BOOT-INF/classes/com/ccr/') && !n.endsWith('/')).length;
+  const libs = names.filter((n) => n.startsWith('BOOT-INF/lib/') && !n.endsWith('/') && n.length > 'BOOT-INF/lib/'.length).length;
+
+  let mainClass = '';
+  const mf = entries.find((e) => e.name === 'META-INF/MANIFEST.MF');
+  if (mf) {
+    const text = readZipEntryText(buf, mf);
+    const m = /^Main-Class:[ \t]*(\S+)[ \t]*$/m.exec(text);
+    mainClass = m ? m[1] : '';
+  }
+
+  const hint = '常见原因：打包时 jar 被运行中的进程占用（Windows 下无法重命名 → 留在瘦包状态）、'
+      + 'mvn 中途失败却复用了陈旧 target/classes。'
+      + '处置：停掉占用端口的进程后 rm -rf target/classes target/app.jar 再 mvn package。';
+
+  if (!mf) {
+    die(`${JAR_LABEL} 不是可执行 Spring Boot 包（缺 META-INF/MANIFEST.MF；${total} 个条目）`, hint);
+  }
+  if (!/^org\.springframework\.boot\.loader\./i.test(mainClass)) {
+    die(`${JAR_LABEL} 的 Main-Class 不是 Spring Boot 启动器（实际：${mainClass || '缺失'}）`, hint);
+  }
+  if (libs === 0) {
+    die(`${JAR_LABEL} 的 BOOT-INF/lib 为空（${total} 个条目）—— 依赖没被 repackage 进去`, hint);
+  }
+  if (bootClasses <= 300) {
+    die(`${JAR_LABEL} 是不完整包（BOOT-INF/classes 条目 ${bootClasses} / Main-Class ${mainClass}）。`, hint);
+  }
+  ok(`jar OK: entries=${total}, bootClasses=${bootClasses}, manifest=${mainClass.split('.').pop()}`);
+  return { entries: total, bootClasses, libs, mainClass };
+}
+
+// 单独校验成品 jar，不发包：node tools/pack.js --check-jar[=路径]
+// 部署/交付前想确认手上的 jar 是不是胖包时，不必跑完整出包流程。
+const checkJarArg = argv.find((a) => a === '--check-jar' || a.startsWith('--check-jar='));
+if (checkJarArg) {
+  const p = checkJarArg.includes('=')
+      ? path.resolve(checkJarArg.slice('--check-jar='.length))
+      : path.join(ROOT, 'target', 'app.jar');
+  if (!fs.existsSync(p)) die(`${p} 不存在`);
+  info(p);
+  verifyJar(p);
+  process.exit(0);
+}
+
 function copyFile(src, dst) {
   fs.mkdirSync(path.dirname(dst), { recursive: true });
   fs.copyFileSync(src, dst);
@@ -314,6 +469,9 @@ if (opt.noBuild) {
   if (!fs.existsSync(jarPath)) die('构建后仍找不到 target/app.jar');
   ok(`target/app.jar = ${sizeMB(jarPath)}`);
 }
+// 成品完整性：必须是 repackage 之后的胖包。宁可这里失败，
+// 也不要把一个「启动即崩」的包发到现场。
+verifyJar(jarPath);
 // jar 完整性：必须含两个驱动，否则现场的 JDBC 兜底通道会失效。
 // 这里直接扫 zip 中央目录的原始字节找条目名，不依赖 jar 命令是否在 PATH —— 
 // 出包机器上缺一个工具就整包出不来，是很容易踩的坑。
@@ -969,6 +1127,9 @@ for (const dialect of ['mysql', 'dm']) {
     '027_rbac.sql', '025_stg_diagnosis.sql', '026_fact_diagnosis.sql',
     '029_project_step.sql', '028_topics.sql', '030_notify.sql', '031_datasource.sql',
     '032_project_cohort_batch.sql',
+    '033_home.sql', '034_notify.sql',
+    '035_tags.sql', '036_etl_ctrl.sql',
+    '037_pack_extra_figures.sql', '038_variable_def.sql',
   ];
   const miss = expected.filter((f) => !files.includes(f));
   if (miss.length) die(`sql/${dialect} 缺脚本: ${miss.join(', ')}`);

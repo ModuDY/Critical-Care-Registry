@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>变量字典 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=5.2">
+    <link rel="stylesheet" href="/css/app.css?v=5.6">
 </head>
 <body>
 
@@ -42,6 +42,87 @@
             </div>
 
             <div id="groupSlot"></div>
+        </section>
+
+        <!-- 变量定义（覆盖层）------------------------------------------------
+             只对管理员渲染：这一层配置全院共用，改一次所有课题的变量清单与
+             出包字典同时变。非管理员连 DOM 都不生成 —— 隐藏不是鉴权，
+             接口仍然逐个校验，但不隐藏的代价是每个研究者点一次吃一次 403，
+             那看起来像坏了。 -->
+        <section class="card" id="defCard" hidden style="margin-top:40px">
+            <h2 class="card-title">
+                变量定义
+                <span class="count" id="defCount"></span>
+            </h2>
+            <p class="page-desc" style="margin:0 0 18px">
+                只覆盖<b>已有变量</b>的显示名、单位、分组与排序，不新增变量。
+                停用一项会让它从上面的清单里消失，事实数据一行不动。
+            </p>
+
+            <div id="defNotice"></div>
+
+            <form id="dfForm" class="fgrid">
+                <div class="field w3">
+                    <label for="dfModule">模块 <span class="req">*</span></label>
+                    <select id="dfModule"></select>
+                </div>
+                <div class="field w3">
+                    <label for="dfCode">变量编码 <span class="req">*</span></label>
+                    <input id="dfCode" type="text" maxlength="64"
+                           placeholder="dim_item.item_code，如 502227">
+                </div>
+                <div class="field w6">
+                    <label for="dfName">显示名 <span class="req">*</span></label>
+                    <input id="dfName" type="text" maxlength="128" placeholder="如「血小板计数」">
+                </div>
+                <div class="field w3">
+                    <label for="dfUnit">单位</label>
+                    <input id="dfUnit" type="text" maxlength="32" placeholder="如 10^9/L">
+                </div>
+                <div class="field w3">
+                    <label for="dfGroup">分组</label>
+                    <input id="dfGroup" type="text" maxlength="64" placeholder="如「感染指标」">
+                </div>
+                <div class="field w2">
+                    <label for="dfSort">排序号</label>
+                    <input id="dfSort" type="number" min="-9999" max="9999" placeholder="小的在前">
+                </div>
+                <div class="field w2">
+                    <label for="dfIo">io 方向</label>
+                    <select id="dfIo">
+                        <option value="">（非出入量模块不填）</option>
+                        <option value="i">i 入量</option>
+                        <option value="o">o 出量</option>
+                    </select>
+                </div>
+                <div class="field w2">
+                    <label for="dfColumn">取值列</label>
+                    <select id="dfColumn"></select>
+                </div>
+                <div class="field w4">
+                    <label for="dfFact">事实表</label>
+                    <select id="dfFact"></select>
+                    <span class="hint">留空=按模块默认，与代码里的覆盖率口径一致</span>
+                </div>
+                <div class="field w8">
+                    <label for="dfRemark">备注</label>
+                    <input id="dfRemark" type="text" maxlength="500"
+                           placeholder="为什么改这个名字/单位，如「源库单位 ×10^9/L，统一折成 10^9/L」">
+                </div>
+                <div class="field w4">
+                    <label>状态</label>
+                    <label class="chk" style="margin:0">
+                        <input id="dfEnabled" type="checkbox" checked> 启用（进变量清单）
+                    </label>
+                </div>
+                <div class="acts">
+                    <button class="btn btn-primary" type="submit" id="dfSave">保存定义</button>
+                    <button class="btn" type="button" id="dfReset">新建</button>
+                    <span class="hint" id="dfHint"></span>
+                </div>
+            </form>
+
+            <div id="defTable" style="margin-top:24px"></div>
         </section>
     </main>
 </div>
@@ -186,9 +267,30 @@
         border-left: 2px solid var(--line-strong);
         max-width: none;
     }
+
+    /* 变量定义表：管理员才看得到，它是台账不是字典，密度可以比上面松。
+       不设 table-layout: fixed —— 显示名与分组是自由文本，定宽会一律折行；
+       而这里每屏最多几十行，宽度自己撑开反而好读。 */
+    .def-table td { vertical-align: top; padding-top: 10px; padding-bottom: 10px; }
+    .def-table .d-code {
+        font-family: var(--mono);
+        font-size: 11.5px;
+        letter-spacing: 0;
+        color: var(--muted);
+    }
+    /* 停用的那条：整行显示名划掉，一眼看出「它在库里但不在清单里」 */
+    .def-table .d-off { color: var(--muted); text-decoration: line-through; }
+    .def-warn {
+        display: block;
+        margin-top: 4px;
+        font-size: 11px;
+        line-height: 1.55;
+        color: var(--warn-text);
+        max-width: 620px;
+    }
 </style>
 
-<script src="/js/app.js?v=5.2"></script>
+<script src="/js/app.js?v=5.6"></script>
 <script>
     (function () {
         /** 全量数据。前端本地筛选，不再发请求 —— dim_item 只有几百到两千行 */
@@ -388,13 +490,28 @@
             }
         }
 
-        function matchItem(v, q) {
-            if (!q) {
-                return true;
-            }
+        /**
+         * 搜索相关度。数字越小越靠前；99 表示不命中。
+         *
+         * <p>只做「包含」判断会把搜索“乳酸”变成一堆腹膜透析液——它们的名字里
+         * 含“乳酸盐”，但并不是研究者要找的检验/血气项目。名称完全匹配、
+         * 名称前缀匹配必须排在“某段文字恰好包含它”之前，编码匹配作为兜底。
+         */
+        function matchScore(v, q) {
+            if (!q) return 0;
             var low = q.toLowerCase();
-            return (v.name && v.name.toLowerCase().indexOf(low) >= 0)
-                || (v.code && v.code.toLowerCase().indexOf(low) >= 0);
+            var name = (v.name || '').toLowerCase();
+            var code = (v.code || '').toLowerCase();
+            if (name === low) return 0;
+            if (name.indexOf(low) === 0) return 1;
+            if (name.indexOf(low) >= 0) return 2;
+            if (code === low) return 3;
+            if (code.indexOf(low) >= 0) return 4;
+            return 99;
+        }
+
+        function matchItem(v, q) {
+            return matchScore(v, q) < 99;
         }
 
         /**
@@ -497,6 +614,10 @@
             var html = '';
             var shown = 0;
 
+            // 先把命中的模块与变量按相关度排好，再渲染。组顺序也必须变：
+            // 若只在组内排序，「药品组」仍排在「血气组」前面，用户第一眼
+            // 看到的还是腹膜透析液。没有搜索词时保持来源顺序不变。
+            var groups = [];
             DATA.groups.forEach(function (g) {
                 if (onlyModule && g.module !== onlyModule) {
                     return;
@@ -505,6 +626,29 @@
                 if (!items.length) {
                     return;
                 }
+                var best = 99;
+                items.forEach(function (v) {
+                    best = Math.min(best, matchScore(v, q));
+                });
+                if (q) {
+                    items.sort(function (a, b) {
+                        var d = matchScore(a, q) - matchScore(b, q);
+                        if (d !== 0) return d;
+                        return String(a.name || '').localeCompare(String(b.name || ''), 'zh-CN');
+                    });
+                }
+                groups.push({ group: g, items: items, best: best });
+            });
+            if (q) {
+                groups.sort(function (a, b) {
+                    if (a.best !== b.best) return a.best - b.best;
+                    return b.items.length - a.items.length;
+                });
+            }
+
+            groups.forEach(function (hit) {
+                var g = hit.group;
+                var items = hit.items;
                 shown += items.length;
 
                 var statBtn = g.statsSupported
@@ -834,18 +978,259 @@
             }
         }
 
-        (async function () {
-            await CCR.shell('variables');
-            // 课题上下文先就位：下面的覆盖率请求要带 filter，页头口径条要写分母口径。
-            await CCR.ctx.load();
-            renderContext();
+        // ============================================================
+        // 变量定义（覆盖层）—— 仅管理员
+        //
+        // 这一块管的是「显示名 / 单位 / 分组 / 排序 / 是否启用」，
+        // 不新增变量、不改事实数据。保存后必须重新拉一次变量清单：
+        // 显示名改了却留在旧清单上，运营会以为没保存成功，然后反复保存
+        // （审计里就会出现一长串重复动作，而真相是前端没刷新）。
+        // ============================================================
+        var DEF = { rows: [], modules: [], columns: [], curId: null };
+
+        function defNotice(text, hint, kind) {
+            var slot = document.getElementById('defNotice');
+            slot.innerHTML = '';
+            if (!text) { return; }
+            slot.appendChild(CCR.notice(kind || 'warn',
+                kind === 'bad' ? '未保存' : '说明',
+                esc(text) + (hint ? '<br><span class="muted">' + esc(hint) + '</span>' : '')));
+        }
+
+        function defModuleMeta(module) {
+            for (var i = 0; i < DEF.modules.length; i++) {
+                if (DEF.modules[i].module === module) { return DEF.modules[i]; }
+            }
+            return null;
+        }
+
+        /** 模块变了：事实表下拉、io 方向的可用性要跟着变 */
+        function defSyncModule() {
+            var meta = defModuleMeta(document.getElementById('dfModule').value);
+            var facts = meta ? meta.factTables : [];
+            document.getElementById('dfFact').innerHTML =
+                '<option value="">（按模块默认' +
+                (meta && meta.defaultFactTable ? '：' + esc(meta.defaultFactTable) : '') + '）</option>' +
+                facts.map(function (t) {
+                    return '<option value="' + esc(t) + '">' + esc(t) + '</option>';
+                }).join('');
+            var io = document.getElementById('dfIo');
+            io.disabled = !(meta && meta.needsIoType);
+            if (io.disabled) { io.value = ''; }
+        }
+
+        function defBody() {
+            var v = function (id) { return document.getElementById(id).value.trim(); };
+            return {
+                module: v('dfModule'),
+                code: v('dfCode'),
+                displayName: v('dfName'),
+                unit: v('dfUnit'),
+                groupName: v('dfGroup'),
+                sortNo: v('dfSort'),
+                ioType: v('dfIo'),
+                factTable: v('dfFact'),
+                valueColumn: v('dfColumn'),
+                remark: v('dfRemark'),
+                enabled: document.getElementById('dfEnabled').checked
+            };
+        }
+
+        function defReset() {
+            DEF.curId = null;
+            // 编码在编辑态是只读的（它是身份），新建时必须解回来
+            var code = document.getElementById('dfCode');
+            code.value = '';
+            code.disabled = false;
+            document.getElementById('dfName').value = '';
+            document.getElementById('dfUnit').value = '';
+            document.getElementById('dfGroup').value = '';
+            document.getElementById('dfSort').value = '';
+            document.getElementById('dfRemark').value = '';
+            document.getElementById('dfEnabled').checked = true;
+            document.getElementById('dfHint').textContent = '新建；编码可编辑';
+            document.getElementById('dfSave').textContent = '保存定义';
+            defSyncModule();
+        }
+
+        function defEdit(row) {
+            DEF.curId = row.id;
+            document.getElementById('dfModule').value = row.module;
+            defSyncModule();
+            var code = document.getElementById('dfCode');
+            code.value = row.code;
+            // 编码与模块是身份：就地改等于把 A 的显示名搬到 B 上，
+            // 而两条记录看上去都会「保存成功」。要换就删掉再新建
+            code.disabled = true;
+            document.getElementById('dfName').value = row.displayName || '';
+            document.getElementById('dfUnit').value = row.unit || '';
+            document.getElementById('dfGroup').value = row.groupName || '';
+            document.getElementById('dfSort').value =
+                (row.sortNo === null || row.sortNo === undefined) ? '' : row.sortNo;
+            document.getElementById('dfIo').value = row.ioType || '';
+            document.getElementById('dfFact').value = row.factTable || '';
+            document.getElementById('dfRemark').value = row.remark || '';
+            document.getElementById('dfEnabled').checked = !!row.enabled;
+            document.getElementById('dfHint').textContent = '编辑 #' + row.id + '；编码与模块不可改';
+            document.getElementById('dfSave').textContent = '保存修改';
+            document.getElementById('defNotice').innerHTML = '';
+        }
+
+        function renderDefTable() {
+            var el = document.getElementById('defTable');
+            document.getElementById('defCount').textContent =
+                DEF.rows.length ? CCR.n(DEF.rows.length) + ' 条配置' : '';
+            if (!DEF.rows.length) {
+                el.innerHTML = '<div class="empty empty-tight">还没有任何变量定义。' +
+                    '上面的变量清单仍按字典原值展示，与升级前一致。' +
+                    '要给某个变量换成研究者看得懂的名字，在左侧填编码与显示名保存一条。</div>';
+                return;
+            }
+            var h = '<table class="def-table"><thead><tr><th>模块</th><th>编码</th>' +
+                '<th>显示名</th><th>单位</th><th>分组</th><th>排序</th>' +
+                '<th>事实表</th><th>取值列</th><th>状态</th><th>操作</th></tr></thead><tbody>';
+            DEF.rows.forEach(function (r) {
+                h += '<tr>' +
+                    '<td>' + esc(r.moduleLabel || r.module) + '</td>' +
+                    '<td><span class="d-code">' + esc(r.code) + '</span>' +
+                    (r.inDictionary ? '' : '<span class="def-warn">字典中无此编码</span>') + '</td>' +
+                    '<td class="' + (r.enabled ? '' : 'd-off') + '">' + esc(r.displayName) + '</td>' +
+                    '<td>' + (r.unit ? esc(r.unit) : CCR.dash) + '</td>' +
+                    '<td>' + (r.groupName ? esc(r.groupName) : CCR.dash) + '</td>' +
+                    '<td>' + (r.sortNo === null || r.sortNo === undefined
+                        ? CCR.dash : esc(r.sortNo)) + '</td>' +
+                    '<td><span class="d-code">' + esc(r.factTable || '—') + '</span>' +
+                    (r.mismatch ? '<span class="def-warn">与代码口径不一致</span>' : '') + '</td>' +
+                    '<td><span class="d-code">' + esc(r.valueColumn || '—') + '</span></td>' +
+                    '<td>' + (r.enabled ? '启用' : '<span class="muted">停用</span>') + '</td>' +
+                    '<td><button class="link-btn" data-defedit="' + r.id + '" type="button">编辑</button> ' +
+                    '<button class="link-btn" data-defdel="' + r.id + '" type="button">删除</button></td>' +
+                    '</tr>';
+                // 警告单独占一行而不是塞在单元格里：它会换行，
+                // 挤在「编码」列会把那一列撑宽到把整张表推歪
+                if (r.warning) {
+                    h += '<tr><td colspan="10" class="def-warn" style="padding:0 0 12px">'
+                        + esc(r.warning) + '</td></tr>';
+                }
+            });
+            el.innerHTML = h + '</tbody></table>';
+            el.querySelectorAll('[data-defedit]').forEach(function (b) {
+                b.addEventListener('click', function () {
+                    var id = Number(b.getAttribute('data-defedit'));
+                    DEF.rows.forEach(function (r) { if (r.id === id) { defEdit(r); } });
+                });
+            });
+            el.querySelectorAll('[data-defdel]').forEach(function (b) {
+                b.addEventListener('click', function () {
+                    defDelete(Number(b.getAttribute('data-defdel')));
+                });
+            });
+        }
+
+        async function defLoad() {
+            var d;
+            try {
+                d = await CCR.api('/api/variables/defs');
+            } catch (e) {
+                defNotice('变量定义加载失败：' + (e.detail || e.message), null, 'bad');
+                return;
+            }
+            DEF.rows = d.rows || [];
+            DEF.modules = d.modules || [];
+            DEF.columns = d.valueColumns || [];
+            document.getElementById('dfModule').innerHTML = DEF.modules.map(function (m) {
+                return '<option value="' + esc(m.module) + '">' +
+                    esc(m.label) + '（' + esc(m.module) + '）</option>';
+            }).join('');
+            document.getElementById('dfColumn').innerHTML =
+                '<option value="">（默认 item_value）</option>' +
+                DEF.columns.map(function (c) {
+                    return '<option value="' + esc(c) + '">' + esc(c) + '</option>';
+                }).join('');
+            if (DEF.curId === null) { defSyncModule(); }
+            if (d.degraded && d.note) {
+                defNotice(d.note, null, 'warn');
+            } else if (d.note && !DEF.rows.length) {
+                defNotice(d.note, null, 'info');
+            }
+            renderDefTable();
+        }
+
+        async function defSave(e) {
+            if (e) { e.preventDefault(); }
+            var body = defBody();
+            var btn = document.getElementById('dfSave');
+            btn.disabled = true;
+            try {
+                var path = '/api/variables/defs' + (DEF.curId ? '/' + DEF.curId : '');
+                var r = await CCR.api(path, {
+                    method: DEF.curId ? 'PUT' : 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(body)
+                });
+                // 后端把校验失败放在 200 的 {ok:false} 里：那不是服务器错误，
+                // 用 4xx 会让页面显示「请求失败」而把真正原因（可选值有哪些）吞掉
+                if (!r || r.ok === false) {
+                    defNotice((r && r.message) || '保存失败', r && r.hint, 'bad');
+                    return;
+                }
+                defNotice(r.message || '已保存', null, 'info');
+                defReset();
+                await defLoad();
+                await loadCatalog(false);
+            } catch (err) {
+                defNotice('保存失败：' + (err.detail || err.message), null, 'bad');
+            } finally {
+                btn.disabled = false;
+            }
+        }
+
+        async function defDelete(id) {
+            if (!window.confirm('删除这条变量定义？\n\n' +
+                    '这是软删：变量清单会立刻回落为字典原值，重新新建同一编码可以恢复。')) {
+                return;
+            }
+            try {
+                var r = await CCR.api('/api/variables/defs/' + id, { method: 'DELETE' });
+                if (!r || r.ok === false) {
+                    defNotice((r && r.message) || '删除失败', r && r.hint, 'bad');
+                    return;
+                }
+                defNotice(r.message || '已删除', null, 'info');
+                if (DEF.curId === id) { defReset(); }
+                await defLoad();
+                await loadCatalog(false);
+            } catch (e) {
+                defNotice('删除失败：' + (e.detail || e.message), null, 'bad');
+            }
+        }
+
+        async function defInit() {
+            document.getElementById('defCard').hidden = false;
+            document.getElementById('dfModule').addEventListener('change', defSyncModule);
+            document.getElementById('dfReset').addEventListener('click', function () {
+                defReset();
+                document.getElementById('defNotice').innerHTML = '';
+            });
+            document.getElementById('dfForm').addEventListener('submit', defSave);
+            await defLoad();
+        }
+
+        /**
+         * 拉取变量清单并渲染。
+         *
+         * <p>抽成函数是因为保存/删除变量定义之后必须重新拉一次 ——
+         * 显示名改了却留在旧清单上，运营会以为没保存成功。
+         */
+        async function loadCatalog(showSkeleton) {
             var slot = document.getElementById('noticeSlot');
-
+            slot.innerHTML = '';
+            if (showSkeleton) {
+                CCR.skeleton.band(document.getElementById('kpis'), 4);
+                CCR.skeleton.table(document.getElementById('groupSlot'), 8,
+                    [32, 12, 8, 10, 14, 10]);
+            }
             // 字典约两百行，真实库上要 1–2 秒
-            CCR.skeleton.band(document.getElementById('kpis'), 4);
-            CCR.skeleton.table(document.getElementById('groupSlot'), 8,
-                [32, 12, 8, 10, 14, 10]);
-
             var data;
             try {
                 data = await CCR.api('/api/variables');
@@ -863,10 +1248,17 @@
             }
 
             DATA.groups = data.groups || [];
+            // 清单换了模块集合，按模块的覆盖率与单变量分布就没有依据了：
+            // 留着旧数字会让「覆盖 33%」挂在一个已经不在表里的变量上
+            STATS = {};
+            DETAIL = {};
+            loadedModules = [];
+            openKey = null;
             renderKpis();
 
-            // 模块下拉。用真实存在的模块填充，而不是硬编码一份列表
+            // 模块下拉。先清空再填：重新拉清单会累积出重复项
             var sel = document.getElementById('vModule');
+            sel.innerHTML = '<option value="">全部模块</option>';
             DATA.groups.forEach(function (g) {
                 var opt = document.createElement('option');
                 opt.value = g.module;
@@ -875,9 +1267,22 @@
             });
 
             renderGroups();
+        }
+
+        (async function () {
+            var session = await CCR.shell('variables');
+            // 课题上下文先就位：下面的覆盖率请求要带 filter，页头口径条要写分母口径。
+            await CCR.ctx.load();
+            renderContext();
+            await loadCatalog(true);
 
             document.getElementById('vSearch').addEventListener('input', renderGroups);
             document.getElementById('vModule').addEventListener('change', renderGroups);
+
+            // 变量定义管理区只给管理员：非管理员连 DOM 都不生成
+            if ((session.role || '') === 'ADMIN') {
+                await defInit();
+            }
         })();
     })();
 </script>

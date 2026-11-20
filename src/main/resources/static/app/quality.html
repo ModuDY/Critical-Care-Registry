@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>数据质量 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=5.2">
+    <link rel="stylesheet" href="/css/app.css?v=5.6">
 </head>
 <body>
 
@@ -77,7 +77,7 @@
     }
 </style>
 
-<script src="/js/app.js?v=5.2"></script>
+<script src="/js/app.js?v=5.6"></script>
 <script>
     (function () {
         (async function () {
@@ -104,8 +104,34 @@
             });
             var totalChecked = totalPassed + totalFailed;
 
-            // 度量：规则数、检查总量、失败总量、整体失败率。
-            // "通过项"不再是主角——它随规则数变化，对读者沒有决策价值。
+            /** 单条规则的失败率。分母为 0 时返回 null（不是 0）。 */
+            function rateOf(r) {
+                var checked = (r.passed || 0) + (r.failed || 0);
+                return checked > 0 ? (r.failed || 0) / checked * 100 : null;
+            }
+
+            // 按失败率从高到低读。规则之间检查的对象不同，不能互相抵消：
+            // 一个 95% 的 SOFA 缺失，不能被几个 0.01% 的规则平均成“整体良好”。
+            var displayRules = rules.slice().sort(function (a, b) {
+                return (rateOf(b) || 0) - (rateOf(a) || 0);
+            });
+            var maxRate = 0;
+            var topRule = null;
+            displayRules.forEach(function (r) {
+                var v = rateOf(r);
+                if (v !== null && v > maxRate) {
+                    maxRate = v;
+                    topRule = r;
+                }
+            });
+            var severe = displayRules.filter(function (r) {
+                var v = rateOf(r);
+                return v !== null && v >= 30;
+            }).length;
+
+            // 度量：规则数、检查总量、失败总量、最高单条失败率。
+            // 原先第四格是“整体失败率”，但 1.92% 这种均值会让人先松一口气，
+            // 而真正需要处理的是某一条规则的 95.2%。整体值降到下方注释。
             CCR.renderKpiBand(document.getElementById('kpis'), [
                 { label: '规则数', value: CCR.n(rules.length), note: '全部已执行' },
                 { label: '检查项合计', value: CCR.n(totalChecked), note: '各规则行数之和' },
@@ -116,16 +142,30 @@
                     tone: totalFailed > 0 ? 'down' : ''
                 },
                 {
-                    label: '整体失败率',
-                    value: totalChecked > 0
-                        ? (totalFailed / totalChecked * 100).toFixed(2) + '<small>%</small>'
-                        : '—',
-                    note: '失败项 / 检查项合计'
+                    label: '最高单条失败率',
+                    value: topRule ? maxRate.toFixed(1) + '<small>%</small>' : '—',
+                    note: topRule ? '最需先处理：' + CCR.escape(topRule.name) : '没有失败项',
+                    tone: severe > 0 ? 'down' : ''
                 }
             ]);
 
+            if (totalChecked > 0) {
+                document.getElementById('kpiNote').innerHTML = CCR.caption(
+                    '整体失败率为 ' + (totalFailed / totalChecked * 100).toFixed(2)
+                    + '%，仅作规模参考：各规则检查对象不同，不能用平均值互相抵消。'
+                    + (severe > 0
+                        ? '当前有 ' + severe + ' 条规则失败率达到 30% 以上，已按严重程度排在表首。'
+                        : ''));
+            }
+
             if (data.note) {
                 slot.appendChild(CCR.warnNotice(data.note));
+            }
+            if (severe > 0) {
+                slot.appendChild(CCR.warnNotice(
+                    '有 ' + severe + ' 条规则的失败率达到 30% 以上。'
+                    + '这类缺口会直接影响可分析样本与论文口径，建议先处理表首的规则，'
+                    + '不要只看整体失败率。'));
             }
 
             document.getElementById('ruleCount').textContent =
@@ -136,11 +176,6 @@
                六行看起来一模一样，读者反而无法判断哪条最需要处理。
                按最大值归一并把基准写进图注，形状就恢复了比较能力，
                同时百分比数字仍然给出绝对值，两者不冲突。 */
-            var maxRate = 0;
-            rules.forEach(function (r) {
-                var checked = (r.passed || 0) + (r.failed || 0);
-                if (checked > 0) maxRate = Math.max(maxRate, (r.failed || 0) / checked * 100);
-            });
 
             // 列序：规则（含口径）→ 失败率 → 通过/失败 → 结论。
             // 结局状态放最后一列，因为它是"读完之后"的判定，不是入口信息。
@@ -152,7 +187,7 @@
                 '<th style="width:96px">结果</th>' +
                 '</tr></thead><tbody>';
 
-            rules.forEach(function (r) {
+            displayRules.forEach(function (r) {
                 var passed = r.passed || 0;
                 var failed = r.failed || 0;
                 var checked = passed + failed;
@@ -183,7 +218,9 @@
                         ? '<span class="muted">0</span>'
                         : '<span class="num" style="color:var(--bad-text)">' + CCR.n(failed) + '</span>') +
                     '</td>' +
-                    '<td>' + (ok ? CCR.tag('通过', 'green') : CCR.tag('有失败项', 'amber')) + '</td>' +
+                    '<td>' + (ok ? CCR.tag('通过', 'green')
+                        : (rate >= 30 ? CCR.tag('高风险', 'red') : CCR.tag('有失败项', 'amber'))) +
+                    '</td>' +
                     '</tr>';
             });
 

@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>研究包 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=5.2">
+    <link rel="stylesheet" href="/css/app.css?v=5.6">
 </head>
 <body>
 
@@ -66,10 +66,76 @@
             </div>
 
             <div class="field w12">
-                <label for="pkFilter">筛选条件（JSON）</label>
-                <textarea id="pkFilter" class="code" rows="3" spellcheck="false"
-                          placeholder='留空表示全院口径；例如 {"ageMin":18,"sofaMin":8}'></textarea>
-                <p class="hint">从「队列检索」带入，或粘贴条件 JSON</p>
+                <label>筛选条件 <span class="label-note">留空表示全院口径</span></label>
+                <div class="filter-builder" id="pkFilterBuilder">
+                    <div class="fgrid">
+                        <div class="field w6">
+                            <label for="pkDiag">诊断</label>
+                            <input id="pkDiag" type="text" data-filter-key="diagnosisKeywords"
+                                   placeholder="诊断名称，多个用逗号隔开">
+                        </div>
+                        <div class="field w3">
+                            <label for="pkDrug">用药</label>
+                            <input id="pkDrug" type="text" data-filter-key="drugKeyword"
+                                   placeholder="药名关键词，如 万古霉素">
+                        </div>
+                        <div class="field w3">
+                            <label for="pkDiagMode">多个诊断之间</label>
+                            <select id="pkDiagMode" data-filter-key="diagnosisMode">
+                                <option value="ALL">须同时都有（且）</option>
+                                <option value="ANY">有任一个即可（或）</option>
+                            </select>
+                        </div>
+                        <div class="field w3">
+                            <label>年龄（岁）</label>
+                            <div class="fb-range">
+                                <input id="pkAgeMin" type="number" min="0" max="130"
+                                       data-filter-key="ageMin" data-label="年龄下限" placeholder="下限"
+                                       aria-label="年龄下限">
+                                <span>–</span>
+                                <input id="pkAgeMax" type="number" min="0" max="130"
+                                       data-filter-key="ageMax" data-label="年龄上限" placeholder="上限"
+                                       aria-label="年龄上限">
+                            </div>
+                        </div>
+                        <div class="field w3">
+                            <label>SOFA（0–24）</label>
+                            <div class="fb-range">
+                                <input id="pkSofaMin" type="number" min="0" max="24" step="1"
+                                       data-filter-key="sofaMin" data-label="SOFA 下限" placeholder="下限"
+                                       aria-label="SOFA 下限">
+                                <span>–</span>
+                                <input id="pkSofaMax" type="number" min="0" max="24" step="1"
+                                       data-filter-key="sofaMax" data-label="SOFA 上限" placeholder="上限"
+                                       aria-label="SOFA 上限">
+                            </div>
+                        </div>
+                        <div class="field w6">
+                            <label>入 ICU 日期</label>
+                            <div class="fb-range">
+                                <input id="pkInFrom" type="date" data-filter-key="inDepartFrom"
+                                       aria-label="入 ICU 起始日期">
+                                <span>至</span>
+                                <input id="pkInTo" type="date" data-filter-key="inDepartTo"
+                                       aria-label="入 ICU 结束日期">
+                            </div>
+                        </div>
+                        <div class="field w12">
+                            <label class="chk">
+                                <input type="checkbox" data-filter-key="onlyDeceased"> 仅已故患者
+                            </label>
+                        </div>
+                    </div>
+                    <details class="filter-extra">
+                        <summary>高级：其他条件（JSON）</summary>
+                        <div class="field">
+                            <label for="pkFilterExtra">表单未覆盖的条件</label>
+                            <textarea id="pkFilterExtra" class="code" rows="3" spellcheck="false"
+                                      placeholder='例如 {"apache2Min":12}'></textarea>
+                            <p class="hint">这里只放上方表单没有的字段；常用条件以表单为准。</p>
+                        </div>
+                    </details>
+                </div>
                 <div class="notice n-info" id="prefillNote" hidden style="margin-top:10px"></div>
             </div>
 
@@ -329,7 +395,7 @@
     .pk-cap { margin-top: 14px; }
 </style>
 
-<script src="/js/app.js?v=5.2"></script>
+<script src="/js/app.js?v=5.6"></script>
 <script>
     (function () {
         'use strict';
@@ -391,6 +457,15 @@
          */
         var packStepReported = new Set();
 
+        /**
+         * 筛选条件的「原文」与「是否被表单改过」。
+         *
+         * 从队列页或课题快照带入的 JSON 原文要原样保留：后端会把它写进任务行
+         * 与包内回显，作为「这次用的是哪组条件」的证据。只有用户真的动了
+         * 表单或高级输入后，才按表单内容重新序列化。
+         */
+        var packFilterState = { raw: '', dirty: false };
+
         // 课题编码不再自己读 URL：统一由 CCR.ctx.load() 解析（含 ?scope=all 的
         // 「保留编码但忽略快照」那条规则）。本页只保存它，用于提交与页头。
 
@@ -404,6 +479,46 @@
          * 与 datasetCode 做一致性校验——「拿 A 课题的数据集给 B 课题出包」
          * 是一份看起来正常、但归属错了的外发材料。
          */
+        /**
+         * 把一段条件 JSON 回填到常用表单。
+         *
+         * 已知字段落到普通输入框，其余字段留在「高级条件」。带进来的原文
+         * 保留在 {@link packFilterState.raw} 中，只要用户没改表单，提交时就
+         * 原样送出——不在前端重排键序，也不改写数字写法。
+         */
+        function applyPackFilter(raw) {
+            var text = raw == null ? '' : String(raw).trim();
+            var obj = {};
+            if (text) {
+                try {
+                    obj = JSON.parse(text);
+                } catch (e) {
+                    showFormError('带入的筛选条件不是合法 JSON：' + e.message);
+                    packFilterState.raw = text;
+                    packFilterState.dirty = false;
+                    return;
+                }
+                if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+                    showFormError('带入的筛选条件必须是 JSON 对象。');
+                    packFilterState.raw = text;
+                    packFilterState.dirty = false;
+                    return;
+                }
+            }
+            CCR.filterForm.set(el('pkFilterBuilder'), el('pkFilterExtra'), obj);
+            packFilterState.raw = text;
+            packFilterState.dirty = false;
+        }
+
+        /** 当前条件原文：没改过表单就直接用预填原文，改过才重新序列化。 */
+        function packFilterRaw() {
+            if (!packFilterState.dirty) {
+                return packFilterState.raw;
+            }
+            var obj = CCR.filterForm.collect(el('pkFilterBuilder'), el('pkFilterExtra'));
+            return CCR.filterForm.isEmpty(obj) ? '' : JSON.stringify(obj);
+        }
+
         function renderContext() {
             var st = CCR.ctx.get();
             projectCode = st.code;
@@ -434,7 +549,7 @@
                  * 用户会照着它直接出包，而出的是另一批人。
                  */
                 rerun: function (filter) {
-                    el('pkFilter').value = filter;
+                    applyPackFilter(filter);
                     state.precheck = null;
                     state.precheckKey = '';
                     hideDownstream();
@@ -659,7 +774,7 @@
                 from = st.filterFrom;
             }
             if (f) {
-                el('pkFilter').value = f;
+                applyPackFilter(f);
                 renderPrefillNote(from, st);
             }
         }
@@ -824,7 +939,7 @@
         function currentBody() {
             return {
                 datasetCode: el('pkDataset').value.trim(),
-                filter: el('pkFilter').value.trim(),
+                filter: packFilterRaw(),
                 groupKey: el('pkGroup').value,
                 // 课题编码一并提交：后端要用它与 datasetCode 做一致性校验。
                 // 「拿 A 课题的数据集给 B 课题出包」的包看起来完全正常，
@@ -903,7 +1018,13 @@
         // ------------------------------------------------ 区 3 预检
 
         async function runPrecheck() {
-            var body = currentBody();
+            var body;
+            try {
+                body = currentBody();
+            } catch (e) {
+                showFormError(e.message);
+                return;
+            }
             var v = validateCore(body);
             if (v) {
                 showFormError(v);
@@ -1699,7 +1820,13 @@
         // -------------------------------------------- 判定规则说明
 
         async function loadVerdicts() {
-            var body = currentBody();
+            var body;
+            try {
+                body = currentBody();
+            } catch (e) {
+                showFormError(e.message);
+                return;
+            }
             if (!body.datasetCode) {
                 showFormError('请先填数据集编码：每条校验的说明都带着这次的实测数字，'
                     + '没有数据集就只能给空模板，而空模板会让人以为规则与他无关。');
@@ -1821,7 +1948,10 @@
             });
 
             el('resetBtn').addEventListener('click', function () {
-                el('pkFilter').value = '';
+                CCR.filterForm.reset(el('pkFilterBuilder'));
+                el('pkFilterExtra').value = '';
+                packFilterState.raw = '';
+                packFilterState.dirty = false;
                 el('pkDataset').value = '';
                 el('pkRecipient').value = '';
                 el('pkPurpose').value = '';
@@ -1838,14 +1968,28 @@
                 renderLimit(null);
             });
 
-            // 输入即校验 JSON 语法：让用户立刻看到第几个字符有问题，
-            // 而不是等一次往返之后才被告知条件不合法
-            el('pkFilter').addEventListener('blur', function () {
-                var msg = validateFilter(el('pkFilter').value.trim());
-                if (msg) {
-                    showFormError(msg);
-                } else if (el('formError').textContent.indexOf('筛选条件') === 0) {
-                    showFormError('');
+            // 常用表单或高级 JSON 一旦被改动，就放弃预填原文，改由表单重建。
+            // 高级输入在离开时立刻校验 JSON 语法，不必等到一次往返之后。
+            ['input', 'change'].forEach(function (evt) {
+                el('pkFilterBuilder').addEventListener(evt, function () {
+                    packFilterState.dirty = true;
+                    if (el('formError').textContent.indexOf('筛选条件') >= 0
+                            || el('formError').textContent.indexOf('高级条件') >= 0) {
+                        showFormError('');
+                    }
+                });
+            });
+            el('pkFilterExtra').addEventListener('input', function () {
+                packFilterState.dirty = true;
+            });
+            el('pkFilterExtra').addEventListener('blur', function () {
+                try {
+                    packFilterRaw();
+                    if (el('formError').textContent.indexOf('高级条件') >= 0) {
+                        showFormError('');
+                    }
+                } catch (e) {
+                    showFormError(e.message);
                 }
             });
 

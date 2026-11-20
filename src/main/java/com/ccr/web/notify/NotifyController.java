@@ -40,11 +40,16 @@ public class NotifyController {
 
     private final AuthService auth;
     private final NotifyService notify;
+    private final NotifyPrefService prefService;
+    private final NotifyEngine engine;
     private final AuditService audit;
 
-    public NotifyController(AuthService auth, NotifyService notify, AuditService audit) {
+    public NotifyController(AuthService auth, NotifyService notify, NotifyPrefService prefService,
+                           NotifyEngine engine, AuditService audit) {
         this.auth = auth;
         this.notify = notify;
+        this.prefService = prefService;
+        this.engine = engine;
         this.audit = audit;
     }
 
@@ -86,6 +91,105 @@ public class NotifyController {
     public Map<String, Object> deleteMessage(@PathVariable long id, HttpServletRequest req) {
         AuthService.Session s = session(req);
         return notify.deleteMessage(id, s.user());
+    }
+
+    // ---------------- 回执 ----------------
+
+    /**
+     * 确认一条 URGENT 通知。
+     *
+     * <p>权限只到"自己"：SQL 的 WHERE 里带 {@code receiver = 当前用户}，
+     * 不需要额外判角色 —— 管理员也不能替别人确认，那会让回执失去意义。
+     */
+    @PostMapping("/{id}/ack")
+    public Map<String, Object> ack(@PathVariable long id, HttpServletRequest req) {
+        AuthService.Session s = session(req);
+        Map<String, Object> r = notify.ack(id, s.user());
+        audit.write(s.user(), s.role(), "NOTIFY_ACK", "notify-message", String.valueOf(id),
+                String.valueOf(r.get("ackTime")), clientIp(req),
+                Boolean.TRUE.equals(r.get("ok")) ? AuditService.SUCCESS : AuditService.FAILED);
+        return r;
+    }
+
+    /** 「为什么我没收到短信」的查询入口：四态 + 原因，只看自己的 */
+    @GetMapping("/deliveries")
+    public Map<String, Object> deliveries(@RequestParam(defaultValue = "") String bizCode,
+                                          @RequestParam(defaultValue = "") String msgCode,
+                                          HttpServletRequest req) {
+        AuthService.Session s = session(req);
+        return notify.listDeliveries(s.user(), bizCode, msgCode);
+    }
+
+    // ---------------- 个人偏好 ----------------
+
+    @GetMapping("/prefs")
+    public Map<String, Object> prefs(HttpServletRequest req) {
+        AuthService.Session s = session(req);
+        return prefService.get(s.user());
+    }
+
+    /**
+     * 保存个人偏好。
+     *
+     * <p>不接收 {@code siteEnabled}：站内信是留痕底线。传上来也忽略，
+     * 而不是报错 —— 报错会让前端"顺手带上整表单"的提交方式失效。
+     */
+    @PutMapping("/prefs")
+    public Map<String, Object> savePrefs(@RequestBody Map<String, Object> body,
+                                         HttpServletRequest req) {
+        AuthService.Session s = session(req);
+        Map<String, Object> r = prefService.save(s.user(), body, s.user());
+        audit.write(s.user(), s.role(), "NOTIFY_PREF_SAVE", "notify-pref", s.user(),
+                "短信=" + body.get("smsEnabled") + " 邮件=" + body.get("emailEnabled")
+                        + " 下限=" + body.get("minLevel"),
+                clientIp(req),
+                Boolean.TRUE.equals(r.get("ok")) ? AuditService.SUCCESS : AuditService.FAILED);
+        return r;
+    }
+
+    // ---------------- 演示触发 ----------------
+
+    /**
+     * 手工触发一次事件（仅 ADMIN）。
+     *
+     * <p><b>为什么需要一个"假事件"端点</b>：通知的价值在于"它会自动发"，
+     * 而真实事件要等出包/抽取跑完 —— 现场演示时不可能为了证明通知能用
+     * 就跑一次二十分钟的 ETL。这个端点只做一件事：拿一个事件类型 + 一份
+     * 造出来的上下文，走<b>完全真实</b>的规则匹配/去重/偏好/投递链路。
+     *
+     * <p>它不绕过任何判断：去重照算、偏好照过滤、联系方式照缺 ——
+     * 否则演示出来的"能发"是假的。
+     */
+    @PostMapping("/emit-test")
+    public Map<String, Object> emitTest(@RequestBody Map<String, Object> body,
+                                        HttpServletRequest req) {
+        AuthService.Session s = requireAdmin(req);
+        String eventType = body == null ? null : String.valueOf(body.get("eventType"));
+        Map<String, Object> ctx = new java.util.LinkedHashMap<>();
+        if (body != null) {
+            body.forEach((k, v) -> {
+                if (!"eventType".equals(k)) {
+                    ctx.put(k, v);
+                }
+            });
+        }
+        // 未传 bizCode 时造一个：去重要靠它，空 bizCode 会让去重静默失效
+        Object bizCode = ctx.get("bizCode");
+        if (bizCode == null || String.valueOf(bizCode).isBlank()) {
+            ctx.put("bizCode", "TEST-" + System.currentTimeMillis());
+        }
+        if (!ctx.containsKey("bizType")) {
+            ctx.put("bizType", "SYSTEM");
+        }
+        ctx.put("actor", s.user());
+        Map<String, Object> r = engine.emit(eventType, ctx);
+        audit.write(s.user(), s.role(), "NOTIFY_EMIT_TEST", "notify-engine", String.valueOf(eventType),
+                "rules=" + r.get("rules") + " receivers=" + r.get("receivers")
+                        + " site=" + r.get("site") + " sms=" + r.get("sms")
+                        + " skipped=" + r.get("skipped") + " failed=" + r.get("failed"),
+                clientIp(req),
+                Boolean.TRUE.equals(r.get("ok")) ? AuditService.SUCCESS : AuditService.FAILED);
+        return r;
     }
 
     // ---------------- 提醒规则 ----------------
@@ -159,6 +263,25 @@ public class NotifyController {
                                        HttpServletRequest req) {
         requireAdmin(req);
         return notify.preview(code, vars);
+    }
+
+    /**
+     * 通知链路健康度：哪些事件已接线但没有任何启用规则（ADMIN）。
+     *
+     * <p><b>为什么需要这个接口</b>：{@code NotifyEngine.emit} 在
+     * {@code rules.isEmpty()} 时只写一句 note 就返回 —— 调用点接好了线、接口 200、
+     * 任务状态也对，就是没人收到通知。验收前一天跑一次这里，就能看出
+     * 「出包失败会不会真的有人收到」，不必等到出事才发现。
+     *
+     * <p>返回 {@code missingRules}（已接线无规则，排除 ETL_DONE 这类
+     * 故意不报的）与 {@code rulesByEvent}（每种事件几条启用规则）。
+     * 规则表不可读时 {@code degraded=true} + {@code note}，HTTP 仍 200 ——
+     * 自检本身坏掉不该表现成"通知系统坏了"。
+     */
+    @GetMapping("/health")
+    public Map<String, Object> health(HttpServletRequest req) {
+        requireAdmin(req);
+        return engine.ruleCoverage();
     }
 
     // ---------------- 鉴权 ----------------

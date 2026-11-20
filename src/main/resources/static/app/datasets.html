@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>数据集 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=5.2">
+    <link rel="stylesheet" href="/css/app.css?v=5.6">
 </head>
 <body>
 
@@ -51,9 +51,72 @@
                     <input id="bDesc" type="text" maxlength="2000" placeholder="纳入/排除要点">
                 </div>
                 <div class="field w12">
-                    <label for="bFilter">筛选条件（JSON）</label>
-                    <textarea id="bFilter" class="code" rows="4"
-                        placeholder='{"ageMin":18,"sofaMin":8}'></textarea>
+                    <label>筛选条件 <span class="label-note">常用条件，留空即不限</span></label>
+                    <div class="filter-builder" id="bFilterBuilder">
+                        <div class="fgrid">
+                            <div class="field w6">
+                                <label for="bDiag">诊断</label>
+                                <input id="bDiag" type="text" data-filter-key="diagnosisKeywords"
+                                       placeholder="诊断名称，多个用逗号隔开">
+                            </div>
+                            <div class="field w3">
+                                <label for="bDrug">用药</label>
+                                <input id="bDrug" type="text" data-filter-key="drugKeyword"
+                                       placeholder="药名关键词，如 万古霉素">
+                            </div>
+                            <div class="field w3">
+                                <label for="bDiagMode">多个诊断之间</label>
+                                <select id="bDiagMode" data-filter-key="diagnosisMode">
+                                    <option value="ALL">须同时都有（且）</option>
+                                    <option value="ANY">有任一个即可（或）</option>
+                                </select>
+                            </div>
+                            <div class="field w3">
+                                <label for="bAgeMin">年龄（岁）</label>
+                                <div class="fb-range">
+                                    <input id="bAgeMin" type="number" min="0" max="130"
+                                           data-filter-key="ageMin" data-label="年龄下限" placeholder="下限">
+                                    <span>–</span>
+                                    <input id="bAgeMax" type="number" min="0" max="130"
+                                           data-filter-key="ageMax" data-label="年龄上限" placeholder="上限">
+                                </div>
+                            </div>
+                            <div class="field w3">
+                                <label for="bSofaMin">SOFA（0–24）</label>
+                                <div class="fb-range">
+                                    <input id="bSofaMin" type="number" min="0" max="24" step="1"
+                                           data-filter-key="sofaMin" data-label="SOFA 下限" placeholder="下限">
+                                    <span>–</span>
+                                    <input id="bSofaMax" type="number" min="0" max="24" step="1"
+                                           data-filter-key="sofaMax" data-label="SOFA 上限" placeholder="上限">
+                                </div>
+                            </div>
+                            <div class="field w6">
+                                <label>入 ICU 日期</label>
+                                <div class="fb-range">
+                                    <input id="bInFrom" type="date" data-filter-key="inDepartFrom"
+                                           aria-label="入 ICU 起始日期">
+                                    <span>至</span>
+                                    <input id="bInTo" type="date" data-filter-key="inDepartTo"
+                                           aria-label="入 ICU 结束日期">
+                                </div>
+                            </div>
+                            <div class="field w12">
+                                <label class="chk">
+                                    <input type="checkbox" data-filter-key="onlyDeceased"> 仅已故患者
+                                </label>
+                            </div>
+                        </div>
+                        <details class="filter-extra">
+                            <summary>高级：其他条件（JSON）</summary>
+                            <div class="field">
+                                <label for="bFilterExtra">表单未覆盖的条件</label>
+                                <textarea id="bFilterExtra" class="code" rows="4"
+                                          placeholder='例如 {"apache2Min":12}'></textarea>
+                                <p class="hint">这里只放上方表单没有的字段；常用条件以表单为准。</p>
+                            </div>
+                        </details>
+                    </div>
                 </div>
                 <div class="acts">
                     <!-- 跨页链接放在动作行行首：先读"这条条件还能去哪试"，
@@ -109,9 +172,15 @@
         line-height: 1.7;
         color: var(--sub);
     }
+
+    /* 已登记数据集有 9 列，固定宽度合计约 1116px。窄屏下表格宽度仍取 100%，
+       浏览器只能压缩列宽，最后的「操作」列被挤成 预览/导出/删除 逐字竖排。
+       给表一个下限：列宽保持可读，超出部分交给 .table-wrap 横向滚动。 */
+    .ds-table { min-width: 1120px; }
+    .ds-table td:last-child { white-space: nowrap; }
 </style>
 
-<script src="/js/app.js?v=5.2"></script>
+<script src="/js/app.js?v=5.6"></script>
 <script>
     (function () {
         'use strict';
@@ -322,7 +391,9 @@
             // 数据集为空时根本没有行要标注，那次请求纯属多余。
             var packIndex = await loadPackIndex();
 
-            var h2 = '<div class="table-wrap"><table><thead><tr>' +
+            // 9 列固定宽度合计约 1116px，窄屏（≤1100px）时浏览器会把列压到极限，
+            // 「预览/导出/删除」被挤成逐字竖排。给表一个下限、让容器横向滚动即可。
+            var h2 = '<div class="table-wrap"><table class="ds-table"><thead><tr>' +
                 '<th>数据集</th>' +
                 '<th style="width:104px">所属课题</th>' +
                 '<th style="width:168px">物理表</th>' +
@@ -428,7 +499,7 @@
                  * 构建有副作用（落一张物理宽表），不能因为点了一下口径按钮就跑一次。
                  */
                 rerun: function (filter) {
-                    document.getElementById('bFilter').value = filter;
+                    applyFilterInput(filter);
                     renderBuildNote(CCR.ctx.get().filterFrom, CCR.ctx.get());
                 }
             });
@@ -461,7 +532,7 @@
             }
             // 有条件才展开表单：带着条件进来的人，来意就是「把这一批人固化成宽表」。
             openBuildForm(false);
-            document.getElementById('bFilter').value = filter;
+            applyFilterInput(filter);
             renderBuildNote(st.filterFrom, st);
         }
 
@@ -509,6 +580,8 @@
         function closeBuildForm() {
             document.getElementById('buildCard').hidden = true;
             document.getElementById('buildForm').reset();
+            CCR.filterForm.reset(document.getElementById('bFilterBuilder'));
+            document.getElementById('bFilterExtra').value = '';
             var note = document.getElementById('buildNote');
             if (note) {
                 note.hidden = true;
@@ -518,28 +591,42 @@
         }
 
         /**
+         * 把 URL / 课题快照带来的条件回填到常用表单。
+         *
+         * 已识别的常用字段进表单，其余字段保留在「高级条件」里。
+         * 这样从队列页带 8 个条件进来时，用户看到的是 4–5 个熟悉的输入框，
+         * 而不是一段需要逐字核对的 JSON。
+         */
+        function applyFilterInput(raw) {
+            var obj = {};
+            var text = raw == null ? '' : String(raw).trim();
+            if (text) {
+                try {
+                    obj = JSON.parse(text);
+                } catch (e) {
+                    showBuildError('带入的筛选条件不是合法 JSON：' + e.message);
+                    return;
+                }
+                if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+                    showBuildError('带入的筛选条件必须是 JSON 对象。');
+                    return;
+                }
+            }
+            CCR.filterForm.set(document.getElementById('bFilterBuilder'),
+                document.getElementById('bFilterExtra'), obj);
+        }
+
+        /**
          * 解析筛选条件输入。
          *
-         * 在前端先校验一次 JSON 是否合法：让用户立刻看到「第几个字符有问题」，
-         * 而不是提交后由后端回一句「筛选条件不是合法 JSON」。
-         * 但<b>不做逻辑校验</b>（年龄区间、已知字段）——那必须只有一份实现，
-         * 放在后端 CohortFilterParser，前端再写一份必然与后端漂移。
+         * 常用条件来自表单，表单没覆盖的字段来自「高级条件」JSON。
+         * 前端只做语法与数字格式校验；字段白名单、区间逻辑仍由后端
+         * CohortFilterParser 唯一实现，避免两套规则漂移。
          */
         function parseFilterInput() {
-            var raw = document.getElementById('bFilter').value.trim();
-            if (!raw) {
-                return {};
-            }
-            var obj;
-            try {
-                obj = JSON.parse(raw);
-            } catch (e) {
-                throw new Error('筛选条件不是合法 JSON：' + e.message);
-            }
-            if (obj === null || typeof obj !== 'object' || Array.isArray(obj)) {
-                throw new Error('筛选条件必须是 JSON 对象，例如 {"ageMin":18,"sofaMin":8}');
-            }
-            return obj;
+            return CCR.filterForm.collect(
+                document.getElementById('bFilterBuilder'),
+                document.getElementById('bFilterExtra'));
         }
 
         /** 预览、导出、删除的绑定。抽出来是因为它们都依赖刚渲染出的 DOM */
@@ -772,6 +859,31 @@
 
             document.getElementById('buildBtn').addEventListener('click', openBuildForm);
             document.getElementById('bCancelBtn').addEventListener('click', closeBuildForm);
+
+            // 高级 JSON 在离开输入框时立即校验；常用表单一改动就撤掉旧错误，
+            // 避免用户已经改对了、页面还挂着上一轮的红字。
+            var builder = document.getElementById('bFilterBuilder');
+            var extra = document.getElementById('bFilterExtra');
+            builder.addEventListener('input', function () {
+                if (document.getElementById('buildError').textContent.indexOf('条件') >= 0) {
+                    showBuildError('');
+                }
+            });
+            builder.addEventListener('change', function () {
+                if (document.getElementById('buildError').textContent.indexOf('条件') >= 0) {
+                    showBuildError('');
+                }
+            });
+            extra.addEventListener('blur', function () {
+                try {
+                    parseFilterInput();
+                    if (document.getElementById('buildError').textContent.indexOf('条件') >= 0) {
+                        showBuildError('');
+                    }
+                } catch (e) {
+                    showBuildError(e.message);
+                }
+            });
 
             document.getElementById('buildForm').addEventListener('submit', async function (e) {
                 e.preventDefault();

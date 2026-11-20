@@ -230,37 +230,51 @@ COMMENT ON COLUMN zing_ccr_db_prod.research_topic_achievement.status IS '状态'
 
 -- 初始数据：一棵最小的树 + 一组常用标签。理由同 mysql 版：
 -- 不种示例课题关联与示例成果，避免被当成真实数据展示。
+-- 【种子为什么写成 INSERT ... SELECT ... WHERE NOT EXISTS】
+-- 裸 INSERT 在「表已存在、种子已存在」的重跑下必然撞唯一键，建库整轮以 rc=1
+-- 结束。而其余语句都已幂等（对象存在即跳过），只有种子会让「断了就重跑」在
+-- 最后一步前功尽弃 —— 现场看到的是「关键表几乎全命中、只报一个唯一键冲突」，
+-- 很难相信是种子那一行造成的（013 当年就是这样改的）。
+-- 不用 INSERT IGNORE / ON DUPLICATE KEY UPDATE：那是 MySQL 专有写法
+-- （DM8 实测报 -2007），两版脚本就无法保持同构了。
 INSERT INTO zing_ccr_db_prod.research_topic
-    (topic_code, topic_name, parent_code, topic_level, topic_path, topic_desc,
-     research_field, owner_username, start_year, status, create_by, create_time, sort_no)
-VALUES
-    ('T-20261109-001', '脓毒症与感染性休克', NULL, 1, '/T-20261109-001/',
-     '围绕脓毒症早期识别、集束化治疗依从性与预后分层的系列研究。', '脓毒症', 'admin', 2026, 'ACTIVE', 'system', CURRENT_TIMESTAMP, 10);
+    (topic_code, topic_name, parent_code, topic_level, topic_path, topic_desc, research_field, owner_username, start_year, status, create_by, create_time, sort_no)
+SELECT 'T-20261109-001', '脓毒症与感染性休克', NULL, 1, '/T-20261109-001/', '围绕脓毒症早期识别、集束化治疗依从性与预后分层的系列研究。', '脓毒症', 'admin', 2026, 'ACTIVE', 'system', CURRENT_TIMESTAMP, 10
+  FROM DUAL
+ WHERE NOT EXISTS (SELECT 1 FROM zing_ccr_db_prod.research_topic WHERE topic_code = 'T-20261109-001');
 INSERT INTO zing_ccr_db_prod.research_topic
-    (topic_code, topic_name, parent_code, topic_level, topic_path, topic_desc,
-     research_field, owner_username, start_year, status, create_by, create_time, sort_no)
-VALUES
-    ('T-20261109-002', '呼吸支持与机械通气', NULL, 1, '/T-20261109-002/',
-     'ARDS 通气策略、俯卧位治疗时长与撤机失败的预测。', '机械通气', 'admin', 2026, 'ACTIVE', 'system', CURRENT_TIMESTAMP, 20);
+    (topic_code, topic_name, parent_code, topic_level, topic_path, topic_desc, research_field, owner_username, start_year, status, create_by, create_time, sort_no)
+SELECT 'T-20261109-002', '呼吸支持与机械通气', NULL, 1, '/T-20261109-002/', 'ARDS 通气策略、俯卧位治疗时长与撤机失败的预测。', '机械通气', 'admin', 2026, 'ACTIVE', 'system', CURRENT_TIMESTAMP, 20
+  FROM DUAL
+ WHERE NOT EXISTS (SELECT 1 FROM zing_ccr_db_prod.research_topic WHERE topic_code = 'T-20261109-002');
 INSERT INTO zing_ccr_db_prod.research_topic
-    (topic_code, topic_name, parent_code, topic_level, topic_path, topic_desc,
-     research_field, owner_username, start_year, status, create_by, create_time, sort_no)
-VALUES
-    ('T-20261109-003', '器官功能与评分体系', NULL, 1, '/T-20261109-003/',
-     'SOFA/APACHE II 的本地化校准、动态轨迹与预后价值。', '器官功能', 'admin', 2026, 'ACTIVE', 'system', CURRENT_TIMESTAMP, 30);
+    (topic_code, topic_name, parent_code, topic_level, topic_path, topic_desc, research_field, owner_username, start_year, status, create_by, create_time, sort_no)
+SELECT 'T-20261109-003', '器官功能与评分体系', NULL, 1, '/T-20261109-003/', 'SOFA/APACHE II 的本地化校准、动态轨迹与预后价值。', '器官功能', 'admin', 2026, 'ACTIVE', 'system', CURRENT_TIMESTAMP, 30
+  FROM DUAL
+ WHERE NOT EXISTS (SELECT 1 FROM zing_ccr_db_prod.research_topic WHERE topic_code = 'T-20261109-003');
 
 INSERT INTO zing_ccr_db_prod.research_topic_tag
     (tag_code, tag_name, tag_color, tag_desc, status, create_by, create_time, sort_no)
-VALUES ('TAG-SEPSIS', '感染', 'red', '以感染/脓毒症为核心暴露或结局', 'ACTIVE', 'system', CURRENT_TIMESTAMP, 10);
+SELECT 'TAG-SEPSIS', '感染', 'red', '以感染/脓毒症为核心暴露或结局', 'ACTIVE', 'system', CURRENT_TIMESTAMP, 10
+  FROM DUAL
+ WHERE NOT EXISTS (SELECT 1 FROM zing_ccr_db_prod.research_topic_tag WHERE tag_code = 'TAG-SEPSIS');
 INSERT INTO zing_ccr_db_prod.research_topic_tag
     (tag_code, tag_name, tag_color, tag_desc, status, create_by, create_time, sort_no)
-VALUES ('TAG-AI', 'AI 预测', 'teal', '含机器学习或统计预测模型', 'ACTIVE', 'system', CURRENT_TIMESTAMP, 20);
+SELECT 'TAG-AI', 'AI 预测', 'teal', '含机器学习或统计预测模型', 'ACTIVE', 'system', CURRENT_TIMESTAMP, 20
+  FROM DUAL
+ WHERE NOT EXISTS (SELECT 1 FROM zing_ccr_db_prod.research_topic_tag WHERE tag_code = 'TAG-AI');
 INSERT INTO zing_ccr_db_prod.research_topic_tag
     (tag_code, tag_name, tag_color, tag_desc, status, create_by, create_time, sort_no)
-VALUES ('TAG-MULTI', '多中心', 'blue', '跨院区、跨机构数据', 'ACTIVE', 'system', CURRENT_TIMESTAMP, 30);
+SELECT 'TAG-MULTI', '多中心', 'blue', '跨院区、跨机构数据', 'ACTIVE', 'system', CURRENT_TIMESTAMP, 30
+  FROM DUAL
+ WHERE NOT EXISTS (SELECT 1 FROM zing_ccr_db_prod.research_topic_tag WHERE tag_code = 'TAG-MULTI');
 INSERT INTO zing_ccr_db_prod.research_topic_tag
     (tag_code, tag_name, tag_color, tag_desc, status, create_by, create_time, sort_no)
-VALUES ('TAG-COHORT', '队列研究', 'green', '以随访与时间事件分析为主', 'ACTIVE', 'system', CURRENT_TIMESTAMP, 40);
+SELECT 'TAG-COHORT', '队列研究', 'green', '以随访与时间事件分析为主', 'ACTIVE', 'system', CURRENT_TIMESTAMP, 40
+  FROM DUAL
+ WHERE NOT EXISTS (SELECT 1 FROM zing_ccr_db_prod.research_topic_tag WHERE tag_code = 'TAG-COHORT');
 INSERT INTO zing_ccr_db_prod.research_topic_tag
     (tag_code, tag_name, tag_color, tag_desc, status, create_by, create_time, sort_no)
-VALUES ('TAG-RCT', '干预研究', 'amber', '含前瞻性干预或类实验设计', 'ACTIVE', 'system', CURRENT_TIMESTAMP, 50);
+SELECT 'TAG-RCT', '干预研究', 'amber', '含前瞻性干预或类实验设计', 'ACTIVE', 'system', CURRENT_TIMESTAMP, 50
+  FROM DUAL
+ WHERE NOT EXISTS (SELECT 1 FROM zing_ccr_db_prod.research_topic_tag WHERE tag_code = 'TAG-RCT');

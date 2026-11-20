@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>队列检索 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=5.2">
+    <link rel="stylesheet" href="/css/app.css?v=5.6">
 </head>
 <body>
 
@@ -676,7 +676,7 @@
     }
 </style>
 
-<script src="/js/app.js?v=5.2"></script>
+<script src="/js/app.js?v=5.6"></script>
 <script>
     (function () {
         /**
@@ -1894,13 +1894,22 @@
          * 比让人拿到一张错表要诚实得多。
          */
         function refreshExports() {
-            var ready = hasRealFilter(lastFilter);
+            var hasFilter = hasRealFilter(lastFilter);
+            // 0 条不是「可以带着空人群继续」：Table 1、数据集和研究包一旦生成，
+            // 外观都正常，使用者很容易把「0 例」当成一次成功产出。
+            // 在下游入口处直接拦住，比在结果里补一句提示可靠。
+            var ready = hasFilter && lastTotal !== null && lastTotal > 0;
             var why;
             if (lastFilter === null) {
                 why = '先设好条件并查询一次：没查询过的条件不能带走';
-            } else {
+            } else if (!hasFilter) {
                 why = '当前没有设置任何筛选条件，跳过去就是全库口径，' +
                     '会把「这一批人」在下一页悄悄换成全部患者';
+            } else if (lastTotal === 0) {
+                why = '当前条件查出 0 条停留，不能生成空的 Table 1、数据集或研究包；' +
+                    '请先放宽条件，让队列至少纳入 1 例';
+            } else {
+                why = '';
             }
             [
                 { id: 'toDatasets', path: '/app/datasets' },
@@ -1911,16 +1920,10 @@
                     return;
                 }
                 btn.disabled = !ready;
-                if (!ready) {
-                    btn.title = why;
-                } else if (lastTotal === 0) {
-                    // 0 例仍放行：那是「按这组条件一个人都没有」这个结论，
-                    // 不是错误。但要把下游会空着这件事说在前面。
-                    btn.title = '当前条件查出 0 条停留，下游会得到空结果';
-                } else {
-                    btn.title = '带上当前条件' + (boundCode ? '与课题编码' : '') +
-                        '（' + CCR.n(lastTotal) + ' 条停留）';
-                }
+                btn.title = ready
+                    ? '带上当前条件' + (boundCode ? '与课题编码' : '') +
+                        '（' + CCR.n(lastTotal) + ' 条停留）'
+                    : why;
                 // 地址存在属性里，点击时才跳：直接写在 href 里的话，
                 // 条件变了而没重画时会出现「按钮上是旧条件」的地址
                 btn.setAttribute('data-href', ready ? exportHref(it.path) : '');
@@ -1955,11 +1958,20 @@
             if (!btn) return;
             if (!boundCode) { btn.hidden = true; return; }
             btn.hidden = false;
-            var ready = lastTotal !== null;
+            var queried = lastTotal !== null;
+            var ready = queried && lastTotal > 0;
             btn.disabled = !ready;
-            btn.textContent = ready
-                ? '存为本课题队列（' + CCR.n(lastTotal) + ' 条停留）'
-                : '先查询，再存队列';
+            if (!queried) {
+                btn.textContent = '先查询，再存队列';
+                btn.title = '还没有成功查询过条件';
+            } else if (lastTotal === 0) {
+                btn.textContent = '0 例，无法存为课题队列';
+                btn.title = '空队列不能作为课题的纳排快照；请先放宽条件，' +
+                    '让队列至少纳入 1 例';
+            } else {
+                btn.textContent = '存为本课题队列（' + CCR.n(lastTotal) + ' 条停留）';
+                btn.title = '';
+            }
         }
 
         /**
@@ -2139,6 +2151,12 @@
                 var emptyText = data.filterEmpty
                     ? '队列为空，可能尚未装载数据。'
                     : '条件可能过严，放宽后重试。';
+                // 页头两个下游入口此时是禁用的。把原因和恢复动作写在结果区，
+                // 用户才不会把置灰理解成「功能坏了」。
+                if (data.total === 0) {
+                    emptyText += '当前队列为 0 例，已停用「去出 Table 1」与'
+                        + '「保存为数据集」；放宽或移除部分条件后再查询，即可继续。';
+                }
                 // 多个诊断用「且」时，0 条是最容易被误读的一次：它既可能是
                 // 「确实没有这种合并症的病人」，也可能是「这几个词没有同时出现过」。
                 // 必须把出路（换成「或」）当场说出来，否则读者只会去怀疑数据。

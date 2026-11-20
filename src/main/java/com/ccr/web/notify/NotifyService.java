@@ -52,7 +52,19 @@ public class NotifyService {
     /** 信封里的两个片段占位符（原样嵌入，不做转义） */
     private static final Pattern FRAGMENT = Pattern.compile("#(msgHeader|msgBody)#");
 
-    /** 事件类型字典：前端下拉用，后端校验用。加事件时三处（这里、规则、触发点）都要改 */
+    /**
+     * 事件类型字典：前端下拉用，后端校验用。加事件时三处（这里、规则、触发点）都要改。
+     *
+     * <p><b>ACCESS_DENIED 是第 11 项</b>（同批）：触发点是 {@code DeniedAuditAdvice}
+     * 的阈值计数，规则种子在 {@code 034_notify.sql}。它回答甲方那条
+     * 「检测到潜在数据安全问题时立即警告安全管理员」—— 不做成"每次 403 都发"，
+     * 理由见 {@code DeniedAuditAdvice} 类注释。
+     *
+     * <p><b>MILESTONE_DUE / MILESTONE_OVERDUE 是本批新增的第 9、10 项</b>，
+     * 规则种子在 {@code 034_notify.sql} 里同批种入 —— 只加字典不加规则，
+     * {@link NotifyEngine#emit} 会以 {@code rules=0} 静默返回，
+     * 页面显示"扫到 3 条到期"而一条消息都没发出去，且不报错。
+     */
     public static final Map<String, String> EVENT_TYPES = new LinkedHashMap<>();
 
     static {
@@ -64,6 +76,12 @@ public class NotifyService {
         EVENT_TYPES.put("DATASET_READY", "数据集就绪");
         EVENT_TYPES.put("TOPIC_ACHIEVEMENT", "成果登记");
         EVENT_TYPES.put("MEMBER_ADDED", "课题新增成员");
+        EVENT_TYPES.put("MILESTONE_DUE", "课题步骤即将到期");
+        EVENT_TYPES.put("MILESTONE_OVERDUE", "课题步骤已逾期");
+        // 越权告警：由 DeniedAuditAdvice 在「同一账号同一入口 10 分钟 5 次」时触发，
+        // 不是每次 403 都发 —— 正常角色错配（只读账号点了导出）也会 403，
+        // 每次报的话一周内这条规则就会被管理员关掉，等于没做。
+        EVENT_TYPES.put("ACCESS_DENIED", "越权访问被拒（短时间内多次）");
     }
 
     private final DataSourceRegistry registry;
@@ -96,8 +114,12 @@ public class NotifyService {
         List<Map<String, Object>> rows = new ArrayList<>();
         try {
             JdbcTemplate j = jdbc();
+            // need_ack / ack_flag 一并取出：收件箱要靠这两个字段决定是否显示
+            // 「确认」按钮。缺了它们，前端只能猜「URGENT 就是待回执」——
+            // 而规则把级别调成 WARN 后仍可能要求回执，猜必然猜错。
             StringBuilder sql = new StringBuilder("SELECT id, msg_code, receiver, title, content, level,"
-                    + " channel, biz_type, biz_code, read_flag, send_status, sent_time, create_time"
+                    + " channel, biz_type, biz_code, read_flag, send_status, sent_time, create_time,"
+                    + " need_ack, ack_flag"
                     + " FROM " + db + ".job_notify_message WHERE del_flag = '0' AND receiver = ?");
             List<Object> args = new ArrayList<>();
             args.add(receiver);
@@ -126,6 +148,8 @@ public class NotifyService {
                 m.put("bizCode", r.get("biz_code"));
                 m.put("readFlag", r.get("read_flag"));
                 m.put("sendStatus", r.get("send_status"));
+                m.put("needAck", r.get("need_ack"));
+                m.put("ackFlag", r.get("ack_flag"));
                 m.put("sentTime", ts(r.get("sent_time")));
                 m.put("createTime", ts(r.get("create_time")));
                 rows.add(m);
@@ -167,6 +191,107 @@ public class NotifyService {
         int n = jdbc().update("UPDATE " + db + ".job_notify_message SET read_flag = '1', read_time = ?"
                 + " WHERE receiver = ? AND read_flag = '0' AND del_flag = '0'", now, receiver);
         return ok("已把 " + n + " 条通知标记为已读");
+    }
+
+    // ================================================================
+    // 回执
+    // ================================================================
+
+    /**
+     * 确认一条 URGENT 通知。
+     *
+     * <p><b>为什么回执不复用 read_flag</b>：打开页面即置已读，这个动作零成本，
+     * 不能当"我知道了我处理了"的证据。URGENT 通知问的恰恰是后者。
+     *
+     * <p><b>WHERE 里带 {@code ack_flag='0'}</b>：保证不可撤销、且<b>不覆盖首次确认人</b>。
+     * 少了这个条件，两个人先后点确认时，第二个人的名字会盖掉第一个人 ——
+     * 而"谁最先知道"正是追责时唯一有用的信息。
+     *
+     * @return 0 行受影响时给出四种可能的解释，而不是一句"失败"
+     */
+    public Map<String, Object> ack(long id, String receiver) {
+        Timestamp now = Timestamp.valueOf(LocalDateTime.now());
+        int n = jdbc().update("UPDATE " + db + ".job_notify_message"
+                        + " SET ack_flag = '1', ack_by = ?, ack_time = ?, read_flag = '1',"
+                        + " read_time = COALESCE(read_time, ?)"
+                        + " WHERE id = ? AND receiver = ? AND need_ack = '1' AND ack_flag = '0'",
+                receiver, now, now, id, receiver);
+        if (n <= 0) {
+            return fail("无法确认：该通知不存在、不属于当前账号、无需回执，或已被确认过");
+        }
+        Map<String, Object> r = ok("已确认");
+        r.put("ackBy", receiver);
+        r.put("ackTime", now.toLocalDateTime().format(TS));
+        return r;
+    }
+
+    /** 未确认的 URGENT 条数（首页横幅与侧栏角标用） */
+    public int pendingAckCount(String receiver) {
+        try {
+            Integer n = jdbc().queryForObject("SELECT COUNT(*) FROM " + db + ".job_notify_message"
+                            + " WHERE del_flag = '0' AND receiver = ? AND channel = 'SITE'"
+                            + " AND need_ack = '1' AND ack_flag = '0'", Integer.class, receiver);
+            return n == null ? 0 : n;
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    /**
+     * 我的投递记录：「为什么我没收到短信」的唯一查询入口。
+     *
+     * <p>四态都要能看到 —— SENT / DRY_RUN / SKIPPED / FAILED。只显示成功的记录
+     * 是这个页面最没有价值的一种做法：用户来查的原因就是"没收到"。
+     *
+     * <p>只查自己的：投递记录含手机号掩码与业务编码，跨账号可见没有正当用途。
+     * 取最近 100 条（Java 侧截断，理由同 {@link #listMessages}）。
+     */
+    public Map<String, Object> listDeliveries(String receiver, String bizCode, String msgCode) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        List<Map<String, Object>> rows = new ArrayList<>();
+        try {
+            StringBuilder sql = new StringBuilder("SELECT msg_code, title, channel, send_status,"
+                    + " send_detail, sent_time, biz_type, biz_code, level, need_ack, ack_flag"
+                    + " FROM " + db + ".job_notify_message WHERE del_flag = '0' AND receiver = ?");
+            List<Object> args = new ArrayList<>();
+            args.add(receiver);
+            if (bizCode != null && !bizCode.isBlank()) {
+                sql.append(" AND biz_code = ?");
+                args.add(bizCode.trim());
+            }
+            if (msgCode != null && !msgCode.isBlank()) {
+                sql.append(" AND msg_code = ?");
+                args.add(msgCode.trim());
+            }
+            sql.append(" ORDER BY create_time DESC, id DESC");
+            List<Map<String, Object>> all = jdbc().queryForList(sql.toString(), args.toArray());
+            for (int i = 0; i < all.size() && i < 100; i++) {
+                Map<String, Object> r = all.get(i);
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("msgCode", r.get("msg_code"));
+                m.put("title", r.get("title"));
+                m.put("channel", r.get("channel"));
+                m.put("sendStatus", r.get("send_status"));
+                m.put("sendDetail", r.get("send_detail"));
+                m.put("sentTime", ts(r.get("sent_time")));
+                m.put("bizType", r.get("biz_type"));
+                m.put("bizCode", r.get("biz_code"));
+                m.put("level", r.get("level"));
+                m.put("needAck", r.get("need_ack"));
+                m.put("ackFlag", r.get("ack_flag"));
+                rows.add(m);
+            }
+            out.put("total", all.size());
+            out.put("truncated", all.size() > 100);
+            out.put("degraded", false);
+        } catch (Exception e) {
+            log.warn("投递记录读取失败：{}", e.getMessage());
+            out.put("degraded", true);
+            out.put("note", "投递记录不可读：" + e.getMessage() + "（请确认 030/034 脚本已执行）");
+            out.put("total", 0);
+        }
+        out.put("rows", rows);
+        return out;
     }
 
     /**
@@ -381,7 +506,30 @@ public class NotifyService {
                 && credential.indexOf('*') < 0 && credential.length() > 8) {
             return fail("凭证请填掩码（如 hip****9f2a）。真实凭证放部署目录 config/ 外挂文件，不入库");
         }
-        String type = coalesce(str(body, "channelType"), "SMS").toUpperCase();
+        // 【缺字段保留原值，不写默认值】
+        // 这里原本是 `coalesce(str(body,"channelType"), "SMS")` 这类写法，看着像
+        // "给个兜底"，实际是把"没传"当成"传了 SMS"：只改 endpoint 的一次 PUT
+        // 会把 EMAIL 通道改写成 SMS、把 provider 改写成 HTTP、把 timeout 改回 5000。
+        // 客户不会预期"我只改了一个字段、别的都被重置了"，而这类覆写不会报错，
+        // 只会在几天后表现为"邮件通道的说明变成了短信的"。
+        // 故先读当前行，缺哪个字段就用哪个字段的现值；显式传了（哪怕传空串）
+        // 才覆盖 —— 空串仍有意义：那是用户要把这一项清掉。
+        Map<String, Object> cur;
+        try {
+            List<Map<String, Object>> rows = jdbc().queryForList(
+                    "SELECT channel_type, provider, endpoint, http_method, content_type,"
+                            + " envelope_template, header_template, body_template, success_key,"
+                            + " credential, timeout_ms, dry_run, enabled, remark"
+                            + " FROM " + db + ".job_notify_channel"
+                            + " WHERE channel_code = ? AND del_flag = '0'", channelCode);
+            cur = rows.isEmpty() ? null : rows.get(0);
+        } catch (Exception e) {
+            return fail("读取通道失败：" + e.getMessage());
+        }
+        if (cur == null) {
+            return fail("通道不存在：" + channelCode);
+        }
+        ChannelPatch p = mergeChannel(body, cur, credential);
         Timestamp now = Timestamp.valueOf(LocalDateTime.now());
         int n = jdbc().update("UPDATE " + db + ".job_notify_channel SET channel_name = ?,"
                         + " channel_type = ?, provider = ?, endpoint = ?, http_method = ?,"
@@ -389,15 +537,91 @@ public class NotifyService {
                         + " body_template = ?, success_key = ?, credential = ?, timeout_ms = ?,"
                         + " dry_run = ?, enabled = ?, remark = ?, update_by = ?, update_time = ?"
                         + " WHERE channel_code = ? AND del_flag = '0'",
-                name, type, coalesce(str(body, "provider"), "HTTP"), trim(str(body, "endpoint")),
-                trim(str(body, "httpMethod")), trim(str(body, "contentType")),
-                str(body, "envelopeTemplate"), str(body, "headerTemplate"),
-                str(body, "bodyTemplate"), trim(str(body, "successKey")), credential,
-                intOr(body.get("timeoutMs"), 5000),
-                bool(body.get("dryRun"), true) ? "1" : "0",
-                bool(body.get("enabled"), true) ? "1" : "0",
-                trim(str(body, "remark")), actor, now, channelCode);
+                name, p.channelType(), p.provider(), p.endpoint(), p.httpMethod(), p.contentType(),
+                p.envelopeTemplate(), p.headerTemplate(), p.bodyTemplate(), p.successKey(),
+                p.credential(), p.timeoutMs(), p.dryRun(), p.enabled(), p.remark(),
+                actor, now, channelCode);
         return n > 0 ? ok("已保存通道配置：" + channelCode) : fail("通道不存在：" + channelCode);
+    }
+
+    /**
+     * 合并「请求里的字段」与「库里现有的值」。
+     *
+     * <p><b>规则只有一条：请求里显式给了才覆盖，没给就保留库里的原值。</b>
+     * 这条规则之所以值得单独抽成一个函数并配单测，是因为违反它的后果完全静默：
+     * 一个只改 `endpoint` 的 PUT 曾经会把 `channel_type` 改成 SMS、`provider`
+     * 改成 HTTP、`timeout_ms` 改回 5000 —— 接口返回 `{ok:true}`，页面上只是
+     * 「邮件通道的说明变成了短信的」，要过几天才有人发现。
+     *
+     * <p>为什么不能靠「传空就当没传」：空串是有意义的输入（把 endpoint 清掉），
+     * 所以判据是 <b>键在不在请求体里</b>，不是值空不空。
+     *
+     * @param body       请求体
+     * @param cur        库里当前行（列名按下划线形式）
+     * @param credential 已通过掩码校验的凭证（调用方传入，因为校验会返回 fail）
+     */
+    static ChannelPatch mergeChannel(Map<String, Object> body, Map<String, Object> cur,
+                                     String credential) {
+        String type = trim(str(body, "channelType")) != null
+                ? trim(str(body, "channelType")).toUpperCase()
+                : text(cur.get("channel_type"));
+        return new ChannelPatch(
+                type,
+                pick(body, "provider", cur.get("provider")),
+                pick(body, "endpoint", cur.get("endpoint")),
+                pick(body, "httpMethod", cur.get("http_method")),
+                pick(body, "contentType", cur.get("content_type")),
+                pickRaw(body, "envelopeTemplate", cur.get("envelope_template")),
+                pickRaw(body, "headerTemplate", cur.get("header_template")),
+                pickRaw(body, "bodyTemplate", cur.get("body_template")),
+                pick(body, "successKey", cur.get("success_key")),
+                has(body, "credential") ? credential : text(cur.get("credential")),
+                has(body, "timeoutMs") ? intOr(body.get("timeoutMs"), 5000)
+                        : intOr(cur.get("timeout_ms"), 5000),
+                (has(body, "dryRun") ? bool(body.get("dryRun"), true) : flag(cur.get("dry_run"))) ? "1" : "0",
+                (has(body, "enabled") ? bool(body.get("enabled"), true) : flag(cur.get("enabled"))) ? "1" : "0",
+                pick(body, "remark", cur.get("remark")));
+    }
+
+    /** 通道保存所需的全部可覆盖字段。包可见：供同包单测断言「缺字段不覆写」。 */
+    record ChannelPatch(String channelType, String provider, String endpoint, String httpMethod,
+                        String contentType, String envelopeTemplate, String headerTemplate,
+                        String bodyTemplate, String successKey, String credential, int timeoutMs,
+                        String dryRun, String enabled, String remark) {
+    }
+
+    /** 请求给了就用请求的（trim 后可能为 null：那是"清空"），没给就用库里的。 */
+    private static String pick(Map<String, Object> body, String key, Object current) {
+        return has(body, key) ? trim(str(body, key)) : text(current);
+    }
+
+    /**
+     * 同 {@link #pick}，但不 trim。
+     *
+     * <p>报文模板（信封/头/体）是逐字拼装的 XML 片段，首尾空白与换行属于原文，
+     * trim 掉等于悄悄改了模板 —— 联调时"和预览里看到的不一样"最难查。
+     */
+    private static String pickRaw(Map<String, Object> body, String key, Object current) {
+        return has(body, key) ? str(body, key) : text(current);
+    }
+
+    /** body 里是否显式给了这一项（{@code null} 视为没给）。 */
+    private static boolean has(Map<String, Object> body, String key) {
+        return body != null && body.containsKey(key) && body.get(key) != null;
+    }
+
+    /** 只做 null 安全转换，不做 trim：库里的原值要原样写回。 */
+    private static String text(Object v) {
+        return v == null ? null : String.valueOf(v);
+    }
+
+    /** '1'/'true' 视为真；用于把库里存的标志读回布尔。 */
+    private static boolean flag(Object v) {
+        if (v == null) {
+            return false;
+        }
+        String s = String.valueOf(v).trim();
+        return "1".equals(s) || "true".equalsIgnoreCase(s) || "Y".equalsIgnoreCase(s);
     }
 
     /**

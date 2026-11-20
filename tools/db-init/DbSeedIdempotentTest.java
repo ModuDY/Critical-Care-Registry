@@ -90,6 +90,51 @@ public final class DbSeedIdempotentTest {
         }
 
         System.out.println();
+        System.out.println("== 其余含种子的脚本（批次 3 起纳入）==");
+        // 013 只是当年第一个踩坑的；028/030/033/034 的种子曾经也是裸 INSERT。
+        // 只测 013 等于只锁住一扇门 —— 后来新增的种子照样能在重跑时撞唯一键。
+        // 035 的 INSERT 是「老表迁新表」，本来就是 INSERT ... SELECT ... WHERE
+        // NOT EXISTS，一并纳入，防止将来被改成裸插入。
+        String[] seeded = {
+            "013_sys_user.sql", "028_topics.sql", "030_notify.sql",
+            "033_home.sql", "034_notify.sql", "035_tags.sql"
+        };
+        for (String d : dialects) {
+            for (String f : seeded) {
+                String p = root + "/deploy/sql/" + d + "/" + f;
+                if (!Files.exists(Paths.get(p))) {
+                    chk(d + "/" + f + " 存在", false);
+                    continue;
+                }
+                String sql = new String(Files.readAllBytes(Paths.get(p)), StandardCharsets.UTF_8);
+                if (!sql.toUpperCase().contains("INSERT INTO")) {
+                    System.out.println("  [跳过] " + d + "/" + f + "：没有 INSERT（本测试不适用）");
+                    continue;
+                }
+                chk(d + "/" + f + " 不含裸 INSERT ... VALUES",
+                        !sql.matches("(?is).*INSERT\\s+INTO[^;]*\\bVALUES\\s*\\(.*"));
+                // 逐条检查：每一条 INSERT 都必须自带 WHERE NOT EXISTS 守卫。
+                // 只看「文件里出现过 NOT EXISTS」是不够的：十条种子里九条有守卫、
+                // 一条裸插，整轮重跑照样 rc=1。
+                List<String> stmts = split(sql);
+                int inserts = 0;
+                int unguarded = 0;
+                for (String s : stmts) {
+                    if (s.trim().toUpperCase().startsWith("INSERT")) {
+                        inserts++;
+                        if (!s.toUpperCase().contains("WHERE NOT EXISTS")) {
+                            unguarded++;
+                        }
+                    }
+                }
+                if (inserts > 0) {
+                    chk(d + "/" + f + " 全部 " + inserts + " 条 INSERT 都带 WHERE NOT EXISTS",
+                            unguarded == 0);
+                }
+            }
+        }
+
+        System.out.println();
         System.out.println("通过 " + pass + " 项，失败 " + fail + " 项");
         if (fail > 0) {
             System.exit(1);

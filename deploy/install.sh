@@ -467,9 +467,9 @@ fi
 # 而这里每项都绑定了具体脚本，将来脚本变动只需同步这份清单。
 # ⚠️ 新增脚本时必须同时改三处：这里、下面的 SQL_FILES、以及 tools/pack.js 的 expected。
 #    只改其中一处会出现「脚本执行了但复核不查」或「打包时判定缺脚本」两种不一致。
-KEY_TABLES="map_patient,job_etl_task,dim_stay,fact_observation,derived_sofa,stg_observe_module_item_record,stg_patient_info_lis_item,stg_advice_execute,stg_doc_record_score,job_etl_checkpoint,job_table_stat,fact_medication,job_sys_user,fact_observation_revision,research_project,research_dataset,research_export,job_etl_watermark,derived_fluid,research_dataset_manifest,research_pack_task,research_project_member,research_dataset_acl,job_audit_log,stg_diagnosis,fact_diagnosis,research_project_step,research_topic,research_topic_tag,research_topic_tag_rel,research_topic_project,research_topic_achievement,job_notify_message,job_notify_rule,job_notify_channel,job_datasource"
-KEY_TOTAL=36
-# 28 份建表脚本，按编号顺序执行（顺序 = 依赖顺序，不要随意调整）
+KEY_TABLES="map_patient,job_etl_task,dim_stay,fact_observation,derived_sofa,stg_observe_module_item_record,stg_patient_info_lis_item,stg_advice_execute,stg_doc_record_score,job_etl_checkpoint,job_table_stat,fact_medication,job_sys_user,fact_observation_revision,research_project,research_dataset,research_export,job_etl_watermark,derived_fluid,research_dataset_manifest,research_pack_task,research_project_member,research_dataset_acl,job_audit_log,stg_diagnosis,fact_diagnosis,research_project_step,research_topic,research_topic_tag,research_topic_tag_rel,research_topic_project,research_topic_achievement,job_notify_message,job_notify_rule,job_notify_channel,job_datasource,job_home_pref,job_home_saved_search,job_home_content,job_notify_pref,research_tag_bind,research_topic_dataset,job_etl_task_ctrl,research_variable_def"
+KEY_TOTAL=44
+# 34 份建表脚本，按编号顺序执行（顺序 = 依赖顺序，不要随意调整）
 # ⚠️ 这个数字由 SqlManifestTest 断言与数组实际长度一致——新增脚本时忘了改它就会红。
 #    写死数字而不是让它只存在于 ${#SQL_FILES[@]} 里，是因为现场断电中断后运维要靠
 #    「应该跑了 20 份」和日志里「已跑 12 份」对账；文档里搜不到的数字没法对账。
@@ -569,6 +569,45 @@ SQL_FILES=(
   # 所有口径条一起打不开（不像 029 那样能降级）。而它只是两列可空列，
   # 不重建表、不动数据，自动执行没有风险。
   "032_project_cohort_batch.sql"
+  # 033 是首页三件套：用户偏好、保存的检索条件、管理员运营内容。
+  # **必须自动建**：缺表时首页与设置页都走 degraded（不崩），
+  # 但「降级」意味着个性化设置一律保存失败，而用户看到的是"点了没反应"——
+  # 这类静默失效比报错难发现，也最容易让甲方判定"这条需求没做"。
+  # 纯建表 + 一条公告种子（说明该区域由谁维护），不碰任何既有表。
+  "033_home.sql"
+  # 034 是通知引擎的三件落地件：回执四列、用户偏好表、账号联系方式两列，
+  # 外加两条里程碑规则种子。**必须自动执行**：回执四列一旦缺，
+  # NotifyEngine 落库的 INSERT 会直接报 Unknown column（不是降级，是投递全失败）；
+  # 而偏好表与 mobile/email 列缺失会让「关掉的短信还在发」「取不到号就静默丢弃」重现。
+  # 三件事都是加列/建表 + 两条规则种子，可重复执行由 DbInit 的列存在检查保证。
+  "034_notify.sql"
+  # 035 是标签三类对象（主题/课题/数据集）与主题↔数据集关联。
+  # **必须自动建**：TopicService 的标签读写已切到新表，缺表时主题页的
+  # 「标签」与「数据集」两块会整块降级 —— 主题树本身还能看，但打标一律失败，
+  # 而打标的失败提示只有一句「保存失败」，现场会当成偶发问题重试。
+  # 纯建表 + 一段老表迁移（NOT EXISTS，可重复执行），不 DROP 老表。
+  "035_tags.sql"
+  # 036 是 ETL 运行控制：任务级启停表 + 研究步骤的计划日期列。
+  # **必须自动执行**：缺 job_etl_task_ctrl 时 ETL 控制页显示「不可读」，
+  # 而暂停/恢复是运维在源库维护期间的唯一刹车；缺 plan_date 时
+  # 里程碑扫描与工作台的排期输入都无从落库（会报 Unknown column）。
+  # 纯建表 + 一条可空列 + 一个索引，不改既有列。
+  "036_etl_ctrl.sql"
+  # ---------- 并行线补登：自助图件纳入研究包 ----------
+  # 037 不是本批次（T06–T09）的产物，是并行「自助可视化 → 研究包」线留下的
+  # 孤儿脚本：文件已落盘（mysql + dm 两份），但没登记进本清单，
+  # SqlManifestTest.noOrphanScripts 因此必红 —— 那个断言的作用正是
+  # 「脚本存在但不会被执行」，现场表现是 GET /api/pack/tasks 报
+  # Unknown column 'extra_figures_json'，而新装库一切正常。
+  # 这里只做登记（一条可空 ALTER，无新表），不改脚本内容；
+  # 若并行线自己补登，两边会各插一行同名项 —— 需由主理人合并时去重。
+  "037_pack_extra_figures.sql",
+  # 038 是变量字典覆盖层（research_variable_def）：只覆盖 dim_item 已有变量的
+  # 显示名/单位/分组/排序/是否启用，不新增变量、不改任何既有表。
+  # 缺这张表不会 500 —— VariableDefService 会降级成「按代码内置口径」，
+  # 变量字典页与升级前完全一致。但那意味着「运营改过的名字一个都不生效」，
+  # 而页面上没有任何东西提示这件事，故必须自动执行。
+  "038_variable_def.sql"
 )
 # 可选脚本：**刻意不放进 SQL_FILES**，部署时绝不自动执行。
 #

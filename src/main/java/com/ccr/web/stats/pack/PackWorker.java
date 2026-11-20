@@ -61,6 +61,17 @@ public class PackWorker {
     private final DeploymentProperties deploy;
 
     /**
+     * 通知引擎。可空（setter 注入）：出包与通知是两件事，没有通知引擎时
+     * 出包必须照常可用。既有测试用两参构造器造替身，加构造参数会连带改测试。
+     */
+    private com.ccr.web.notify.NotifyEngine notifyEngine;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setNotifyEngine(com.ccr.web.notify.NotifyEngine notifyEngine) {
+        this.notifyEngine = notifyEngine;
+    }
+
+    /**
      * 是否已进入运行态。
      *
      * <p>用 {@code AtomicBoolean} 而不是普通字段：{@code isRunning()} 会被
@@ -288,19 +299,55 @@ public class PackWorker {
         } catch (PackRefused refused) {
             // 业务拒绝不是故障：诊断信息要原样落到 last_error，页面逐条渲染
             store.markFailed(taskId, refused.summary());
+            emitFailed(taskId, refused.summary());
             log.info("任务 {} 因业务规则拒绝出包: {}", taskId, refused.summary());
         } catch (PackBuildException e) {
             // 技术失败（IO/渲染）：页面显原因、不显栈
             store.markFailed(taskId, e.getMessage());
+            emitFailed(taskId, e.getMessage());
             log.warn("任务 {} 出包失败: {}", taskId, e.getMessage(), e);
         } catch (Exception e) {
             store.markFailed(taskId, "出包异常终止：" + e);
+            emitFailed(taskId, "出包异常终止：" + e);
             log.error("任务 {} 出包异常终止", taskId, e);
         } catch (Throwable t) {
             // Error 级：不重新抛出——抛出去会污染线程池的未捕获异常处理器，
             // 而它对本次任务已经没有任何补救价值。写清原因后结束
             store.markFailed(taskId, "出包异常终止：" + t);
+            emitFailed(taskId, "出包异常终止：" + t);
             log.error("任务 {} 出包抛出 Error", taskId, t);
+        }
+    }
+
+    /**
+     * 出包失败 → 通知。
+     *
+     * <p><b>为什么收成一个私有方法，而不是在四个 catch 分支各写一遍</b>：
+     * 四条分支的正文完全相同，抄四遍之后一定会有一条被漏改（比如加了新的
+     * 上下文键），而症状是"某些失败能通知、某些不能"——这种不对称最难发现。
+     *
+     * <p><b>为什么整块包 try/catch</b>：通知失败绝不能让"已经记进 last_error 的失败"
+     * 变成"线程里抛出的新异常"。NotifyEngine 内部已全包，这里是第二道防线。
+     *
+     * <p>{@code bizCode} 用 {@code PACK-TASK-<id>}：<b>不用 packId</b> ——
+     * 失败的任务往往没有 packId（失败可能发生在生成之前），而空 bizCode
+     * 会让去重静默失效。
+     */
+    private void emitFailed(long taskId, String reason) {
+        try {
+            if (notifyEngine != null) {
+                java.util.Map<String, Object> ctx = new java.util.LinkedHashMap<>();
+                ctx.put("bizType", "PACK");
+                ctx.put("bizCode", "PACK-TASK-" + taskId);
+                ctx.put("taskCode", taskId);
+                java.util.Map<String, Object> vars = new java.util.LinkedHashMap<>();
+                vars.put("taskId", taskId);
+                vars.put("errorMsg", reason);
+                ctx.put("vars", vars);
+                notifyEngine.emit("PACK_FAILED", ctx);
+            }
+        } catch (Exception ignored) {
+            log.warn("出包失败通知未发出（失败原因已落库，不影响任务状态）: taskId={}", taskId);
         }
     }
 }

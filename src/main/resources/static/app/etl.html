@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>ETL 任务 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=5.2">
+    <link rel="stylesheet" href="/css/app.css?v=5.6">
 </head>
 <body>
 
@@ -23,6 +23,10 @@
         </div>
 
         <div id="noticeSlot"></div>
+        <!-- 手动执行是一条要跑几十秒到数分钟的同步请求，进度条不能挂在
+             noticeSlot 里：load() 每次刷新都会把它清空，用户正在看的
+             「请勿关闭页面」会在自动刷新后凭空消失。 -->
+        <div id="runProgress"></div>
 
         <div class="kpis" id="kpis"></div>
         <div id="kpiNote"></div>
@@ -36,6 +40,23 @@
             <div id="tableNote">
                 <p class="caption">窗口外的定时轮不执行，需用「立即执行一轮」绕过。</p>
             </div>
+        </section>
+
+        <!-- 运行控制（批次 2）：暂停 / 恢复 / 任务级启停。
+             「暂停」与「停用」是两件事，说明必须写在页面上：
+             运维在源库维护时想的是「先停一会儿」，若只有「停用」可点，
+             他会去停用一个长期配置项，然后忘了打开。 -->
+        <section class="card">
+            <h2 class="card-title">
+                运行控制
+                <span class="count">暂停＝本批不执行；停用＝不再登记新批次</span>
+            </h2>
+            <p class="caption">
+                「暂停」是临时刹车：当前批次的任务置为已暂停（不算失败），恢复后回到待执行，水位线不变。
+                「停用」是配置层面的长期关闭：不再登记新批次，历史与统计全留。
+                两者都写库，重启后保持。
+            </p>
+            <div id="controlSlot"></div>
         </section>
 
         <!-- 运行配置 -->
@@ -121,7 +142,7 @@
     }
 </style>
 
-<script src="/js/app.js?v=5.2"></script>
+<script src="/js/app.js?v=5.6"></script>
 <script>
     (function () {
         'use strict';
@@ -133,8 +154,56 @@
             failed: ['失败', 'red'],
             // 「已跳过」单独一色：它既不是成功也不是失败。
             // 用灰色与 failed 的红色区分开，避免运维把「系统主动不跑」当成故障去追
-            skipped: ['已跳过', 'gray']
+            skipped: ['已跳过', 'gray'],
+            // 批次 2：通道被暂停后，本批任务被置为 paused（不是失败）。
+            // 不给它一个独立标签，界面会把「我们主动停的」显示成红色的失败
+            paused: ['已暂停', 'amber']
         };
+
+        // 手动执行是同步请求，文案里报出「多少个任务」才对等待时长有预期。
+        // 取上一次刷新拿到的真实条数，不写死 32：通道数是会变的。
+        var LAST_TOTAL = 0;
+
+        /**
+         * 常驻执行提示。
+         *
+         * <p>刻意不放进 noticeSlot：load() 每次刷新都会清空那一格，
+         * 用户正读着的「请勿关闭页面」会在自动刷新后凭空消失。
+         */
+        function setRunProgress(text, kind) {
+            var slot = document.getElementById('runProgress');
+            if (!slot) {
+                return;
+            }
+            slot.innerHTML = '';
+            if (!text) {
+                return;
+            }
+            slot.appendChild(kind === 'error'
+                ? CCR.errorNotice(text)
+                : CCR.warnNotice(text));
+        }
+
+        /**
+         * 问一句服务端本轮还在不在跑。
+         *
+         * <p>用的是 {@code /api/etl/tasks} 里的 {@code manualRunning}：它是
+         * EtlScheduler 里那个 AtomicBoolean 的直接映射，比「看有没有 running
+         * 任务」准 —— 后者在任务全部领取完之后、批次收尾之前会短暂为 0。
+         *
+         * @returns {Promise<boolean|null>} true 在跑，false 没在跑，null 问不出来
+         */
+        async function probeManualRunning() {
+            try {
+                var d = await CCR.api('/api/etl/tasks');
+                if (!d || d.manualRunning === undefined || d.manualRunning === null) {
+                    return null;
+                }
+                return d.manualRunning === true;
+            } catch (e) {
+                return null;
+            }
+        }
 
         function tag(status) {
             var hit = STATUS_LABEL[status] || [status || '未知', 'gray'];
@@ -202,6 +271,7 @@
             }
 
             var bs = data.byStatus || {};
+            LAST_TOTAL = data.total || (data.rows || []).length || 0;
             var alive = data.schedulerAlive;
 
             // 调度线程是这一页唯一"生死"状态：它死了，其余数字都会慢慢变旧。
@@ -213,7 +283,8 @@
                     note: alive ? '按 60 秒轮询领取任务' : '数据将停止更新，需重启服务',
                     tone: alive ? '' : 'down'
                 },
-                { label: '待执行', value: CCR.n(bs.ready || 0), note: '等待领取' },
+                { label: '待执行', value: CCR.n(bs.ready || 0),
+                  note: (bs.paused || 0) > 0 ? ('另有 ' + bs.paused + ' 条已暂停') : '等待领取' },
                 { label: '成功', value: CCR.n(bs.success || 0), note: '本列表内累计' },
                 {
                     label: '失败',
@@ -313,9 +384,128 @@
             });
         }
 
+        // ---------------- 运行控制（暂停 / 恢复 / 启停） ----------------
+        /**
+         * 控制页清单。
+         *
+         * <p>数据来自 {@code /api/etl/control}：代码里的通道 ∪ 库里的配置行，
+         * DB 无行补「启用且未暂停」。只用 {@code /api/etl/tasks} 是不够的 ——
+         * 那个接口按批次列任务，一个从未跑过的通道不会出现，
+         * 运维就永远没法在界面上把它停掉。
+         */
+        async function loadControl() {
+            var slot = document.getElementById('controlSlot');
+            slot.innerHTML = '';
+            var d;
+            try {
+                d = await CCR.api('/api/etl/control');
+            } catch (e) {
+                slot.appendChild(CCR.errorNotice('运行控制加载失败：' + (e.detail || e.message)));
+                return;
+            }
+            if (d.degraded && d.note) {
+                slot.appendChild(CCR.warnNotice(d.note));
+            }
+            var rows = d.rows || [];
+            if (!rows.length) {
+                slot.innerHTML = '<div class="empty-line">没有已注册的 ETL 通道。</div>';
+                return;
+            }
+            var html = '<div class="table-wrap"><table class="etl-table"><thead><tr>' +
+                '<th style="width:264px">通道</th>' +
+                '<th style="width:82px">启停</th>' +
+                '<th style="width:150px">暂停</th>' +
+                '<th style="width:96px">批次策略</th>' +
+                '<th>备注</th>' +
+                '<th style="width:132px">操作</th>' +
+                '</tr></thead><tbody>';
+            rows.forEach(function (t) {
+                var enabled = t.enabled !== '0';
+                var paused = t.paused === '1';
+                var pauseHint = paused && t.pauseTime
+                    ? '<span class="hint">' + CCR.escape(t.pauseTime) +
+                      (t.pauseBy ? '　' + CCR.escape(t.pauseBy) : '') + '</span>'
+                    : '';
+                html += '<tr>' +
+                    '<td>' + codeCell(t.taskCode) + '</td>' +
+                    '<td>' + (enabled ? CCR.tag('启用', 'green') : CCR.tag('已停用', 'gray')) + '</td>' +
+                    '<td>' + (paused ? CCR.tag('已暂停', 'amber') : CCR.tag('正常', 'gray')) +
+                        ' ' + pauseHint + '</td>' +
+                    '<td>' + CCR.escape(t.batchStrategy || 'DAILY') + '</td>' +
+                    '<td class="err-cell">' + (t.remark ? CCR.escape(t.remark) : CCR.dash) + '</td>' +
+                    '<td>' +
+                        (paused
+                            ? '<button class="link-btn" data-resume="' + CCR.escape(t.taskCode) + '">恢复</button>'
+                            : '<button class="link-btn" data-pause="' + CCR.escape(t.taskCode) + '">暂停</button>') +
+                        ' · <button class="link-btn" data-toggle="' + CCR.escape(t.taskCode) +
+                        '" data-enabled="' + (enabled ? '0' : '1') + '">' +
+                        (enabled ? '停用' : '启用') + '</button>' +
+                    '</td></tr>';
+            });
+            slot.innerHTML = html + '</tbody></table></div>';
+
+            slot.querySelectorAll('[data-pause]').forEach(function (el) {
+                el.addEventListener('click', function () {
+                    var code = el.getAttribute('data-pause');
+                    var reason = prompt('暂停通道 ' + code + '\n\n原因（可留空，会写进任务表让其他人看到）：', '');
+                    if (reason === null) {
+                        return;
+                    }
+                    doControl('/api/etl/pause', { taskCode: code, reason: reason });
+                });
+            });
+            slot.querySelectorAll('[data-resume]').forEach(function (el) {
+                el.addEventListener('click', function () {
+                    var code = el.getAttribute('data-resume');
+                    if (!confirm('恢复通道 ' + code + '？\n\n已暂停的任务会回到待执行，水位线不会重置（不会重跑已入仓数据）。')) {
+                        return;
+                    }
+                    doControl('/api/etl/resume', { taskCode: code });
+                });
+            });
+            slot.querySelectorAll('[data-toggle]').forEach(function (el) {
+                el.addEventListener('click', function () {
+                    var code = el.getAttribute('data-toggle');
+                    var target = el.getAttribute('data-enabled');
+                    var word = target === '0' ? '停用' : '启用';
+                    if (!confirm(word + '通道 ' + code + '？\n\n' + (target === '0'
+                        ? '停用后不再登记新批次，已在队列里的任务不受影响；历史与统计全留。'
+                        : '启用后下一轮定时任务会重新登记该通道。'))) {
+                        return;
+                    }
+                    doControl('/api/etl/tasks/' + encodeURIComponent(code) +
+                        '/toggle?enabled=' + target, null);
+                });
+            });
+        }
+
+        /** 控制类操作统一出口：失败一律弹错，不做静默 */
+        async function doControl(url, body) {
+            var slot = document.getElementById('noticeSlot');
+            slot.innerHTML = '';
+            try {
+                var opt = { method: 'POST' };
+                if (body) {
+                    opt.headers = { 'Content-Type': 'application/json' };
+                    opt.body = JSON.stringify(body);
+                }
+                var r = await CCR.api(url, opt);
+                if (r.ok) {
+                    slot.appendChild(CCR.warnNotice(r.message || '已提交'));
+                } else {
+                    slot.appendChild(CCR.errorNotice(r.message || '操作失败'));
+                }
+            } catch (e) {
+                slot.appendChild(CCR.errorNotice('操作失败：' + (e.detail || e.message)));
+            }
+            await load();
+            await loadControl();
+        }
+
         (async function () {
             await CCR.shell('etl');
             await load();
+            await loadControl();
 
             document.getElementById('refreshBtn').addEventListener('click', load);
 
@@ -325,9 +515,17 @@
                     return;
                 }
                 var btn = document.getElementById('runBtn');
-                btn.disabled = true;
-                btn.textContent = '执行中…';
                 var slot = document.getElementById('noticeSlot');
+                var label = '立即执行一轮';
+                var count = LAST_TOTAL > 0 ? LAST_TOTAL : 0;
+                btn.disabled = true;
+                btn.textContent = count > 0
+                    ? '执行中…（' + count + ' 个任务，可能需数分钟）'
+                    : '执行中…（可能需数分钟）';
+                // 同步接口跑一轮可能超过反向代理的超时，页面看起来像"没反应"；
+                // 这条常驻提示是用户判断"要不要关掉页面重来"的唯一依据。
+                setRunProgress('已在后台执行，请勿关闭本页。一轮可能持续数分钟，'
+                    + '结束后会自动刷新任务列表。', 'warn');
                 try {
                     var r = await CCR.api('/api/etl/run', { method: 'POST' });
 
@@ -347,12 +545,33 @@
                             slot.appendChild(CCR.warnNotice(line + ' ' + (r.warning || '')));
                         }
                     }
+                    setRunProgress('');
                     await load();
                 } catch (e) {
-                    slot.appendChild(CCR.errorNotice('执行请求失败：' + (e.detail || e.message)));
+                    // 请求"失败"未必是执行失败：网关/代理超时截断、浏览器断网都会
+                    // 抛在这里，而服务端那一轮可能正跑得好好。先问一句服务端还在不在跑，
+                    // 直接报"执行失败"会让人以为可以放心重来，重来又会撞上
+                    // 「已有手动执行在进行中」——比不报还糟。
+                    var stillRunning = await probeManualRunning();
+                    if (stillRunning === true) {
+                        setRunProgress('请求没有返回结果，但服务端仍在后台执行本轮'
+                            + '（manualRunning=true）。稍后点「刷新」看结果，不要重复点击。', 'warn');
+                        slot.appendChild(CCR.warnNotice('界面未拿到返回，但执行仍在进行；'
+                            + '重复点击不会加速，只会被跳过。'));
+                    } else if (stillRunning === false) {
+                        setRunProgress('');
+                        slot.appendChild(CCR.errorNotice('执行失败：服务端没有在执行本轮'
+                            + '（manualRunning=false）。' + (e.detail || e.message || '')));
+                    } else {
+                        setRunProgress('');
+                        slot.appendChild(CCR.warnNotice('请求未完成，且无法确认服务端状态'
+                            + '（' + (e.detail || e.message || '') + '）。'
+                            + '请点「刷新」核对任务状态，确认没有在执行再重试。'));
+                    }
+                    await load();
                 } finally {
                     btn.disabled = false;
-                    btn.textContent = '立即执行一轮';
+                    btn.textContent = label;
                 }
             });
         })();

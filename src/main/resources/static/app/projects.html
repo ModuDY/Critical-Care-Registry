@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>科研课题 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=5.2">
+    <link rel="stylesheet" href="/css/app.css?v=5.6">
 </head>
 <body>
 
@@ -17,11 +17,20 @@
                 <p class="page-desc">课题进度与阶段管理。</p>
             </div>
             <div class="page-actions">
+                <!-- 里程碑扫描：接口限 ADMIN，故按钮也只对管理员出现。
+                     隐藏不是鉴权（接口自己校验），但不隐藏的代价是每个
+                     研究助理点一次就吃一次 403 —— 看起来像功能坏了。 -->
+                <button class="btn" id="scanBtn" type="button" hidden>扫描里程碑</button>
                 <button class="btn btn-primary" id="newBtn" type="button">新建课题</button>
             </div>
         </div>
 
         <div id="noticeSlot"></div>
+
+        <!-- 扫描结果单独一块：noticeSlot 每次 load() 都会被清空，
+             把扫描结论放进去会「刷新一下就不见了」——而用户刚点完扫描
+             最想看的就是那句「有 N 条没能送达」。 -->
+        <div id="scanNote"></div>
 
         <div class="kpis" id="kpis"></div>
         <div id="kpiNote"></div>
@@ -73,6 +82,13 @@
             <h2 class="card-title">
                 课题清单
                 <span class="count" id="total"></span>
+                <!-- 里程碑筛选（批次 2）：判据是「该课题最靠前的一个未完成步骤的
+                     计划日期」。未排期的步骤不参与判定 —— 没排期不等于逾期。 -->
+                <select id="dueFilter" class="due-filter" title="按里程碑筛选">
+                    <option value="">全部课题</option>
+                    <option value="due7">7 天内到期</option>
+                    <option value="overdue">已逾期</option>
+                </select>
             </h2>
             <div id="tableSlot"></div>
         </section>
@@ -121,9 +137,51 @@
     tr.is-closed .p-title { color: var(--sub); font-weight: 400; }
 
     .p-title { color: var(--text); font-weight: 500; }
+
+    /* 课题列需要容纳「课题名 + 说明 + 编码」三层信息。窄屏时列宽一旦被
+       其余定宽列挤到几十像素，中文就会逐字竖排；给表格一个可读下限，
+       放不下时让外层横向滚动，而不是继续压扁内容。 */
+    .project-table { min-width: 760px; }
+    .project-table th:first-child,
+    .project-table td:first-child { min-width: 220px; }
+
+    /* 1100px 以下（侧栏收窄后的常见笔记本宽度）先收起次要的「伦理批件」
+       与「登记时间」两列：课题、阶段、进度、队列与操作仍能在一屏内读完。
+       这两项在工作台仍可查看，不以牺牲主信息为代价强行塞满。 */
+    @media (max-width: 1100px) {
+        .project-table th:nth-child(7),
+        .project-table td:nth-child(7),
+        .project-table th:nth-child(8),
+        .project-table td:nth-child(8) { display: none; }
+    }
+
+    /* 里程碑筛选下拉：长得像卡片标题的一部分，不像表单控件。
+       它只影响"看哪些课题"，不影响数据本身，做成显眼按钮会让人以为
+       点一下会执行什么动作。 */
+    .due-filter {
+        font-size: 12.5px;
+        font-family: inherit;
+        padding: 4px 22px 4px 8px;
+        margin-left: 4px;
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        color: var(--text-2);
+        background-color: #FFFFFF;
+        background-image:
+            linear-gradient(45deg, transparent 50%, var(--sub) 50%),
+            linear-gradient(135deg, var(--sub) 50%, transparent 50%);
+        background-position: calc(100% - 11px) 11px, calc(100% - 7px) 11px;
+        background-size: 4px 4px, 4px 4px;
+        background-repeat: no-repeat;
+        cursor: pointer;
+        -webkit-appearance: none;
+        appearance: none;
+    }
+    .due-filter:hover { border-color: var(--navy); }
+    .due-filter:focus { outline: none; border-color: var(--navy); }
 </style>
 
-<script src="/js/app.js?v=5.2"></script>
+<script src="/js/app.js?v=5.6"></script>
 <script>
     (function () {
         'use strict';
@@ -179,14 +237,42 @@
             return CCR.tag(hit[0], hit[1]);
         }
 
+        /**
+         * 里程碑单元格：只显示「最近的未完成步骤」。
+         *
+         * <p>口径与筛选严格一致：{@code dueDays} 只在「7 天内到期」筛选时下发，
+         * {@code overdueDays} 只在「已逾期」时下发。两者都没有说明该行是
+         * 「今天到期以外的边界情况」——此时按日期直显，不做二次判断，
+         * 免得这里算出「还剩 0 天」而筛选认为它不算到期。
+         */
+        function milestoneCell(p) {
+            var tone;
+            var text;
+            if (p.overdueDays != null) {
+                tone = 'red';
+                text = '逾期 ' + p.overdueDays + ' 天';
+            } else if (p.dueDays != null) {
+                tone = 'amber';
+                text = p.dueDays === 0 ? '今天到期' : '还剩 ' + p.dueDays + ' 天';
+            } else {
+                tone = 'gray';
+                text = '已排期';
+            }
+            var sub = '<div class="cell-sub">' +
+                CCR.escape(CCR.stepName(p.nextDueStep)) +
+                (p.nextDueDate ? '　' + CCR.escape(p.nextDueDate) : '') + '</div>';
+            return CCR.tag(text, tone) + sub;
+        }
+
         async function load() {
             CCR.skeleton.band(document.getElementById('kpis'), 4);
             CCR.skeleton.table(document.getElementById('tableSlot'), 6,
                 [26, 14, 12, 16, 10, 12]);
 
             var data;
+            var due = document.getElementById('dueFilter').value;
             try {
-                data = await CCR.api('/api/projects');
+                data = await CCR.api('/api/projects' + (due ? '?due=' + encodeURIComponent(due) : ''));
             } catch (e) {
                 document.getElementById('noticeSlot').innerHTML = '';
                 document.getElementById('noticeSlot').appendChild(
@@ -244,16 +330,25 @@
                 rows.length ? rows.length + ' 个' : '';
 
             if (!rows.length) {
-                document.getElementById('tableSlot').innerHTML =
-                    '<div class="empty">' +
-                    '<div class="t">还没有课题</div>' +
-                    '<div class="d">点右上角「新建课题」开始登记。</div></div>';
+                // 筛选为空 ≠ 一个课题都没有：文案必须分开，
+                // 否则「已逾期」筛出 0 条时会显示「还没有课题，点右上角新建」。
+                document.getElementById('tableSlot').innerHTML = due
+                    ? '<div class="empty">' +
+                      '<div class="t">没有符合筛选条件的课题</div>' +
+                      '<div class="d">' +
+                      (due === 'overdue' ? '当前没有已逾期的未完成步骤。' : '近 7 天内没有到期的未完成步骤。') +
+                      '把筛选切回「全部课题」可以看到全部。</div></div>'
+                    : '<div class="empty">' +
+                      '<div class="t">还没有课题</div>' +
+                      '<div class="d">点右上角「新建课题」开始登记。</div></div>';
                 return;
             }
 
             // 列序按阅读顺序：先"这是什么"（名称、负责人），
             // 再"到哪一步了"（阶段、进度、状态），最后是标识与操作。
-            var html = '<table><thead><tr>' +
+            // 外层 table-wrap 与 min-width 是窄屏兜底：表格宁可横向滚动，
+            // 也不能把「课题」列压到只剩一个汉字的宽度（逐字竖排）。
+            var html = '<div class="table-wrap"><table class="project-table"><thead><tr>' +
                 '<th>课题</th>' +
                 '<th style="width:88px">负责人</th>' +
                 '<th style="width:132px">阶段</th>' +
@@ -263,6 +358,7 @@
                 '<th style="width:124px">伦理批件</th>' +
                 '<th style="width:128px" class="num">登记时间</th>' +
                 '<th style="width:112px">操作</th>' +
+                (due ? '<th style="width:150px">里程碑</th>' : '') +
                 '</tr></thead><tbody>';
 
             rows.forEach(function (p) {
@@ -315,9 +411,12 @@
                     '<td><a class="link-btn" href="/app/workspace?code='
                         + encodeURIComponent(code) + '">工作台</a>'
                         + ' <button class="link-btn" data-del="' + CCR.escape(code) + '">删除</button></td>' +
+                    // 里程碑列只在筛选时出现：不筛选时这一列全是空的，
+                    // 白占 150px 并把「进度」挤出首屏。
+                    (due ? '<td>' + milestoneCell(p) + '</td>' : '') +
                     '</tr>';
             });
-            html += '</tbody></table>';
+            html += '</tbody></table></div>';
             document.getElementById('tableSlot').innerHTML = html;
 
             // 原地改阶段：change 即提交，失败则回滚下拉到原值
@@ -362,12 +461,70 @@
             });
         }
 
+        /**
+         * 手动扫一次里程碑（仅管理员）。
+         *
+         * <p><b>为什么页面要留这个入口</b>：定时扫描每天 08:00 才跑一次，
+         * 而「删掉没配负责人的课题之后提醒是不是就不再发给管理员了」这种事
+         * 只在验收时想知道 —— 等到第二天早上再看一遍是不现实的。
+         *
+         * <p><b>三个数必须分开显示</b>：逾期 / 临期 / 已发出。
+         * 只显示「已发出 N 条」时，N=0 既可能是「没有到期步骤」，
+         * 也可能是「有步骤但一个人都没解析出来」—— 后者是配置缺了，
+         * 前者是正常。所以再单独提示 unroutable。
+         */
+        async function runMilestoneScan() {
+            var btn = document.getElementById('scanBtn');
+            var box = document.getElementById('scanNote');
+            btn.disabled = true;
+            btn.textContent = '扫描中…';
+            box.innerHTML = '';
+            try {
+                var r = await CCR.api('/api/projects/steps/milestone-scan', { method: 'POST' });
+                if (r.error) {
+                    throw new Error(r.error);
+                }
+                if (r.degraded && r.note) {
+                    box.appendChild(CCR.warnNotice(r.note));
+                } else {
+                    box.appendChild(CCR.notice('info', '里程碑扫描',
+                        '逾期 ' + (r.overdue || 0) + ' 条、临期 ' + (r.due || 0)
+                        + ' 条，已发出 ' + (r.emitted || 0) + ' 条通知'
+                        + (r.scannedAt ? '（' + CCR.escape(String(r.scannedAt).replace('T', ' ')) + '）' : '')
+                        + '。'));
+                }
+                if ((r.unroutable || 0) > 0) {
+                    box.appendChild(CCR.notice('warn', '未能送达',
+                        '有 ' + r.unroutable + ' 条里程碑因课题无负责人/成员未能送达。'
+                        + '逾期提醒已转给管理员；临期提醒不兜底 —— '
+                        + '请给这些课题指定负责人（或加一名成员）。'));
+                }
+                await load();
+            } catch (e) {
+                box.appendChild(CCR.errorNotice('扫描失败：' + (e.detail || e.message)));
+            } finally {
+                btn.disabled = false;
+                btn.textContent = '扫描里程碑';
+            }
+        }
+
         (async function () {
-            await CCR.shell('projects');
+            var session = await CCR.shell('projects');
             await load();
+
+            if (session && session.role === 'ADMIN') {
+                var scanBtn = document.getElementById('scanBtn');
+                scanBtn.hidden = false;
+                scanBtn.addEventListener('click', runMilestoneScan);
+            }
 
             document.getElementById('newBtn').addEventListener('click', openForm);
             document.getElementById('cancelBtn').addEventListener('click', closeForm);
+
+            // 里程碑筛选：change 即重新取数（服务端过滤，不在前端筛已取回的页）
+            // 前端筛会漏：筛选条件是"未完成且已排期的最早一步"，
+            // 那一步可能不在当前这一页的行里。
+            document.getElementById('dueFilter').addEventListener('change', load);
 
             document.getElementById('projectForm').addEventListener('submit', async function (e) {
                 e.preventDefault();

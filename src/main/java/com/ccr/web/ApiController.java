@@ -77,6 +77,20 @@ public class ApiController {
         this.etl = etl;
     }
 
+    /**
+     * 里程碑扫描器（批次 2）。
+     *
+     * <p><b>按字段注入，不进军构造器</b>：上面的类注释已写明「参数已到 9 个，
+     * 下一轮应改为按需注入」。本轮正好是那一轮 —— 而
+     * {@code CohortApiTest} 里有一处 {@code new ApiController(auth, deploy, query,
+     * null, null, null, null, null, null)}，加第 10 个位置参数会让它编译失败，
+     * 且位置错位不会报类型错（多个服务返回 {@code Map}）。
+     *
+     * <p>单测不注入时为 null，{@link #milestoneScan} 返回降级响应而不是 NPE。
+     */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.ccr.schedule.MilestoneScanner milestones;
+
     @GetMapping("/dashboard/kpis")
     public Map<String, Object> kpis() {
         return query.kpis();
@@ -292,8 +306,9 @@ public class ApiController {
      * 现改为读 {@code research_project} 表。
      */
     @GetMapping("/projects")
-    public Map<String, Object> projects(jakarta.servlet.http.HttpServletRequest req) {
-        Map<String, Object> m = projects.list();
+    public Map<String, Object> projects(jakarta.servlet.http.HttpServletRequest req,
+                                        @RequestParam(required = false) String due) {
+        Map<String, Object> m = projects.list(due);
         filterVisibleProjects(m, session(req));
         return m;
     }
@@ -348,12 +363,17 @@ public class ApiController {
      *
      * <p>原先没有角色校验：任何登录用户（包括只读）都能建课题。
      * 只读角色的存在意义就是「不产生数据资产」，能建课题就名不副实了。
+     *
+     * <p>把会话用户一并传下去写进 {@code create_by}：它既是 A4 审计里
+     * 「这个课题谁建的」的唯一依据，也是里程碑提醒 `@owner` 第四级回退
+     * （{@code create_by} → {@code job_sys_user}）能解析出人的前提。
      */
     @PostMapping("/projects")
     public Map<String, Object> createProject(@RequestBody Map<String, String> body,
                                              jakarta.servlet.http.HttpServletRequest req) {
         requireWriter(req);
-        return projects.create(body);
+        AuthService.Session s = session(req);
+        return projects.create(body, s == null ? null : s.user());
     }
 
     /**
@@ -417,6 +437,52 @@ public class ApiController {
         requireWriter(req);
         requireProjectMember(req, code);
         return projects.clearStep(code, key);
+    }
+
+    /**
+     * 设置某一步的计划完成日期（里程碑的输入）。
+     *
+     * <p>body: {@code {planDate:"2026-12-01"}}；传空串表示<b>取消排期</b>。
+     * 与「确认完成」分两个端点：排期不是完成，混在一个接口里会让
+     * 「只改了日期」也触发 {@code done_time} 的写入。
+     */
+    @PostMapping("/projects/{code}/steps/{key}/plan")
+    public Map<String, Object> setProjectStepPlan(@PathVariable String code,
+                                                  @PathVariable String key,
+                                                  @RequestBody(required = false) Map<String, Object> body,
+                                                  jakarta.servlet.http.HttpServletRequest req) {
+        requireWriter(req);
+        requireProjectMember(req, code);
+        Object raw = body == null ? null : body.get("planDate");
+        return projects.setStepPlan(code, key, raw == null ? null : String.valueOf(raw));
+    }
+
+    /**
+     * 手动扫一次里程碑（ADMIN）。
+     *
+     * <p><b>存在的理由</b>：扫描器每天 08:00 跑一次。没有这个入口，
+     * 验收「提醒能不能发出去」就必须等到第二天早上——而部署验收通常只有半小时。
+     * 它直接调 {@code runOnce(LocalDate.now())}，与定时路径<b>同一段代码</b>，
+     * 不是另一套逻辑。
+     */
+    @PostMapping("/projects/steps/milestone-scan")
+    public Map<String, Object> milestoneScan(jakarta.servlet.http.HttpServletRequest req) {
+        requireAdmin(req);
+        if (milestones == null) {
+            // 单测手工构造本类时不会注入该依赖。返回降级而不是 NPE：
+            // 500 会让人以为是扫描逻辑坏了，而真实原因只是「测试里没装它」
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("degraded", true);
+            m.put("note", "里程碑扫描器未注入（单测环境），未执行扫描");
+            m.put("due", 0);
+            m.put("overdue", 0);
+            m.put("emitted", 0);
+            // 与正常分支返回同一组键：页面按 unroutable > 0 提示，
+            // 缺这个键会让「降级」表现成「一切正常」，而两者要处置的方向完全不同
+            m.put("unroutable", 0);
+            return m;
+        }
+        return milestones.runOnce(java.time.LocalDate.now());
     }
 
     /** 软删课题（del_flag=1），不物理删除以免破坏论文可复现性 */

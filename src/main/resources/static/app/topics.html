@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>科研主题 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=5.2">
+    <link rel="stylesheet" href="/css/app.css?v=5.6">
 </head>
 <body>
 
@@ -155,6 +155,54 @@
                             <button class="btn btn-sm" type="submit">关联</button>
                         </form>
                         <div class="table-wrap" id="projectTable"></div>
+                    </section>
+
+                    <!-- 数据集：详情页第二段（课题 → 数据集 → 成果）。
+                         无 READ 权限的数据集只显示编码与「无权限访问」，
+                         行数与字段数不下发 —— 样本量本身就是敏感信息。 -->
+                    <section class="card">
+                        <h2 class="card-title">
+                            数据集
+                            <span class="count">主题下可用的已构建数据；无权限的不显示行数</span>
+                        </h2>
+                        <form id="dsLinkForm" class="tp-inline-form">
+                            <select id="dsPick"></select>
+                            <select id="dsRelation">
+                                <option value="CORE">主要数据</option>
+                                <option value="RELATED">相关数据</option>
+                                <option value="REFERENCE">仅引用</option>
+                            </select>
+                            <button class="btn btn-sm" type="submit">关联</button>
+                        </form>
+                        <div class="table-wrap" id="dsTable"></div>
+                    </section>
+
+                    <!-- 跨课题联合分析：合并 + 口径对照。
+                         常驻一句限制说明 —— 行数看起来就像样本量，
+                         不写清楚一定会被当成研究结论引用。 -->
+                    <section class="card">
+                        <h2 class="card-title">
+                            跨课题联合分析
+                            <span class="count">合并队列与口径对照，不是统计模型</span>
+                        </h2>
+                        <p class="tp-note">
+                            本结果只做队列合并与口径对照，不替代统计分析与建模。
+                            合并键为 stay_id；同一患者在多课题取值不同时取 MAX，本视图不做跨课题取值冲突检测。
+                        </p>
+                        <p class="tp-note">
+                            当前宽表列集固定（每次构建都是同一组列），所以「仅在部分课题存在的列」通常为空；
+                            该分支在宽表支持按变量子集裁剪后才会真正出现，届时缺失课题的值显示为 NULL。
+                            看不到「部分列」不是出错。
+                        </p>
+                        <div class="tp-union-bar">
+                            <div class="tp-union-picks" id="unionPicks"></div>
+                            <label class="tp-check">
+                                <input type="checkbox" id="unionCommonOnly"> 仅看公共列
+                            </label>
+                            <button class="btn btn-sm" id="btnUnion" type="button">运行合并</button>
+                            <button class="btn btn-sm" id="btnUnionExport" type="button">导出 CSV</button>
+                        </div>
+                        <div id="unionResult"></div>
                     </section>
 
                     <section class="card">
@@ -323,7 +371,7 @@
     }
 </style>
 
-<script src="/js/app.js?v=5.2"></script>
+<script src="/js/app.js?v=5.6"></script>
 <script>
     (async function () {
         var session = await CCR.shell('topics');
@@ -336,6 +384,8 @@
 
         var TOPICS = [], TAGS = [], PROJECTS = [], CUR = null, DETAIL = null;
         var CAN_WRITE = false;
+        /** 「能看」与「能带走」是两件事：联表导出走 EXPORT 能力，单独判 */
+        var CAN_EXPORT = false;
 
         var $ = function (id) { return document.getElementById(id); };
 
@@ -355,8 +405,13 @@
         try {
             var perm = await CCR.api('/api/permissions');
             CAN_WRITE = !!perm.PROJECT_WRITE;
+            CAN_EXPORT = !!perm.EXPORT;
         } catch (e) {
             CAN_WRITE = false;
+            CAN_EXPORT = false;
+        }
+        if (!CAN_EXPORT) {
+            $('btnUnionExport').hidden = true;
         }
         if (!CAN_WRITE) {
             $('btnNew').hidden = true;
@@ -403,9 +458,237 @@
             }).join('');
         }
 
+        // ---------------- 数据集（批次 2） ----------------
+        var DATASETS = [], DS_OPTIONS = [], UNION = null;
+
+        /**
+         * 主题下的数据集。
+         *
+         * <p>行数与字段数由后端按 ACL 决定是否下发：无 READ 时是 null，
+         * 这里显示「无权限访问」而不是 0 —— 0 是一个「这个课题没有数据」的
+         * 错误结论，而真实原因是「你没权限看」。
+         */
+        async function loadDatasets(code) {
+            try {
+                var d = await CCR.api('/api/topics/' + encodeURIComponent(code) + '/datasets');
+                DATASETS = d.rows || [];
+                if (d.degraded) notice(d.note || '主题数据集关联表不可读', true);
+            } catch (e) {
+                DATASETS = [];
+            }
+            renderDsTable();
+            renderUnionPicks();
+        }
+
+        function renderDsTable() {
+            if (!DATASETS.length) {
+                $('dsTable').innerHTML = '<div class="empty-line">尚未关联数据集。' +
+                    '关联后的数据集会出现在跨课题联合分析的候选项里。</div>';
+                return;
+            }
+            var h = '<table><thead><tr><th>数据集编码</th><th>名称</th><th>关系</th>' +
+                '<th>行数</th><th>列数</th><th>构建状态</th><th>最近构建</th>' +
+                (CAN_WRITE ? '<th></th>' : '') + '</tr></thead><tbody>';
+            DATASETS.forEach(function (d) {
+                h += '<tr><td class="cell-code">' + CCR.escape(d.datasetCode) + '</td>' +
+                    '<td>' + CCR.escape(d.datasetName || '—') + '</td>' +
+                    '<td>' + CCR.escape(dsRelLabel(d.relationType)) + '</td>' +
+                    '<td class="num">' + (d.accessible ? CCR.n(d.rowCount) : '无权限') + '</td>' +
+                    '<td class="num">' + (d.accessible ? CCR.n(d.columnCount) : '—') + '</td>' +
+                    '<td>' + CCR.escape(d.buildStatus || '—') + '</td>' +
+                    '<td>' + CCR.escape(d.accessible ? (d.lastBuildTime || '—') : '—') + '</td>' +
+                    (CAN_WRITE ? '<td><button class="btn" data-unlinkds="' + CCR.escape(d.datasetCode) +
+                        '" type="button">解除</button></td>' : '') + '</tr>';
+            });
+            $('dsTable').innerHTML = h + '</tbody></table>';
+        }
+
+        function dsRelLabel(r) {
+            return { CORE: '主要数据', RELATED: '相关', REFERENCE: '仅引用' }[r] || r;
+        }
+
+        /** 可选数据集清单：只能关联自己有 READ 的数据集（无权限的关联上去也打不开） */
+        async function loadDatasetOptions() {
+            try {
+                var d = await CCR.api('/api/datasets');
+                DS_OPTIONS = d.rows || d.datasets || [];
+            } catch (e) {
+                DS_OPTIONS = [];
+            }
+            var sel = $('dsPick');
+            if (!DS_OPTIONS.length) {
+                sel.innerHTML = '<option value="">没有可选数据集</option>';
+                return;
+            }
+            sel.innerHTML = '<option value="">选择数据集…</option>' + DS_OPTIONS.map(function (x) {
+                return '<option value="' + CCR.escape(x.datasetCode || x.code) + '">' +
+                    CCR.escape((x.datasetCode || x.code) + '　' + (x.datasetName || x.name || '')) +
+                    '</option>';
+            }).join('');
+        }
+
+        $('dsLinkForm').addEventListener('submit', async function (ev) {
+            ev.preventDefault();
+            var dc = $('dsPick').value;
+            if (!dc) { notice('先选一个数据集', true); return; }
+            try {
+                var r = await CCR.api('/api/topics/' + encodeURIComponent(CUR) + '/datasets', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ datasetCode: dc, relationType: $('dsRelation').value })
+                });
+                notice(r.message, !r.ok);
+                if (r.ok) { await loadDatasets(CUR); }
+            } catch (e) {
+                notice(e.detail || e.message, true);
+            }
+        });
+
+        // ---------------- 跨课题联合分析 ----------------
+        function renderUnionPicks() {
+            var list = (DETAIL && DETAIL.projects) || [];
+            if (!list.length) {
+                $('unionPicks').innerHTML = '<span class="hint">先关联至少两个课题，才能做联合分析。</span>';
+                return;
+            }
+            $('unionPicks').innerHTML = list.map(function (p) {
+                return '<label class="tp-check"><input type="checkbox" class="union-pick" value="' +
+                    CCR.escape(p.projectCode) + '" checked> ' +
+                    CCR.escape(p.projectCode + '　' + (p.projectName || '')) + '</label>';
+            }).join('');
+        }
+
+        function pickedProjects() {
+            var out = [];
+            document.querySelectorAll('.union-pick').forEach(function (el) {
+                if (el.checked) out.push(el.value);
+            });
+            return out;
+        }
+
+        $('btnUnion').addEventListener('click', async function () {
+            if (!CUR) return;
+            var codes = pickedProjects();
+            if (codes.length < 2) { notice('至少勾选 2 个课题', true); return; }
+            $('btnUnion').disabled = true;
+            try {
+                UNION = await CCR.api('/api/topics/' + encodeURIComponent(CUR) + '/union', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        projectCodes: codes,
+                        commonOnly: $('unionCommonOnly').checked
+                    })
+                });
+                renderUnion();
+            } catch (e) {
+                notice(e.detail || e.message, true);
+            } finally {
+                $('btnUnion').disabled = false;
+            }
+        });
+
+        /**
+         * 渲染合并结果。
+         *
+         * <p>页面只渲染前 40 列 / 200 行：一个宽表有几百列，
+         * 一次性铺进 DOM 会让浏览器卡到无法滚动，而这页的用途是
+         * 「看一眼合并对不对」，全量应该走导出。
+         */
+        function renderUnion() {
+            if (!UNION) return;
+            if (!UNION.ok) {
+                var ex = (UNION.excluded || []).map(function (x) {
+                    return '<li>' + CCR.escape(x.projectCode || '?') + '：' + CCR.escape(x.reason) + '</li>';
+                }).join('');
+                $('unionResult').innerHTML = '<div class="notice n-bad"><span class="b">' +
+                    CCR.escape(UNION.message || '合并失败') + '</span></div>' +
+                    (ex ? '<ul class="tp-excluded">' + ex + '</ul>' : '');
+                return;
+            }
+            var c = UNION.counts || {};
+            var head = '<div class="tp-counts">' +
+                countCell('各课题行数之和', c.sumRows, '各课题数据集 row_count 相加') +
+                countCell('合并去重后', c.mergedRows, '按 stay_id 去重后的行数') +
+                countCell('重叠行数', c.overlapRows, '同一患者被多个课题各计一次') +
+                '</div>';
+
+            var partial = (UNION.columns && UNION.columns.partial) || [];
+            var partHtml = partial.length
+                ? '<div class="tp-partial"><span class="tp-label">部分列（缺失课题为 NULL）</span>' +
+                    partial.slice(0, 40).map(function (p) {
+                        return '<span class="tag">' + CCR.escape(p.name) + '　' +
+                            CCR.escape((p.projects || []).join(',')) + '</span>';
+                    }).join(' ') +
+                    (partial.length > 40 ? ' <span class="hint">…共 ' + partial.length + ' 列</span>' : '') +
+                    '</div>'
+                : '';
+
+            var cov = (UNION.coverage || []).map(function (x) {
+                return '<tr><td class="cell-code">' + CCR.escape(x.projectCode) + '</td>' +
+                    '<td class="num">' + CCR.n(x.n) + '</td>' +
+                    '<td class="hint">' + CCR.escape(varsDigest(x.vars)) + '</td></tr>';
+            }).join('');
+
+            var rows = UNION.rows || [];
+            var cols = ((UNION.columns && UNION.columns.all) || []).slice(0, 40);
+            var table = '<table><thead><tr><th>stay_id</th>' + cols.map(function (k) {
+                return '<th>' + CCR.escape(k) + '</th>';
+            }).join('') + '</tr></thead><tbody>';
+            rows.slice(0, 200).forEach(function (r) {
+                table += '<tr><td class="cell-code">' + CCR.escape(r.stay_id == null ? '—' : r.stay_id) + '</td>' +
+                    cols.map(function (k) {
+                        var v = r[k];
+                        return '<td>' + (v == null ? CCR.dash : CCR.escape(String(v))) + '</td>';
+                    }).join('') + '</tr>';
+            });
+            table += '</tbody></table>';
+
+            var exHtml = (UNION.excluded || []).length
+                ? '<ul class="tp-excluded">' + UNION.excluded.map(function (x) {
+                    return '<li>' + CCR.escape(x.projectCode || '?') + '：' + CCR.escape(x.reason) + '</li>';
+                }).join('') + '</ul>'
+                : '';
+
+            $('unionResult').innerHTML = head + partHtml + exHtml +
+                '<h3 class="tp-sub">各课题覆盖率（分母为人，不是行数）</h3>' +
+                '<div class="table-wrap"><table><thead><tr><th>课题</th><th>人数</th>' +
+                '<th>变量非空人数</th></tr></thead><tbody>' + cov + '</tbody></table></div>' +
+                '<h3 class="tp-sub">合并结果' +
+                (UNION.total > rows.length ? '（仅显示前 ' + rows.length + ' 行 / 共 ' +
+                    CCR.n(UNION.total) + ' 行，导出看全量）' : '') + '</h3>' +
+                '<div class="table-wrap">' + table + '</div>' +
+                '<p class="tp-note">' + CCR.escape(UNION.note || '') + '</p>';
+        }
+
+        function countCell(label, value, note) {
+            return '<div class="tp-count"><span class="k">' + CCR.escape(label) + '</span>' +
+                '<span class="v">' + CCR.n(value || 0) + '</span>' +
+                '<span class="n">' + CCR.escape(note) + '</span></div>';
+        }
+
+        /** 覆盖率太多变量时只摘要前 6 个，其余给个数 —— 一屏 300 个数字没人读 */
+        function varsDigest(vars) {
+            if (!vars) return '—';
+            var keys = Object.keys(vars);
+            var head = keys.slice(0, 6).map(function (k) { return k + '=' + vars[k]; }).join(' · ');
+            return keys.length > 6 ? head + ' …共 ' + keys.length + ' 个变量' : head;
+        }
+
+        $('btnUnionExport').addEventListener('click', function () {
+            if (!CUR) return;
+            var codes = pickedProjects();
+            if (!codes.length) codes = ((DETAIL && DETAIL.projects) || []).map(function (p) {
+                return p.projectCode;
+            });
+            var url = '/api/topics/' + encodeURIComponent(CUR) + '/union/export?projectCodes=' +
+                encodeURIComponent(codes.join(',')) +
+                '&commonOnly=' + ($('unionCommonOnly').checked ? 'true' : 'false');
+            // 用新窗口而不是 fetch：导出要走浏览器的下载流程（保留文件名与 BOM），
+            // fetch 拿到的是字符串，前端再落盘会丢掉 Content-Disposition
+            window.open(url, '_blank');
+        });
+
         // ---------------- 指标 ----------------
-        function renderKpi(s) {
-            CCR.renderKpiBand($('kpis'), [
+        function renderKpi(s) {            CCR.renderKpiBand($('kpis'), [
                 { label: '主题总数', value: CCR.n(s.total || 0), note: '含各级子主题' },
                 { label: '一级方向', value: CCR.n(s.roots || 0), note: '树根节点数' },
                 { label: '在研', value: CCR.n(s.active || 0), note: '状态为 ACTIVE' },
@@ -509,6 +792,9 @@
                 DETAIL = d;
                 if (!silent) notice('');
                 renderDetail();
+                // 数据集与联合分析都在详情之下，跟着 CUR 一起刷新：
+                // 切主题时不刷新会出现「页头是 A、数据集还是 B 的」
+                await loadDatasets(code);
             } catch (e) {
                 notice(e.detail || e.message, true);
             }
@@ -590,6 +876,7 @@
             $('linkForm').hidden = !CAN_WRITE;
             $('achForm').hidden = !CAN_WRITE;
             $('btnAddTag').hidden = !CAN_WRITE;
+            $('dsLinkForm').hidden = !CAN_WRITE;
         }
 
         function meta(k, v) {
@@ -752,6 +1039,17 @@
                     notice(r3.message, !r3.ok);
                     if (r3.ok) await load();
                 } catch (e) { notice(e.detail || e.message, true); }
+                return;
+            }
+            var ud = ev.target.closest('[data-unlinkds]');
+            if (ud) {
+                if (!window.confirm('解除该数据集与主题的关联？数据集本身不会被删除。')) return;
+                try {
+                    var r4 = await CCR.api('/api/topics/' + encodeURIComponent(CUR) + '/datasets/' +
+                        encodeURIComponent(ud.getAttribute('data-unlinkds')), { method: 'DELETE' });
+                    notice(r4.message, !r4.ok);
+                    if (r4.ok) await loadDatasets(CUR);
+                } catch (e) { notice(e.detail || e.message, true); }
             }
         });
 
@@ -805,6 +1103,7 @@
         // ---------------- 启动 ----------------
         await load();
         await loadProjects();
+        await loadDatasetOptions();
 
         /**
          * 从课题工作台「所属主题」点进来时的定位。
