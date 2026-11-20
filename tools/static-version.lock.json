@@ -1,12 +1,12 @@
 {
   "assets": {
     "/css/app.css": {
-      "version": "4.9",
-      "hash": "e90b8f3e66a0"
+      "version": "5.0",
+      "hash": "792bc70541cb"
     },
     "/js/app.js": {
-      "version": "4.7",
-      "hash": "b15245cdf8b7"
+      "version": "4.8",
+      "hash": "5c81265ca598"
     },
     "/js/vendor/chart.umd.js": {
       "version": "4.7",

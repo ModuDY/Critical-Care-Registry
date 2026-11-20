@@ -171,12 +171,9 @@
         const side = document.createElement('aside');
         side.className = 'side';
 
-        // 分组带序号：01 / 02 / 03。八个入口分三组后，序号让"我在第几段"
-        // 有位置感；纯文字组名在深底上只是一行灰字，容易被当成分隔线跳过。
         let navHtml = '';
-        CCR.NAV.forEach(function (g, gi) {
+        CCR.NAV.forEach(function (g) {
             navHtml += '<div class="grp">' +
-                '<span class="grp-no">0' + (gi + 1) + '</span>' +
                 '<span class="grp-t">' + CCR.escape(g.group) + '</span>' +
                 '</div>';
             g.items.forEach(function (n) {

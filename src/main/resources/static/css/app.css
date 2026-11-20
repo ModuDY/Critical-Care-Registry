@@ -240,23 +240,11 @@ a:hover { color: var(--navy-hover); }
     overflow-y: auto;
 }
 
-/* 导航分组：序号 + 组名。
-   纯文字组名在深底上只是一行灰字，容易被当成分隔线跳过；
-   等宽序号 01/02/03 让它读作"章节编号"，与主区的眉标同一套编号语言。 */
+/* 导航分组：组名。 */
 .side-nav .grp {
-    display: flex;
-    align-items: baseline;
-    gap: 8px;
     padding: 22px 20px 7px;
     letter-spacing: 0;
     color: #7E90A4;
-}
-
-.side-nav .grp-no {
-    font-family: var(--mono);
-    font-size: 11px;
-    color: var(--brass-soft);
-    font-variant-numeric: tabular-nums;
 }
 
 .side-nav .grp-t { font-size: 11px; }
