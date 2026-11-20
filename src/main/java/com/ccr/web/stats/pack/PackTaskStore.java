@@ -105,7 +105,7 @@ public class PackTaskStore {
 
     /** 任务行读取用的列清单，{@code find} 与 {@code list} 共用，避免两处字段顺序错位 */
     private static final String COLUMNS =
-            "id, dataset_code, filter_json, group_key, pack_id, export_code, fingerprint, "
+            "id, dataset_code, filter_json, extra_figures_json, group_key, pack_id, export_code, fingerprint, "
                     + "recipient, purpose, run_status, done_count, total_count, file_count, "
                     + "file_size, zip_path, heartbeat_time, last_error, export_by, export_ip, "
                     + "create_time ";
@@ -131,11 +131,11 @@ public class PackTaskStore {
      */
     static final String SQL_CREATE =
             "INSERT INTO " + SCHEMA_PLACEHOLDER + ".research_pack_task "
-                    + "(dataset_code, filter_json, group_key, export_code, recipient, purpose, "
+                    + "(dataset_code, filter_json, extra_figures_json, group_key, export_code, recipient, purpose, "
                     + " pack_note, run_status, done_count, total_count, file_count, file_size, "
                     + " export_by, export_ip, del_flag, create_by, create_time, update_time, "
                     + " heartbeat_time) "
-                    + "VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', 0, ?, 0, 0, ?, ?, '0', ?, ?, ?, ?)";
+                    + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', 0, ?, 0, 0, ?, ?, '0', ?, ?, ?, ?)";
 
     /**
      * 取回刚插入行的 id。
@@ -384,6 +384,9 @@ public class PackTaskStore {
                 int i = 1;
                 ps.setString(i++, spec.datasetCode());
                 ps.setString(i++, spec.filterJson());
+                // 附加图规格与 filter_json 同一纪律：原文入库、重放不再向 HTTP 要。
+                // 空规格写 NULL，升级前的老任务行与该形态完全一致
+                ps.setString(i++, PackExtraFigures.toJson(spec.extraFigureSpecs()));
                 ps.setString(i++, spec.groupKey());
                 ps.setString(i++, exportCode);
                 ps.setString(i++, spec.recipient());
@@ -395,7 +398,7 @@ public class PackTaskStore {
                 ps.setString(i++, spec.user());
                 ps.setTimestamp(i++, Timestamp.from(now));
                 ps.setTimestamp(i++, Timestamp.from(now));
-                // 第 14 个参数：heartbeat_time。理由见 SQL_CREATE 的注释——
+                // 第 15 个参数：heartbeat_time。理由见 SQL_CREATE 的注释——
                 // 不写它，这一行从落库那一刻就 stale
                 ps.setTimestamp(i, Timestamp.from(now));
                 ps.executeUpdate();
@@ -885,7 +888,10 @@ public class PackTaskStore {
                 rs.getString("last_error"),
                 rs.getString("export_by"),
                 rs.getString("export_ip"),
-                created == null ? null : created.toInstant());
+                created == null ? null : created.toInstant(),
+                // NULL / 空串不在这一层丢弃：原样带到 PackTaskRow，由
+                // PackExtraFigures.fromJson 统一归一成 List.of()，格式坏时明确拒绝重放
+                rs.getString("extra_figures_json"));
     }
 
     private static void requireText(String v, String field) {
@@ -929,6 +935,8 @@ public class PackTaskStore {
      * @param exportBy      发起人
      * @param exportIp      来源 IP
      * @param createTime    创建时间
+     * @param extraFiguresJson 附加图规格的入库 JSON 原文；NULL/空串表示老任务，
+     *                         重放时归一成空列表，走的仍是 24 件路径
      */
     public record PackTaskRow(long taskId, String datasetCode, String filterJson,
                               String groupKey, String packId, String exportCode,
@@ -936,7 +944,25 @@ public class PackTaskStore {
                               PackStatus status, int doneCount, int totalCount,
                               int fileCount, long fileSize, String zipPath,
                               Instant heartbeatTime, String lastError,
-                              String exportBy, String exportIp, Instant createTime) {
+                              String exportBy, String exportIp, Instant createTime,
+                              String extraFiguresJson) {
+
+        /**
+         * 升级前的 19 参构造形态：没有附加图列，等价于该列为 NULL。
+         * 保留它是为了让所有老调用点零改动，且老任务仍走 24 件路径。
+         */
+        public PackTaskRow(long taskId, String datasetCode, String filterJson,
+                           String groupKey, String packId, String exportCode,
+                           String fingerprint, String recipient, String purpose,
+                           PackStatus status, int doneCount, int totalCount,
+                           int fileCount, long fileSize, String zipPath,
+                           Instant heartbeatTime, String lastError,
+                           String exportBy, String exportIp, Instant createTime) {
+            this(taskId, datasetCode, filterJson, groupKey, packId, exportCode,
+                    fingerprint, recipient, purpose, status, doneCount, totalCount,
+                    fileCount, fileSize, zipPath, heartbeatTime, lastError,
+                    exportBy, exportIp, createTime, null);
+        }
 
         /** 是否活动态（界面应显示「生成中」） */
         public boolean active() {

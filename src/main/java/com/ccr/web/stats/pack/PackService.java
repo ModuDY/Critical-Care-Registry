@@ -332,7 +332,10 @@ public class PackService {
         s = s.withFingerprint(fp);
 
         store.heartbeat(taskId);
-        store.markBuilding(taskId, PackBuilder.TOTAL_FILES);
+        // 预期件数按本次规格派生：1 张附加图时是 28，不是 24。
+        // 基础数仍只有 PackFile 一处，编排层不写 24+N 字面量
+        store.markBuilding(taskId,
+                PackFile.fileTotalWith(spec.extraFigureSpecs().size()));
 
         // 【进度：每件产物产出后立刻写 done_count，并顺带写一次心跳】
         // 原先这里只在组装完写一次 store.progress(taskId, built.fileCount())，
@@ -396,10 +399,21 @@ public class PackService {
         if (row == null) {
             throw new PackRefused("任务行缺失，无法还原出包条件。");
         }
+        // 附加图规格必须从任务行还原，不能重向 HTTP 要：重生成/download 重建都走这里，
+        // 少还原就等于「同一批次的图悄悄少了几件」，而包名和审计都看不出来。
+        // 老任务该列为 NULL → fromJson 归一成空列表，仍走 24 件路径。
+        List<PackSpec.ExtraFigureSpec> extras;
+        try {
+            extras = PackExtraFigures.fromJson(row.extraFiguresJson());
+        } catch (IllegalArgumentException e) {
+            throw new PackRefused("任务登记的附加图规格已损坏，无法按原条件重出包："
+                    + e.getMessage() + "。请重新发起出包，不要沿用这个任务。",
+                    List.of("extra_figures_json 无法解析"));
+        }
         try {
             return new PackSpec(row.datasetCode(), row.filterJson(),
                     CohortFilterParser.parse(row.filterJson()), row.groupKey(),
-                    row.recipient(), row.purpose(), null, row.exportBy(), row.exportIp());
+                    row.recipient(), row.purpose(), null, row.exportBy(), row.exportIp(), extras);
         } catch (CohortFilterParser.InvalidFilterException e) {
             throw new PackRefused("任务登记的条件原文已不可解析，无法按原条件重出包："
                     + e.getMessage() + "。请重新发起出包（不要沿用这个任务）。",
@@ -567,7 +581,8 @@ public class PackService {
                     pre.blocks());
         }
         String exportCode = PackAuditWriter.nextExportCode();
-        long taskId = store.create(spec, exportCode, PackBuilder.TOTAL_FILES);
+        long taskId = store.create(spec, exportCode,
+                PackFile.fileTotalWith(spec.extraFigureSpecs().size()));
         log.info("已登记出包任务 {}（数据集 {}，批次 {}）", taskId, spec.datasetCode(), exportCode);
         return taskId;
     }

@@ -89,6 +89,14 @@ public class PackBuilder {
      */
     public static final int FINGERPRINT_COVERED = VERIFIED_FILES - 1;
 
+    /**
+     * 含 {@code extraFigures} 张附加图时 {@code pack_fingerprint} 覆盖的件数。
+     * 仍以被校验件数减 1 表达，不写死 21+N——基础数只有一个真相来源。
+     */
+    public static int fingerprintCoveredWith(int extraFigures) {
+        return PackFile.verifiedTotalWith(extraFigures) - 1;
+    }
+
     /** {@code INDEX.md} 抬头与 {@code PACK-LOG} 里指纹的截取长度（进 22 件的那个是 16） */
     public static final int STAMP_CHARS = 16;
 
@@ -159,11 +167,33 @@ public class PackBuilder {
      */
     public static final List<String> UNVERIFIED_PATHS = List.of(P_SUMS, P_LOG);
 
-    /** 全部 24 件的路径（顺序：先 22 件被校验，后 2 件不校验） */
-    public static List<String> allPaths() {
-        List<String> all = new ArrayList<>(VERIFIED_PATHS);
+    /**
+     * 含附加图时的被校验路径清单，**顺序即组装顺序**。
+     *
+     * <p>附加图插在三张固定图之后、变量字典之前，与 {@code appendExtraFigures} 的
+     * 调用位置一致——「清单顺序即组装顺序」这句话在两种包形态下都成立。
+     * 基础清单仍只有 {@link #VERIFIED_PATHS} 一处。
+     */
+    public static List<String> verifiedPathsWith(List<PackSpec.ExtraFigureSpec> extras) {
+        if (extras == null || extras.isEmpty()) {
+            return VERIFIED_PATHS;
+        }
+        List<String> paths = new ArrayList<>(VERIFIED_PATHS);
+        int dictAt = paths.indexOf(P_DICT);
+        paths.addAll(dictAt < 0 ? paths.size() : dictAt, PackExtraFigures.allPaths(extras));
+        return List.copyOf(paths);
+    }
+
+    /** 含附加图时的全部路径（先被校验，后两件不校验） */
+    public static List<String> allPathsWith(List<PackSpec.ExtraFigureSpec> extras) {
+        List<String> all = new ArrayList<>(verifiedPathsWith(extras));
         all.addAll(UNVERIFIED_PATHS);
         return List.copyOf(all);
+    }
+
+    /** 全部 24 件的路径（顺序：先 22 件被校验，后 2 件不校验） */
+    public static List<String> allPaths() {
+        return allPathsWith(List.of());
     }
 
     // ---------------------------------------------------------------- 依赖
@@ -408,11 +438,18 @@ public class PackBuilder {
                             + "本类不代算——代算会让「写进包里的指纹」与「判定用的指纹」"
                             + "来自两次计算，而两次之间数据可能已被重算。", null);
         }
+        // 附加图的校验项也必须与包内其余行来自同一次取数：先并入、再拦截。
+        // 否则「校验说附加图口径不对、包照样出」会成立
+        List<PackSpec.ExtraFigureSpec> extras = spec.extraFigureSpecs();
+        int extraCount = extras == null ? 0 : extras.size();
+        List<ConsistencyItem> allItems = new ArrayList<>(items);
+        allItems.addAll(PackConsistencyChecker.checkExtraFigures(spec, snapshot));
+
         // 校验项里不许有阻断项：到了构建说明编排层漏了拦截，此处兜住。
         // 判据用 ConsistencyItem.blocks()（唯一的「后果」判定），不在这里重算规则——
         // 重算会让「该不该阻断」这条规则存在于两处
         List<String> blockNames = new ArrayList<>();
-        for (ConsistencyItem it : items) {
+        for (ConsistencyItem it : allItems) {
             if (it.blocks()) {
                 blockNames.add(it.name() + "（" + it.verdict() + "）");
             }
@@ -434,13 +471,20 @@ public class PackBuilder {
         // 取数结果必须干净。requireClean 会按 errorCode 分派三种 Table 1 失败的文案
         snapshot.requireClean();
 
+        // 【附加图只改变件数，不改变基础件数的真相来源】
+        // 三个数都从 PackFile 的基础常量派生，这里不出现 24+N / 22+N 的字面量算式
+        int verifiedTotalWithExtras = PackFile.verifiedTotalWith(extraCount);
+        int fileTotalWithExtras = PackFile.fileTotalWith(extraCount);
+        int fingerprintCoveredWithExtras = fingerprintCoveredWith(extraCount);
+        List<String> allPathsNow = allPathsWith(extras);
+
         String stampFp = computeFp.substring(0, Math.min(STAMP_CHARS, computeFp.length()));
         String datasetCode = snapshot.datasetCode();
         Stamp stamp = new Stamp(datasetCode, stampFp);
         List<String> filterEcho = snapshot.filter().describe();
 
-        // ---------------- ① 21 件内容文件 ----------------
-        List<PackFile> files = new ArrayList<>(TOTAL_FILES);
+        // ---------------- ① 内容文件 ----------------
+        List<PackFile> files = new ArrayList<>(fileTotalWithExtras);
         // 【发布器】每个追加都必须走它（不是直接 files.add），见 Emitter 的注释
         Emitter out = new Emitter(files, onFile);
 
@@ -457,7 +501,7 @@ public class PackBuilder {
 
         // 3) consistency-check.csv（与 /api/packs/precheck.csv 同一实现）
         out.add(generated(P_CONSISTENCY, PackTextWriter.consistencyCsv(
-                items, PackConsistencyChecker.denominators(measures), snapshot.dictionaryCounts(),
+                allItems, PackConsistencyChecker.denominators(measures), snapshot.dictionaryCounts(),
                 datasetCode, stampFp, snapshot.filter().describe().isEmpty()
                         ? "(无附加条件)" : String.join("；", filterEcho))));
 
@@ -470,14 +514,17 @@ public class PackBuilder {
         // 9–20) 三张图 × 四格式
         appendFigures(out, figures, datasetCode, stampFp);
 
-        // 21) 变量字典
+        // 附加图：每张再出四格式（GENERATED 件，非页面复用字节）
+        appendExtraFigures(out, extras, snapshot, stampFp);
+
+        // 变量字典
         out.add(generated(P_DICT, PackTextWriter.dictionaryCsv(
                 snapshot.dictionaryRows(), snapshot.dictionaryCounts(),
                 datasetCode, stampFp,
                 snapshot.manifest() == null ? null : snapshot.manifest().get("dictionaryVersion"))));
 
-        // 到这里必须恰好 21 件被校验内容文件
-        requireCount(files, VERIFIED_FILES - 1, "内容文件（不含 INDEX.md）");
+        // 到这里必须恰好是「被校验件数 − 1（INDEX.md）」件内容文件
+        requireCount(files, verifiedTotalWithExtras - 1, "内容文件（不含 INDEX.md）");
 
         // ---------------- ② INDEX.md（第 22 件） ----------------
         Map<String, String> hashByPath = indexHashes(files);
@@ -502,7 +549,7 @@ public class PackBuilder {
                         filterEcho, PackConsistencyChecker.denominators(measures), String.valueOf(
                                 PackTextWriter.num(snapshot.funnel() == null
                                         ? null : snapshot.funnel().get("finalCount"))),
-                        softGapsOf(items), snapshot.manifest(), rows,
+                        softGapsOf(allItems), snapshot.manifest(), rows,
                         // N（第 5 / 5b 句的判据）：数 Table 1 里真的做了检验的行数。
                         // 走 test.computed，**不读 CSV**——三条「更简单」的数法都错，见方法注释
                         PackTextWriter.computedTestCount(snapshot.table1()),
@@ -511,13 +558,13 @@ public class PackBuilder {
 
         // 【自我校验】对照表列出的路径集合必须 == 其余 21 个被校验文件
         // 漏列一件时不报错，接收方会以为拿到了完整的包——比报错危险得多
-        selfCheckIndex(files);
+        selfCheckIndex(files, allPathsNow);
 
-        requireCount(files, VERIFIED_FILES, "被校验文件（含 INDEX.md）");
+        requireCount(files, verifiedTotalWithExtras, "被校验文件（含 INDEX.md）");
 
         // ---------------- ③ 三个身份 ----------------
         // pack_fingerprint：21 项（22 被校验 − INDEX.md），按 path 字典序
-        String packFp = packFingerprint(files);
+        String packFp = packFingerprint(files, fingerprintCoveredWithExtras);
 
         // pack_fingerprint 必须在 INDEX.md 之后才算，且不得回写进 INDEX.md
         // （回写会成环）。这里断言一次，防止将来有人「顺手把 pack_id 也写进索引」
@@ -525,11 +572,11 @@ public class PackBuilder {
 
         // ---------------- ③ SHA256SUMS.txt（第 23 件） ----------------
         out.add(new PackFile(P_SUMS, PackFile.Kind.CHECKSUM, false,
-                PackTextWriter.sha256Sums(files, packFp, FINGERPRINT_COVERED)));
+                PackTextWriter.sha256Sums(files, packFp, fingerprintCoveredWithExtras)));
         int sumsLines = countSumLines(files);
-        if (sumsLines != VERIFIED_FILES) {
+        if (sumsLines != verifiedTotalWithExtras) {
             throw new PackBuildException("sha256Sums",
-                    "SHA256SUMS.txt 覆盖 " + sumsLines + " 行，必须为 " + VERIFIED_FILES
+                    "SHA256SUMS.txt 覆盖 " + sumsLines + " 行，必须为 " + verifiedTotalWithExtras
                             + " 行。覆盖数不对时 sha256sum -c 仍会全部通过（它只校验列出的文件），"
                             + "故漏项不会被工具发现，只能在这里拦住。", null);
         }
@@ -541,18 +588,18 @@ public class PackBuilder {
                 Math.min(PACK_ID_CHARS, packFp.length()));
         out.add(new PackFile(P_LOG, PackFile.Kind.LOG, false,
                 PackTextWriter.packLog(packId, computedAt, spec, exportCode, datasetCode,
-                        computeFp, TOTAL_FILES, VERIFIED_FILES)));
+                        computeFp, fileTotalWithExtras, verifiedTotalWithExtras)));
 
         // ---------------- 最终件数 ----------------
-        requireCount(files, TOTAL_FILES, "包内文件");
+        requireCount(files, fileTotalWithExtras, "包内文件");
         int verified = (int) files.stream().filter(PackFile::verified).count();
-        if (verified != VERIFIED_FILES) {
+        if (verified != verifiedTotalWithExtras) {
             throw new PackBuildException("assemble",
-                    "被校验文件 " + verified + " 件，必须为 " + VERIFIED_FILES + " 件。", null);
+                    "被校验文件 " + verified + " 件，必须为 " + verifiedTotalWithExtras + " 件。", null);
         }
         // 缺件报文必须列出具体路径（PRD §7.1 第 8 条）：
         // 只写「有一个文件失败」等于让用户自己猜，而猜不出来的用户会反复重试同一操作
-        List<String> missing = PackFile.missingPaths(files, allPaths());
+        List<String> missing = PackFile.missingPaths(files, allPathsNow);
         if (!missing.isEmpty()) {
             throw new PackBuildException("assemble",
                     "包内缺少 " + missing.size() + " 件产物："
@@ -752,6 +799,26 @@ public class PackBuilder {
     }
 
     /**
+     * 每张附加图四件（png/svg/pdf/csv）。
+     *
+     * <p><b>不再走 restamper：</b>{@code restamp} 只认识三张固定图的 key，
+     * 而附加图的字节在 {@link PackExtraFigures#built} 里已经用本包指纹排好版，
+     * 再 restamp 一次会抛「不支持的图表」。这里直接把生成件交给四格式渲染路径，
+     * 并把来源标记为 {@code GENERATED}——它不是页面导出的复用字节，不能冒充。
+     */
+    private void appendExtraFigures(Emitter out, List<PackSpec.ExtraFigureSpec> extras,
+                                    PackSnapshot snapshot, String stampFp) {
+        if (extras == null || extras.isEmpty()) {
+            return;
+        }
+        for (PackSpec.ExtraFigureSpec f : extras) {
+            ChartExportService.Built built = PackExtraFigures.built(f, snapshot, stampFp);
+            appendOneChart(out, f.key(), built, stampFp,
+                    "figures/" + f.fileBase(), PackFile.Kind.GENERATED);
+        }
+    }
+
+    /**
      * 进包的图与它的数据表必须带<b>本包</b>的指纹。
      *
      * <p><b>判据是「值等于 {@code stampFp}」，不是「含有 {@code # 计算指纹} 这一行」。</b>
@@ -777,25 +844,31 @@ public class PackBuilder {
 
     private void appendOneChart(Emitter out, String key,
                                 ChartExportService.Built built, String stampFp) {
+        appendOneChart(out, key, built, stampFp, "figures/" + key, PackFile.Kind.REUSED);
+    }
+
+    /**
+     * 一张图 → 四格式。{@code basePath} 与 {@code kind} 由调用方给定：
+     * 固定图走 {@code figures/<key>} + {@code REUSED}，
+     * 附加图走 {@code figures/<fileBase>} + {@code GENERATED}。
+     */
+    private void appendOneChart(Emitter out, String key, ChartExportService.Built built,
+                                String stampFp, String basePath, PackFile.Kind kind) {
         if (built == null) {
             throw new PackBuildException("render:" + key,
                     "图表「" + key + "」的取数结果为空，无法出包。"
                             + "缺件的包在形式上是合格的，故必须在此拦住。", null);
         }
         requireStamped(built, stampFp);
-        String base = "figures/" + key;
 
         // PNG 300dpi：期刊投稿的位图下限
-        out.add(new PackFile(base + ".png", PackFile.Kind.REUSED, true,
-                renderPng(built, key)));
+        out.add(new PackFile(basePath + ".png", kind, true, renderPng(built, key)));
         // SVG 文本可编辑
-        out.add(new PackFile(base + ".svg", PackFile.Kind.REUSED, true,
-                renderSvg(built, key)));
+        out.add(new PackFile(basePath + ".svg", kind, true, renderSvg(built, key)));
         // PDF 矢量印刷版（文字已转路径、不嵌字体）
-        out.add(new PackFile(base + ".pdf", PackFile.Kind.REUSED, true,
-                renderPdf(built, key)));
+        out.add(new PackFile(basePath + ".pdf", kind, true, renderPdf(built, key)));
         // 绘图数据：与图上柱高逐格一致
-        out.add(new PackFile(base + "-data.csv", PackFile.Kind.REUSED, true,
+        out.add(new PackFile(basePath + "-data.csv", kind, true,
                 PackTextWriter.utf8(built.csv())));
     }
 
@@ -1210,6 +1283,11 @@ public class PackBuilder {
      * 而不需要任何额外工具。这是本值唯一能被外部独立验证的形态。
      */
     static String packFingerprint(List<PackFile> files) {
+        return packFingerprint(files, FINGERPRINT_COVERED);
+    }
+
+    /** 含附加图时的指纹覆盖校验；基础数仍只有 {@link #FINGERPRINT_COVERED} 一处 */
+    static String packFingerprint(List<PackFile> files, int expectedCovered) {
         List<PackFile> covered = new ArrayList<>();
         for (PackFile f : files) {
             // 被校验、且不是 INDEX.md
@@ -1217,11 +1295,11 @@ public class PackBuilder {
                 covered.add(f);
             }
         }
-        if (covered.size() != FINGERPRINT_COVERED) {
+        if (covered.size() != expectedCovered) {
             throw new PackBuildException("packFingerprint",
                     "pack_fingerprint 覆盖 " + covered.size() + " 项，必须为 "
-                            + FINGERPRINT_COVERED + " 项（= " + VERIFIED_FILES
-                            + " 被校验 − INDEX.md）。写成 " + (FINGERPRINT_COVERED - 1)
+                            + expectedCovered + " 项（= " + (expectedCovered + 1)
+                            + " 被校验 − INDEX.md）。写成 " + (expectedCovered - 1)
                             + " 会漏掉 manifest.csv，而它承载全部证据项。", null);
         }
         covered.sort(Comparator.comparing(PackFile::path));
@@ -1290,6 +1368,11 @@ public class PackBuilder {
      * @throws PackBuildException 列出多列或漏列的每一个具体路径
      */
     private void selfCheckIndex(List<PackFile> files) {
+        selfCheckIndex(files, allPaths());
+    }
+
+    /** 含附加图时的索引自检：路径基准由调用方按实际规格给出 */
+    private void selfCheckIndex(List<PackFile> files, List<String> expectedPaths) {
         PackFile index = null;
         Set<String> actual = new LinkedHashSet<>();
         for (PackFile f : files) {
@@ -1303,10 +1386,11 @@ public class PackBuilder {
             throw new PackBuildException("selfCheckIndex",
                     "文件列表里没有 " + P_INDEX + "，无法自检对照表。", null);
         }
-        if (actual.size() != VERIFIED_FILES - 1) {
+        int expectedVerified = expectedPaths.size() - UNVERIFIED_PATHS.size();
+        if (actual.size() != expectedVerified - 1) {
             throw new PackBuildException("selfCheckIndex",
                     "被校验文件（除 " + P_INDEX + "）共 " + actual.size() + " 件，必须为 "
-                            + (VERIFIED_FILES - 1) + " 件。", null);
+                            + (expectedVerified - 1) + " 件。", null);
         }
 
         Map<String, Boolean> listed = parseIndexRows(
@@ -1317,13 +1401,13 @@ public class PackBuilder {
         // 拒绝报文必须列出缺哪几个具体文件。行数不符只是那几件缺失的必然推论
         List<String> missing = new ArrayList<>();
         List<String> extra = new ArrayList<>();
-        for (String p : allPaths()) {
+        for (String p : expectedPaths) {
             if (!listed.containsKey(p)) {
                 missing.add(p);
             }
         }
         for (String p : listed.keySet()) {
-            if (!allPaths().contains(p)) {
+            if (!expectedPaths.contains(p)) {
                 extra.add(p);
             }
         }
@@ -1346,10 +1430,10 @@ public class PackBuilder {
             }
         }
 
-        if (!missing.isEmpty() || !extra.isEmpty() || listed.size() != TOTAL_FILES) {
+        if (!missing.isEmpty() || !extra.isEmpty() || listed.size() != expectedPaths.size()) {
             StringBuilder msg = new StringBuilder("INDEX.md 对照表与实际文件不符（")
                     .append("对照表 ").append(listed.size()).append(" 行，应为 ")
-                    .append(TOTAL_FILES).append(" 行）：");
+                    .append(expectedPaths.size()).append(" 行）：");
             if (!missing.isEmpty()) {
                 msg.append("漏列 ").append(missing.size()).append(" 件（")
                         .append(String.join("、", missing))

@@ -38,6 +38,8 @@ CREATE TABLE zing_ccr_db_prod.research_pack_task (
     -- ① 出包对象：一次出包的输入快照
     dataset_code      VARCHAR(64)   NOT NULL,
     filter_json       TEXT,
+    -- 与 mysql 版同列同名同类型同可空性，仅注释写法不同（见本文件头部方言说明）
+    extra_figures_json TEXT,
     group_key         VARCHAR(64),
 
     -- ② 两个身份：pack_id 答「哪一份内容」，export_code 答「哪一次外发」
@@ -119,6 +121,8 @@ COMMENT ON COLUMN zing_ccr_db_prod.research_pack_task.dataset_code
     IS '数据集编码，存裸编码不带 pack: 前缀；任务表答「给哪个数据集出包」';
 COMMENT ON COLUMN zing_ccr_db_prod.research_pack_task.filter_json
     IS '原始 filter_json 原样保存；checking 阶段据此还原同一套参数，不重拼请求';
+COMMENT ON COLUMN zing_ccr_db_prod.research_pack_task.extra_figures_json
+    IS '自助可视化附加图规格 JSON 数组（key/module/code/chartType/filterSummary/fileBase）；NULL/空为老任务，走 24 件路径';
 COMMENT ON COLUMN zing_ccr_db_prod.research_pack_task.group_key
     IS '分组键（gender/ward/plannedAdmission/kdigo/deceased），与表1取值域一致';
 COMMENT ON COLUMN zing_ccr_db_prod.research_pack_task.pack_id

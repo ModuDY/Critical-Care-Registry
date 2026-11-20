@@ -459,8 +459,37 @@ public final class PackTextWriter {
      * 它们在本文之后生成，写任何具体值都是编造。表头明写这一点，
      * 接收方看到「—」不会以为是缺失，而知道是「顺序决定的」。
      */
+    /**
+     * 对照表里的用途列。固定件取 {@link #PURPOSE}；附加图按来源标注 GENERATED；
+     * SHA256SUMS.txt 的「22 件」随实际被校验件数走——默认包仍是原字面量，
+     * 带附加图的包不会声称一个不存在的 22。
+     */
+    private static String purposeOf(IndexRow row, int listedVerified) {
+        String known = PURPOSE.get(row.path());
+        if (PackBuilder.P_SUMS.equals(row.path())) {
+            return listedVerified + " 件逐文件 SHA-256，可直接 sha256sum -c；首行注释给包级指纹";
+        }
+        if (known != null) {
+            return known;
+        }
+        if (row.path() != null && row.path().startsWith("figures/")) {
+            return "自助可视化附加图（GENERATED，口径见同名 data.csv 首部）";
+        }
+        return "（用途未登记）";
+    }
+
     public static byte[] indexMd(IndexInput in) {
         StringBuilder sb = new StringBuilder(4096);
+        // 件数从实际对照表派生，不在文案里另写一份 24/22/21：
+        // 默认包算出的仍是 24/22/21，故逐字节不变；带附加图时文案随件数走
+        List<IndexRow> listedRows = in.listed() == null ? List.of() : in.listed();
+        int listedTotal = listedRows.size();
+        int listedVerified = 0;
+        for (IndexRow r : listedRows) {
+            if (r.verified()) {
+                listedVerified++;
+            }
+        }
 
         sb.append("# 研究包索引：").append(packTitle(in.datasetCode())).append('\n').append(NL);
 
@@ -571,7 +600,7 @@ public final class PackTextWriter {
         }
 
         // ---------------- 文件对照表 ----------------
-        sb.append("## 文件对照表（24 件）").append('\n').append(NL);
+        sb.append("## 文件对照表（").append(listedTotal).append(" 件）").append('\n').append(NL);
         sb.append("表头说明：`SHA-256` 一列为**完整 64 位十六进制**；`—` 表示该文件在")
                 .append("本索引之后才生成，其校验值见 `SHA256SUMS.txt`。")
                 .append("`被校验` = 是否进 `SHA256SUMS.txt`。").append('\n').append(NL);
@@ -582,7 +611,7 @@ public final class PackTextWriter {
         sb.append("<!-- files:begin -->").append('\n');
         for (IndexRow r : in.listed()) {
             sb.append("| ").append(r.path()).append(" | ")
-                    .append(PURPOSE.getOrDefault(r.path(), "（用途未登记）")).append(" | ")
+                    .append(purposeOf(r, listedVerified)).append(" | ")
                     .append(r.generatedLater() ? "—" : String.valueOf(r.byteSize())).append(" | ")
                     .append(r.sha256() == null ? "—" : r.sha256()).append(" | ")
                     .append(r.verified() ? "是" : "否").append(" |").append('\n');
@@ -596,9 +625,11 @@ public final class PackTextWriter {
         sb.append("cd research-pack_").append(in.datasetCode()).append('\n');
         sb.append("sha256sum -c SHA256SUMS.txt").append('\n');
         sb.append("```").append('\n').append(NL);
-        sb.append("全部 `OK` 表示 22 个被校验文件与出包时逐字节相同。")
+        sb.append("全部 `OK` 表示 ").append(listedVerified)
+                .append(" 个被校验文件与出包时逐字节相同。")
                 .append("`SHA256SUMS.txt` 首行注释给出一个包级指纹——")
-                .append("它是对其中 21 个文件（除本索引之外）的路径与哈希再取一次 SHA-256，")
+                .append("它是对其中 ").append(listedVerified - 1)
+                .append(" 个文件（除本索引之外）的路径与哈希再取一次 SHA-256，")
                 .append("用于用一个值回答「两次出包是否同一份」。")
                 .append("该值的名称与取值只在那一份文件的注释里：")
                 .append("本索引刻意不重复它，否则索引与它互相依赖而成环。").append('\n').append(NL);
@@ -607,7 +638,7 @@ public final class PackTextWriter {
                 .append("且嵌入字体涉授权），不是导出缺陷。").append('\n').append(NL);
         sb.append("**关于 ZIP 哈希：** 本包的 ZIP 字节不作复现判据——`PACK-LOG.txt` 含时间与人，")
                 .append("每次必然不同。判复现请看 `SHA256SUMS.txt` 首行注释里的包级指纹，")
-                .append("以及 22 件的逐件哈希。")
+                .append("以及 ").append(listedVerified).append(" 件的逐件哈希。")
                 .append('\n');
 
         return utf8(sb.toString());
@@ -1836,7 +1867,8 @@ public final class PackTextWriter {
         sb.append("【声明】本文件每次生成必然不同（含时间、操作人、批次号），")
                 .append("**不参与内容一致性比对，也不进 SHA256SUMS.txt**。")
                 .append("判断两次出包是否同一份，请看 SHA256SUMS.txt 首行的 pack_fingerprint，")
-                .append("或逐件比对 22 个被校验文件的 SHA-256。ZIP 自身哈希同样不作复现判据。")
+                .append("或逐件比对 ").append(verifiedCount)
+                .append(" 个被校验文件的 SHA-256。ZIP 自身哈希同样不作复现判据。")
                 .append('\n').append(NL);
 
         sb.append("pack_id: ").append(packId).append('\n');
@@ -1845,7 +1877,8 @@ public final class PackTextWriter {
         sb.append("生成时间: ").append(computedAt == null ? "(未记录)" : computedAt).append('\n');
         sb.append("数据集编码: ").append(datasetCode).append('\n');
         sb.append("计算指纹: ").append(computeFingerprint == null ? "(未计算)" : computeFingerprint)
-                .append("（完整值；前 16 位已写进 22 个被校验文件）").append('\n');
+                .append("（完整值；前 16 位已写进 ").append(verifiedCount)
+                .append(" 个被校验文件）").append('\n');
         sb.append("导出批次号: ").append(exportCode == null || exportCode.isBlank()
                 ? "(未分配)" : exportCode).append('\n');
         if (exportCode == null || exportCode.isBlank()) {
@@ -1900,7 +1933,8 @@ public final class PackTextWriter {
                 .append('\n');
         sb.append("# 说明: 上值为 SHA-256，输入是按 path 字典序排列的 \"path:hash\" 逐行串接，")
                 .append("覆盖 ").append(fingerprintCovered)
-                .append(" 件（22 个被校验文件中除 INDEX.md 之外的全部）。")
+                .append(" 件（").append(fingerprintCovered + 1)
+                .append(" 个被校验文件中除 INDEX.md 之外的全部）。")
                 .append("排除 INDEX.md 是为了避免自指环（它的对照表要列其余文件的哈希）。")
                 .append('\n');
         sb.append("# 本清单覆盖 ").append(files == null ? 0 : files.stream()

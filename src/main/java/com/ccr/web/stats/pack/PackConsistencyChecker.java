@@ -306,6 +306,110 @@ public class PackConsistencyChecker {
         return items;
     }
 
+    /**
+     * 附加图件的三项一致性记录（P4）。**纯函数、零取数、可离线调用**。
+     *
+     * <p>由 {@link PackBuilder} 在写 {@code consistency-check.csv} 之前并入本次校验项，
+     * 于是「附加图的口径」与包内其余数字来自同一个 {@link PackSnapshot}：
+     * <ol>
+     *   <li><b>口径三件套齐全</b>：分母/进图/排除非负且 {@code 分母 = 进图 + 排除}；</li>
+     *   <li><b>filter 同源</b>：从<b>将写进包的 CSV 正文</b>里读回筛选回显，与
+     *       {@code snapshot.filter().describe()} 逐字比对。规格里的 filterSummary 只是
+     *       用户意图说明，<b>绝不作为本次生效条件</b>，也绝不重新解析条件原文；</li>
+     *   <li><b>进清单与指纹</b>：四件路径唯一且由构建器以 {@code verified=true} 产出，
+     *       故按 {@link PackFile#verifiedTotalWith(int)} 进 SHA256SUMS 与 pack_fingerprint；
+     *       件数不符时构建器直接抛，不产出「校验通过但少了图」的包。</li>
+     * </ol>
+     *
+     * <p>没有附加图时返回空列表——默认包的 {@code consistency-check.csv} 逐字节不变。
+     */
+    public static List<ConsistencyItem> checkExtraFigures(PackSpec spec, PackSnapshot snapshot) {
+        List<ConsistencyItem> out = new ArrayList<>();
+        if (spec == null || spec.extraFigureSpecs().isEmpty()) {
+            return out;
+        }
+        PackExtraFigures.Metrics m = PackExtraFigures.metrics(snapshot);
+        String expectedEcho = PackExtraFigures.filterEcho(snapshot);
+        for (PackSpec.ExtraFigureSpec f : spec.extraFigureSpecs()) {
+            String prefix = "extra." + f.key();
+
+            // (a) 分母 = 进图 + 排除；不满足时是分母类不一致，必须阻断
+            boolean tripleOk = m.coherent();
+            out.add(new ConsistencyItem(
+                    prefix + ".scope", "附加图「" + f.key() + "」口径三件套", "-",
+                    "分母（可用基数）", m.denominator(), "同一 PackSnapshot.funnel.baseAvailable",
+                    "进图 + 排除", m.included() + m.excluded(),
+                    "同一 PackSnapshot.funnel.finalCount + (分母 − 进图)",
+                    tripleOk ? ConsistencyItem.Verdict.PASS : ConsistencyItem.Verdict.FAIL,
+                    tripleOk ? null : m.denominator() - m.included() - m.excluded(),
+                    tripleOk
+                            ? "分母 " + m.denominator() + " = 进图 " + m.included()
+                                + " + 排除 " + m.excluded() + "，三项均已写入图的 CSV 首部与图内口径条。"
+                            : "附加图口径不自洽：分母不等于进图 + 排除。"
+                                + "这张图的 n 无法自证，不得入包。",
+                    ConsistencyItem.ItemClass.DENOMINATOR));
+
+            // (b) 从真的 CSV 正文读回回显，确认它来自快照的同一个 filter 对象
+            String actualEcho = echoFromCsv(
+                    PackExtraFigures.csv(f, m, "offline-check"));
+            boolean sameFilter = expectedEcho.equals(actualEcho);
+            out.add(new ConsistencyItem(
+                    prefix + ".filter", "附加图「" + f.key() + "」筛选条件同源", "-",
+                    "包内条件（快照）", expectedEcho, "PackSnapshot.filter().describe()",
+                    "CSV 回显", actualEcho, f.fileBase() + "-data.csv 首部 # 筛选回显",
+                    sameFilter ? ConsistencyItem.Verdict.PASS : ConsistencyItem.Verdict.FAIL,
+                    null,
+                    sameFilter
+                            ? "附加图的筛选回显取自包内同一个条件对象，未重新解析条件原文；"
+                                + "规格中的用户绘图条件摘要只作说明，不参与取数。"
+                            : "附加图 CSV 的筛选回显与包内条件不一致——"
+                                + "同一份包出现两套口径，不得入包。",
+                    ConsistencyItem.ItemClass.EVIDENCE));
+
+            // (c) 路径与清单归属。真实件数由 builder 按动态常量校验
+            List<String> paths = PackExtraFigures.paths(f);
+            boolean pathsOk = paths.size() == PackFile.EXTRA_FIGURE_FORMATS
+                    && paths.stream().distinct().count() == paths.size();
+            out.add(new ConsistencyItem(
+                    prefix + ".manifest", "附加图「" + f.key() + "」四件入清单与指纹", "-",
+                    "预期格式数", PackFile.EXTRA_FIGURE_FORMATS,
+                    "PackFile.EXTRA_FIGURE_FORMATS（png/svg/pdf/csv）",
+                    "实际路径数", paths.size(),
+                    "figures/" + f.fileBase() + ".*",
+                    pathsOk ? ConsistencyItem.Verdict.PASS : ConsistencyItem.Verdict.FAIL,
+                    null,
+                    pathsOk
+                            ? "四件均为被校验件，进 SHA256SUMS.txt 与 pack_fingerprint；"
+                                + "件数由构建器按 PackFile.verifiedTotalWith("
+                                + spec.extraFigureSpecs().size() + ") 校验。"
+                            : "附加图路径不足或重名：重名会让 SHA256SUMS 只覆盖一行，"
+                                + "形成「校验全过但少一张图」的包。",
+                    ConsistencyItem.ItemClass.EVIDENCE));
+        }
+        return out;
+    }
+
+    /** 从 CSV 首部读回筛选回显；缺失时返回空串（与任何真实回显都不等，判 FAIL） */
+    private static String echoFromCsv(String csv) {
+        if (csv == null) {
+            return "";
+        }
+        final String prefix = "# 筛选回显,";
+        for (String line : csv.split("\n", -1)) {
+            if (line.startsWith(prefix)) {
+                return unquote(line.substring(prefix.length()).trim());
+            }
+        }
+        return "";
+    }
+
+    private static String unquote(String v) {
+        if (v.length() >= 2 && v.startsWith("\"") && v.endsWith("\"")) {
+            return v.substring(1, v.length() - 1).replace("\"\"", "\"");
+        }
+        return v;
+    }
+
     /** 内容哈希重算的结果 */
     private record HashResult(String hash, String why) {
     }

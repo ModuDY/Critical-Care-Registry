@@ -2,6 +2,10 @@ package com.ccr.web.stats.pack;
 
 import com.ccr.web.cohort.CohortFilter;
 
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+
 /**
  * 一次出包的输入（T7.2a 的共享模型）。
  *
@@ -32,10 +36,67 @@ import com.ccr.web.cohort.CohortFilter;
  * @param note        用户备注；可为 null
  * @param user        发起人账号；列表按它过滤
  * @param ip          来源 IP；追责定位依据
+ * @param extraFigureSpecs 可选附加图件规格（P4：自助可视化图入包）。空 List 是默认形态，
+     *                   产出的包仍是 24 件且逐字节与旧版一致；非空时每件额外产出
+     *                   png/svg/pdf/csv 四件（见 {@link PackFile#EXTRA_FIGURE_FORMATS}）。
+     *                   <b>这里只放「画哪张图」的规格，不放取数结果也不放另一份条件</b>：
+     *                   筛选条件永远取 {@link PackSnapshot#filter()} 那一个对象。
  */
 public record PackSpec(String datasetCode, String filterJson, CohortFilter filter,
                        String groupKey, String recipient, String purpose,
-                       String note, String user, String ip) {
+                       String note, String user, String ip,
+                       List<ExtraFigureSpec> extraFigureSpecs) {
+
+    /**
+     * 一张附加图件的规格。
+     *
+     * <p><b>为什么把 filter 摘要作为一个字段却不拿它取数：</b>它是「用户当时说要画什么」
+     * 的说明，随图写进 CSV 供人核对；真正的筛选条件是 {@code PackSnapshot.filter}。
+     * 校验器会比对 CSV 里回显的那一段与快照的 {@code filter().describe()}，
+     * 而不是重新解析这段摘要——后者会让同一份包出现两套条件。
+     *
+     * @param key           图件标识，用于校验项键与错误定位；包内唯一
+     * @param module        字段所属模块（如 {@code lab}），只作说明
+     * @param code          字段编码（如 {@code sofa}），只作说明
+     * @param chartType     图型（如 {@code bar}），只作说明
+     * @param filterSummary 用户提交的绘图条件摘要；可空，空时写「(未指定)」
+     * @param fileBase      包内文件基名（不含目录与扩展名），必须是
+     *                      {@code [A-Za-z0-9_-]+} 且不与 los/outcome/score 冲突
+     */
+    public record ExtraFigureSpec(String key, String module, String code,
+                                  String chartType, String filterSummary, String fileBase) {
+
+        /** 三张固定图占用的文件名，附加图不得覆盖它们 */
+        private static final Set<String> RESERVED = Set.of("los", "outcome", "score");
+
+        public ExtraFigureSpec {
+            if (key == null || key.isBlank()) {
+                throw new IllegalArgumentException("附加图规格 key 不能为空");
+            }
+            if (fileBase == null || !fileBase.matches("[A-Za-z0-9_-]+")) {
+                throw new IllegalArgumentException(
+                        "附加图 fileBase 只能是 [A-Za-z0-9_-]+，收到：" + fileBase);
+            }
+            if (RESERVED.contains(fileBase)) {
+                throw new IllegalArgumentException(
+                        "附加图 fileBase 不得与固定图重名（los/outcome/score）：" + fileBase);
+            }
+            key = key.trim();
+            module = module == null || module.isBlank() ? "(未指定)" : module.trim();
+            code = code == null || code.isBlank() ? "(未指定)" : code.trim();
+            chartType = chartType == null || chartType.isBlank() ? "(未指定)" : chartType.trim();
+            filterSummary = filterSummary == null || filterSummary.isBlank()
+                    ? "(未指定)" : filterSummary.trim();
+        }
+    }
+
+    /** 默认无附加图：保持旧包逐字节不变 */
+    public PackSpec(String datasetCode, String filterJson, CohortFilter filter,
+                    String groupKey, String recipient, String purpose,
+                    String note, String user, String ip) {
+        this(datasetCode, filterJson, filter, groupKey, recipient, purpose,
+                note, user, ip, List.of());
+    }
 
     /**
      * 分组键默认值：{@code deceased}（住院死亡），与页面默认一致。
@@ -61,6 +122,20 @@ public record PackSpec(String datasetCode, String filterJson, CohortFilter filte
         note = note == null || note.isBlank() ? null : note.trim();
         user = user == null ? null : user.trim();
         ip = ip == null ? null : ip.trim();
+        extraFigureSpecs = extraFigureSpecs == null ? List.of() : List.copyOf(extraFigureSpecs);
+        // 重名会在包里产生同名 ZIP entry：后者覆盖前者，SHA256SUMS 里却只有一行——
+        // 那是一份「校验全通过但少了一张图」的包，故必须在入口处拒绝
+        Set<String> keys = new HashSet<>();
+        Set<String> bases = new HashSet<>();
+        for (ExtraFigureSpec f : extraFigureSpecs) {
+            if (f == null) {
+                throw new IllegalArgumentException("附加图规格列表不得含 null");
+            }
+            if (!keys.add(f.key()) || !bases.add(f.fileBase())) {
+                throw new IllegalArgumentException(
+                        "附加图规格的 key / fileBase 必须唯一，重复的规格：" + f.key());
+            }
+        }
     }
 
     /** 是否为空条件（不筛选）。预检页要据此说明「本次未加任何条件」 */

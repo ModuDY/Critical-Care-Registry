@@ -31,6 +31,39 @@ public record PackFile(String path, Kind kind, boolean verified, byte[] bytes) {
     /** 包内文件总数（PRD §7.3：24 = 22 被校验 + PACK-LOG.txt + SHA256SUMS.txt） */
     public static final int FILE_TOTAL = 24;
 
+    /**
+     * 每张附加图件产出的格式数（png / svg / pdf / csv）。
+     *
+     * <p>写成常量而不是散在算式里：件数的动态部分只有一个乘数来源，
+     * 将来若把某种格式加进包里，只需改这一处。
+     */
+    public static final int EXTRA_FIGURE_FORMATS = 4;
+
+    /**
+     * 含 {@code extraFigures} 张附加图时的被校验件数。
+     *
+     * <p><b>为什么是方法而不是在构建器里写 {@code VERIFIED_TOTAL + 4 * N}：</b>
+     * 那样等于把「基础件数」这件事表达了两遍，而「24 只能有一个真相来源」的纪律
+     * 要求所有派生值都从这两个基础常量出发。本方法是唯一允许做加法的入口。
+     *
+     * <p>{@code 0} 时逐字节退化为 {@link #VERIFIED_TOTAL}——这是「无附加图=24 件」
+     * 这条硬回归约束的算术表达。
+     */
+    public static int verifiedTotalWith(int extraFigures) {
+        if (extraFigures < 0) {
+            throw new IllegalArgumentException("附加图件数不能为负：" + extraFigures);
+        }
+        return VERIFIED_TOTAL + EXTRA_FIGURE_FORMATS * extraFigures;
+    }
+
+    /** 含 {@code extraFigures} 张附加图时的包内总件数；基础值只有 {@link #FILE_TOTAL} 一处 */
+    public static int fileTotalWith(int extraFigures) {
+        if (extraFigures < 0) {
+            throw new IllegalArgumentException("附加图件数不能为负：" + extraFigures);
+        }
+        return FILE_TOTAL + EXTRA_FIGURE_FORMATS * extraFigures;
+    }
+
     public PackFile {
         if (path == null || path.isBlank()) {
             throw new IllegalArgumentException("PackFile.path 不能为空：空路径的 ZIP entry 无法被解压");

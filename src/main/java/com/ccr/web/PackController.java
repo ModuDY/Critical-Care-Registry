@@ -4,6 +4,7 @@ import com.ccr.web.auth.RolePolicy;
 import com.ccr.web.cohort.CohortFilter;
 import com.ccr.web.cohort.CohortFilterParser;
 import com.ccr.web.stats.pack.ConsistencyItem;
+import com.ccr.web.stats.pack.PackFile;
 import com.ccr.web.stats.pack.PackAuditReader;
 import com.ccr.web.stats.pack.PackBuilder;
 import com.ccr.web.stats.pack.PackDownloadService;
@@ -220,7 +221,8 @@ public class PackController {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("taskId", taskId);
         out.put("status", PackStatus.QUEUED.code());
-        out.put("totalFiles", PackBuilder.TOTAL_FILES);
+        // 附加图会改变件数；照抄常量会让 28 件的包在界面显示「0 / 24」
+        out.put("totalFiles", PackFile.fileTotalWith(spec.extraFigureSpecs().size()));
         out.put("message", "已受理，正在排队。全量取数与组装需数十秒，请保持页面打开。");
         return ResponseEntity.status(HttpStatus.ACCEPTED).body(out);
     }
@@ -517,6 +519,10 @@ public class PackController {
      * 进指纹输入；解析结果供取数。若只留解析结果，出包时再序列化一遍，
      * 键序与数字格式会与原请求不同——而这份文本正是要证明「用的是这组条件」。
      * 只留原文也不行：中途重新解析会在两次解析之间引入「解析器变了」的窗口。
+     *
+     * <p><b>附加图规格与条件原文同等待遇：</b>请求体里的 {@code extraFigureSpecs}
+     * 解析后写进任务行的 {@code extra_figures_json}，重生成时从库里读回，
+     * 不重新向页面要——否则「同一批次重出的包」会少几件图而没有报错。
      */
     private PackSpec specOf(Map<String, Object> body, HttpServletRequest req) {
         AuthService.Session s = session(req);
@@ -537,9 +543,65 @@ public class PackController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "筛选条件不合法：" + e.getMessage(), e);
         }
-        return new PackSpec(datasetCode, filterJson, filter, str(b.get("groupKey")),
-                str(b.get("recipient")), str(b.get("purpose")), str(b.get("note")),
-                s.user(), clientIp(req));
+        List<PackSpec.ExtraFigureSpec> extras = extraFigureSpecsOf(b.get("extraFigureSpecs"));
+        try {
+            return new PackSpec(datasetCode, filterJson, filter, str(b.get("groupKey")),
+                    str(b.get("recipient")), str(b.get("purpose")), str(b.get("note")),
+                    s.user(), clientIp(req), extras);
+        } catch (IllegalArgumentException e) {
+            // 规格重名等跨项校验发生在 PackSpec 构造器里。这里必须 400：
+            // 静默丢掉非法项会让用户以为图进了包，实际重出的包里没有那几件
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "附加图规格不合法：" + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * 请求体里的 {@code extraFigureSpecs} → 图规格列表。
+     *
+     * <p><b>任何非法形态都要 400，不静默丢弃：</b>漏一项规格的表现是
+     * 「页面说图已选、包里没有图」，而包的形式完全合格（件数按实际 fewer 张算，
+     * 校验全 PASS），只有接收方打开包才发现少了一张。故类型错、缺字段、
+     * fileBase 非法、重名全部转成带位置的可读报文。
+     *
+     * <p>缺该字段（{@code null}）是合法的默认形态：等价于无附加图，走 24 件路径。
+     *
+     * <p>做成公有静态方法，是为了让「解析 → 入库 → 重放」的往返契约能被直接单测，
+     * 不必伪造 HttpServletRequest 与会话。
+     */
+    public static List<PackSpec.ExtraFigureSpec> extraFigureSpecsOf(Object raw) {
+        if (raw == null) {
+            return List.of();
+        }
+        if (!(raw instanceof List<?> items)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "extraFigureSpecs 必须是数组，每项含 key/module/code/chartType/filterSummary/fileBase。");
+        }
+        List<PackSpec.ExtraFigureSpec> out = new ArrayList<>();
+        int index = 0;
+        for (Object item : items) {
+            index++;
+            if (!(item instanceof Map<?, ?> map)) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                        "extraFigureSpecs 第 " + index + " 项不是对象（应为键/值形式）。");
+            }
+            String key = str(map.get("key"));
+            String fileBase = str(map.get("fileBase"));
+            if (key == null || key.isBlank() || fileBase == null || fileBase.isBlank()) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                        "extraFigureSpecs 第 " + index + " 项缺 key 或 fileBase；"
+                                + "缺字段的图不会被静默忽略，请补齐后重试。");
+            }
+            try {
+                out.add(new PackSpec.ExtraFigureSpec(key,
+                        str(map.get("module")), str(map.get("code")),
+                        str(map.get("chartType")), str(map.get("filterSummary")), fileBase));
+            } catch (IllegalArgumentException e) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                        "extraFigureSpecs 第 " + index + " 项不合法：" + e.getMessage(), e);
+            }
+        }
+        return out;
     }
 
     /**

@@ -42,9 +42,13 @@ CREATE TABLE IF NOT EXISTS zing_ccr_db_prod.research_pack_task (
     -- 这里存裸编码（DS-...）：任务表答「给哪个数据集出包」，审计表答「哪次外发」。
     dataset_code      VARCHAR(64)   NOT NULL COMMENT '数据集编码；本列存裸编码，不带 pack: 前缀',
     -- 原始 filter_json 原样保存。checking 阶段的重跑必须用同一套参数，
-    -- 而重跑只从库里的三列（dataset_code / filter_json / group_key）还原输入，
+    -- 而重跑只从库里的四列（dataset_code / filter_json / extra_figures_json / group_key）还原输入，
     -- 不从 HTTP 请求重拼——否则「重跑一次」可能跑成另一套条件，两次结论不同而无人发现。
     filter_json       TEXT COMMENT '原始 filter_json 原样保存；checking 阶段据此还原同一套参数，不重拼请求',
+    -- 附加图规格原文，与 filter_json 同纪律：入库后不再向页面要。
+    -- NULL/空串是升级前的老任务行，重放时归一成空列表，仍走 24 件路径、逐字节不变；
+    -- 格式损坏时重放明确拒绝，不静默少几件图。
+    extra_figures_json TEXT COMMENT '自助可视化附加图规格 JSON 数组（key/module/code/chartType/filterSummary/fileBase）；NULL/空为老任务，走 24 件路径',
     group_key         VARCHAR(64) COMMENT '分组键（gender/ward/plannedAdmission/kdigo/deceased），与 Table1Service 取值域一致',
 
     -- ---------- ② 两个身份：pack_id 答「哪一份内容」，export_code 答「哪一次外发」 ----------
