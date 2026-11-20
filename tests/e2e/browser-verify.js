@@ -106,6 +106,7 @@ function run(args, timeoutMs = 25000) {
         ['projects', ['科研课题', '课题清单']],
         ['baseline', ['基线表', '整体']],
         ['charts', ['科研图表', '停留时长']],
+        ['visualize', ['自助绘图', '图型与字段']],
         ['etl', ['ETL 任务']],
         ['quality', ['数据质量', '规则明细']],
         ['pack', ['研究包', '出包']],

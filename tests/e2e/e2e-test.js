@@ -166,6 +166,7 @@ function section(t) { console.log('\n' + t); }
         ['projects', '科研课题'],
         ['baseline', '基线表'],
         ['charts', '科研图表'],
+        ['visualize', '自助绘图'],
         ['etl', 'ETL 任务'],
         ['quality', '数据质量'],
         ['pack', '研究包'],
