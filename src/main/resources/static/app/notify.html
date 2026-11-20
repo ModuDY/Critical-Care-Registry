@@ -14,10 +14,7 @@
             <div>
                 <div class="eyebrow">平台运维</div>
                 <h1 class="page-title">通知与提醒</h1>
-                <p class="page-desc">
-                    左边是「已经发生了什么」，中间是「什么情况该通知谁」，右边是「用哪个通道发出去」。
-                    三件事的变更频率完全不同，所以分成三页而不是挤在一张表单里。
-                </p>
+                <p class="page-desc">站内通知、提醒规则与通道。</p>
             </div>
             <div class="page-actions">
                 <span class="chip chip-navy" id="unreadChip">未读 0</span>
@@ -26,7 +23,6 @@
 
         <div id="noticeSlot"></div>
 
-        <!-- 页内切换条：.tabs 用下边线表达当前项，不再借用 .page-actions -->
         <div class="tabs">
             <button data-tab="inbox" type="button">我的通知</button>
             <button data-tab="rules" type="button">提醒规则</button>
@@ -36,10 +32,7 @@
         <!-- ============ 我的通知 ============ -->
         <section data-panel="inbox">
             <div class="card">
-                <h2 class="card-title">
-                    收件箱
-                    <span class="count">只显示发给当前账号的通知</span>
-                </h2>
+                <h2 class="card-title">收件箱</h2>
                 <div class="nt-filter">
                     <input id="qKeyword" type="search" placeholder="搜标题、正文或对象编码">
                     <label class="chk"><input id="qUnread" type="checkbox"> 只看未读</label>
@@ -143,7 +136,7 @@
                                   placeholder="课题 #projectCode# 的研究包已生成（#packCode#），共 #fileCount# 个文件。#time#"></textarea>
                         <!-- 说明文字紧贴被解释的模板框：占位符怎么写在原地说清楚，
                              不再漂到动作行最右端（那里离模板框一整行宽） -->
-                        <span class="hint">占位符用 #变量名#；未定义的占位符会原样保留，便于发现拼错</span>
+                        <span class="hint">占位符：#变量名#</span>
                     </div>
                     <div class="field w12">
                         <label for="rRemark">备注</label>
@@ -251,7 +244,7 @@
                     <div class="acts flex-hint-row">
                         <button class="btn btn-sm" id="btnPreview" type="button">渲染报文预览</button>
                         <button class="btn btn-primary btn-sm" type="submit">保存通道</button>
-                        <span class="hint">预览只在本页显示报文，不向医院平台发出</span>
+                        <span class="hint">预览不会真的发出</span>
                     </div>
                 </form>
             </div>
@@ -424,7 +417,6 @@
         function activate(key) {
             panels.forEach(function (p) { p.hidden = p.getAttribute('data-panel') !== key; });
             tabs.forEach(function (t) {
-                // .tabs > button.on 是选中态（下边线），不再是 .btn-primary 色块
                 t.classList.toggle('on', t.getAttribute('data-tab') === key);
             });
             if (key === 'rules') loadRules();

@@ -14,18 +14,12 @@
             <div>
                 <div class="eyebrow">平台管理</div>
                 <h1 class="page-title">用户与权限</h1>
-                <p class="page-desc">
-                    账号决定「能做什么操作」，课题成员决定「能看哪个课题」，数据集授权决定
-                    「能对哪份数据读到什么程度」。三层依次收窄，窄的那层优先。
-                </p>
+                <p class="page-desc">账号、成员与数据授权。</p>
             </div>
         </div>
 
         <div id="noticeSlot"></div>
 
-        <!-- 页内切换条：用 .tabs 的下边线表达"当前在哪一页"，不再借用 .page-actions
-             （它是页头动作区，"次操作在左、主操作在右"，四个平级 tab 挤进去
-             既没有选中态，也和页头同名不同义）。 -->
         <div class="tabs">
             <button data-tab="users" type="button">账号</button>
             <button data-tab="members" type="button">课题成员</button>
@@ -36,7 +30,7 @@
         <!-- 账号 -->
         <section data-panel="users">
             <div class="card">
-                <h2 class="card-title">新建账号 <span class="count">口令至少 8 位，只存摘要</span></h2>
+                <h2 class="card-title">新建账号 <span class="count">口令至少 8 位</span></h2>
                 <form id="userForm" class="fgrid">
                     <div class="field">
                         <label for="uName">登录名 <span class="req">*</span></label>
@@ -60,9 +54,6 @@
                         <label for="uPwd">初始口令 <span class="req">*</span></label>
                         <input id="uPwd" type="password" maxlength="64" autocomplete="new-password">
                     </div>
-                    <!-- 4 个字段：默认 span 3，一排 4 个恰好填满 12，不需要显式 span 类。
-                         动作行用 .acts（整行 + 右对齐），不再用空的 &nbsp; 标签
-                         骗出一行标签高度来对齐按钮。 -->
                     <div class="acts">
                         <button class="btn btn-primary" id="uCreate" type="submit">创建账号</button>
                     </div>
@@ -242,7 +233,6 @@
         function activate(key) {
             panels.forEach(function (p) { p.hidden = p.getAttribute('data-panel') !== key; });
             tabs.forEach(function (t) {
-                // .tabs > button.on 是选中态（下边线），不再是 .btn-primary 色块
                 t.classList.toggle('on', t.getAttribute('data-tab') === key);
             });
         }

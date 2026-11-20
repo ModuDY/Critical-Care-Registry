@@ -14,7 +14,7 @@
             <div>
                 <div class="eyebrow">平台运维</div>
                 <h1 class="page-title">系统设置</h1>
-                <p class="page-desc">上半是实时运行态，下半是架构约定。两者性质不同，不能混读。</p>
+                <p class="page-desc">运行态与部署约束。</p>
             </div>
         </div>
 
@@ -28,16 +28,12 @@
             <div id="runtimeSlot"></div>
         </section>
 
-        <!-- 部署约束：这是"约定"，不是"当前值"。
-             用同样一张表但加大区别的标题，读者才不会把它当成本实例的配置。 -->
         <section class="card">
             <h2 class="card-title">
                 部署约束
                 <span class="count">架构约定，非本实例实际值</span>
             </h2>
-            <p class="page-desc" style="margin:0 0 18px">
-                以下是设计上的硬约定。当前实例实际处于什么状态，看上方「运行态」。
-            </p>
+            <p class="page-desc" style="margin:0 0 18px">实际状态见上方「运行态」。</p>
             <table>
                 <thead><tr><th style="width:160px">项</th><th>约定</th></tr></thead>
                 <tbody>
@@ -80,11 +76,7 @@
                 数据源配置
                 <span class="count">登记与校验；不改动运行中的连接</span>
             </h2>
-            <p class="page-desc" style="margin:0 0 20px">
-                这里维护的是「院内有哪些库、各自怎么连」的配置台账。保存后留档、可导出，
-                但<b>平台当前的运行连接仍来自部署目录的 <span class="num">config/application.yml</span></b>——
-                改这里不会切换正在使用的库。「检测」只校验连接串结构与类型是否一致，不建立网络连接。
-            </p>
+            <p class="page-desc" style="margin:0 0 20px">登记台账，不改运行连接；「检测」不建连。</p>
 
             <div id="dsNotice"></div>
 
@@ -139,7 +131,7 @@
                                placeholder="选择类型后可一键填入模板">
                         <div class="ds-url-actions flex-hint-row">
                             <button class="btn btn-xs" id="dFillUrl" type="button">按主机/端口/库名生成</button>
-                            <span class="hint">允许整串覆盖，以适配集群、代理与多实例部署</span>
+                            <span class="hint">可整串覆盖</span>
                         </div>
                     </div>
                     <div class="field w12">
