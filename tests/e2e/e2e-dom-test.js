@@ -555,6 +555,10 @@ function inlineScripts(html) {
         dashboard: ['kpisStay', 'kpisFact', 'trendChart'],
         cohort: ['filterForm', 'tableSlot'],
         settings: ['runtimeSlot'],
+        // 自助绘图：左「数据来源」右「图型与字段」，下方挂 <canvas>。
+        // 三个 id 分别对应一次取数会话的入口、图型开关与出图落点；
+        // 缺任何一个，页面看着还在，实际点不动。
+        visualize: ['moduleSel', 'codeSel', 'chartType', 'chart'],
     })) {
         r = await req('/app/' + key);
         const missing = ids.filter(id => !r.text.includes('id="' + id + '"'));
