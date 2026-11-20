@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>自助绘图 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=5.2">
+    <link rel="stylesheet" href="/css/app.css?v=5.3">
 </head>
 <body>
 
@@ -174,7 +174,7 @@
 </style>
 
 <script src="/js/vendor/chart.umd.js?v=4.7"></script>
-<script src="/js/app.js?v=5.2"></script>
+<script src="/js/app.js?v=5.3"></script>
 <script>
     (function () {
         'use strict';
@@ -577,7 +577,12 @@
 
         /** 分档 key 的数值部分：形如 "[1.2, 3.4)" 取 1.2，便于折线按档排序。 */
         function keyNumber(key) {
-            var s = String(key).replace(/^\s*[\[\(]?\s*/, '');
+            // 不要写成 replace(/^\s*[\[\(]?\s*/, '')：页内脚本的括号配对守卫
+            // （StaticPageScriptTest）按既定边界不识别正则字面量，字符类里的
+            // 方括号与圆括号会被当成代码括号入栈，于是整段脚本被判为括号错乱。
+            // 改成 trim + 首字符判断，效果等价，且不给守卫留歧义。
+            var s = String(key).trim();
+            if (s.charAt(0) === '[' || s.charAt(0) === '(') s = s.slice(1).trim();
             var m = s.match(/-?\d+(?:\.\d+)?/);
             return m ? Number(m[0]) : NaN;
         }
@@ -813,7 +818,10 @@
 
         function csvCell(v) {
             var s = v === null || v === undefined ? '' : String(v);
-            return '"' + s.replace(/"/g, '""') + '"';
+            // 用 split/join 而不是 replace(/"/g, '""')：正则字面量里的双引号
+            // 会让上面提到的括号配对守卫把它当成字符串起点，吞掉后面一大段，
+            // 守卫的结果就变成「碰巧平衡」，改一行就可能翻。等价且无歧义。
+            return '"' + s.split('"').join('""') + '"';
         }
 
         function csvHeader() {
