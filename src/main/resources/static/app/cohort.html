@@ -14,28 +14,19 @@
         <div>
             <div class="eyebrow">研究设计</div>
             <h1 class="page-title">队列检索</h1>
-            <p class="page-desc">按条件筛选 ICU 停留记录，构建研究队列。条件会保留在导出物中，可复现同一批患者。</p>
+            <p class="page-desc">筛选 ICU 停留，构建研究队列。</p>
         </div>
         <div class="page-actions">
-            <button class="btn btn-primary" id="bindCohort" type="button" hidden>存为本课题队列</button>
-            <!-- 两个出口都必须带着「当前这批人」走：此前这里的链接是不带参数的，
-                 点过去就是一页全库结果，而页面上没有任何提示说条件丢了。
-                 做成 button 而不是 a：a 没有 disabled，条件为空时只能靠点了才知道不对。 -->
+            <button class="btn" id="bindCohort" type="button" hidden>存为本课题队列</button>
             <button class="btn" id="toBaseline" type="button">去出 Table 1</button>
             <button class="btn" id="toDatasets" type="button">保存为数据集</button>
         </div>
     </div>
 
-    <!-- 从课题工作台进来时，页面上必须看得见「我在给哪个课题框队列」。
-         否则这一页与三个入口（主导航 / 工作台 / 数据集页）长得一模一样，
-         研究者无法确认自己框的队会落到哪个课题上。 -->
     <div id="boundBar" hidden></div>
 
     <div id="noticeSlot"></div>
 
-    <!-- 筛选条件：三组 + 常驻动作条，默认收起。
-         收起态只显示「当前条件」的 chips 与展开入口——研究者每次进来第一眼
-         要看到的是"结果"和"这批人是谁"，不是一张表单。 -->
     <section class="card" id="filterSection">
         <h2 class="card-title">
             筛选条件

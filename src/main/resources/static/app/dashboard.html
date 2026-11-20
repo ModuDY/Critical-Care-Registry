@@ -14,18 +14,12 @@
         <div>
             <div class="eyebrow">全院 ICU 数据</div>
             <h1 class="page-title">数据概览</h1>
-            <p class="page-desc" id="greet">停留记录、研究变量与接入状态的总量。每个数字下面注明口径。</p>
+            <p class="page-desc" id="greet">全院 ICU 数据与在研课题。</p>
         </div>
     </div>
 
     <div id="noticeSlot"></div>
 
-    <!-- 我的课题：登录后第一件事通常是「继续上次那个课题」，而不是看全院
-         数据总量。这一块放在最上面，让「做科研」有一个明确的起点；数据概览
-         仍然从下面开始，两部分各管一件事。
-
-         不把首页直接改成课题列表，是因为概览页对管理者是有用的（全院 ICU
-         数据状态）。加一条继续通道，比挪走别人的入口更稳。 -->
     <section class="card" id="myWork" style="margin-bottom:28px" hidden>
         <h2 class="card-title">
             我的在研课题
@@ -34,11 +28,6 @@
         <div id="myWorkList"></div>
     </section>
 
-    <!-- 度量带：四条事实。不是四张"业绩卡"，是一条连续的数表。 -->
-    <!-- 度量带拆成两条。
-         原来九项挤在一条里，「6,623 例」和「571,473 条」只靠单位那个小字区分，
-         读者很容易把"记录条数"当成"人数"。两条的标题直接写明单位是什么、
-         分母是谁，这比在九个数字之间反复比对量词可靠。 -->
     <div class="band-head">
         队列与评分
         <span class="band-u">以 ICU 停留为单位 · 三项分母同为 6,623</span>
@@ -335,7 +324,7 @@
                     // 出口收进 .acts：空态必须给出下一步，而它属于这个空态块。
                     // 原来这个链接挂在 .empty 外面，两个块各自带自己的留白。
                     '<div class="acts">' +
-                    '<a class="btn btn-primary" href="/app/projects">去新建课题</a>' +
+                    '<a class="link-btn" href="/app/projects">去新建课题</a>' +
                     '</div>' +
                     '</div>';
                 return;
