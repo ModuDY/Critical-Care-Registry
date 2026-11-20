@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>数据概览 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=5.0">
+    <link rel="stylesheet" href="/css/app.css?v=5.1">
 </head>
 <body>
 
@@ -156,7 +156,7 @@
 </style>
 
 <script src="/js/vendor/chart.umd.js?v=4.7"></script>
-<script src="/js/app.js?v=5.0"></script>
+<script src="/js/app.js?v=5.1"></script>
 <script>
     (function () {
         'use strict';
@@ -166,11 +166,11 @@
         /* 图表配色取自令牌：线用墨蓝，网格用最浅一条，
            刻度字用次级字色。图表里出现四种以上颜色，读者就分不清哪个是重点。 */
         var C = {
-            line: '#1B3A5C',
-            fill: 'rgba(27, 58, 92, .07)',
-            grid: '#EDF0F3',
-            axis: '#D8DFE6',
-            tick: '#59697B'
+            line: '#0E6E63',
+            fill: 'rgba(14, 110, 99, .08)',
+            grid: '#EEF2F6',
+            axis: '#D2DAE3',
+            tick: '#5D6B7A'
         };
 
         function fmtNum(n) {
@@ -221,7 +221,7 @@
                         tooltip: {
                             padding: 10,
                             displayColors: false,
-                            backgroundColor: '#16222E',
+                            backgroundColor: '#0B131C',
                             titleFont: { size: 11, weight: '400' },
                             bodyFont: { size: 12 },
                             callbacks: {

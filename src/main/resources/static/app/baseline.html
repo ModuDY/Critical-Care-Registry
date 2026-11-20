@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>基线表 Table 1 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=5.0">
+    <link rel="stylesheet" href="/css/app.css?v=5.1">
 </head>
 <body>
 
@@ -81,14 +81,18 @@
        中间 1200px 全是空当，读者的视线要从变量名横穿一整屏才落到数字上。
        改为按内容定宽后，缺口只剩变量列本身的宽度；右侧留白是正常的
        ——期刊里的表本来就不会撑满页宽。 */
+    /* 按内容定宽，不撑满面板。
+       实测撑满（width:100%）会把"年龄"和它的数值拉开近 700px，
+       正是 v4.4 修掉的那个问题；面板右侧的留白看着空，但它不干扰阅读。
+       期刊里的 Table 1 本来也是左对齐、不占满页宽。 */
     .t1-table {
         width: auto;
         max-width: 100%;
     }
 
-    /* 变量列定宽：口径备注在这宽度内折两行是可以接受的，
-       而它一旦交给 auto 布局，最长的那句备注会把整列撑到 700px。 */
-    .t1-table .t1-var { width: 360px; }
+    /* 变量列：360px 时"年龄"到"0.2%"之间空了 260px，读起来像两栏。
+       260px 仍够放下折两行的口径备注，又能让缺失率贴住变量名。 */
+    .t1-table .t1-var { width: 260px; }
 
     /* 缺失率列：研究里「这个变量缺了多少」是必看项，
        但它不该挤到右端各组的数字之间，所以紧贴变量名。 */
@@ -144,9 +148,11 @@
     }
 
     .t1-table thead th {
-        padding: 0 14px 9px 0;
+        /* v5.0 表头带底色与固定行高，纵向内边距必须交给居中处理；
+           这里只调右内距（列多，需要更紧的间隔），不改上下。 */
+        padding: 0 14px;
         font-size: 11.5px;
-        vertical-align: bottom;
+        vertical-align: middle;
     }
 
     /* 分组列标题带样本量：标题本身要能回答「这一列有多少人」，
@@ -261,7 +267,7 @@
     .t1-scroll { overflow-x: auto; }
 </style>
 
-<script src="/js/app.js?v=5.0"></script>
+<script src="/js/app.js?v=5.1"></script>
 <script>
     (function () {
         // 当前生效的筛选条件。

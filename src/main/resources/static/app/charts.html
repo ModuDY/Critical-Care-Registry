@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>科研图表 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=5.0">
+    <link rel="stylesheet" href="/css/app.css?v=5.1">
 </head>
 <body>
 
@@ -251,12 +251,13 @@
        但要与能做的三项在视觉上分开，否则读者会先去找不存在的图。 */
     .cat-table { table-layout: fixed; }
     .cat-table thead th {
-        padding-bottom: 10px;
+        /* 表头由 app.css 统一给底色与 34px 行高，这里不再改纵向内边距，
+           否则文字会顶到色条上沿。 */
         font-size: 11.5px;
-        font-weight: 400;
+        font-weight: 600;
         color: var(--sub);
-        border-bottom: 1px solid var(--line);
     }
+
     .cat-table td {
         padding: 11px 20px 11px 0;
         vertical-align: top;
@@ -282,7 +283,7 @@
 </style>
 
 <script src="/js/vendor/chart.umd.js?v=4.7"></script>
-<script src="/js/app.js?v=5.0"></script>
+<script src="/js/app.js?v=5.1"></script>
 <script>
     (function () {
         'use strict';
@@ -290,12 +291,12 @@
         /* 配色取自令牌：一个数据系列只用一种主色。
            图里出现四种以上颜色，读者就分不清哪个是重点。 */
         var C = {
-            bar: '#1B3A5C',
-            barSoft: 'rgba(27, 58, 92, .18)',
+            bar: '#0E6E63',
+            barSoft: 'rgba(14, 110, 99, .18)',
             ref: '#8A97A5',
-            grid: '#EDF0F3',
-            axis: '#D8DFE6',
-            tick: '#59697B'
+            grid: '#EEF2F6',
+            axis: '#D2DAE3',
+            tick: '#5D6B7A'
         };
 
         var charts = {};
@@ -325,7 +326,7 @@
                     tooltip: {
                         padding: 10,
                         displayColors: false,
-                        backgroundColor: '#16222E',
+                        backgroundColor: '#0B131C',
                         titleFont: { size: 11, weight: '400' },
                         bodyFont: { size: 12 }
                     }

@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>数据集 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=5.0">
+    <link rel="stylesheet" href="/css/app.css?v=5.1">
 </head>
 <body>
 
@@ -111,7 +111,7 @@
     }
 </style>
 
-<script src="/js/app.js?v=5.0"></script>
+<script src="/js/app.js?v=5.1"></script>
 <script>
     (function () {
         'use strict';
@@ -258,7 +258,7 @@
             var maxTables = 0;
             layers.forEach(function (l) { maxTables = Math.max(maxTables, l.tableCount || 0); });
 
-            var html = '<table><thead><tr>' +
+            var html = '<div class="table-wrap"><table><thead><tr>' +
                 '<th style="width:104px">前缀</th>' +
                 '<th>层</th>' +
                 '<th style="width:132px">表数</th>' +
@@ -286,7 +286,7 @@
                     '</tr>';
             });
 
-            html += '</tbody></table>';
+            html += '</tbody></table></div>';
 
             // 有层但没数据时，唯一有效动作是去跑 ETL。不给出入口，
             // 用户只能对着「无表 / —」发呆，无法推进。
@@ -322,7 +322,7 @@
             // 数据集为空时根本没有行要标注，那次请求纯属多余。
             var packIndex = await loadPackIndex();
 
-            var h2 = '<table><thead><tr>' +
+            var h2 = '<div class="table-wrap"><table><thead><tr>' +
                 '<th>数据集</th>' +
                 '<th style="width:104px">所属课题</th>' +
                 '<th style="width:168px">物理表</th>' +
@@ -370,7 +370,7 @@
                     ' <button class="link-btn" data-drop="' + CCR.escape(code) + '">删除</button>' +
                     '</td></tr>';
             });
-            h2 += '</tbody></table>';
+            h2 += '</tbody></table></div>';
             h2 += '<p class="layer-hint">「研究包」一列：<b>有包</b> 表示在本页可读的出包记录里'
                 + '出过包（附带最近一次的批次号），<b>无包</b> 表示这些记录里没有它。'
                 + '这一列不判断磁盘上的文件是否还在——要确认能否下载，请到'
@@ -610,7 +610,7 @@
                     return;
                 }
                 var cols = d.columns || [];
-                var html = '<table><thead><tr>' +
+                var html = '<div class="table-wrap"><table><thead><tr>' +
                     cols.map(function (c) { return '<th>' + CCR.escape(c) + '</th>'; }).join('') +
                     '</tr></thead><tbody>';
                 d.rows.forEach(function (row) {
@@ -624,7 +624,7 @@
                     });
                     html += '</tr>';
                 });
-                html += '</tbody></table>';
+                html += '</tbody></table></div>';
                 body.innerHTML = html;
                 mask.querySelector('#mFoot').textContent =
                     '显示前 ' + d.returned + ' 行；物理表 ' + d.tableName

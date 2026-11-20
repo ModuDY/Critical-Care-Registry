@@ -178,8 +178,12 @@
                 '</div>';
             g.items.forEach(function (n) {
                 const isActive = n[0] === activeKey;
+                // 用 aria-label 而不是 title：v5.0 的轨在悬停时会自己展开出
+                // 文字标签，原生 title 提示会晚一步弹出并盖住它，同一行出现
+                // 两遍同一个词。收起状态下读屏靠 aria-label 仍读得出入口名。
                 navHtml += '<a' + (isActive ? ' class="active" aria-current="page"' : '') +
-                    ' href="/app/' + n[0] + '" title="' + CCR.escape(n[2] || '') + '">' +
+                    ' href="/app/' + n[0] + '"' +
+                    ' aria-label="' + CCR.escape(n[1] + (n[2] ? '，' + n[2] : '')) + '">' +
                     '<span class="ico">' + CCR.icon(n[0]) + '</span>' +
                     '<span class="t">' + CCR.escape(n[1]) + '</span>' +
                     '</a>';
@@ -213,6 +217,20 @@
         side.querySelector('#logout').addEventListener('click', async function () {
             await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
             location.href = '/login.html';
+        });
+
+        // v5.0 的侧栏是 72px 图标轨，靠 :hover / :focus-within 展开。
+        // 触屏没有 hover 也没有键盘焦点，图标就永远只有图形没有名字——
+        // 点一下品牌章把轨钉开（再点收起），Esc 关闭。
+        // 鼠标用户不受影响：悬停已展开，点一下只是"钉住"，导航不会被挡住。
+        side.querySelector('.side-brand').addEventListener('click', function () {
+            side.classList.toggle('open');
+        });
+
+        document.addEventListener('keydown', function (e) {
+            if (e.key === 'Escape') {
+                side.classList.remove('open');
+            }
         });
 
         // 侧栏已经成形，再去取身份。慢的是这一步，但它不再影响宽度与位置。

@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>变量字典 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=5.0">
+    <link rel="stylesheet" href="/css/app.css?v=5.1">
 </head>
 <body>
 
@@ -174,9 +174,21 @@
     .v-cov.hot { color: var(--bad-text); }
     .v-cov.mid { color: var(--warn-text); }
     .v-cov.none { color: var(--warn-text); }
+
+    /* 数带下面那条注是 .caption（本来是给表注用的形态）。
+       表注有表格做锚点，这里没有——它解释的是上面四个数字，
+       裸放在画布上会被读成一段与谁都不相干的话。
+       加一道左竖线把它拴回数带：用 --line-strong 而不是 --line，
+       后者在画布上几乎看不见（实测对比度 1.23:1）。 */
+    #kpiNote .caption {
+        margin-top: 12px;
+        padding-left: 12px;
+        border-left: 2px solid var(--line-strong);
+        max-width: none;
+    }
 </style>
 
-<script src="/js/app.js?v=5.0"></script>
+<script src="/js/app.js?v=5.1"></script>
 <script>
     (function () {
         /** 全量数据。前端本地筛选，不再发请求 —— dim_item 只有几百到两千行 */

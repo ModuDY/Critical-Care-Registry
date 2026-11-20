@@ -611,8 +611,9 @@ function section(t) { console.log('\n' + t); }
     ok('样式表可访问', r.status === 200, 'status=' + r.status);
     // 断言要排除注释，否则「规范里写着禁用」也会被判为使用了
     const cssCode = r.text.replace(/\/\*[\s\S]*?\*\//g, '');
-    ok('样式表含主色墨蓝 #1B3A5C', cssCode.includes('#1B3A5C'),
-        '主色应为 v4.0 的墨蓝');
+    // v5.0「浅色仪表盘」的主色是深青 #0E6E63；v4 的墨蓝与 v3.1 的亮蓝都已退役。
+    ok('样式表含主色深青 #0E6E63', /--a1:\s*#0E6E63/.test(cssCode),
+        '主色应为 v5.0 的深青');
     ok('样式表已弃用 v3.1 亮蓝 #1668DC', !cssCode.toUpperCase().includes('1668DC'));
     ok('字体族用系统内置', cssCode.includes('Microsoft YaHei'));
     ok('数字用 Consolas 等宽', cssCode.includes('Consolas'));

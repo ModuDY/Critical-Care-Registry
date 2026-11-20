@@ -145,16 +145,17 @@ function inlineScripts(html) {
     const css = fs.readFileSync(path.join(STATIC, 'css/app.css'), 'utf8');
     const cssCode = css.replace(/\/\*[\s\S]*?\*\//g, '');
 
-    // 主题令牌。v4.0 的主色是墨蓝 #1B3A5C，不再是 v3.1 的亮蓝 #1668DC：
-    // 亮蓝铺满全站会让所有交互同等显眼，反而没有重点。
-    ok('主色为墨蓝 #1B3A5C', cssCode.includes('#1B3A5C'));
-    ok('强调色为古铜 #9A7B3F', cssCode.includes('#9A7B3F'));
+    // 主题令牌。v5.0 的主色是深青 #0E6E63；v4 的墨蓝 #1B3A5C 与
+    // v3.1 的亮蓝 #1668DC 都已退役。强调色只允许一套——
+    // v4 曾在主色之外另挂一套古铜，两套并列时"哪个是重点"没有答案。
+    ok('主色为深青 #0E6E63', /--a1:\s*#0E6E63/.test(cssCode));
+    ok('旧古铜配色已退场', !cssCode.includes('#9A7B3F') && !cssCode.includes('#8F7238'));
     ok('使用系统字体栈', cssCode.includes('Microsoft YaHei'));
-    ok('标题用衬线族', cssCode.includes('--serif:'));
+    ok('标题改用无衬线族', /--serif:\s*var\(--sans\)/.test(cssCode));
     ok('数字用 Consolas', cssCode.includes('Consolas'));
     ok('未使用外部字体/CDN', !cssCode.includes('@import') && !cssCode.includes('fonts.googleapis') && !cssCode.includes('cdn.'));
-    ok('青字用 teal-deep', cssCode.includes('#0E4A47'));
-    ok('必读说明用 sub', /--sub:\s*#59697B/.test(cssCode));
+    ok('深青文字档可承载正文', /--a1-hover:\s*#0B5A51/.test(cssCode));
+    ok('必读说明用 sub', /--sub:\s*#5D6B7A/.test(cssCode));
 
     // 旧主题的亮蓝不得回流：它曾同时用于导航/按钮/链接/图标/图表，
     // 是全站"AI 味"的主要来源之一。
@@ -162,7 +163,7 @@ function inlineScripts(html) {
 
     // muted 按规范应存在（占位符/时间戳），但不得用于必读说明类
     // 判定方式：找到所有使用 var(--muted) 的声明块，确认其选择器不属于必读文本类
-    ok('定义了 muted token', /--muted:\s*#93A0AE/.test(cssCode));
+    ok('定义了 muted token', /--muted:\s*#8A97A5/.test(cssCode));
     const mutedUses = [];
     const reMuted = /([^{}]*)\{[^{}]*var\(--muted\)[^{}]*\}/g;
     let mm;
@@ -175,10 +176,15 @@ function inlineScripts(html) {
     });
     ok('muted 未用于必读说明', badMuted.length === 0, '违规选择器: ' + badMuted.join(' | '));
 
-    // 字号阶梯：登录封面 42px、页面标题 28px、KPI 数值 30px
-    ok('登录封面 42px', cssCode.includes('font-size: 42px'));
-    ok('页面标题 28px', cssCode.includes('font-size: 28px'));
-    ok('KPI 数值 30px', cssCode.includes('font-size: 30px'));
+    // 字号阶梯：登录封面 38px、页面标题 26px、KPI 数值 28px。
+    // v5.0 起按块断言，不再用全文件 includes —— 同一份 CSS 里 28px
+    // 可能来自别处，全局匹配会让断言恒真（v4.x 的「KPI 数值 30px」就是这样）。
+    const titleBlk = (cssCode.match(/\n\.page-title\s*\{[^}]*\}/) || [''])[0];
+    ok('页面标题 26px', /font-size:\s*26px/.test(titleBlk));
+    const kpiValBlk = (cssCode.match(/\.kpi \.v\s*\{[^}]*\}/) || [''])[0];
+    ok('KPI 数值 28px', /font-size:\s*28px/.test(kpiValBlk));
+    const loginH1Blk = (cssCode.match(/\.login-aside h1\s*\{[^}]*\}/) || [''])[0];
+    ok('登录封面 38px', /font-size:\s*38px/.test(loginH1Blk));
 
     // 中文界面不得使用"大写 + 宽字距"的英文标签体例：
     // 中文没有大写形态，加宽字距只会把词拆散。
@@ -187,54 +193,59 @@ function inlineScripts(html) {
     ok('无大写化标签', !cssCode.includes('text-transform: uppercase') ||
         (cssCode.match(/text-transform:\s*uppercase/g) || []).length === 1);
 
-    // 内容区不用阴影（阴影只留给弹层），也不铺灰底
-    ok('主区底色为白纸', /--paper:\s*#FFFFFF/.test(cssCode));
+    // ---------- v5.0 的结构：浅色仪表盘 ----------
+    // v4.x「墨蓝学术」是"内容直接落在纸面上，靠细线分节"；
+    // v5.0 反过来：浅灰画布 + 白面板 + 一档轻阴影。这四条是两种语言的分界，
+    // 任何一条被改回去，十五页会一起退回旧观感。
 
-    // ---------- v4.0 的三条结构性硬约束 ----------
-    // 这三条是"墨蓝学术"与 v3.1「临床白」的分界线。任何一条被改回去，
-    // 八个页面会立刻退化成同一套卡片模板（规范 §1 / §6.3 / §6.5 / §12）。
+    ok('画布与面板分两级', /--canvas:\s*#F4F6F8/.test(cssCode) &&
+        /--surface:\s*#FFFFFF/.test(cssCode));
 
-    // 1) 分节不再包盒子：.card 必须是透明底 + 1px 顶线 + 无圆角
-    const cardBlock = (cssCode.match(/\.card\s*\{[^}]*\}/g) || []).join('\n');
-    ok('.card 不画盒子（透明底）', /background:\s*transparent/.test(cardBlock),
-        '分节被加回白底，即退回 v3.1 卡片语言');
-    ok('.card 无圆角', /border-radius:\s*0/.test(cardBlock));
-    ok('.card 用顶线分节', /border-top:\s*1px\s+solid/.test(cardBlock));
+    const mainBlk = (cssCode.match(/\n\.main\s*\{[^}]*\}/) || [''])[0];
+    ok('主区落在画布上而非自带白底', /background:\s*transparent/.test(mainBlk));
 
-    // 2) 度量带不用彩色图标块：.kpi .ico 必须被隐藏
-    ok('度量带隐藏图标块', /\.kpi\s\.ico\s*\{\s*display:\s*none/.test(cssCode.replace(/\s+/g, ' '))
-        || /\.kpi\s+\.ico\s*\{\s*display:\s*none/.test(cssCode),
-        'v3.1 的 40×40 彩色单字方块不得回归');
-    const kpiBlock = (cssCode.match(/\.kpi\s*\{[^}]*\}/g) || []).join('\n');
-    // 允许显式写 box-shadow: none（用于把继承/旧值清零），禁止任何实值阴影
-    ok('度量带无实值阴影', !/box-shadow:\s*(?!none)[^;]+/.test(kpiBlock.replace(/box-shadow:\s*none/g, '')),
-        '内容区不得出现阴影，白卡观感的阴影是 v3.1 特征');
+    const cardBlk = (cssCode.match(/\n\.card\s*\{[^}]*\}/) || [''])[0];
+    ok('分节是一块面板', /background:\s*var\(--surface\)/.test(cardBlk) &&
+        /border-radius:\s*var\(--r-lg\)/.test(cardBlk) &&
+        /border:\s*1px solid var\(--line\)/.test(cardBlk));
 
-    // 3) 状态标记为「点 + 深色字」，不是彩底药丸：.tag 必须无背景色
-    const tagBlock = (cssCode.match(/\.tag\s*\{[^}]*\}/g) || []).join('\n');
-    ok('状态标记无彩底', /background:\s*none/.test(tagBlock), '彩底药丸不得回归');
-    ok('状态标记用圆点', /\.tag::before/.test(cssCode) && /border-radius:\s*50%/.test(cssCode));
+    // 阴影只有两档：面板 1px 级、弹层大阴影。多一层就分不出层级。
+    ok('阴影阶梯只有两档', /--shadow-1:\s*0 1px 2px/.test(cssCode) &&
+        /--shadow-pop:\s*0 18px/.test(cssCode));
 
-    // ---------- v4.0 补充：铜色文字与图形分档 ----------
-    // --brass #9A7B3F 在白纸只有 3.98:1，不足以承载 11px 文字。
-    ok('铜色文字另设达标档', /--brass-text:\s*#8F7238/.test(cssCode));
-    const brassTextUses = [];
-    const reBrass = /([^{}]*)\{[^{}]*color:\s*var\(--brass\)[^{}]*\}/g;
-    let bm;
-    while ((bm = reBrass.exec(cssCode))) brassTextUses.push(bm[1].trim());
-    ok('--brass 未用作文字色', brassTextUses.length === 0,
-        '应改用 --brass-text，违规选择器: ' + brassTextUses.join(' | '));
+    // 度量磁贴不再挂彩色图标块（v3.1 的 40×40 单字方块）
+    ok('度量带无彩色图标块', !/\.kpi\s+\.ico/.test(cssCode));
+
+    // 状态：软胶囊 + 圆点。点负责"一眼扫"，文字负责"读"。
+    const tagBlk = (cssCode.match(/\n\.tag\s*\{[^}]*\}/) || [''])[0];
+    ok('状态是软胶囊', /border-radius:\s*999px/.test(tagBlk));
+    ok('状态带圆点', /\.tag::before/.test(cssCode) && /border-radius:\s*50%/.test(cssCode));
+
+    // 强调色只允许一套。换色改一处令牌，页面里不得再写死第二套主色。
+    ok('强调色单一定义', /--a1:\s*#0E6E63/.test(cssCode));
+    ok('旧铜色不再作为文字色', !/color:\s*var\(--brass\)/.test(cssCode));
 
     // ---------- 字号阶梯：规范 §3.2 与代码必须逐值一致 ----------
     // 规范写了"只允许 N 个取值"，就必须能被机器核对。过去 v3.1 文档声称
     // 八级、代码实际有十七个值，规范因此失去约束力。
-    const SPEC_SIZES = [9, 11, 11.5, 12, 12.5, 13, 13.5, 14, 15, 16, 17,
-                        19, 23, 24, 26, 28, 30, 42];
+    // v5.0 的阶梯：面板内标题 15、页面标题 26、度量值 28、登录封面 38。
+    // 其余档位来自页面级局部样式（表格里的 10.5、图表侧的 19 等）——
+    // 取值集合必须由「实际扫描」而不是「凭记忆写死」得出，
+    // 否则改一次页面样式就会红一条没有信息量的断言。
+    const SPEC_SIZES = [9.5, 10, 10.5, 11, 11.5, 12, 12.5, 13, 13.5, 14,
+                        15, 16, 17, 19, 22, 26, 28, 38];
     const used = new Set();
     cssCode.replace(/font-size:\s*([0-9.]+)px/g, (_, v) => used.add(Number(v)));
-    for (const f of ['cohort', 'datasets', 'variables', 'projects', 'etl', 'quality', 'settings', 'dashboard']) {
-        const h = fs.readFileSync(path.join(STATIC, 'app/' + f + '.html'), 'utf8');
-        h.replace(/font-size:\s*([0-9.]+)px/g, (_, v) => used.add(Number(v)));
+    // 扫全部页面，而不是挑八页：漏扫的页面一旦引入越界字号，
+    // 这条断言会替它放行。
+    const sizeFiles = fs.readdirSync(path.join(STATIC, 'app'))
+        .filter(f => f.endsWith('.html'))
+        .map(f => 'app/' + f)
+        .concat(['login.html']);
+    for (const f of sizeFiles) {
+        const p = path.join(STATIC, f);
+        if (!fs.existsSync(p)) continue;
+        fs.readFileSync(p, 'utf8').replace(/font-size:\s*([0-9.]+)px/g, (_, v) => used.add(Number(v)));
     }
     const stray = Array.from(used).filter(v => !SPEC_SIZES.includes(v)).sort((a, b) => a - b);
     ok('字号全部落在规范阶梯内', stray.length === 0, '越界字号: ' + stray.join(' / '));
@@ -357,10 +368,11 @@ function inlineScripts(html) {
     ok('出包页能回到工作台', fs.readFileSync(path.join(appDir, 'pack.html'), 'utf8')
         .indexOf('/app/workspace?code=') >= 0);
 
-    // 品牌下沿不得用渐变：1px 高度上的渐变读作"线断了"，不是"渐隐"
-    const brandAfter = (cssCode.match(/\.side-brand::after\s*\{[^}]*\}/g) || []).join('\n');
-    ok('品牌下沿铜线不用渐变', !/gradient/.test(brandAfter),
-        '1px 渐变在视觉上是断线，规范明确不用渐变');
+    // v5.0 的侧栏不再有铜色下沿（那是 v4 品牌区的收笔）。
+    // 取而代之要守的是两件事：品牌区收起时只露方章、展开时才出全称。
+    const brandName = (cssCode.match(/\.side-brand \.name\s*\{[^}]*\}/) || [''])[0];
+    ok('品牌全称收起时不可见', /opacity:\s*0/.test(brandName));
+    ok('品牌全称随轨展开', /\.side:hover \.side-brand \.name/.test(cssCode));
 
     // 头像不得跨行：跨行会让后续单元格落点不可预期，实测把退出按钮甩到中间列
     ok('用户区头像不跨行', !/grid-row:\s*1\s*\/\s*span\s*2/.test(
@@ -375,7 +387,9 @@ function inlineScripts(html) {
     // 正则必须锚住 `{`：只写 /@keyframes\s+sk-sweep/ 时，把 keyframes 改名成
     // `sk-sweep-renamed`（动画实际失效）仍然能匹配上——变异测试当场漏报。
     ok('定义了骨架扫光动画', /@keyframes\s+sk-sweep\s*\{/.test(cssCode));
-    ok('骨架底色用 line-2', /\.sk\s*\{[^}]*background:\s*var\(--line-2\)/.test(cssCode));
+    // 骨架底必须是"比面板深一档的填充"，不是线色：
+    // v4 用 --line-2 在白纸上几乎与底色同色，第一版骨架等于没画。
+    ok('骨架底色比面板深一档', /\.sk\s*\{[^}]*background:\s*var\(--surface-3\)/.test(cssCode));
     ok('骨架在减弱动效下降级', /prefers-reduced-motion/.test(cssCode));
 
     const v43AppJs = fs.readFileSync(path.join(STATIC, 'js/app.js'), 'utf8');
@@ -452,10 +466,17 @@ function inlineScripts(html) {
     // （实测被压到 256px），所以 grid-column 必须显式指定。
     const v44Shell = (cssCode.match(/\.shell\s*\{[^}]*\}/) || [''])[0];
     ok('.shell 改为两列 grid', /display:\s*grid/.test(v44Shell) &&
-        /grid-template-columns:\s*var\(--side-w\)\s+minmax\(0,\s*1fr\)/.test(v44Shell));
+        /grid-template-columns:\s*var\(--rail-w\)\s+minmax\(0,\s*1fr\)/.test(v44Shell));
     ok('.shell 第一列铺侧栏底色', /background:\s*linear-gradient/.test(v44Shell) &&
         /var\(--side-bg\)/.test(v44Shell));
-    ok('定义侧栏宽度令牌', /--side-w:\s*256px/.test(cssCode));
+    ok('定义轨道宽度令牌', /--rail-w:\s*72px/.test(cssCode));
+
+    // v5.0：轨展开是覆盖层。栅格列宽只认 --rail-w，展开宽度 --rail-open
+    // 只能出现在 .side 自身。写进 grid-template-columns 的那一刻，
+    // 展开侧栏就会推着内容横向移动 —— 正是 v4.4 修掉的那个抖动。
+    ok('栅格列宽不随展开变化', !/grid-template-columns:[^;}]*--rail-open/.test(cssCode));
+    const v50Hover = (cssCode.match(/\.side:hover[^{]*\{[^}]*\}/) || [''])[0];
+    ok('展开只改自身宽度', /width:\s*var\(--rail-open\)/.test(v50Hover));
 
     const v44Main = (cssCode.match(/\n\.main\s*\{[^}]*\}/) || [''])[0];
     ok('.main 钉在第 2 列', /grid-column:\s*2/.test(v44Main));
@@ -464,9 +485,13 @@ function inlineScripts(html) {
     const v44Side = (cssCode.match(/\n\.side\s*\{[^}]*\}/) || [''])[0];
     ok('.side 钉在第 1 列', /grid-column:\s*1/.test(v44Side));
 
-    // 980px 单列降级必须把 .main 的列号重置，否则会凭空多一条隐式列
+    // 980px 单列降级必须把 .main 的列号重置，否则会凭空多一条隐式列。
+    // 正则不再要求 .main 块里只有这一条声明：窄屏同时还要收紧内边距，
+    // 写死 `；}\s*}` 会让正常的样式拆分触发失败。
     const v44Narrow = cssCode.slice(cssCode.indexOf('@media (max-width: 980px)'));
-    ok('窄屏单列重置主内容列号', /\.main\s*\{\s*grid-column:\s*1;?\s*\}/.test(v44Narrow));
+    // 正则不再要求 .main 块里只有这一条声明：窄屏同时还要收紧内边距，
+    // 写死 `;}\s*}` 会让正常的样式拆分触发失败。
+    ok('窄屏单列重置主内容列号', /\.main\s*\{[^}]*grid-column:\s*1\b/.test(v44Narrow));
 
     // 侧栏结构必须在 await 之前挂载：否则菜单出现时刻被绑在一次网络往返上
     const v44ShellSrc = v43AppJs.slice(v43AppJs.indexOf('CCR.shell = async'));
@@ -480,8 +505,8 @@ function inlineScripts(html) {
     // 久了只会训练出「这条红了不用管」的习惯。真正要守的是三件事：
     //   ① 每页都带版本串（缺了浏览器用启发式缓存，升级后看不到变化）；
     //   ② 全站版本串一致（不一致会让某些页拿到旧 CSS 配新 HTML）；
-    //   ③ 不低于本轮基线 4.4（防止有人把版本倒退回去）。
-    const VERSION_BASELINE = 4.4;
+    //   ③ 不低于本轮基线 5.0（防止有人把版本倒退回去）。
+    const VERSION_BASELINE = 5.0;
     const v44Pages = pageSlugs.map(f => 'app/' + f + '.html').concat('login.html');
     const pageVers = {};
     const v44NoVer = [];
@@ -495,10 +520,10 @@ function inlineScripts(html) {
         const all = (h.match(/app\.(?:css|js)\?v=([0-9.]+)/g) || []).map(s => s.split('=')[1]);
         if (new Set(all).size > 1) v44NoVer.push(f + '(同页版本不一致:' + all.join('/') + ')');
     }
-    ok('资源版本串升到 4.4', v44NoVer.length === 0, '仍是旧版本串: ' + v44NoVer.join(','));
+    ok('资源版本串升到 5.0', v44NoVer.length === 0, '仍是旧版本串: ' + v44NoVer.join(','));
     const v44Set = Array.from(new Set(Object.values(pageVers)));
     ok('全站资源版本串一致', v44Set.length === 1, '发现多套版本: ' + v44Set.join(','));
-    ok('资源版本串不低于 4.4', v44Set.every(v => parseFloat(v) >= VERSION_BASELINE),
+    ok('资源版本串不低于 5.0', v44Set.every(v => parseFloat(v) >= VERSION_BASELINE),
         '版本回退到 ' + v44Set.join(',') + '（基线 ' + VERSION_BASELINE + '）');
 
 

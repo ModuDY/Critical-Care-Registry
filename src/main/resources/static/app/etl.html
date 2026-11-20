@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>ETL 任务 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=5.0">
+    <link rel="stylesheet" href="/css/app.css?v=5.1">
 </head>
 <body>
 
@@ -77,8 +77,12 @@
     }
 
     /* 固定列宽：这张表列多，auto 布局会把「通道」「失败原因」按内容自动分配，
-       结果通道占一大截、失败原因被挤成窄条。固定后每一列的宽度就是设计时的意图。 */
-    .etl-table { table-layout: fixed; }
+       结果通道占一大截、失败原因被挤成窄条。固定后每一列的宽度就是设计时的意图。
+
+       min-width 兜底：定宽列合计 800px，「失败原因」吃剩余空间。
+       容器窄到剩余空间归零时，那一列会被压成每行一个字（900px 下实测 26px）。
+       给一个下限，容器不够就整表横向滚，列宽不让。 */
+    .etl-table { table-layout: fixed; min-width: 1020px; }
     .etl-table td { padding-right: 16px; }
     .etl-table thead th { padding-right: 16px; }
 
@@ -117,7 +121,7 @@
     }
 </style>
 
-<script src="/js/app.js?v=5.0"></script>
+<script src="/js/app.js?v=5.1"></script>
 <script>
     (function () {
         'use strict';
@@ -250,12 +254,15 @@
 
             // 列序：先"哪批、哪条通道"，再"结果"，最后"排除原因与出口"。
             // 失败原因是排障时唯一要看的东西，给它是这一页最宽的列。
-            var html = '<table class="etl-table"><thead><tr>' +
+            var html = '<div class="table-wrap"><table class="etl-table"><thead><tr>' +
                 '<th style="width:92px">批次</th>' +
                 // 通道列原来的 186px 装不下 etl_stg_observe_module_item_record
-                // （31 字符 × 7.2px ≈ 223px）。它又不折行，于是直接压到「状态」列上，
+                // （实测 12px 等宽下这一串要 224px，单元格左右内距还要再吃掉 30px）。
+                // 它又不折行，于是直接压到「状态」列上，
                 // 十行里有四行的「● 成功」被吃掉半个字——那是最容易被截图报障的形态。
-                '<th style="width:244px">通道</th>' +
+                // 264px = 224 正文 + 30 内距 + 一点余量：最长的通道名刚好完整显示，
+                // 排障时不用去猜被省略号吃掉的那几个字符是什么。
+                '<th style="width:264px">通道</th>' +
                 '<th style="width:82px">状态</th>' +
                 '<th style="width:52px" class="num">尝试</th>' +
                 '<th style="width:106px" class="num">耗时</th>' +
@@ -284,7 +291,7 @@
                         : '<span class="muted" style="font-size:12px">—</span>') + '</td>' +
                     '</tr>';
             });
-            html += '</tbody></table>';
+            html += '</tbody></table></div>';
             document.getElementById('tableSlot').innerHTML = html;
 
             document.querySelectorAll('[data-reset]').forEach(function (el) {

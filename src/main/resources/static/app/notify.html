@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>通知与提醒 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=5.0">
+    <link rel="stylesheet" href="/css/app.css?v=5.1">
 </head>
 <body>
 
@@ -306,7 +306,7 @@
         border-bottom: 1px solid var(--line-2);
     }
     .nt-item:last-child { border-bottom: 0; }
-    .nt-item.unread { background: linear-gradient(90deg, rgba(27,58,92,.04), transparent 60%); }
+    .nt-item.unread { background: linear-gradient(90deg, rgba(14,110,99,.05), transparent 60%); }
 
     .nt-bar { background: var(--line); border-radius: 2px; }
     .nt-item[data-level="WARN"] .nt-bar { background: var(--warn); }
@@ -382,7 +382,7 @@
     }
 </style>
 
-<script src="/js/app.js?v=5.0"></script>
+<script src="/js/app.js?v=5.1"></script>
 <script>
     (async function () {
         var session = await CCR.shell('notify');
