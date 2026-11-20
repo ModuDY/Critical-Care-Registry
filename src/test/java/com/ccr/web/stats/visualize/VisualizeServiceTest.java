@@ -258,4 +258,29 @@ class VisualizeServiceTest {
         assertTrue(mysql.contains("item_value IS NOT NULL"), mysql);
         assertTrue(mysql.indexOf("item_id = 9") < mysql.indexOf("ORDER BY"), mysql);
     }
+
+    @Test
+    @DisplayName("口径说明必须写明「不按参考区间过滤」，且不打印恒为 0 的越界计数")
+    void noteDisclosesNoRangeFilter() {
+        // 【这条断言守的是一个方法学决定，不是一个字符串】
+        // 参考区间定义的是「正常」，不是「可信」。实测血小板计数按参考区间
+        // [125, 350] 会剔掉 54071 行里的 37%，而被剔的正是 ICU 的低血小板；
+        // 肌酐同理，AKI 的高值会被整段删掉。故改成只剔 NULL、全量进图。
+        // 但「没过滤」必须写在口径说明里——否则读者会以为两端的收缩是数据本身，
+        // 而那正是这类图最容易被误读的地方。
+        VariableCatalog.Grain lab = VisualizeService.grainOf("lab", null);
+        String note = VisualizeService.aggregateNote("全库（未按队列筛选）", true, lab,
+                6483L, 34035L, 0L, 0L, false, false, false, 0L, "number");
+
+        assertTrue(note.contains("不按 dim_item 参考区间过滤"), note);
+        assertTrue(note.contains("34035"), "进图行数必须回显: " + note);
+        assertFalse(note.contains("越界 0"),
+                "没有越界行时不该打印一个恒为 0 的计数，那会让读者去追一个不存在的问题: " + note);
+
+        // 有越界行时（分组路径仍可能带边界）要如实报出，不隐藏
+        String withRange = VisualizeService.aggregateNote("全库（未按队列筛选）", true, lab,
+                6483L, 34035L, 12L, 34L, false, false, false, 0L, "number");
+        assertTrue(withRange.contains("NULL 12"), withRange);
+        assertTrue(withRange.contains("越界 34"), withRange);
+    }
 }

@@ -114,9 +114,17 @@ public class VisualizeService {
             long total = baseCount(c, scope, g);
 
             String type = typeOf(item.isNumber());
-            boolean numeric = !"category".equals(type);
-            BigDecimal low = numeric ? bound(item.valMin()) : null;
-            BigDecimal high = numeric ? bound(item.valMax()) : null;
+            // 【为什么不拿 dim_item.val_min / val_max 当过滤边界】
+            // 参考区间定义的是「正常」，不是「可信」。实测血小板计数
+            // （参考区间 [125, 350]）会把 54071 行里的 20036 行、即 37% 判为越界，
+            // 而被剔掉的正是 ICU 的低血小板；肌酐同理，AKI 的高值会被整段删掉。
+            // 对科研来说异常值恰恰是研究对象，拿「正常范围」当过滤线等于把分布削平，
+            // 且各字段被削掉的比例不同（3%–40%），跨变量、跨图都不可比。
+            // 故这里只剔 NULL，有效值全部进图，超出参考区间的部分如实落在长尾上；
+            // 真伪值（0、99999 这类录入错误）由数据质量模块判定，不在画图这一步静默丢弃。
+            // 口径说明里会写明「不按参考区间过滤」，读者不必猜。
+            BigDecimal low = null;
+            BigDecimal high = null;
 
             Meta meta = meta(c, scope, g, item.id(), predicate, low, high);
             List<Map<String, Object>> buckets;
@@ -160,9 +168,9 @@ public class VisualizeService {
             result.put("excludedOutOfRange", meta.lowRows() + meta.highRows());
             result.put("scope", scopeLabel);
             result.put("filtered", !global);
-            result.put("note", aggregateNote(scopeLabel, global, g, total, counted, excluded,
-                    meta, type, low, high, buckets.isEmpty(), seriesItem != null,
-                    seriesSampled, seriesMissing));
+            result.put("note", aggregateNote(scopeLabel, global, g, total, counted,
+                    meta.nullRows(), meta.lowRows() + meta.highRows(), buckets.isEmpty(),
+                    seriesItem != null, seriesSampled, seriesMissing, type));
         } catch (SQLException e) {
             throw new IllegalStateException("可视化聚合查询失败：" + e.getMessage(), e);
         }
@@ -529,7 +537,11 @@ public class VisualizeService {
         if (!hasValidRows(meta)) {
             return List.of();
         }
-        if ("category".equals(type)) {
+        // 数值型字典项里混着解析不出数值的文本（如「阴性」「未查」）时，
+        // MIN/MAX 取不到数，meta.min()/max() 为 null。此时按分类退化处理，
+        // 否则 numericBucketSql 里的 min.compareTo(max) 会直接 NPE ——
+        // 而「字段被标成数值、库里却有文本」正是 is_number 三态里最常见的一种。
+        if ("category".equals(type) || meta.min() == null || meta.max() == null) {
             String sql = categoryBucketSql(db, g, itemId, predicate, low, high);
             List<Map<String, Object>> out = new ArrayList<>();
             try (PreparedStatement ps = c.prepareStatement(sql)) {
@@ -686,10 +698,10 @@ public class VisualizeService {
         return new PairSample(points, sampled, candidates, scanCapped);
     }
 
-    private String aggregateNote(String scopeLabel, boolean global, VariableCatalog.Grain g,
-                                 long total, long counted, long excluded, Meta meta,
-                                 String type, BigDecimal low, BigDecimal high, boolean empty,
-                                 boolean grouped, boolean seriesSampled, long seriesMissing) {
+    static String aggregateNote(String scopeLabel, boolean global, VariableCatalog.Grain g,
+                                 long total, long counted, long nullRows, long outOfRange,
+                                 boolean empty, boolean grouped, boolean seriesSampled,
+                                 long seriesMissing, String type) {
         StringBuilder sb = new StringBuilder();
         if (empty) {
             sb.append(global ? "该变量在全库无记录" : "该变量在当前队列无记录").append("；");
@@ -698,17 +710,15 @@ public class VisualizeService {
                 .append(g.baseTable()).append(" 共 ").append(total)
                 .append(" 个实体（停留或住院，不是事实表行数）；")
                 .append("进图：").append(counted).append(" 行有效 item_value；")
-                .append("排除：").append(excluded).append(" 行（NULL ")
-                .append(meta.nullRows()).append(" / 越界 ").append(meta.lowRows() + meta.highRows())
-                .append("）；");
+                .append("排除：").append(nullRows + outOfRange).append(" 行（NULL ")
+                .append(nullRows);
+        if (outOfRange > 0) {
+            sb.append(" / 越界 ").append(outOfRange);
+        }
+        sb.append("）；");
         if ("number".equals(type) || "unknown".equals(type)) {
-            sb.append("按观测值域等宽分 ").append(DEFAULT_BUCKETS).append(" 档");
-            if (low != null || high != null) {
-                sb.append("，越界边界取 dim_item 参考区间 [")
-                        .append(low == null ? "-∞" : low.toPlainString()).append(", ")
-                        .append(high == null ? "+∞" : high.toPlainString()).append("]");
-            }
-            sb.append("；");
+            sb.append("按观测值域等宽分 ").append(DEFAULT_BUCKETS).append(" 档，")
+                    .append("不按 dim_item 参考区间过滤（超出参考区间的值照常进图，落在两端的长尾上）；");
             if ("unknown".equals(type)) {
                 sb.append(UNKNOWN_TYPE_HINT).append("；");
             }
