@@ -7,7 +7,9 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.regex.Matcher;
@@ -232,6 +234,141 @@ class SqlManifestTest {
         }
         assertTrue(stale == 0,
                 "tools/pack.js 里出现了写死的份数（无断言守卫，必然漂）：" + where);
+    }
+
+    @Test
+    @DisplayName("install.sh 数组元素必须能被 bash 解析成干净的 .sql 名（不许带逗号）")
+    void arrayElementsMustBeBareSqlNames() throws IOException {
+        // 【为什么需要这条】2026-11-20 B 院现场装机失败：
+        //   install.sh 的 SQL_FILES 里写了 "037_pack_extra_figures.sql",（行尾多一个逗号）。
+        //   bash 的数组元素之间用空白分隔，**引号内的逗号是元素内容的一部分，不是分隔符**，
+        //   于是真实元素是 `037_pack_extra_figures.sql,`，check_sql_manifest 判它「不存在」，
+        //   部署在第 3 步硬失败 —— 而 SQL 文件明明就在包里。
+        //
+        //   这套测试 10 条断言全绿也没拦住，根因是上面的 shArray():
+        //   它用正则 "([^"]+\.sql)" 从脚本源码里抠文件名，**逗号在引号外、被正则丢掉了**，
+        //   于是测试看到的是干净名、断言 declared.contains(干净名) 为真。
+        //   「用比被测代码更宽松的方式解析」是这个盲区的本质：
+        //   测试必须按**与 bash 相同的语义**校验，否则它守不住任何格式错误。
+        //
+        //   这里直接对源码做「元素形态」检查：数组块内每个引号字符串都必须严格等于 *.sql，
+        //   一旦引号内还有逗号/空格/分号，立刻红。
+        String sh = Files.readString(INSTALL_SH, StandardCharsets.UTF_8);
+        for (String var : new String[]{"SQL_FILES", "OPTIONAL_SQL_FILES"}) {
+            int start = sh.indexOf(var + "=(");
+            assertTrue(start >= 0, "install.sh 里找不到数组 " + var);
+            int end = sh.indexOf("\n)", start);
+            assertTrue(end > start, "数组 " + var + " 没有正常闭合");
+
+            // 必须先剔掉注释行：脚本里大量注释用「」或反引号举反例，
+            // 其中可能含成对引号 —— 不剔注释就会把注释里的示例当成数组元素误报，
+            // 那种假红比不测更糟（会逼人去改正确的注释）。
+            // ⚠️ 起点从「= (」之后算起：把 `SQL_FILES=(` 这个头部排除掉，
+            //    否则分词会把 `SQL_FILES=(` 当成一个元素。
+            int bodyStart = start + (var + "=(").length();
+            StringBuilder code = new StringBuilder();
+            for (String line : sh.substring(bodyStart, end).split("\n")) {
+                if (line.trim().startsWith("#")) continue;
+                code.append(line).append('\n');
+            }
+
+            // ⚠️ 这里**不能用正则「从源码里抠文件名」**——那正是原测试漏掉本 bug 的原因：
+            //    Pattern.compile("\"([^\"]+\\.sql)\"") 只取引号内内容，`"a.sql",` 的逗号
+            //    在引号外、被正则丢掉，于是测试看到的是干净名，contains() 为真，一片绿。
+            //    凡是「测试的解析比被测代码更宽松」，就必然漏掉格式错误。
+            //
+            //    因此这里改成**按 bash 的语义真分词**：引号内是字面量、引号外的空白
+            //    才是分隔符，逗号分号在引号外一律属于元素内容（不是分隔符）。
+            //    这样测试与 bash 的解析严格同构，不可能再出现「测试看着对、bash 判不对」。
+            //
+            //    顺带解决了两个旧写法的盲区：
+            //      ① 无引号元素 `037_x.sql,` 旧正则完全匹配不到（要求双引号）→ 静默放过；
+            //      ② 元素被引号或反斜杠续行拆到多行时，旧写法按行处理会误判。
+            List<String> bad = new ArrayList<>();
+            for (String elem : bashArrayElements(code.toString())) {
+                if (!elem.matches("[A-Za-z0-9_\\-]+\\.sql")) {
+                    bad.add("[" + elem + "]");
+                }
+            }
+            assertTrue(bad.isEmpty(),
+                    var + " 里有元素形态不对（按 bash 真实分词得到）：" + bad
+                            + "——bash 数组用空白分隔，引号后的逗号和引号内的逗号都会被当成"
+                            + "元素内容的一部分，真实元素变成「a.sql,」，于是 check_sql_manifest"
+                            + " 判它不存在，部署在第 3 步硬失败。B 院现场就是这一条。");
+        }
+    }
+
+    /**
+     * 按 bash 的数组分词语义，把 {@code NAME=( ... )} 的正文切成元素列表。
+     *
+     * <p><b>为什么要自己写分词而不是用正则：</b>本测试的全部价值就在于「与 bash 同构」。
+     * 用正则抠文件名等于换了一套更宽松的解析，被测代码认为是缺陷的写法它看不出来——
+     * 2026-11-20 B 院装机第 3 步硬失败就是这么漏过去的（{@code "a.sql",} 的逗号在引号外）。
+     *
+     * <p><b>实现的语义范围</b>（足够覆盖本项目的数组写法，且严格于任何宽松解析）：
+     * <ul>
+     *   <li>单引号内为字面量，不转义；</li>
+     *   <li>双引号内允许 {@code \"} 转义，其余字符字面量；</li>
+     *   <li>反斜杠在引号外转义下一个字符；</li>
+     *   <li>引号外的空白（空格 / 制表 / 换行）是元素分隔符；</li>
+     *   <li>引号外的逗号、分号**不是分隔符**，会并入当前元素——这正是缺陷的成因。</li>
+     * </ul>
+     *
+     * @param body 数组正文（已剔除整行注释）
+     * @return 按 bash 语义切出的元素；引号未闭合时把剩余内容作为一个元素返回
+     */
+    private static List<String> bashArrayElements(String body) {
+        List<String> out = new ArrayList<>();
+        StringBuilder cur = new StringBuilder();
+        boolean has = false;          // 当前元素是否已开始（用于区分「空元素」与「未开始」）
+        char quote = 0;               // 0 = 不在引号内
+        for (int i = 0; i < body.length(); i++) {
+            char c = body.charAt(i);
+            if (quote == '\'') {
+                if (c == '\'') {
+                    quote = 0;
+                } else {
+                    cur.append(c);
+                }
+                continue;
+            }
+            if (quote == '"') {
+                if (c == '\\' && i + 1 < body.length()) {
+                    cur.append(body.charAt(++i));
+                } else if (c == '"') {
+                    quote = 0;
+                } else {
+                    cur.append(c);
+                }
+                continue;
+            }
+            // 引号外
+            if (c == '\\' && i + 1 < body.length()) {
+                cur.append(body.charAt(++i));
+                has = true;
+                continue;
+            }
+            if (c == '\'' || c == '"') {
+                quote = c;
+                has = true;           // "" 也算一个（空）元素，与 bash 一致
+                continue;
+            }
+            if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+                if (has) {
+                    out.add(cur.toString());
+                    cur.setLength(0);
+                    has = false;
+                }
+                continue;
+            }
+            // 其余（含逗号、分号）一律并入当前元素 —— 与 bash 一致
+            cur.append(c);
+            has = true;
+        }
+        if (has) {
+            out.add(cur.toString());
+        }
+        return out;
     }
 
     /** 差集：a 有而 b 没有的项 */

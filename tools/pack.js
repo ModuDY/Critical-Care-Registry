@@ -625,8 +625,17 @@ for (const dialect of ['mysql', 'dm']) {
   // 3) 020_fact_pk_drop_batch.sql —— 存量库升级用。全新库执行 install-all.sql 时
   //    主键本就正确，拼进去只会把 7 张刚建好的空表各重建一遍，纯属浪费；
   //    而它一旦被误当初始化语句，还会在「已有数据的库」上重建大表。
+  // 4) 037_pack_extra_figures.sql —— 给 research_pack_task 补 extra_figures_json。
+  //    它与上面三类不同：**语句本身是对的**，只是不该出现在这份文件里。
+  //    022 的 CREATE TABLE 已经包含该列（780bb8f 加建表、8891eb4 补 037 加列，
+  //    两次提交分别服务「新装」与「已装」，都是对的）；而 install-all.sql 只服务
+  //    「全新库一次性执行」——对它而言 037 是一条必然撞车的重复加列。
+  //    本文件自己声明「裸语句、不幂等、对象已存在会报错中止」，DBA 跑到 037 就会
+  //    停在「列名重复」，前面 34 份全白跑。排除它不丢任何信息：全新库的列由 022
+  //    建好，已装库的列由 install.sh 走 DbInit（ensureColumn 先查 ALL_TAB_COLUMNS）。
   const BUNDLE_EXCLUDED = [
     '017_perf_index.sql', '018_factor_batch_dedup.sql', '020_fact_pk_drop_batch.sql',
+    '037_pack_extra_figures.sql',
   ];
   const files = fs.readdirSync(src)
       .filter(f => f.endsWith('.sql') && !BUNDLE_EXCLUDED.includes(f)).sort();
@@ -1190,6 +1199,31 @@ const gitTry = trySh('git rev-parse --short HEAD');
 if (gitTry.ok) gitCommit = gitTry.out.trim();
 
 const jarSha = sha256(path.join(stageDir, 'app', jarVersioned));
+
+// 「包版本」与「jar 内声明的版本」可能不同 —— 当本轮没重编 jar 时（--no-build
+// 复用上一轮产物），jar 里的 META-INF/maven/.../pom.properties 仍是旧版本号。
+// 这不是错误，是刻意的取舍：重编会改变字节（JAR 内嵌构建时间），使既有回归
+// 结论对应的实体消失、必须全部重验。但**必须写进 VERSION.txt**，否则审计时
+// 看到「交付版本 1.4.1、jar 自称 1.4.0」会以为是打包事故。
+// ⚠️ 不要把这个版本号写死成字面量：写死的话 v1.4.2 重编后这句话就成了假的。
+//    这里直接读 jar 内的实际声明，只有「不一致」时才追加说明，永远自洽。
+const jarInnerVer = (() => {
+  try {
+    const buf = fs.readFileSync(path.join(stageDir, 'app', jarVersioned));
+    const { entries } = readCentralDirectory(buf);
+    const pe = entries.find((e) => /^META-INF\/maven\/[^/]+\/[^/]+\/pom\.properties$/.test(e.name));
+    if (!pe) return '';
+    const m = /^version[ \t]*=[ \t]*(\S+)[ \t]*$/m.exec(readZipEntryText(buf, pe));
+    return m ? m[1] : '';
+  } catch (e) {
+    return '';   // 读不出来就不写这句，绝不因为一句附注让整包出不来
+  }
+})();
+// 是否本轮复用了旧 jar。判据用 --no-build 与版本不一致两者取或：
+// 只认 --no-build 会漏掉「未传 --no-build 但因复用缓存而字节未变」的情况，
+// 只认版本不一致又会在恰巧同版本时漏报。
+const jarReused = opt.noBuild || (jarInnerVer !== '' && jarInnerVer !== (opt.dev ? pomVer : baseVer));
+
 const versionTxt = [
   'product      = zing-ccr-platform',
   `version      = ${opt.dev ? pomVer : baseVer}`,
@@ -1212,7 +1246,13 @@ const versionTxt = [
   // 分不清是「本次故意不带」还是「打包器漏了」，而这个区别决定该找谁解决。
   `notes        = ${opt.dev ? '开发期试打包，不可交付；' : ''}`
                 + `含 sql/mysql 与 sql/dm 两套方言初始化脚本；安装用 setup.sh`
-                + `${optNoImage ? '；⚠️ 本包不含镜像（--no-image），只能用于宿主机直连部署，不能用于容器模式' : ''}`,
+                + `${optNoImage ? '；⚠️ 本包不含镜像（--no-image），只能用于宿主机直连部署，不能用于容器模式' : ''}`
+                // 复用旧 jar 时必须交代清楚，否则「交付版本 1.4.1 / jar 自称 1.4.0」
+                // 在审计眼里就是事故。这句话由上面读出的 jarInnerVer 驱动，
+                // 不写死版本号，重编后自动消失。
+                + `${jarReused && jarInnerVer ? `；jar 沿用 v${jarInnerVer} 的构建产物` : ''}`
+                + `${jarReused ? `（sha256 ${jarSha.slice(0, 8)}…），本次未重新编译 Java 源码；`
+                    + `重编会改变字节使既有回归结论失效，故不重编` : ''}`,
   '',
 ].join('\n');
 fs.writeFileSync(path.join(stageDir, 'VERSION.txt'), versionTxt, 'utf8');

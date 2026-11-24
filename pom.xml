@@ -44,8 +44,16 @@
          横向溢出）。三条硬约束：**接口、SQL、数据口径、页面跳转与表单行为
          一行未动**，366 个类名全部保留，仅重写样式定义；故无 DDL、无接口变更、
          存量库不需任何处置，按 §1.2「新增/改观感、不动既有表结构」归 MINOR。
-         v1.3.2 的包已在 11-20 12:55 出过（旧前端），按 §1.5 不得同号覆盖重打。 -->
-    <version>1.4.0</version>
+         v1.3.2 的包已在 11-20 12:55 出过（旧前端），按 §1.5 不得同号覆盖重打。
+
+         v1.4.1（PATCH）：B 院 NWSC-ICU-04 现场装机第 3 步硬失败，根因是
+         deploy/install.sh 的 SQL_FILES 里 "037_pack_extra_figures.sql" 行尾多了
+         一个逗号 —— bash 数组用空白分隔，逗号成了元素内容的一部分，真实元素是
+         "037_pack_extra_figures.sql,"，于是 check_sql_manifest 判它「不存在」，
+         在任何数据库连接之前就 exit 1。**只改测试与部署脚本，Java 源码一行未动**，
+         故按 §1.2「仅修缺陷、不动结构」归 PATCH。
+         v1.4.0 已发到 B 院且现场执行过，按 §1.5「同号同内容」不得覆盖重打。 -->
+    <version>1.4.1</version>
     <name>zing-ccr-platform</name>
     <description>重症医学临床科研数据平台（CCR）· 单容器应用（配置驱动多库）</description>
 

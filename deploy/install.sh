@@ -601,7 +601,11 @@ SQL_FILES=(
   # Unknown column 'extra_figures_json'，而新装库一切正常。
   # 这里只做登记（一条可空 ALTER，无新表），不改脚本内容；
   # 若并行线自己补登，两边会各插一行同名项 —— 需由主理人合并时去重。
-  "037_pack_extra_figures.sql",
+  # ⚠️ 数组元素之间用空白分隔，**不能写逗号**。加了逗号后 bash 会把
+  #    037_pack_extra_figures.sql, 整个当成文件名（逗号成了元素内容的一部分，
+  #    不是分隔符），于是 check_sql_manifest 判它「不存在」、部署在第 3 步硬失败。
+  #    B 院现场就撞过这一条：SQL 文件明明在包里，却报「SQL 清单里登记的脚本不存在」。
+  "037_pack_extra_figures.sql"
   # 038 是变量字典覆盖层（research_variable_def）：只覆盖 dim_item 已有变量的
   # 显示名/单位/分组/排序/是否启用，不新增变量、不改任何既有表。
   # 缺这张表不会 500 —— VariableDefService 会降级成「按代码内置口径」，
