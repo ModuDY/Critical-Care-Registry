@@ -3,7 +3,7 @@
 | 项 | 内容 |
 |---|---|
 | 项目名 | research_data_platform（重症科研数据平台，基线 D:/work/ResearchDataBase） |
-| 文档性质 | **增量 PRD**：只描述本次新增/变更，已验收模块（RBAC 账号、课题成员、审计、主题 5 表、通知 3 表、数据源配置 11 种）不重写。**数据集 ACL 曾因 D-04（同键第二次授权必 `1062`）不可用**，已在第三轮包 `390fc3a0` 上修复并逐条复验通过（授权→改档→撤销→再授全绿，该键恒 1 行） |
+| 文档性质 | **增量 PRD**：只描述本次新增/变更，已验收模块（RBAC 账号、课题成员、审计、主题 5 表、通知 3 表、数据源配置 11 种）不重写。**数据集 ACL 曾因 D-04（同键第二次授权必 `1062`）不可用**，已在最终包 `948551a8` 上修复（授权→改档→撤销→再授全绿，该键恒 1 行）。**判据只对 `948551a8` 及之后的包成立**；`390fc3a0`（20:40）是中间版、未采用，不得当回归基线。交付包由提交 `bc42f05` 构建（源码已全部入库，可按该 commit 重建） |
 | 交付形态 | 沿用现状：Spring Boot 3 + JdbcTemplate、原生 JS 静态页（`static/app/*.html`），不引入前端框架与 npm 构建 |
 | SQL 脚本 | 沿用编号制，**本次从 033 起**；MySQL 与 DM8 双份，逐列一致 |
 | 口径 | 全部结论基于代码与建表脚本核实（见文末"核实依据"），未实现的一律标为缺口，不按"应该已支持"推断 |
@@ -97,7 +97,7 @@
 **US-14 变量字典可配置注册**
 - 角色：ADMIN
 - 场景：新增一个化验指标不该改 Java 再发版。
-- 验收：变量注册页可新增变量（模块、来源 item 编码、变量类型、单位、显示名）；新增后变量选择列表可见、覆盖率按同一口径计算；**覆盖率/缺失率一律为百分数 `0–100`**（`VariableService.java:407` 的 `(1 - covered/base) * 100`，实测 `{"code":"502227","missingRate":51.3}`），分母是「有该变量的实体数 / 分母实体数」**不按行数**——按行算会把"1 个病人测了 10 次"当成覆盖良好；若登记了装载器白名单以外的 `loader_code`，保存时阻断并提示"该装载器未实现"；变量停用后新课题不再可选，历史课题的变量引用不失效。
+- 验收：变量注册页可新增变量（模块、来源 item 编码、变量类型、单位、显示名）；新增后变量选择列表可见、覆盖率按同一口径计算；**覆盖率/缺失率一律为百分数 `0–100`，保留 1 位小数**（`VariableService.java:407` 的 `(1 - covered/base) * 100`、`stats/Table1Service.java:844-846` 与 `:870-872` 的 `missing * 100.0 / total`，两处口径一致；实测 `0.2 / 0.0 / 51.3 / 100.0`），分母是「有该变量的实体数 / 分母实体数」**不按行数**——按行算会把"1 个病人测了 10 次"当成覆盖良好；若登记了装载器白名单以外的 `loader_code`，保存时阻断并提示"该装载器未实现"；变量停用后新课题不再可选，历史课题的变量引用不失效。
 
 ---
 
@@ -231,7 +231,7 @@
 | 需求 | 建议落点 | 说明 |
 |---|---|---|
 | HM-01/02/04 | 新增 `job_home_pref`、`job_home_saved_search`、`job_home_content`（033） | 平台配置，前缀用 `job_`；不新增 `cfg_` 前缀（命名规范 §2.2 前缀集合封闭） |
-| NF-03 | 033 内 `ALTER job_notify_message` 增 `need_ack`/`ack_flag`/`ack_by`/`ack_time` | 一行=一次渠道投递，回执只需挂在 SITE 行；不改既有列语义 |
+| NF-03 | 033 内 `ALTER job_notify_message` 增 `need_ack`/`ack_flag`/`ack_by`/`ack_time` | **一行 = 单个（收件人 × 渠道）的一次投递**（`NotifyEngine.java:606`），回执只需挂在 SITE 行；不改既有列语义 |
 | NF-04 | 新增 `job_notify_pref`（034） | 用户级渠道开关、级别下限、免打扰起止；与 `job_notify_rule`（系统级）分离 |
 | TP-01 | 新增 `research_tag_bind(obj_type, obj_code, tag_code)`（035），028 的 `research_topic_tag_rel` 数据一次性迁移后只读保留 | 三类对象统一绑定；不给 028 表加列，避免历史唯一键语义漂移 |
 | TP-02 | 新增 `research_topic_dataset`（035） | 与 `research_topic_project` 同构（含 `relation_type`） |
@@ -277,13 +277,13 @@
 | E6 | 自动后结构化形成基础数据集 | —（基线已有） | A | 抽取后自动后结构化；`/app/baseline` 可查基础数据集与质控 |
 | A1 | 五类角色含**数据录入员** | RB-01 | B（角色 + 能力矩阵；**录入界面不存在**） | `RolePolicy` 加 `ENTERER` 与 `DATA_ENTRY` 能力，**但该能力无对应端点**（只做拦截与可见性，不做录入表单）；原第五类 VIEWER 语义与"可录入原始数据"不符，已按此拆分。回归：`ENTERER` 能力矩阵与 403 实测通过，**录入界面按产品决定不做**——只写文字说明、不放灰色控件 |
 | A2 | 项目级：查看/编辑/导出范围 | —（基线已有） | A | `research_project_member` + `/api/projects/{code}/members`。回归：加成员 → 通知落 2 行；删课题 → 成员行 `del_flag=1`，该成员随即失权 |
-| A3 | 数据集级：只读/编辑/导出 | —（基线已有） | A | `research_dataset_acl`（READ/EXPORT/EDIT）+ `/api/datasets/{code}/acl`。**D-04（唯一键不含 `del_flag`，同键第二次授权必 `1062`）已在第三轮包 `390fc3a0` 修复并复验通过**：授权 → 改档 `READ→EDIT` → 撤销 → 再授，四步全绿，该键恒 1 行、审计 4 条。详见 `验收差距与补齐方案.md` §十一 |
-| A4 | 日志审计 | —（基线已有） | A | `job_audit_log` + 审计页签（actor/时间/IP/结果）；建题人曾写死 `web`（`job_sys_user` 无此账号），**本批已修为登录名**。回归：`ACCESS_DENIED` 16 条字段齐。另：**撤销授权的历史也只在这张表里**（`ACL_REVOKE`），ACL 表看不出撤销痕迹 |
+| A3 | 数据集级：只读/编辑/导出 | —（基线已有） | A | `research_dataset_acl`（READ/EXPORT/EDIT）+ `/api/datasets/{code}/acl`。**D-04（唯一键不含 `del_flag`，同键第二次授权必 `1062`）已在最终包 `948551a8` 修复**：授权 → 改档 `READ→EDIT` → 撤销 → 再授，四步全绿，该键恒 1 行、审计 4 条（**缺口已闭合**：最终包 `948551a8` 上两方独立执行——lead 的 HTTP + 审计留痕 `job_audit_log` 495–498 全 SUCCESS（`id=21`、`access_level=EXPORT`、行数 1），QA 第四轮 §2.17′ 6 条含同级别重复授权）。详见 `验收差距与补齐方案.md` §十一 |
+| A4 | 日志审计 | —（基线已有） | A | `job_audit_log` + 审计页签（actor/时间/IP/结果）；建题人曾写死 `web`（`job_sys_user` 无此账号），**本批已修为登录名——仅"建题"这条路径**，`del_by`/`update_by`/`done_by` 等操作人列仍为 `web`（共 20 处，下一轮统一，见 `验收差距与补齐方案.md` §七）。回归：`ACCESS_DENIED` 16 条字段齐。另：**撤销授权的历史也只在这张表里**（`ACL_REVOKE`），ACL 表看不出撤销痕迹 |
 | N1 | 项目提醒：里程碑 + **动态调整频率** | MS-01、MS-02 | A（频率降级为 `dedup_minutes`，非学习算法） | `schedule/MilestoneScanner.java:133` 用 `scheduleWithFixedDelay(..., 1 天, ...)` **自动跑**，线程名 `ccr-milestone`（:128）；`plan_date` 加列见 `036`，NULL 语义见 `:50-51`。**注意：平台不用 Spring `@Scheduled`（全仓库零命中）**，按 `@Scheduled` 去 grep 会误判成"没有定时" |
 | N2 | 权限变更通知 + **确认回执** | NF-01、NF-03 | **A（已回归通过）** | 接线已存在：`auth/UserService.java:321` → `emit("MEMBER_ADDED", ctx)`；回执判定在 `notify/NotifyEngine.java:541`（本批改为「规则级 `need_ack=1` **或** 级别 URGENT」）。**原状是"接了线但零通知"**：`NotifyEngine.java:144-150` 在 `rules.isEmpty()` 时直接 return 只写 note，而种子规则里从来没有 `MEMBER_ADDED`——所以库里一行通知都没有。回归：真实业务路径落 2 行（`qa7.mem`/`admin`），`level=WARN`、`need_ack=1`，**WARN 级拿到回执靠规则开关而非级别**（`NotifyEngine.java:649-652`） |
 | N3 | 四种通知渠道 | NF-04、ML-01 | B（站内 A / 短信演练 / 邮件可发但默认停用）；**移动推送明确不做（无移动端）** | T11 邮件已落地（JDK Socket SMTP，`dry_run` 默认开）；**移动推送不标 A/B：不存在端、不存在令牌、不存在网关**，页面只保留文字说明，不放不可点的"推送"开关 |
 | N4 | 个性化设置：优先级与接收时间段 | NF-04 | A | `notify/NotifyEngine.java:491-516` 三语义分离：①用户关闭渠道 → **不产生行**（连 SKIPPED 都不产生，避免"系统想发但失败"的误解）；②免打扰 → 产生行 + `SKIPPED:'免打扰时段'`；③低于级别下限 → `SKIPPED:'低于级别下限'`；④渠道未实现 → `SKIPPED:'渠道未实现'`；SITE 恒不受 ②③ 影响（站内是留痕底线） |
-| N5 | 与其他模块集成：抽取异常 / 数据集可用 / **数据安全告警** | NF-01、NF-02 | **A（已回归通过）** | 安全告警：检测点 `web/auth/DeniedAuditAdvice`（403 统一留痕）+ 新增 `ACCESS_DENIED` 事件 + `RULE-ACCESS-DENIED` 种子规则，阈值「同用户+路径 10 分钟 5 次」，仅站内、`dedup_minutes=60`、报完清窗口。回归：8 个事件全部 `job_notify_message` 有行；另做**故障注入**（重命名通知表后仍干净 403、审计照样写）。`ETL_DONE` 为 0 且注明是产品决定 |
+| N5 | 与其他模块集成：抽取异常 / 数据集可用 / **数据安全告警** | NF-01、NF-02 | **A（已回归通过）** | 安全告警：检测点 `web/auth/DeniedAuditAdvice`（403 统一留痕）+ 新增 `ACCESS_DENIED` 事件 + `RULE-ACCESS-DENIED` 种子规则，阈值「同用户+路径 10 分钟 5 次」，仅站内、`dedup_minutes=60`、报完清窗口。回归：8 个事件全部 `job_notify_message` 有行；另做**故障注入**（重命名通知表后仍干净 403、审计照样写）；阈值实测 4 次 0 行 / 第 5 次 1 行 / 6–10 次仍 1 行。**接口与数据层已验，通知页上的外观未截图（页面未目视）**——交付话术不得说成"页面已验证"。`ETL_DONE` 为 0 且注明是产品决定 |
 
 **27 条本身的归并陷阱**（我已按此重排，验收话术照此）：E4 与 E5 是同一句里的两件事；N2 的回执藏在"要求用户进行确认回执"半句里；N5 是独立一段（含三类事件）；A2 与 A3 是两个权限层级，不能合并成"项目与数据集级授权"。**回执口径提醒**：矩阵中若写 A，必须能在 2005 端口当场点开；只能靠读代码证明的写 B 或"待回填"。被追问"在哪里点"时，一个诚实的 B 比一个假的 A 便宜得多。
 
@@ -291,7 +291,7 @@
 
 **"接线"与"实际产生通知"是两件事（本轮最大的口径陷阱）**：`emit` 只在存在**启用规则**时才发——`NotifyEngine.java:144-150` 在 `rules.isEmpty()` 时直接返回，只写一句 `note`，调用方拿到的是 `ok:true`。因此**业务代码接了线、库里却可能一行通知都没有**：`PACK_FAILED`（出包失败，`PackWorker` 已接线）与 `MEMBER_ADDED` 原本都属于这一类，`TOPIC_ACHIEVEMENT` 同样无规则；`ETL_DONE` 无规则是**故意的产品决定**（每天几十批成功都报＝噪音，成功不必报）。本批补 4 条规则（`RULE-ACCESS-DENIED` / `RULE-PACK-FAILED` / `RULE-MEMBER-ADDED` / `RULE-TOPIC-ACHIEVEMENT`，库里现有 10 条启用规则），并加启动自检防复发（只 `WARN` 不阻断启动，`/api/notify/health` 实测 `missingRules:[]`）；测试期间经页面手工创建的 **5 条规则已软删**（`del_flag=1`，含 1 条不该存在的 `ETL_DONE`），**未物理删除、可追溯**。**判定口径**：验证通知功能一律以 **`job_notify_message` 里有行**为准，**不看 `emit` 返回体的 `rules:N`**——前者是"人真的收到了"，后者只是"匹配到了几条规则"，规则缺失时恰好一个为 0、一个为 N，最容易写成"功能正常"。
 
-**为什么"3 个事件有 12 行"不是重复发送**：`job_notify_message` **一行 = 一次渠道投递**，一个事件 → N 行，N = 收件人数 × 渠道数（`receivers=@members,@admins` 各 2 人即 4 行，正常）。故**判"这个事件有没有发出去"看该 `biz_code` 的行数增量，不看绝对行数**；事件数用 `COUNT(DISTINCT biz_code)`，投递数用 `COUNT(*)`。另：回执只对 `SITE` 行有意义（`(ruleAck || URGENT) && "SITE".equals(channel)`），`EMAIL`/`SMS` 行 `need_ack` 恒为 0——**回执率的分母只能是 `SITE` 行**，拿全部行做分母会把数字做低。
+**为什么"3 个事件有 12 行"不是重复发送**：`job_notify_message` 的**一行 = 单个（收件人 × 渠道）的一次投递**（`NotifyEngine.java:606` 原话），所以一个事件 → N 行，**N = 收件人数 × 渠道数**。教科书例子：`PRJ-20261120-018#qa6.viewer` 有 6 行＝**2 次 emit × 3 个收件人**（`channel` 全是 `SITE`），前 3 行正文「项目角色 RA」、后 3 行「PI」，与仪表盘「待确认 2 条」对得上——**不是"一次事件炸出 6 条"**。故**判"这个事件有没有发出去"看该 `biz_code` 的行数增量，不看绝对行数**；事件数用 `COUNT(DISTINCT biz_code)`，投递数用 `COUNT(*)`。另：回执只对 `SITE` 行有意义（`(ruleAck || URGENT) && "SITE".equals(channel)`），`EMAIL`/`SMS` 行 `need_ack` 恒为 0——**回执率的分母只能是 `SITE` 行**，拿全部行做分母会把数字做低。
 
 **一个会让人误判的坑**：平台**不用 Spring `@Scheduled`**（全仓库零命中），定时是自建 `ScheduledExecutorService`（`schedule/MilestoneScanner.java:133`、`etl/EtlScheduler.java:199`）。按 `@Scheduled` 去 grep 会得出"没有定时任务"的错误结论——这条别让 QA 或者甲方技术顾问踩。
 
