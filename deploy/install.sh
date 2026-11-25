@@ -2707,6 +2707,63 @@ init_db(){
 # FactPrimaryKeyGuard.FACT_TABLES 三处保持一致。
 FACT_TABLES="fact_observation,fact_lab,fact_bloodgas,fact_score,fact_input,fact_output,fact_medication"
 
+# 从 check_fact_pk 收集到的 $bad 里挑出**具体表名**，供报错时逐表给处置。
+# 【为什么需要单独抽一层】$bad 有两种形态，只有一种带表名：
+#   JDBC 通道（--pkcheck）：逐行 "fact_input = STAY_ID,...  ← 含 load_batch"
+#   disql   通道            ：只有一句 "（disql 检出 3 张事实表主键仍含 load_batch）"
+# 混着当表名用会把整句当表名塞进下面的循环，于是打印出「（disql 检出... → 第 节」。
+# 认不出来就返回空串，让调用方退回「整体指引」—— 宁可少给一步细节，
+# 也不能给一条照着做会出错的命令。
+_fact_pk_bad_tables(){
+  printf '%s\n' "$1" | awk '
+    /^[[:space:]]*fact_[a-z_]+[[:space:]]*=/ {
+      line = $0
+      sub(/^[[:space:]]*/, "", line)
+      sub(/[[:space:]]*=.*$/, "", line)
+      print line
+    }'
+}
+
+# 表名 → 020 脚本里对应的小节号（如 fact_input → 1.5）。
+# 【为什么解析脚本而不是在 shell 里写死映射】写死一份 7 行的对照表，就等于
+# 在 020 脚本之外多了一个真相来源；日后脚本增删表、重排小节，这里会静默错位，
+# 而错位的后果是「让人去跑错的那一节的 ALTER」—— 迁移错表比不迁移更糟。
+# 解析不到就返回空，调用方退回「第 1 节中该表对应的小节」这种不含数字的说法。
+_fact_pk_section(){
+  local t="$1" f="$SQL_DIR/020_fact_pk_drop_batch.sql"
+  [ -n "$t" ] || return 0
+  [ -f "$f" ] || return 0
+  # 两种方言的写法不同，但都以一行 `ALTER TABLE <schema>.<表>` 开头：
+  #   DM8  ：ALTER TABLE s.fact_input DROP CONSTRAINT pk_fact_input;
+  #   MySQL：ALTER TABLE s.fact_input
+  #              DROP PRIMARY KEY,
+  #              ADD PRIMARY KEY (...);
+  # 故只锚「该表的第一个 ALTER TABLE 行」，不锚后面的 DROP/ADD 关键字。
+  # 表名后必须跟空白或行尾，否则 fact_input 会误匹配到 fact_input_xxx。
+  awk -v tbl="$t" '
+    /^-- 1\.[0-9]/ { sec = $2 }
+    $0 ~ ("^ALTER TABLE [^ ]*\\." tbl "([[:space:]]|$)") { print sec; exit }
+  ' "$f"
+}
+
+# 020 作业单在**当前这套布局**里的真实路径。
+# 【为什么不能像原来那样写 $(dirname "$SQL_DIR")/…】
+# 两种布局里 SQL_DIR 的上级目录含义不同：
+#   源码仓库：SQL_DIR=<repo>/deploy/sql/dm  → 上级是 deploy/，作业单确实在 deploy/ 下 ✔
+#   交付包  ：SQL_DIR=<pkg>/sql/dm          → 上级是 <pkg>/，而作业单在 <pkg>/docs/ 下 ✘
+# 原来那一行只对源码仓库成立。NWSC-ICU-04 现场照着报错去找，得到「文件不存在」——
+# 而这份单子恰好写着预检、窗口、回滚，缺了它这次迁移就只剩报错里那两句。
+# 按存在性探测，两种布局都对；都不在就明说包不完整，而不是印一个假路径。
+# （ROOT 在两种布局里已经各指其根：仓库根 / 包根，故下面两条足以覆盖，不需要再用 SQL_DIR 拼。）
+_fact_pk_doc(){
+  local c
+  for c in "$ROOT/docs/020主键迁移作业单.md" \
+           "$ROOT/deploy/020主键迁移作业单.md"; do
+    if [ -f "$c" ]; then printf '%s' "$c"; return 0; fi
+  done
+  printf '%s' "交付包缺少 020主键迁移作业单.md（应在 docs/ 下），请向交付方索取"
+}
+
 # 查事实表主键有没有 load_batch。失败（未迁移）时给出可直接执行的处置指引。
 # 三通道与 probe_tables 一致：db_init --pkcheck / 达梦 disql / MySQL 客户端。
 check_fact_pk(){
@@ -2770,11 +2827,41 @@ check_fact_pk(){
   err "  处理（两步，脚本随包提供）："
   err "    ① 预检（只读）：$SQL_DIR/020_fact_pk_drop_batch.sql 第 0 节"
   err "       逐表确认 total_rows = biz_keys，相等才继续。"
-  err "    ② 停服务后执行第 1 节："
-  err "       systemctl stop ccr-research"
-  err "       再跑同文件第 1 节的 7 条 ALTER（DM 需逐条执行，不能一把跑）"
+
+  # 把「第 1 节的 7 条 ALTER」收窄到**确实需要迁移的那几张**。
+  # 【为什么必须收窄，不能笼统说「跑第 1 节」】
+  # 第 1 节是 7 张表的完整迁移清单，为「一个都没迁」的老库准备的。而现场几乎都是
+  # 只差一两张（B 院和本次 NWSC-ICU-04 都只有 3 张）：照「7 条全跑」执行，
+  # 另外 4 张会被无谓重建（合计约 1.25 GB、2.4 GB 里的过半），白占维护窗口，
+  # 而且每多跑一张就多一次「DROP 与 ADD 之间表无主键」的窗口 —— 那是这段迁移
+  # 唯一的真实风险。多跑不给任何好处：已迁移的表重跑只是白重建一遍。
+  local bad_tables="" t sec
+  bad_tables="$(_fact_pk_bad_tables "$bad")"
+
+  if [ -n "$bad_tables" ]; then
+    err "       只需确认上面点名的表；其余表已迁移，不必再查。"
+    err "    ② 停服务后，逐表执行**对应小节**（DM 需逐条执行，不能一把跑）："
+    err "       systemctl stop ccr-research"
+    for t in $bad_tables; do
+      sec="$(_fact_pk_section "$t")"
+      if [ -n "$sec" ]; then
+        err "         $t  →  第 $sec 节（DROP 一条 + ADD 一条）"
+      else
+        err "         $t  →  第 1 节中该表对应的小节"
+      fi
+    done
+    err "       ⚠️ 不要整节 7 条全跑：已迁移的表重跑只是白重建一遍，"
+    err "          白占维护窗口，还多出几次「表无主键」的窗口。"
+  else
+    # disql 通道只报数量、不带表名（见上），此时无法收窄，退回整体指引。
+    err "    ② 停服务后执行第 1 节："
+    err "       systemctl stop ccr-research"
+    err "       先跑第 0 节查出是哪几张表，再只执行这几张对应的小节；"
+    err "       不要整节 7 条全跑（已迁移的表重跑只是白重建一遍）。"
+  fi
+
   err "    完成后重跑本脚本即可（建表幂等，已迁移的表不会重做）。"
-  err "    详细步骤与回滚方案：$(dirname "$SQL_DIR")/020主键迁移作业单.md"
+  err "    详细步骤与回滚方案：$(_fact_pk_doc)"
   exit 1
 }
 
