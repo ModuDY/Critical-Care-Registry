@@ -94,8 +94,9 @@ public final class DbInit {
 
     public static void main(String[] args) {
         if (args.length < 5) {
-            System.err.println("用法: DbInit --probe <url> <user> <pwd> <schema> <tables>");
-            System.err.println("      DbInit --exec  <url> <user> <pwd> <file.sql>...");
+            System.err.println("用法: DbInit --probe   <url> <user> <pwd> <schema> <tables>");
+            System.err.println("      DbInit --pkcheck <url> <user> <pwd> <schema> <tables>");
+            System.err.println("      DbInit --exec    <url> <user> <pwd> <file.sql>...");
             System.exit(2);
         }
         String mode = args[0];
@@ -109,6 +110,10 @@ public final class DbInit {
                     String schema = args[4];
                     String[] tables = args.length > 5 ? args[5].split(",") : new String[0];
                     probe(conn, schema, tables);
+                } else if ("--pkcheck".equals(mode)) {
+                    String schema = args[4];
+                    String[] tables = args.length > 5 ? args[5].split(",") : new String[0];
+                    System.exit(pkcheck(conn, schema, tables));
                 } else if ("--exec".equals(mode)) {
                     List<String> files = new ArrayList<>();
                     for (int i = 4; i < args.length; i++) {
@@ -170,6 +175,109 @@ public final class DbInit {
         }
         // 末行必须是纯数字：脚本用 tail -1 取它，前面任何日志都不能混进来
         System.out.println(found);
+    }
+
+    /**
+     * 检查事实表主键是否仍含 {@code load_batch}（= 020 迁移未做）。
+     *
+     * <p><b>【为什么需要这个模式】</b>
+     * 这个判断原本只有应用启动时的 {@code StartupVerifier} 会做。于是 B 院现场表现为：
+     * install.sh 第 3 步建完库、逐表复核「44 张表都在」全部通过，一切看起来正常，
+     * 一路装到第 5 步等健康检查，120 秒后超时，报错却落在「服务起不来」的语境里，
+     * 六条常见原因全是配置项 —— 运维照着查，六项都是好的。
+     * 而真实根因是**库结构**问题，此刻明明就在同一个脚本手里、刚连过库。
+     *
+     * <p>把判断前移到「建完库、还没启动服务」这个位置，报错就能说在点子上：
+     * 库结构不对、要跑哪份脚本、脚本在哪。启动自检那边继续保留（纵深防御，
+     * 直接 `java -jar` 起服务、绕过 install.sh 的人仍然会被拦住）。
+     *
+     * <p><b>【为什么表不存在时放行】</b>
+     * 与 {@code FactPrimaryKeyGuard} 保持同一口径：查不到主键只说明表没建好，
+     * 那由 install.sh 的 KEY_TABLES 复核负责。本模式只回答一个问题：
+     * 主键列里有没有 load_batch。
+     *
+     * @return 0=通过（或表不存在），1=有表未迁移；输出逐表明细供脚本转述
+     */
+    private static int pkcheck(Connection conn, String schema, String[] tables) throws SQLException {
+        DatabaseMetaData md = conn.getMetaData();
+        String product = md.getDatabaseProductName();
+        String dialect = product.toLowerCase().contains("dm") ? "dm" : "mysql";
+
+        // 表名 → 主键列（按列序）。用显式 SQL 而不是 getPrimaryKeys：
+        // 两家驱动对 schema/catalog 的语义相反，FactPrimaryKeyGuard 已为此踩过坑。
+        java.util.Map<String, String> pkOf = new java.util.LinkedHashMap<>();
+        for (String t : tables) {
+            String name = t.trim();
+            if (!name.isEmpty()) {
+                pkOf.put(name, primaryKeyColumns(conn, dialect, schema, name));
+            }
+        }
+
+        int bad = 0;
+        for (java.util.Map.Entry<String, String> e : pkOf.entrySet()) {
+            String cols = e.getValue();
+            if (cols == null) {
+                // 表不存在或没有主键：不在这里判，交给 KEY_TABLES 复核
+                System.out.println("  " + e.getKey() + " = 跳过（表不存在或无主键）");
+                continue;
+            }
+            // 达梦未加引号时列名自动转大写，故不区分大小写
+            boolean hasBatch = pkHasLoadBatch(cols);
+            System.out.println("  " + e.getKey() + " = " + cols
+                    + (hasBatch ? "  ← 含 load_batch，020 未迁移" : "  ← 已迁移"));
+            if (hasBatch) {
+                bad++;
+            }
+        }
+        // 末行纯数字，脚本 tail -1 取它（与 --probe 同一约定）
+        System.out.println(bad);
+        return bad == 0 ? 0 : 1;
+    }
+
+    /**
+     * 主键列串里有没有 {@code load_batch}。抽成独立方法是为了能脱离数据库测。
+     *
+     * <p>这是本模式唯一的判断，写反了后果是双向的：判成「已迁移」→ 装出一个
+     * 会静默产生跨批次重复的库；判成「未迁移」→ 明明干净的库被拦下装不了。
+     * 两边都不能靠肉眼，所以它必须有测试（见 DbInitPkCheckTest）。
+     *
+     * <p>不区分大小写：达梦在列名未加引号时一律转大写（{@code LOAD_BATCH}），
+     * 而 MySQL 侧保留建表时的小写。只认小写会让达梦永远判「已迁移」——
+     * 那恰好是最危险的那个方向。
+     *
+     * <p>{@code null} 视为「表不存在或无主键」，由调用方按放行处理，
+     * 不在这里判成违规。
+     */
+    static boolean pkHasLoadBatch(String columns) {
+        return columns != null && columns.toLowerCase().contains("load_batch");
+    }
+
+    /** 取一张表的主键列（按列序拼成逗号串）；表不存在或无主键时返回 null。 */
+    private static String primaryKeyColumns(Connection conn, String dialect, String schema, String table)
+            throws SQLException {
+        String sql;
+        if ("mysql".equals(dialect)) {
+            sql = "SELECT GROUP_CONCAT(COLUMN_NAME ORDER BY ORDINAL_POSITION)"
+                    + " FROM information_schema.KEY_COLUMN_USAGE"
+                    + " WHERE TABLE_SCHEMA = '" + schema.replace("'", "''") + "'"
+                    + " AND TABLE_NAME = '" + table.replace("'", "''") + "'"
+                    + " AND CONSTRAINT_NAME = 'PRIMARY'";
+        } else {
+            // DM8：主键是约束（CONSTRAINT_TYPE='P'），列序在 ALL_CONS_COLUMNS.POSITION
+            sql = "SELECT LISTAGG(c.COLUMN_NAME, ',') WITHIN GROUP (ORDER BY c.POSITION)"
+                    + " FROM ALL_CONS_COLUMNS c"
+                    + " JOIN ALL_CONSTRAINTS k"
+                    + "   ON k.OWNER = c.OWNER AND k.CONSTRAINT_NAME = c.CONSTRAINT_NAME"
+                    + " WHERE UPPER(c.OWNER) = UPPER('" + schema.replace("'", "''") + "')"
+                    + " AND UPPER(c.TABLE_NAME) = UPPER('" + table.replace("'", "''") + "')"
+                    + " AND k.CONSTRAINT_TYPE = 'P'";
+        }
+        try (Statement st = conn.createStatement(); ResultSet rs = st.executeQuery(sql)) {
+            if (rs.next()) {
+                return rs.getString(1);
+            }
+            return null;
+        }
     }
 
     /**

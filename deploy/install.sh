@@ -2685,10 +2685,99 @@ init_db(){
   fi
   ok "建表后复核通过（$KEY_TOTAL 张代表性表均存在，${#SQL_FILES[@]} 份脚本都已生效）"
 
+  # ---------- 事实表主键口径预检（020 迁移是否已做）----------
+  # 【为什么必须在这里查，而不是等应用启动时自检】
+  # 020 是「存量库升级」脚本，按设计不自动执行。而它管的是 7 张事实表的主键：
+  # 存量库建表时 CREATE TABLE 整条被跳过（幂等设计），主键仍是含 load_batch 的旧口径。
+  # 应用启动时的 StartupVerifier 会硬拦（这是对的），但那时人已经在等「健康检查」，
+  # 报错落在「服务起不来」的语境里，提示列的六条常见原因又全是配置项 ——
+  # 运维照着一条条查，六项都是好的。B 院现场就是这么卡了 120 秒。
+  #
+  # 而这里刚连过库、刚做完全表复核，是唯一能把它说在点上的位置：
+  # 「库结构不对、要跑 020、脚本在这个路径」。
+  # 应用侧的自检继续保留 —— 直接 java -jar 绕过本脚本的人仍会被拦住（纵深防御）。
+  check_fact_pk
+
   # 建库/复核都过了再覆盖口令：口令改成功才算这次部署收口；
   # CCR_ADMIN_PASS 为空时什么也不做，沿用 013 的默认摘要。
   apply_admin_pass
 }
+
+# 7 张事实表：与 005_p2_facts.sql 建表清单、020 迁移清单、
+# FactPrimaryKeyGuard.FACT_TABLES 三处保持一致。
+FACT_TABLES="fact_observation,fact_lab,fact_bloodgas,fact_score,fact_input,fact_output,fact_medication"
+
+# 查事实表主键有没有 load_batch。失败（未迁移）时给出可直接执行的处置指引。
+# 三通道与 probe_tables 一致：db_init --pkcheck / 达梦 disql / MySQL 客户端。
+check_fact_pk(){
+  local bad="" out rc=0
+
+  # a) JDBC 工具（装机器上没有 disql 时唯一可用的通道，B 院就是这种）
+  if command -v java >/dev/null 2>&1; then
+    resolve_dbinit_cp
+    local cp
+    cp="$(extract_drivers || true)"
+    if [ -n "$DBINIT_CP" ] && [ -n "$cp" ]; then
+      out="$(with_timeout "$DB_TIMEOUT" "${JAVA_CMD:-java}" \
+          -Dfile.encoding=UTF-8 -Dsun.stdout.encoding=UTF-8 \
+          -cp "$cp:$DBINIT_CP" DbInit --pkcheck \
+          "$INIT_URL" "$INIT_USER" "$INIT_PWD" "$TARGET_DB" "$FACT_TABLES" 2>&1)" || rc=$?
+      # rc=0 通过；rc=1 有表未迁移；其它（超时/连不上）不在这里下结论，
+      # 交给启动自检 —— 把「没查成」当成「有问题」会误拦能装的机器。
+      case "$rc" in
+        0) printf '%s\n' "$out" | grep -E '← 已迁移' >/dev/null 2>&1 || true; return 0 ;;
+        1)
+          bad="$(printf '%s\n' "$out" | grep -E '← 含 load_batch' | sed 's/^  //')"
+          ;;
+        *) return 0 ;;
+      esac
+    fi
+  fi
+
+  # b) 达梦 disql（与 probe_tables 同一套取数判据：只认末行纯数字，
+  #    拿不到数字就放行 —— 把「没查成」当成「有问题」会误拦本来能装的机器，
+  #    真正的兜底在应用启动自检那里）
+  if [ -z "$bad" ] && [ "$DB_DIALECT" = "dm" ] && [ -n "$DB_DISQL" ]; then
+    local q dmout
+    q="SELECT COUNT(*) FROM ALL_CONS_COLUMNS c"
+    q="$q JOIN ALL_CONSTRAINTS k ON k.OWNER=c.OWNER AND k.CONSTRAINT_NAME=c.CONSTRAINT_NAME"
+    q="$q WHERE UPPER(c.OWNER)=UPPER('$TARGET_DB') AND k.CONSTRAINT_TYPE='P'"
+    q="$q AND UPPER(c.COLUMN_NAME)='LOAD_BATCH'"
+    q="$q AND UPPER(c.TABLE_NAME) IN ('FACT_OBSERVATION','FACT_LAB','FACT_BLOODGAS','FACT_SCORE','FACT_INPUT','FACT_OUTPUT','FACT_MEDICATION')"
+    dmout="$(with_timeout "$DB_TIMEOUT" "$DB_DISQL" "$INIT_USER/$INIT_PWD@$DM_HOST_PORT" \
+        -e "$q" 2>/dev/null < /dev/null | tr -d '\r' | tail -1 || true)"
+    case "$dmout" in
+      ''|*[!0-9]*) : ;;   # 没取到数字：不下结论
+      *) [ "$dmout" -gt 0 ] 2>/dev/null && bad="（disql 检出 $dmout 张事实表主键仍含 load_batch）" ;;
+    esac
+  fi
+
+  [ -n "$bad" ] || return 0
+
+  # ---------- 报错：一步到位说清「是什么、为什么、怎么修」----------
+  err "事实表主键口径不对：020 存量库迁移未执行（应用启动时会拒绝启动）"
+  err ""
+  err "  以下事实表的主键末列仍带 load_batch："
+  printf '%s\n' "$bad" | while IFS= read -r _l; do [ -n "$_l" ] && err "    $_l"; done
+  err ""
+  err "  为什么必须改：装载器用 REPLACE INTO 按主键判重。主键带批号时，"
+  err "  同一条业务记录在不同批次里算两行 —— 不报错，只是统计时同一行被算两遍。"
+  err "  A 院实测 fact_score 曾静默积累 98% 重复，是人工比对数才发现的。"
+  err ""
+  err "  为什么要人来做、没自动跑：020 要重建整张表，必须先停 ETL、"
+  err "  在维护窗口内执行、并先确认业务键无重复。这三点都不能由安装脚本替你决定。"
+  err ""
+  err "  处理（两步，脚本随包提供）："
+  err "    ① 预检（只读）：$SQL_DIR/020_fact_pk_drop_batch.sql 第 0 节"
+  err "       逐表确认 total_rows = biz_keys，相等才继续。"
+  err "    ② 停服务后执行第 1 节："
+  err "       systemctl stop ccr-research"
+  err "       再跑同文件第 1 节的 7 条 ALTER（DM 需逐条执行，不能一把跑）"
+  err "    完成后重跑本脚本即可（建表幂等，已迁移的表不会重做）。"
+  err "    详细步骤与回滚方案：$(dirname "$SQL_DIR")/020主键迁移作业单.md"
+  exit 1
+}
+
 
 if [ "$SKIP_DB" = "yes" ]; then
   warn "跳过数据库初始化（--skip-db）"
@@ -3137,15 +3226,22 @@ if wait_health; then
   fi
 else
   err "服务未能在 120 秒内通过健康检查。启动自检失败时进程会直接退出（那是对的）。"
-  err "  常见原因：库连不通 / 方言判定失败 / mode 与实例指纹不符 / schema 不存在 /"
-  err "            LIS 编码未配 3 项 / 脱敏密钥长度不足 32 字节。"
+  err "  常见原因分两类，**先看是哪一类，否则会照着错的清单查一遍**："
   err ""
-  err "  ⚠️ 注意区分两种失败形态，它们出现在日志的不同位置："
-  err "    ① 【配置项为空】→ 报在 Spring 装配阶段，形如"
-  err "       「Factory method threw exception ... 源库与目标库名不能为空」+ 一长串堆栈。"
-  err "       这类校验在 Bean 构造期，**早于** StartupVerifier，所以看不到自检横幅。"
-  err "       处理：编辑配置文件把 url / schema 填全，而不是查自检横幅。"
-  err "    ② 【配置填了但不合法】→ 才会出现「启动自检失败，拒绝启动」横幅并逐条列出。"
+  err "  ① 【库结构问题】—— 存量库没做 020 主键迁移（B 院 v1.4.1 现场就是这一条）"
+  err "     报错形如「启动自检失败」+「事实表 fact_xxx 的主键仍包含 load_batch」。"
+  err "     这类问题第 3 步的 check_fact_pk 已经会提前拦下并给出处置步骤；"
+  err "     若本次是跳过第 3 步（--skip-db）或改了库结构后才起的服务，按那条提示处理。"
+  err ""
+  err "  ② 【配置问题】—— 库连不通 / 方言判定失败 / mode 与实例指纹不符 / schema 不存在 /"
+  err "                  LIS 编码未配 3 项 / 脱敏密钥长度不足 32 字节。"
+  err ""
+  err "  ⚠️ 配置问题还要再分两种形态，它们出现在日志的不同位置："
+  err "    (a) 【配置项为空】→ 报在 Spring 装配阶段，形如"
+  err "        「Factory method threw exception ... 源库与目标库名不能为空」+ 一长串堆栈。"
+  err "        这类校验在 Bean 构造期，**早于** StartupVerifier，所以看不到自检横幅。"
+  err "        处理：编辑配置文件把 url / schema 填全，而不是查自检横幅。"
+  err "    (b) 【配置填了但不合法】→ 才会出现「启动自检失败，拒绝启动」横幅并逐条列出。"
   err ""
   err "  日志摘录："
   if [ "$MODE" = "docker" ]; then

@@ -523,6 +523,31 @@ if (!dbInitClasses.includes('DbInit.class')) {
 }
 ok(`DbInit 已编译：${dbInitClasses.join(', ')}（目标 Java 8，现场无 javac 且 Java 8 也能用）`);
 
+// ---------- 4.1) 跑 pkcheck 判据测试 ----------
+// 【为什么在打包时跑，而不是只放在 CI 里】
+// `DbInit --pkcheck` 决定「这张事实表算不算 020 未迁移」。判错的后果是双向的：
+//   判成「已迁移」→ 装出一个会静默产生跨批次重复的库（不报错，只把同一行算两遍）；
+//   判成「未迁移」→ 明明干净的库被拦下，装不了机。
+// 这既是新代码（v1.4.2 才加），又是纯字符串判断、读代码很难看出对错，
+// 所以让出包流程自己验一遍：红了就不出包。成本不到 1 秒。
+const pkTestSrc = path.join(ROOT, 'tools', 'db-init', 'DbInitPkCheckTest.java');
+if (!fs.existsSync(pkTestSrc)) die('缺少 tools/db-init/DbInitPkCheckTest.java（pkcheck 判据测试）');
+const pkOut = path.join(ROOT, 'target', 'db-init-pktest');
+fs.mkdirSync(pkOut, { recursive: true });
+const pkCompile = trySh(
+    `"${JAVAC}" --release 8 -encoding UTF-8 -d "${pkOut}" "${dbInitSrc}" "${pkTestSrc}"`);
+if (!pkCompile.ok) {
+  console.error(pkCompile.out);
+  die('pkcheck 判据测试编译失败');
+}
+const pkRun = trySh(`"${findTool('java') || 'java'}" -Dfile.encoding=UTF-8 -cp "${pkOut}" DbInitPkCheckTest`);
+if (!pkRun.ok) {
+  console.error(pkRun.out);
+  die('pkcheck 判据测试未通过',
+      '「主键里有没有 load_batch」的判断可能写反了 —— 会拦错或放错，不可出包。');
+}
+ok('pkcheck 判据测试通过（含「已迁移不误报」与「未迁移必检出」两个方向）');
+
 // ---------- 5) 组织包内容 ----------
 step('5/9 组织包内容（规范 §2.3 结构）');
 const PKG_NAME = opt.dev
@@ -759,6 +784,12 @@ const docFiles = [
   ['deploy/装机作业单-A院.md', '装机作业单-A院.md'],
   ['deploy/装机作业单-B院.md', '装机作业单-B院.md'],
   ['deploy/DBA作业单-观测全量装载.md', 'DBA作业单-观测全量装载.md'],
+  // 020 主键迁移作业单：**必须随包**。README 与 install.sh 的报错文案都指向它，
+  // 而 v1.4.1 之前它没被打进来 —— B 院现场按提示去找「020主键迁移作业单.md」
+  // 会得到「文件不存在」，于是只能凭报错里那句「执行 020 脚本」自己猜步骤。
+  // 这份单子恰好写清了「先预检、先停 ETL、逐条 ALTER、怎么回滚」，缺了它，
+  // 一个必须人工介入的迁移就变成了没有作业指导的高风险操作。
+  ['deploy/020主键迁移作业单.md', '020主键迁移作业单.md'],
   ['deploy/T1.1执行记录模板.md', 'T1.1执行记录模板.md'],
   ['docs/打包与版本管理规范.md', '打包与版本管理规范.md'],
   // LIS 编码配置的功能设计与待实现项：现场实施时解释「这三项编码为什么必须自己填」

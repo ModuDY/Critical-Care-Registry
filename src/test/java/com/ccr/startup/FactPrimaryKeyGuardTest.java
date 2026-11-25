@@ -134,6 +134,37 @@ class FactPrimaryKeyGuardTest {
         assertTrue(msg.contains("重复"), msg);
     }
 
+    /**
+     * 文案必须给出**交付包里真实存在**的路径。
+     *
+     * <p>【为什么这条断言值得单独写】原先文案只写 {@code deploy/sql/<方言>/}，
+     * 那是源码仓库的位置；交付包解压后是 {@code zing-ccr/sql/<方言>/}，
+     * 没有 {@code deploy/} 这一层。B 院现场照着报错去找脚本，得到「文件不存在」——
+     * 一个必须人工执行的迁移，连脚本都定位不到。这种「路径写在文案里、但从没被验证过」
+     * 的缺陷不会被任何编译或语法检查发现，只能靠断言钉住。
+     *
+     * <p><b>【断言为什么带着「交付包：」这个标签】</b>
+     * 第一版我只写了 {@code msg.contains("sql/<方言>/020_....sql")}，结果注入旧文案
+     * （只有 {@code deploy/sql/...}）后**仍然全绿** —— 因为
+     * {@code "sql/<方言>/..."} 是 {@code "deploy/sql/<方言>/..."} 的子串。
+     * 这与本项目此前踩过的「测试解析比被测代码宽松 → 假绿」是同一个坑：
+     * 断言的判据必须比缺陷更严，否则它只是在证明「字符串里出现过这几个字」。
+     * 带上标签后，两条路径各自锚定在自己的说明词后面，缺一条就红。
+     */
+    @Test
+    void 文案要给出交付包内真实存在的脚本路径() throws Exception {
+        Connection conn = connReturning(new Object[][]{
+                {"fact_input", "stay_id,item_id,item_time,src_record_id,load_batch"},
+        });
+
+        String msg = FactPrimaryKeyGuard.violations(conn, Dialect.DM, "ZING_CCR_DB_PROD").get(0);
+
+        // 交付包布局（打包时 deploy/ 平铺到包根，sql/ 在顶层）
+        assertTrue(msg.contains("交付包：sql/<方言>/020_fact_pk_drop_batch.sql"), msg);
+        // 源码仓库布局。两种都要写，只留一种必然让另一边的读者找不到文件。
+        assertTrue(msg.contains("源码仓库：deploy/sql/<方言>/020_fact_pk_drop_batch.sql"), msg);
+    }
+
     @Test
     void 两种方言走各自的系统视图() throws Exception {
         Connection mysqlConn = connReturning(new Object[][]{});

@@ -107,12 +107,20 @@ public final class FactPrimaryKeyGuard {
      * 报错文案要一步到位给出「怎么修」。
      * <p>现场看到「主键不一致」时最容易做的错事是手工 DELETE 数据去凑，
      * 而真正该做的是跑 020 脚本。文案必须把这一点说在明面上。
+     *
+     * <p><b>【路径为什么不能只写 deploy/sql/&lt;方言&gt;/】</b>
+     * 那是**源码仓库**里的位置。交付包解压后是 {@code zing-ccr/sql/<方言>/}——
+     * 没有 {@code deploy/} 这一层（打包时把 deploy/ 的内容平铺到包根）。
+     * 原先只写源码仓库路径，B 院现场照着找会说「文件不存在」，
+     * 于是一个必须人工执行的迁移连脚本都定位不到。两种布局都列出来。
      */
     private static String describe(String table, String columns) {
         return "事实表 " + table + " 的主键仍包含 load_batch（当前 PK = " + columns + "）。"
                 + "装载器已改用 REPLACE INTO 并按业务键判重，主键未迁移会让跨批次重复静默回归"
                 + "（不报错，只是查询时同一行被统计两遍）。"
-                + "请停 ETL 后执行 deploy/sql/<方言>/020_fact_pk_drop_batch.sql 完成迁移；"
+                + "请停 ETL 后执行 020_fact_pk_drop_batch.sql 完成迁移"
+                + "（交付包：sql/<方言>/020_fact_pk_drop_batch.sql；"
+                + "源码仓库：deploy/sql/<方言>/020_fact_pk_drop_batch.sql）；"
                 + "不要用 DELETE 数据来回避——那会丢真实记录。";
     }
 
