@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>队列检索 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=5.7">
+    <link rel="stylesheet" href="/css/app.css?v=6.0">
 </head>
 <body>
 
@@ -666,6 +666,53 @@
        定一个下限，容器不够时整表横向滚动，列宽不再被牺牲。 */
     .cohort-table { table-layout: fixed; min-width: 960px; }
 
+    /* ---------- 结果表分页条 ----------
+       200 行一次全渲进 DOM 时，文档高 9601px：在一屏 900px 的屏幕上要滚十屏，
+       右侧滚动条短得看不出自己在哪。分页后一页 50 行，四页就能翻完。
+       样式克制到只有「换页」这一件事：不用卡片包它、不加背景色，
+       它是表格的附属控件，不该比表格更醒目。 */
+    .pager {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        flex-wrap: wrap;
+        margin-top: 14px;
+        padding-top: 12px;
+        border-top: 1px solid var(--line-2);
+    }
+    .pg-info {
+        font-size: 12px;
+        color: var(--sub);
+        font-variant-numeric: tabular-nums;
+    }
+    .pg-nav { display: flex; align-items: center; gap: 4px; }
+    .pg-btn {
+        min-width: 30px;
+        height: 28px;
+        padding: 0 9px;
+        border: 1px solid var(--line-strong);
+        border-radius: var(--r-xs);
+        background: var(--surface);
+        color: var(--text-2);
+        font-family: inherit;
+        font-size: 13px;
+        font-variant-numeric: tabular-nums;
+        cursor: pointer;
+        transition: border-color .14s, color .14s, background-color .14s;
+    }
+    .pg-btn:hover:not(:disabled) { border-color: var(--a1); color: var(--a1); }
+    .pg-btn:focus-visible { outline: 2px solid var(--a1); outline-offset: 1px; }
+    .pg-btn:disabled { color: var(--muted); cursor: default; background: var(--surface-2); }
+    /* 当前页用实底：在一排按钮里，它是唯一需要"定位"的那一个 */
+    .pg-btn.on {
+        background: var(--a1);
+        border-color: var(--a1);
+        color: #FFFFFF;
+        font-weight: 600;
+    }
+    .pg-gap { color: var(--muted); font-size: 13px; padding: 0 2px; }
+
     /* 失败与矛盾提示统一走 CCR.errorNotice / CCR.notice('bad', …)，
        页面不再自带一套 .fn-bad 样式——两套"坏消息"形态并存，
        读者会以为它们语义不同。 */
@@ -676,7 +723,7 @@
     }
 </style>
 
-<script src="/js/app.js?v=5.6"></script>
+<script src="/js/app.js?v=6.0"></script>
 <script>
     (function () {
         /**
@@ -695,6 +742,19 @@
         /** 最近一次成功查询的条件对象与人数；保存时原样写回，不重新取数 */
         var lastFilter = null;
         var lastTotal = null;
+        /**
+         * 结果表的分页状态。
+         *
+         * <p>接口一次给 200 行，原来把 200 行全塞进 DOM：实测文档高 9601px，
+         * 在一屏 900px 的屏幕上要滚十屏才能到底，右侧滚动条短得像一根针。
+         * 行数本身不能减（那 200 行是「一次查询的快照」，翻页时不该变），
+         * 但一次只渲染 50 行就够了 —— 看队列是为了判断前几十行像不像目标人群，
+         * 不是为了在页面上读完 200 行。翻页时重画 tbody，不重新请求。
+         */
+        var PAGE_SIZE = 50;
+        var currentPage = 1;
+        /** 当前这一次查询的行缓存，翻页时从这里切，不发请求 */
+        var pageRows = [];
         /**
          * 最近一次成功查询所钉的派生批次（后端 /api/cohort 的 snapshotBatch）。
          *
@@ -2239,7 +2299,7 @@
 
             // 表格进横向滚动容器：窄屏放不下九列时整表横向滚，
             // 而不是把「主要诊断」压成竖排单字（实测 900px 下该列只剩 38px）。
-            var html = '<div class="table-wrap"><table class="cohort-table"><thead><tr>' +
+            var thead = '<div class="table-wrap"><table class="cohort-table"><thead><tr>' +
                 cols.map(function (c) {
                     return '<th' + (c[2] === 'num' ? ' class="num"' : '') +
                         (c[3] ? ' style="width:' + c[3] + '"' : '') +
@@ -2248,29 +2308,107 @@
                 }).join('') +
                 '</tr></thead><tbody>';
 
-            data.rows.forEach(function (r) {
-                html += '<tr>';
-                cols.forEach(function (c) {
-                    var raw = r[c[0]];
-                    var v = (raw === null || raw === undefined || raw === '')
-                        ? CCR.dash
-                        : CCR.escape(raw);
-                    if (c[2] === 'num') v = '<span class="num">' + v + '</span>';
-                    if (c[0] === 'age' && r.ageApproximate && v !== CCR.dash) {
-                        // 年龄是「入科年 − 出生年」推算的，误差 ≤1 岁。
-                        // 不加这个标记，读者会把它当精确年龄写进论文。
-                        v = v + '<span class="muted" style="font-size:11px">≈</span>';
-                    }
-                    if (c[0] === 'outcome' && v !== CCR.dash) {
-                        v = CCR.tag(outcomeLabel(raw), outcomeTone(raw));
-                    }
-                    html += '<td' + (c[2] === 'num' ? ' class="num"' : '') + '>' + v + '</td>';
-                });
-                html += '</tr>';
-            });
+            // 一次性把「表头 + 分页条」的骨架写好，之后翻页只替换 tbody。
+            // 每次翻页重建整张表会让横向滚动位置回到最左——用户刚把表拖到
+            // 「主要诊断」那一列，点下一页又跳回去，很难用。
+            slot.innerHTML = thead + '</tbody></table></div>' +
+                '<div class="pager" id="cohortPager" hidden></div>';
 
-            html += '</tbody></table></div>';
-            slot.innerHTML = html;
+            pageRows = data.rows;
+            currentPage = 1;
+            renderPage();
+
+            /** 渲染当前页的行 + 分页条。翻页只碰 tbody，不重建表头。 */
+            function renderPage() {
+                var tb = slot.querySelector('.cohort-table tbody');
+                if (!tb) return;
+
+                var pages = Math.max(1, Math.ceil(pageRows.length / PAGE_SIZE));
+                if (currentPage > pages) currentPage = pages;
+                var from = (currentPage - 1) * PAGE_SIZE;
+                var slice = pageRows.slice(from, from + PAGE_SIZE);
+
+                var body = '';
+                slice.forEach(function (r) {
+                    body += '<tr>';
+                    cols.forEach(function (c) {
+                        var raw = r[c[0]];
+                        var v = (raw === null || raw === undefined || raw === '')
+                            ? CCR.dash
+                            : CCR.escape(raw);
+                        if (c[2] === 'num') v = '<span class="num">' + v + '</span>';
+                        if (c[0] === 'age' && r.ageApproximate && v !== CCR.dash) {
+                            // 年龄是「入科年 − 出生年」推算的，误差 ≤1 岁。
+                            // 不加这个标记，读者会把它当精确年龄写进论文。
+                            v = v + '<span class="muted" style="font-size:11px">≈</span>';
+                        }
+                        if (c[0] === 'outcome' && v !== CCR.dash) {
+                            v = CCR.tag(outcomeLabel(raw), outcomeTone(raw));
+                        }
+                        body += '<td' + (c[2] === 'num' ? ' class="num"' : '') + '>' + v + '</td>';
+                    });
+                    body += '</tr>';
+                });
+                tb.innerHTML = body;
+
+                var pager = document.getElementById('cohortPager');
+                if (!pager) return;
+
+                // 只有一页时不显示分页条：一个「第 1 / 1 页」的条是在告诉读者
+                // 「这里有个功能，只是没用上」，纯噪音。
+                if (pages <= 1) {
+                    pager.hidden = true;
+                    pager.innerHTML = '';
+                    return;
+                }
+
+                pager.hidden = false;
+                var btn = function (page, label, disabled) {
+                    return '<button class="pg-btn" type="button" data-page="' + page + '"' +
+                        (disabled ? ' disabled' : '') + '>' + label + '</button>';
+                };
+                // 页码按钮最多 7 个：首尾常有意义，中间用省略号代替。
+                // 200 行 = 4 页，实际不会触发省略号；留着是为了将来放宽 limit 时不出丑。
+                var nums = '';
+                for (var p = 1; p <= pages; p++) {
+                    if (p === 1 || p === pages || Math.abs(p - currentPage) <= 1) {
+                        nums += '<button class="pg-btn' + (p === currentPage ? ' on' : '') +
+                            '" type="button" data-page="' + p + '"' +
+                            (p === currentPage ? ' aria-current="page"' : '') + '>' + p + '</button>';
+                    } else if (p === 2 && currentPage > 3 || p === pages - 1 && currentPage < pages - 2) {
+                        nums += '<span class="pg-gap">…</span>';
+                    }
+                }
+                pager.innerHTML = '<span class="pg-info">第 ' +
+                    CCR.n(from + 1) + '–' + CCR.n(from + slice.length) + ' 行，共 ' +
+                    CCR.n(pageRows.length) + ' 行' +
+                    (data.total > data.rows.length
+                        ? '（显示前 ' + CCR.n(data.rows.length) + ' 行）' : '') +
+                    '</span>' +
+                    '<span class="pg-nav">' +
+                    btn(currentPage - 1, '上一页', currentPage === 1) +
+                    nums +
+                    btn(currentPage + 1, '下一页', currentPage === pages) +
+                    '</span>';
+            }
+
+            // 分页按钮走事件委托：翻页会重建分页条，逐个绑定会累积监听器。
+            var pagerEl = document.getElementById('cohortPager');
+            if (pagerEl) {
+                pagerEl.onclick = function (ev) {
+                    var b = ev.target.closest('button[data-page]');
+                    if (!b || b.disabled) return;
+                    var p = Number(b.getAttribute('data-page'));
+                    if (!p || p === currentPage) return;
+                    currentPage = p;
+                    renderPage();
+                    // 翻页后把表格顶部带回视口：读者在页面底部点「下一页」，
+                    // 内容换了但位置没变，看到的是新页的第 6 行。
+                    var wrap = slot.querySelector('.table-wrap');
+                    if (wrap) wrap.scrollIntoView({ block: 'start', behavior: 'smooth' });
+                };
+            }
+
 
             // 表注只在按诊断筛选时出现：它解释的是「为什么命中行的主要诊断
             // 不是所筛的词」，没有这句筛选时它没有对象。

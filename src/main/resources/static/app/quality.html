@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>数据质量 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=5.7">
+    <link rel="stylesheet" href="/css/app.css?v=6.0">
 </head>
 <body>
 
@@ -77,7 +77,7 @@
     }
 </style>
 
-<script src="/js/app.js?v=5.6"></script>
+<script src="/js/app.js?v=6.0"></script>
 <script>
     (function () {
         (async function () {
@@ -158,14 +158,19 @@
                         : ''));
             }
 
-            if (data.note) {
-                slot.appendChild(CCR.warnNotice(data.note));
-            }
+            // 顶部只留一条说明，把「口径」与「本批严重情况」并成一段。
+            // 原来这是两条独立的黄色警示条，各占约 48px，首屏 100px 全被
+            // 「说明」占掉，KPI 数字被推到折叠线附近——而这一页要给的正是数字。
+            // 两条的内容也不是并列关系：前一条讲「未装载不等于 0 / 可核对」，
+            // 后一条讲「本批有几条超阈值」，本来就是同一段话的两句。
+            var noteParts = [];
+            if (data.note) noteParts.push(CCR.escape(data.note));
             if (severe > 0) {
-                slot.appendChild(CCR.warnNotice(
-                    '有 ' + severe + ' 条规则的失败率达到 30% 以上。'
-                    + '这类缺口会直接影响可分析样本与论文口径，建议先处理表首的规则，'
-                    + '不要只看整体失败率。'));
+                noteParts.push('有 ' + severe + ' 条规则的失败率达到 30% 以上，'
+                    + '这类缺口会直接影响可分析样本与论文口径，建议先处理表首的规则。');
+            }
+            if (noteParts.length) {
+                slot.appendChild(CCR.warnNotice(noteParts.join(' ')));
             }
 
             document.getElementById('ruleCount').textContent =

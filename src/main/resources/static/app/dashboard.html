@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>数据概览 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=5.7">
+    <link rel="stylesheet" href="/css/app.css?v=6.0">
 </head>
 <body>
 
@@ -21,8 +21,35 @@
     <div id="noticeSlot"></div>
 
     <!-- 待回执的紧急通知：唯一一个「必须先处理再往下看」的块，
-         因此放在标题之下、所有内容之前，且不可折叠。 -->
+         因此放在标题之下、所有内容之前。
+
+         v6.0 压成一行可展开：原来三条通知各占约 50px，加上标题共 150px，
+         1440×900 下一屏 804px，只剩 650px 给数据 —— 而这是「数据概览」页，
+         第一屏看不到任何一个数字是本末倒置。现在标题行常驻（红色左条仍在，
+         「有事情要处理」不会漏），明细默认收起，一条都不用展开也能进正文。
+         不改成完全隐藏：通知的意义就是必须有人认领，藏起来等于取消它。 -->
     <div id="urgentSlot"></div>
+
+    <!-- KPI 块提到运营位之前（v6.0 调整顺序）。
+       这一页叫「数据概览」，读者进来第一件事是看数；公告、在研课题、推荐
+       都属于「顺带扫一眼」的内容。原来顺序是 通知 → 公告 → 在研课题 → KPI，
+       首屏 804px 里 KPI 落在 y≈580 且还在加载，等于一个数据页面第一屏没有数据。
+       现在：通知（折叠后约 34px）→ KPI → 趋势 → 公告 → 在研课题 → 推荐。 -->
+    <div id="kpiBlock">
+        <div class="band-head">
+            队列与评分
+            <span class="band-u">以 ICU 停留为单位 · 三项分母同为 6,623</span>
+        </div>
+        <div class="kpis" id="kpisStay"></div>
+
+        <div class="band-head">
+            事实记录
+            <span class="band-u">以记录条数为单位，不是人数</span>
+        </div>
+        <div class="kpis" id="kpisFact"></div>
+
+        <div id="kpiNote"></div>
+    </div>
 
     <!-- 运营位：公告 / 热点 / 重点课题。三者同一张卡片，因为读者对它们的
          动作是同一个——「扫一眼有没有跟我相关的事」，拆成三张卡片会占掉
@@ -55,22 +82,8 @@
 
     <!-- KPI 与趋势各自可被用户隐藏（偏好里的 hiddenCards）：
          同一页对不同角色关注点不同——做队列的人天天看 KPI，
-         做统计分析的人只想看趋势。故各自包一层，便于整块收起。 -->
-    <div id="kpiBlock">
-        <div class="band-head">
-            队列与评分
-            <span class="band-u">以 ICU 停留为单位 · 三项分母同为 6,623</span>
-        </div>
-        <div class="kpis" id="kpisStay"></div>
-
-        <div class="band-head">
-            事实记录
-            <span class="band-u">以记录条数为单位，不是人数</span>
-        </div>
-        <div class="kpis" id="kpisFact"></div>
-
-        <div id="kpiNote"></div>
-    </div>
+         做统计分析的人只想看趋势。故各自包一层，便于整块收起。
+         KPI 块本身已上移到页头之下（见上方 kpiBlock），此处只保留趋势。 -->
 
     <!-- 本节是这一页的重心：入 ICU 人次的时间序列。 -->
     <section class="card" style="margin-top:44px" id="trendCard">
@@ -172,24 +185,50 @@
 
     /* ---------------- 待回执的紧急通知 ----------------
        用一条左侧色条 + 浅底，不用整块高饱和红：这一页是"读结论"，
-       整块红会把视线从数据上抢走，而待办只有一两行。 */
+       整块红会把视线从数据上抢走，而待办只有一两行。
+
+       v6.0：整块改成 <details>，标题行常驻、明细可折。
+       原来三条通知展开占 150px，把 KPI 挤到折叠线以下 ——
+       「数据概览」第一屏看不到数字，是这个页面最该先修的事。 */
     .ug-band {
-        display: flex;
-        flex-direction: column;
-        gap: 2px;
-        margin-bottom: 26px;
-        padding: 4px 0 4px 16px;
+        display: block;
+        margin-bottom: 18px;
+        padding: 0 0 0 16px;
         border-left: 3px solid var(--bad);
         background: linear-gradient(90deg, var(--bad-bg), transparent 72%);
     }
 
+    /* summary 去掉浏览器默认的三角标记，改由 .ug-more 表达可展开 */
     .ug-head {
+        display: flex;
+        align-items: center;
+        gap: 10px;
         font-size: 12px;
         font-weight: 600;
         color: var(--bad-text);
         letter-spacing: .02em;
-        padding: 8px 0 4px;
+        padding: 8px 0;
+        cursor: pointer;
+        list-style: none;
+        user-select: none;
     }
+    .ug-head::-webkit-details-marker { display: none; }
+    .ug-head:focus-visible { outline: 2px solid var(--bad); outline-offset: 2px; }
+
+    .ug-more {
+        font-size: 12px;
+        font-weight: 400;
+        color: var(--bad-text);
+        opacity: .72;
+        /* 展开态把「展开全部」换成「收起」：文案由 CSS 出，
+           避免为一行字再挂一个 JS 事件 */
+        text-decoration: underline;
+        text-underline-offset: 2px;
+    }
+    .ug-more::after { content: '展开全部'; }
+    .ug-band[open] .ug-more::after { content: '收起'; }
+
+    .ug-body { padding-bottom: 6px; }
 
     .ug-row {
         display: flex;
@@ -307,7 +346,7 @@
 </style>
 
 <script src="/js/vendor/chart.umd.js?v=4.7"></script>
-<script src="/js/app.js?v=5.6"></script>
+<script src="/js/app.js?v=6.0"></script>
 <script>
     (function () {
         'use strict';
@@ -482,20 +521,30 @@
                 return;
             }
             var head = '待确认 ' + CCR.n(d.urgentPending || items.length) + ' 条紧急通知';
-            slot.innerHTML = '<div class="ug-band">' +
-                '<div class="ug-head">' + head + '</div>' +
-                items.map(function (it) {
-                    return '<div class="ug-row">' +
-                        '<div class="ug-main">' +
-                        '<div class="ug-title">' + CCR.escape(it.title) + '</div>' +
-                        '<div class="ug-sub">' +
-                        (it.bizCode ? CCR.escape(it.bizCode) + '　' : '') +
-                        CCR.time(it.createTime) + '</div>' +
-                        '</div>' +
-                        '<button class="btn btn-sm" type="button" data-ack="' + it.id + '">确认收到</button>' +
-                        '</div>';
-                }).join('') +
-                '</div>';
+            var rows = items.map(function (it) {
+                return '<div class="ug-row">' +
+                    '<div class="ug-main">' +
+                    '<div class="ug-title">' + CCR.escape(it.title) + '</div>' +
+                    '<div class="ug-sub">' +
+                    (it.bizCode ? CCR.escape(it.bizCode) + '　' : '') +
+                    CCR.time(it.createTime) + '</div>' +
+                    '</div>' +
+                    '<button class="btn btn-sm" type="button" data-ack="' + it.id + '">确认收到</button>' +
+                    '</div>';
+            }).join('');
+            // 用 <details> 而不是自己写展开状态：浏览器原生管键盘与可访问性。
+            // 默认收起，标题行（含条数与「展开全部」）常驻——
+            // 读者一眼知道「有事要处理、有几条」，但不用先滚过三条明细才看到数据。
+            // 只有一条时直接展开：此时收起省不到高度，反而多一次点击。
+            slot.innerHTML = '<details class="ug-band"' +
+                (items.length === 1 ? ' open' : '') + '>' +
+                '<summary class="ug-head">' + head +
+                // 文案由 CSS 的 ::after 提供（展开态自动换成「收起」），
+                // 标签里不能再写一遍，否则会显示成「展开全部展开全部」。
+                (items.length > 1 ? '<span class="ug-more"></span>' : '') +
+                '</summary>' +
+                '<div class="ug-body">' + rows + '</div>' +
+                '</details>';
         }
 
         document.getElementById('urgentSlot').addEventListener('click', async function (ev) {

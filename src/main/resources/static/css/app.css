@@ -87,9 +87,10 @@
     --r-xs: 6px;
 
     /* ---- 阴影：只给会浮起的层 ----
-       面板用 shadow-1（1px 级，几乎只是让边缘有厚度）；
+       面板用 shadow-1（v6.0 加深一档：从 1px 2px 升到 2px 4px，
+       让白底面板在带底纹的画布上真正"浮"起来，而不是像贴纸）；
        弹层用 shadow-pop。内容区不加阴影，加了两层就分不出层级。 */
-    --shadow-1: 0 1px 2px rgba(16, 24, 40, .05);
+    --shadow-1: 0 2px 4px rgba(16, 24, 40, .07), 0 1px 1px rgba(16, 24, 40, .04);
     --shadow-2: 0 2px 6px rgba(16, 24, 40, .07), 0 1px 2px rgba(16, 24, 40, .04);
     --shadow-pop: 0 18px 44px rgba(16, 24, 40, .16), 0 4px 12px rgba(16, 24, 40, .08);
 
@@ -161,7 +162,14 @@ body {
     font-size: 14px;
     line-height: 1.62;
     color: var(--text-2);
-    background: var(--canvas);
+    /* 画布底色 + 极淡网格：让纯灰画布不再是"一整片平"，
+       网格极淡（2%），只在面板周围的留白处能感觉到"精密仪器"的底纹，
+       面板落在画布上时网格被遮住（面板有自己的白底），不干扰阅读 */
+    background-color: var(--canvas);
+    background-image:
+        linear-gradient(rgba(16, 24, 40, .022) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(16, 24, 40, .022) 1px, transparent 1px);
+    background-size: 24px 24px;
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
 }
@@ -618,9 +626,12 @@ a:hover { color: var(--a1-hover); }
    落在面板里时由 .card .kpi 去掉一层边界，避免嵌套盒子。 */
 .kpis {
     display: grid;
-    /* 默认就按 4 列排，即使只有 2 项也占前两格。
-       这样上下两条数带（2 项与 7 项）落在同一条网格上，磁贴宽度一致；
-       按内容自适应列宽时两组的列宽会差 20–30px，看上去像没对齐。 */
+    /* 默认 4 列。项数少时由 .k2 / .k3 覆盖成更少的列，
+       项数多时由 .k5 覆盖成 5 列。
+       v6.0 之前默认 4 列、不复用 2 项的情况：概览页「队列与评分」只有 2 项，
+       右边两格永远空着，看着像"数据没加载全"。现在 2 项就排 2 列，
+       每行都填满；代价是上下两条数带的磁贴宽度不同——但"空两格"比
+       "磁贴宽度差 20px"更显眼，取舍取前者。 */
     grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 12px;
     margin: 0;
@@ -651,6 +662,7 @@ a:hover { color: var(--a1-hover); }
     border-left: 1px solid var(--line-2);
 }
 
+.kpis.k2 { grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .kpis.k4 { grid-auto-flow: row; grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .kpis.k5 { grid-auto-flow: row; grid-template-columns: repeat(5, minmax(0, 1fr)); }
 .kpis.k3 { grid-auto-flow: row; grid-template-columns: repeat(3, minmax(0, 1fr)); }
@@ -745,6 +757,52 @@ thead th {
 
 thead th:first-child { padding-left: 12px; border-radius: var(--r-xs) 0 0 var(--r-xs); }
 thead th:last-child { padding-right: 12px; border-radius: 0 var(--r-xs) var(--r-xs) 0; }
+
+/* ---- 论文型表格：三线表表头
+   只对研究场景的表格（Table 1、队列结果、图表分档、变量字典等）生效，
+   后台列表（ETL 任务、通知、权限、课题清单等）保持默认浅灰底不变。
+
+   覆盖内容：去掉浅灰底、去掉首末圆角、顶线 + 表头下线。
+   行间线和底线留给各页面自己处理（baseline 的分组行、charts 的 bucket 行都有自己的逻辑）。 */
+.t1-table thead th,
+.bucket-table thead th,
+.cat-table thead th,
+.layer-table thead th,
+.cohort-table thead th,
+.var-table thead th,
+.def-table thead th,
+.paper-table thead th {
+    background: transparent !important;
+    border-top: 1.5px solid var(--ink-2);
+    border-bottom: 1.5px solid var(--ink-2);
+    border-radius: 0 !important;
+    color: var(--ink);
+    letter-spacing: .02em;
+    font-size: 12px;
+    height: auto;
+    padding-top: 9px;
+    padding-bottom: 9px;
+}
+.t1-table thead th:first-child,
+.bucket-table thead th:first-child,
+.cat-table thead th:first-child,
+.layer-table thead th:first-child,
+.cohort-table thead th:first-child,
+.var-table thead th:first-child,
+.def-table thead th:first-child,
+.paper-table thead th:first-child {
+    border-radius: 0 !important;
+}
+.t1-table thead th:last-child,
+.bucket-table thead th:last-child,
+.cat-table thead th:last-child,
+.layer-table thead th:last-child,
+.cohort-table thead th:last-child,
+.var-table thead th:last-child,
+.def-table thead th:last-child,
+.paper-table thead th:last-child {
+    border-radius: 0 !important;
+}
 
 tbody td {
     padding: 11px 14px;
@@ -877,12 +935,15 @@ td.num, th.num { text-align: right; }
 }
 
 /* 主操作：实底蓝。尺寸比次操作大两档（高度 +4 / 内边距 +4 / 字重 600），
-   三处同时变化，1 倍屏上才不会读成"同一个按钮的另一种颜色"。 */
+   三处同时变化，1 倍屏上才不会读成"同一个按钮的另一种颜色"。
+   v5.8：加极淡蓝投影——不是"凸起来"，只是让它从纯平贴纸变成
+   "有重量的操作按钮"，与画布底纹和面板阴影形成三层梯度 */
 .btn-primary {
     background: var(--a1);
     border-color: var(--a1);
     color: #FFFFFF;
     font-weight: 600;
+    box-shadow: 0 1px 2px rgba(26, 92, 151, .25), 0 0 0 1px rgba(26, 92, 151, .15);
 }
 
 .btn.btn-primary { height: 38px; padding: 0 18px; font-size: 14px; }
@@ -891,9 +952,14 @@ td.num, th.num { text-align: right; }
     background: var(--a1-hover);
     border-color: var(--a1-hover);
     color: #FFFFFF;
+    box-shadow: 0 2px 4px rgba(26, 80, 127, .3), 0 0 0 1px rgba(26, 80, 127, .2);
 }
 
-.btn-primary:active { background: var(--a1-active); border-color: var(--a1-active); }
+.btn-primary:active {
+    background: var(--a1-active);
+    border-color: var(--a1-active);
+    box-shadow: 0 1px 1px rgba(26, 64, 102, .2), 0 0 0 1px rgba(26, 64, 102, .3);
+}
 
 .btn-primary:disabled,
 .btn:disabled,
@@ -1351,6 +1417,13 @@ td.num, th.num { text-align: right; }
     position: relative;
     height: 330px;
     padding: 4px 0 0;
+    /* 图表区极淡网格：比 body 画布的网格稍密（16px vs 24px）、
+       稍深（3% vs 2.2%）——让图表区在白底面板里有"仪器读数"的坐标感，
+       与画布底纹形成层次感 */
+    background-image:
+        linear-gradient(rgba(26, 92, 151, .035) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(26, 92, 151, .035) 1px, transparent 1px);
+    background-size: 16px 16px;
 }
 
 .chart-legend {
@@ -1778,6 +1851,7 @@ td.num, th.num { text-align: right; }
     /* 窄屏数带排两列。单列时四个磁贴就占满整屏，首屏看不到下面真正的内容；
        两列（每格约 380px）仍放得下「1.95 亿」这样的值。 */
     .kpis,
+    .kpis.k2,
     .kpis.k3,
     .kpis.k4,
     .kpis.k5 { grid-template-columns: repeat(2, minmax(0, 1fr)); }

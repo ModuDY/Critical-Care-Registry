@@ -214,9 +214,20 @@ function inlineScripts(html) {
         /border-radius:\s*var\(--r-lg\)/.test(cardBlk) &&
         /border:\s*1px solid var\(--line\)/.test(cardBlk));
 
-    // 阴影只有两档：面板 1px 级、弹层大阴影。多一层就分不出层级。
-    ok('阴影阶梯只有两档', /--shadow-1:\s*0 1px 2px/.test(cssCode) &&
-        /--shadow-pop:\s*0 18px/.test(cssCode));
+    // 阴影只分三档：面板（shadow-1）、次级面板（shadow-2）、浮层（shadow-pop）。
+    // 判据盯的是「档位数量与层级关系」，不是某个具体像素值 ——
+    // 原来把它钉成 `0 1px 2px`，导致调深半档（v6.0 让白面板在带底纹的画布上
+    // 真正浮起来）就误报，而那次调整并没有新增档位。
+    // 这里改为：恰好定义 3 个 --shadow-*，且模糊半径递增（面板 < 浮层）。
+    const shadowDecls = [...cssCode.matchAll(/--shadow-[a-z0-9]+:\s*([^;]+);/g)].map(m => m[1]);
+    const blurOf = (v) => {
+        const nums = (v.match(/(\d+(?:\.\d+)?)px/g) || []).map(x => parseFloat(x));
+        return nums.length >= 2 ? nums[1] : (nums[0] || 0); // 第 2 个长度值是模糊半径
+    };
+    const s1 = (cssCode.match(/--shadow-1:\s*([^;]+);/) || [])[1] || '';
+    const sPop = (cssCode.match(/--shadow-pop:\s*([^;]+);/) || [])[1] || '';
+    ok('阴影阶梯只有三档', shadowDecls.length === 3 &&
+        blurOf(s1) > 0 && blurOf(sPop) > blurOf(s1) * 2);
 
     // 度量磁贴不再挂彩色图标块（v3.1 的 40×40 单字方块）
     ok('度量带无彩色图标块', !/\.kpi\s+\.ico/.test(cssCode));
@@ -237,8 +248,12 @@ function inlineScripts(html) {
     // 其余档位来自页面级局部样式（表格里的 10.5、图表侧的 19 等）——
     // 取值集合必须由「实际扫描」而不是「凭记忆写死」得出，
     // 否则改一次页面样式就会红一条没有信息量的断言。
-    const SPEC_SIZES = [9.5, 10, 10.5, 11, 11.5, 12, 12.5, 13, 13.5, 14,
-                        15, 16, 17, 19, 22, 26, 28, 38];
+    // 字号阶梯：只收整像素，相邻两档至少差 1px。
+    // 原来允许 9.5 / 10.5 / 11.5 / 12.5 / 13.5 / 16 / 17 这些半像素与碎档，
+    // 实测 11 / 11.5 / 12 / 12.5 / 13 / 13.5 六档挤在 2.5px 里：
+    // 1 倍屏上要么栅格化成同一个字重，要么差半像素导致 baseline 对不齐，
+    // 肉眼分辨不出，只觉得"整页有点松散"。收编为 11 档后每一档都有可辨差异。
+    const SPEC_SIZES = [10, 11, 12, 13, 14, 15, 19, 22, 26, 28, 38];
     const used = new Set();
     cssCode.replace(/font-size:\s*([0-9.]+)px/g, (_, v) => used.add(Number(v)));
     // 扫全部页面，而不是挑八页：漏扫的页面一旦引入越界字号，
@@ -412,8 +427,9 @@ function inlineScripts(html) {
     ok('所有异步页都铺了骨架', noSkeleton.length === 0, '缺骨架: ' + noSkeleton.join(','));
 
     // 字号：11.5px 曾同时承担表注与表格编码，读者无法由字号判断"要不要读"
-    ok('定义 --fs-note 令牌', /--fs-note:\s*12\.5px/.test(cssCode));
-    ok('定义 --fs-micro 令牌', /--fs-micro:\s*11\.5px/.test(cssCode));
+    // v5.8 收编：两档小字改为 13 / 12，与整像素阶梯一致
+    ok('定义 --fs-note 令牌', /--fs-note:\s*13px/.test(cssCode));
+    ok('定义 --fs-micro 令牌', /--fs-micro:\s*12px/.test(cssCode));
     ok('表注取 --fs-note', /\.caption\s*\{[^}]*font-size:\s*var\(--fs-note\)/.test(cssCode));
 
     // 基线表：表注 9 行散文 → 三条编号注；缺「缺失率」列时读者要回头算分母
