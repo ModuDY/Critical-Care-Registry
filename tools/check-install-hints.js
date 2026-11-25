@@ -51,6 +51,25 @@ function codeOnly(src) {
     return src.split(/\r?\n/).filter((ln) => !/^\s*#/.test(ln)).join('\n');
 }
 
+/**
+ * 取出一个 shell 函数的函数体（从 `name(){` 到行首独立的 `}`）。
+ * 找不到返回 null。用于把检查限定在「真正执行某件事的那个函数」内，
+ * 避免全局 indexOf 被别处（注释、其他分支）的同名提及带偏。
+ */
+function extractFunction(code, name) {
+    const re = new RegExp('^' + name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*\\(\\)\\s*\\{', 'm');
+    const m = re.exec(code);
+    if (!m) return null;
+    const start = m.index + m[0].length;
+    const lines = code.slice(start).split(/\r?\n/);
+    const body = [];
+    for (const ln of lines) {
+        if (/^\}/.test(ln)) break;
+        body.push(ln);
+    }
+    return body.join('\n');
+}
+
 // ---------------------------------------------------------------------------
 // 1) 020 作业单：被引用就必须存在于已知布局之一，且必须被打进交付包
 // ---------------------------------------------------------------------------
@@ -294,6 +313,97 @@ function checkDmNoStringConcatDedup() {
 }
 
 // ---------------------------------------------------------------------------
+// 8) 达梦空库死锁：必须能建出「schema 还不存在」时的连接
+// ---------------------------------------------------------------------------
+// 【这条守的是什么】
+// 达梦驱动在连接阶段就校验 schema，模式不在直接抛「无效的模式名」——建连失败。
+// 而建模式的那条 CREATE SCHEMA 在 001_schemas.sql 里，它需要先连上才能执行。
+// 于是删库重建 / 全新空库必然死锁：
+//   连接串带 schema= → 模式不存在 → 连不上 → 001 跑不到 → 模式永远不存在
+// NWSC-ICU-04 删库后正是撞在这里，而且报错把人引向「查账号口令」，方向完全跑偏。
+//
+// 守两件事：① 存在剥离 schema= 的引导连接串函数；② init_db 在建表前调用它。
+// MySQL 侧没有这个问题（连库不带 -D），所以只查 DM 相关逻辑。
+function checkDmBootstrapSchema(code) {
+    if (!/ensure_dm_schema\s*\(\)/.test(code)) {
+        problems.push(
+            'install.sh 缺少 ensure_dm_schema —— 达梦空库会陷入死锁。\n' +
+            '  达梦驱动连接时就校验 schema，模式不存在则连不上；而建模式的 CREATE SCHEMA\n' +
+            '  在 001_schemas.sql 里，需要先连上才能执行。删库重建 / 全新空库因此永远装不上。\n' +
+            '  必须有一个「不带 schema= 的引导连接串」把模式先建出来。');
+        return;
+    }
+    if (!/dm_url_strip_schema\s*\(\)/.test(code)) {
+        problems.push(
+            'install.sh 有 ensure_dm_schema 但缺少 dm_url_strip_schema（剥离 schema= 参数）。\n' +
+            '  没有它就无法构造出「不预设默认模式」的引导连接串，建模式那一步仍旧连不上。');
+        return;
+    }
+    // 调用点必须早于建表：否则模式还没建就去执行 001，等于回到死锁。
+    // 【为什么在 init_db 函数体内判定，而不是全局比 indexOf】
+    // 全局 indexOf 取的是首次出现位置 —— 只要别处（哪怕注释、别的分支）先提了一次
+    // ensure_dm_schema，即便 init_db 里把它挪到建表之后，比较结果依然是「正确」。
+    // 必须限定在真正执行建表的那个函数里，逐个看调用与 db_exec 的先后。
+    const initDb = extractFunction(code, 'init_db');
+    if (!initDb) {
+        problems.push('找不到 init_db 函数，无法确认建模式与建表的先后顺序。');
+        return;
+    }
+    const callIdx = initDb.indexOf('ensure_dm_schema ||');
+    const execIdx = initDb.indexOf('db_exec "$logfile" "${files[@]}"');
+    if (callIdx < 0) {
+        problems.push(
+            'init_db 里没有调用 ensure_dm_schema —— 死锁依旧。\n' +
+            '  应在探测与建表之前调用（ensure_dm_schema || exit 1）。');
+    } else if (execIdx > 0 && callIdx > execIdx) {
+        problems.push(
+            'ensure_dm_schema 的调用位置在 init_db 的建表之后 —— 那时 001 已经因连不上失败了。\n' +
+            '  必须放在 probe_tables / db_exec 之前。');
+    } else {
+        notes.push('达梦空库引导：先用不带 schema= 的连接建模式，再走带 schema= 的正常串');
+    }
+
+    // 建模式这一步不能只靠 disql：包内自带 DbInit + 达梦驱动，而现场常常没装
+    // 达梦客户端。只走 disql 的话，没客户端的机器上这一步会静默放行，随后建表
+    // 必然因「无效的模式名」失败 —— 修复等于没生效。
+    const bootFn = extractFunction(code, 'ensure_dm_schema');
+    if (bootFn && !/DbInit\s+--exec/.test(bootFn)) {
+        problems.push(
+            'ensure_dm_schema 只有 disql 通道，没有走包内的 DbInit（JDBC）。\n' +
+            '  现场大多数机器没装达梦客户端，disql 缺失时这一步会静默跳过，\n' +
+            '  随后建表仍报「无效的模式名」—— 死锁没被真正解开。');
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 9) 连库失败的报错不得把「模式不存在」混同为「账号口令错」
+// ---------------------------------------------------------------------------
+// 这两类原因的处理动作完全不同：前者要 CREATE SCHEMA，后者要改口令。
+// 混在一起时现场会照着「查口令」一路查下去，而口令根本不是问题所在。
+function checkSchemaErrBranch(code) {
+    if (!/无效的模式名/.test(code)) {
+        problems.push(
+            'install.sh 的连库失败提示没有单独识别「无效的模式名」。\n' +
+            '  这句来自达梦驱动对 schema 的校验，与账号口令无关；一律按「账号/口令/网络」\n' +
+            '  提示，会把现场引去查口令，而真正要做的是建模式。');
+        return;
+    }
+    // ⚠️ 必须限定在「无效的模式名」这个分支内找，不能全文件搜。
+    // 别处也有 err "CREATE SCHEMA ..."（如 ensure_dm_schema 建模式失败时的提示），
+    // 全文件搜的话，把这条分支的提示删掉仍能匹配到别处那一条，检查形同虚设。
+    const branchStart = code.indexOf('无效的模式名');
+    const branch = branchStart >= 0 ? code.slice(branchStart, branchStart + 2000) : '';
+    if (!/err\s+"\s*CREATE SCHEMA \$TARGET_DB AUTHORIZATION/.test(branch)) {
+        problems.push(
+            '识别出「无效的模式名」后，提示里没有给出可直接执行的 CREATE SCHEMA 语句。\n' +
+            '  现场此时连不上库（连接串带 schema=），必须靠客户端手工建模式才能继续。\n' +
+            '  该命令要出现在这条分支的 err 提示行里，供现场直接复制粘贴。');
+    } else {
+        notes.push('连库失败按错误原文分流：模式不存在 → 指向 CREATE SCHEMA，不误导去查口令');
+    }
+}
+
+// ---------------------------------------------------------------------------
 
 function main() {
     if (!fs.existsSync(INSTALL)) {
@@ -311,6 +421,8 @@ function main() {
     checkSectionResolution();
     checkDocNoPkill();
     checkDmNoStringConcatDedup();
+    checkDmBootstrapSchema(code);
+    checkSchemaErrBranch(code);
 
     if (problems.length > 0) {
         console.log('install.sh 的现场指引与包内容不一致：');

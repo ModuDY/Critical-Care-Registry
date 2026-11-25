@@ -1079,6 +1079,59 @@ dm_url_with_params(){
   printf '%s' "$u"
 }
 
+# 去掉连接串里的 schema= 参数，得到一个「不预设默认模式」的引导连接串。
+#
+# 【为什么必须有这个东西】
+# 达梦驱动在**连接阶段**就校验 schema 是否存在，不存在直接抛
+#   「无效的模式名[zing_ccr_db_prod]」
+# 连 TCP 握手都不算数，是建连失败。而 001_schemas.sql 的职责正是「把模式建出来」——
+# 于是删库重建、全新空库这两条路上出现死锁：
+#   连接串带 schema= → 模式不存在 → 连不上 → 001 的 CREATE SCHEMA 跑不到 → 模式永远不存在
+# 这个死锁在 MySQL 侧不存在：那边连库时不带 -D（脚本里已专门注明），库不存在也能连。
+#
+# 只在「建模式那一步」用这个串，建完立刻切回带 schema= 的正常串：
+# 运行期有 SQL 是靠默认模式定位的（如 AuthService 的 FROM job_sys_user 不带前缀），
+# 所以 schema= 不能从最终配置里删掉 —— 那是另一个坑，会让登录直接失败。
+dm_url_strip_schema(){
+  local u="${1:-}"
+  [ -n "$u" ] || return 0
+  u="${u%$'\r'}"
+  # 快速路径：完全不含 schema= 就原样返回（绝大多数字符串走这条）。
+  # ⚠️ 这里必须同时认大小写：只判小写会让手写的 SCHEMA= 提前返回，
+  #    后面的过滤逻辑根本没机会执行 —— 连接仍带 schema → 模式不存在 → 又是那个死锁。
+  case "$u" in
+    *schema=*|*SCHEMA=*|*Schema=*|*sChema=*) ;;
+    *) printf '%s' "$u"; return 0 ;;
+  esac
+  # 逐个参数过滤，保留其余参数（compatibleMode / clobAsString / ignoreCase 等都不能丢，
+  # 丢了会让达梦按 Oracle 语法解析本项目按 MySQL 风格写的 SQL，表现是「能连上但抽 0 行」）
+  local base query part kept="" sep=""
+  base="${u%%\?*}"
+  case "$u" in
+    *\?*) query="${u#*\?}" ;;
+    *)    printf '%s' "$u"; return 0 ;;
+  esac
+  local IFS='&'
+  # shellcheck disable=SC2086
+  set -- $query
+  local p
+  for p in "$@"; do
+    [ -n "$p" ] || continue
+    # 键名不区分大小写：达梦驱动两者都认，只认小写会漏掉手写的 SCHEMA=，
+    # 漏掉的后果正是这一步要避免的那个死锁（连接仍带 schema → 模式不存在连不上）。
+    case "$(printf '%s' "${p%%=*}" | tr 'A-Z' 'a-z')" in
+      schema) continue ;;
+    esac
+    kept="$kept$sep$p"
+    sep="&"
+  done
+  if [ -n "$kept" ]; then
+    printf '%s?%s' "$base" "$kept"
+  else
+    printf '%s' "$base"
+  fi
+}
+
 unset_url(){  # 空值或尖括号占位符都算「没填」
   case "${1:-}" in
     ''|*'<'*|*'>'*) return 0 ;;
@@ -2360,6 +2413,104 @@ with_timeout(){
 DB_TIMEOUT="${DB_TIMEOUT:-60}"
 SQL_TIMEOUT="${SQL_TIMEOUT:-600}"
 
+# 达梦专属：确保目标模式已存在，不存在就先用「不带 schema= 的引导串」建出来。
+#
+# 【为什么这一步不能交给 001_schemas.sql 自己】
+# 达梦驱动连库时就校验 schema，不存在直接「无效的模式名」——连不上。而 001 的内容
+# 恰恰是 CREATE SCHEMA，它需要先连上才能执行。删库重建 / 全新空库必然撞上这个死锁，
+# 表现为：install.sh 第 3 步报「无效的模式名」，且提示把人引向「账号/口令」，
+# 现场查口令永远查不出问题。
+#
+# 【为什么不干脆把 schema= 从配置里去掉】
+# 运行期有 SQL 依赖默认模式定位（AuthService 的 FROM job_sys_user 不带前缀）。
+# 去掉 schema= 会把「连不上」换成「登录失败」，是拿一个问题换另一个。
+# 所以只在建模式这一步用引导串，建完立刻回到带 schema= 的正常串。
+#
+# 返回 0=模式已就绪（原本就有 / 刚建成功）1=建不出来（此时如实报错，不硬往下走）
+ensure_dm_schema(){
+  [ "$DB_DIALECT" = "dm" ] || return 0
+  [ -n "${INIT_URL:-}" ] || return 0
+
+  local boot_url
+  boot_url="$(dm_url_strip_schema "$INIT_URL")"
+  # schema= 本来就没写：说明连接串不预设模式，建模式交给 001，无需特殊处理
+  if [ "$boot_url" = "$INIT_URL" ]; then
+    return 0
+  fi
+
+  # 先查一次：已有模式就什么都不做（绝大多数升级场景走这条，零额外开销）
+  local exist_sql="SELECT COUNT(*) FROM SYS.SYSOBJECTS WHERE TYPE\$ = 'SCH' AND UPPER(NAME) = UPPER('$TARGET_DB')"
+  local cnt="" boot_log="$LOG_DIR/zing-ccr-schema-boot.log"
+
+  # 【通道选择：JDBC 优先，disql 次之】
+  # 不能只依赖 disql：本项目包内自带 DbInit + 达梦驱动，而现场常常没有
+  # 达梦客户端。只走 disql 的话，没装客户端的机器上这一步静默放行，
+  # 随后建表必然因「无效的模式名」失败 —— 等于没修。
+  # 探测连接串用「无 schema=」的引导串：模式不存在时 JDBC 也能连上查系统视图。
+  _dm_boot_sql(){
+    # $1 = 要执行的 SQL。成功返回 0，输出写到 stdout。
+    local q="$1"
+    # 自己解析一次 DbInit 的 classpath：不能指望别的分支先调用过 resolve_dbinit_cp
+    # （探测在模式建好之前就失败了，那条路径根本走不到）。
+    if [ -z "${DBINIT_CP:-}" ]; then resolve_dbinit_cp || true; fi
+    if [ -n "${DBINIT_CP:-}" ]; then
+      local cp
+      cp="$(extract_drivers || true)"
+      if [ -n "$cp" ]; then
+        printf '%s\n' "$q" > "$TMP_WORK/_boot_one.sql"
+        with_timeout "$DB_TIMEOUT" "${JAVA_CMD:-java}" \
+            -Dfile.encoding=UTF-8 -Dsun.stdout.encoding=UTF-8 \
+            -Dsun.stderr.encoding=UTF-8 -Dstdout.encoding=UTF-8 \
+            -cp "$cp:$DBINIT_CP" DbInit --exec \
+            "$boot_url" "$INIT_USER" "$INIT_PWD" "$TMP_WORK/_boot_one.sql" 2>&1
+        return $?
+      fi
+    fi
+    if [ -n "${DB_DISQL:-}" ]; then
+      with_timeout "$DB_TIMEOUT" "$DB_DISQL" "$INIT_USER/$INIT_PWD@$DM_HOST_PORT" -e "$q" 2>&1 </dev/null
+      return $?
+    fi
+    return 2
+  }
+
+  # 查模式是否存在。JDBC 的 --exec 不打印结果集（只跑不回显），
+  # 故这里用 disql 走查询；没有 disql 时无法先判断，直接尝试建（建失败再报错）。
+  if [ -n "${DB_DISQL:-}" ]; then
+    cnt="$(with_timeout "$DB_TIMEOUT" "$DB_DISQL" "$INIT_USER/$INIT_PWD@$DM_HOST_PORT" \
+        -e "$exist_sql" 2>/dev/null </dev/null | tr -d '\r' | tail -1 || true)"
+    case "$cnt" in
+      ''|*[!0-9]*) cnt="" ;;
+    esac
+  fi
+
+  if [ "$cnt" = "0" ] || [ -z "$cnt" ]; then
+    # cnt 为空 = 没 disql 查不了，或查询失败 —— 两种情况都要尝试建，
+    # 因为「已存在」时 CREATE SCHEMA 会报「模式已存在」，那是无害的。
+    info "确保目标模式 $TARGET_DB 存在（用不带 schema= 的引导连接）"
+    local crc=0 _out=""
+    _out="$(_dm_boot_sql "CREATE SCHEMA $TARGET_DB AUTHORIZATION $INIT_USER;")" || crc=$?
+    printf '%s\n' "$_out" > "$boot_log"
+    if [ "$crc" != "0" ]; then
+      # 模式已存在不算失败：重复执行到这里（例如上一次已经建过）属于正常
+      case "$_out" in
+        *已存在*|*already*exist*|*EXISTS*) : ;;
+        *)
+          err "建不出目标模式 $TARGET_DB（详见 $boot_log）"
+          err "  这一步用不带 schema= 的连接串执行 CREATE SCHEMA，与建表走的是同一账号："
+          err "    ${INIT_USER}@${DM_HOST_PORT}"
+          err "  常见原因：该账号没有 CREATE SCHEMA 权限（需 DBA 授予），或模式归属另有约定。"
+          err "  手工执行这一句后重跑本脚本即可："
+          err "    CREATE SCHEMA $TARGET_DB AUTHORIZATION $INIT_USER;"
+          return 1
+          ;;
+      esac
+    else
+      ok "目标模式 $TARGET_DB 已就绪（归属 $INIT_USER）"
+    fi
+  fi
+  return 0
+}
+
 # 执行若干 SQL 文件：客户端 → JDBC 工具。返回 0=成功 1=执行报错 2=无可用通道 124=超时
 db_exec(){
   local logfile="$1"; shift
@@ -2575,6 +2726,12 @@ init_db(){
   fi
 
 
+  # 【必须先于 probe_tables 执行】
+  # 探测同样走带 schema= 的连接串，模式不存在时它会一并失败，
+  # 于是「探测没探成」与「模式没建」混在一起，现场无法区分。
+  # 先把模式落实，后面的探测/建表/主键检查才都有意义。
+  ensure_dm_schema || exit 1
+
   # ⚠️ 探测只是「先看看要不要跑」的优化，不再是「跑不跑得成」的前提。
   #    建表由 DbInit 幂等执行（对象存在就跳过），所以探测没结果也能安全往下跑：
   #    全新库 → 全部创建；已有库 → 全部跳过；半成品库 → 缺什么补什么。
@@ -2637,29 +2794,48 @@ init_db(){
       err "  改掉对应问题后直接重跑本脚本 —— 建表是幂等的，已建成的表/索引/列会被跳过，"
       err "  不会重复创建，也不需要 DROP 库。"
     else
-      # 连库就失败：把账号名直接摆出来。现场最常见的是账号拼错（如把 SYSDBA 写成
-      # SYADBA），而日志只说「用户名或密码错误」，不说用哪个账号、该改哪个文件。
-      err "  没连上库，一条 SQL 都没执行 —— 问题在账号/口令/网络，不在建表语句。"
-      err "    使用账号: ${INIT_USER:-<空>}"
-      err "    目标实例: ${INIT_HOST:-?}:${INIT_PORT:-?}"
-      err "    错误原文: $(tail -3 "$logfile" 2>/dev/null | tr -d '\r' | grep -a -v '^[[:space:]]*$' | tail -1)"
-      err ""
-      err "  改这里（参数文件优先于配置，改完重跑即生效）："
-      err "    $ANSWER_FILE  里的 RESEARCH_USER / RESEARCH_PWD"
-      if [ "${INIT_USER}" = "SYADBA" ]; then
-        # 这不是猜测：本项目 tools/dm-probe/README.md 里记录过同一个笔误。
-        err ""
-        err "  ⚠️ 检测到账号名是 SYADBA —— 达梦的超级管理员是 **SYSDBA**（D 在前）。"
-        err "     SYADBA 是常见笔误，报错恰好就是「用户名或密码错误」。"
-      fi
-      err ""
-      err "  先确认账号口令本身对不对（在**数据库所在**的机器上执行）："
-      if [ "$DB_DIALECT" = "dm" ]; then
-        err "    ${DB_DISQL:-disql} ${INIT_USER:-<user>}/<口令>@127.0.0.1:${INIT_PORT:-5236}"
-      else
-        err "    mysql -h 127.0.0.1 -P ${INIT_PORT:-3306} -u ${INIT_USER:-<user>} -p -e 'SELECT 1'"
-      fi
-      err "  本机能连、这台连不上 → 账号来源 IP 限制或网络；本机也连不上 → 口令或账号名不对。"
+      # 连库就失败。这一类里**不止**账号/口令/网络一种原因，必须按错误原文分流 ——
+      # NWSC-ICU-04 删库重建时踩过：达梦报「无效的模式名」，脚本却一律说
+      # 「问题在账号/口令/网络」，现场照着去查口令，查不出所以然。
+      # 驱动在连接阶段就校验 schema，模式不存在 = 建连失败，与口令毫无关系。
+      _errline="$(tail -5 "$logfile" 2>/dev/null | tr -d '\r' | grep -a -v '^[[:space:]]*$' | tail -1)"
+      case "$_errline" in
+        *无效的模式名*|*模式名*无效*|*Invalid*schema*|*invalid*schema*)
+          err "  连库就失败，但**不是账号或口令问题**：目标模式不存在。"
+          err "    使用账号: ${INIT_USER:-<空>}"
+          err "    目标实例: ${INIT_HOST:-?}:${INIT_PORT:-?}"
+          err "    错误原文: $_errline"
+          err ""
+          err "  达梦驱动在连接阶段就校验 schema，模式不在就连不上 —— 与口令无关。"
+          err "  建表脚本 001 的职责正是建这个模式，但它需要先连上才能执行，于是卡死。"
+          err "  处理：用能连库的客户端（disql / DM 管理工具）手工建一次，再重跑本脚本："
+          err "    CREATE SCHEMA $TARGET_DB AUTHORIZATION ${INIT_USER:-<user>};"
+          err "  注意这句**不能**带 schema= 参数的连接去执行，否则同样连不上。"
+          ;;
+        *)
+          err "  没连上库，一条 SQL 都没执行 —— 问题在账号/口令/网络，不在建表语句。"
+          err "    使用账号: ${INIT_USER:-<空>}"
+          err "    目标实例: ${INIT_HOST:-?}:${INIT_PORT:-?}"
+          err "    错误原文: ${_errline}"
+          err ""
+          err "  改这里（参数文件优先于配置，改完重跑即生效）："
+          err "    $ANSWER_FILE  里的 RESEARCH_USER / RESEARCH_PWD"
+          if [ "${INIT_USER}" = "SYADBA" ]; then
+            # 这不是猜测：本项目 tools/dm-probe/README.md 里记录过同一个笔误。
+            err ""
+            err "  ⚠️ 检测到账号名是 SYADBA —— 达梦的超级管理员是 **SYSDBA**（D 在前）。"
+            err "     SYADBA 是常见笔误，报错恰好就是「用户名或密码错误」。"
+          fi
+          err ""
+          err "  先确认账号口令本身对不对（在**数据库所在**的机器上执行）："
+          if [ "$DB_DIALECT" = "dm" ]; then
+            err "    ${DB_DISQL:-disql} ${INIT_USER:-<user>}/<口令>@127.0.0.1:${INIT_PORT:-5236}"
+          else
+            err "    mysql -h 127.0.0.1 -P ${INIT_PORT:-3306} -u ${INIT_USER:-<user>} -p -e 'SELECT 1'"
+          fi
+          err "  本机能连、这台连不上 → 账号来源 IP 限制或网络；本机也连不上 → 口令或账号名不对。"
+          ;;
+      esac
     fi
     exit 1
   fi
