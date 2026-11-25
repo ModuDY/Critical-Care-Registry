@@ -107,8 +107,49 @@
            并把「只迁该迁的几张」写进第 3 节与第 7 节；README 同步。
 
          **无 DDL、无接口变更、无数据口径变更，Java 源码一行未动**，按 §1.2 归 PATCH。
-         v1.4.2 已发到 NWSC-ICU-04 并已执行（第 3 步拦下），按 §1.5 不得同号覆盖。 -->
-    <version>1.4.3</version>
+         v1.4.2 已发到 NWSC-ICU-04 并已执行（第 3 步拦下），按 §1.5 不得同号覆盖。
+
+         v1.4.4（PATCH）：NWSC-ICU-04 装上 v1.4.3 重跑，指引已对上（三张表逐个点名、
+         小节号 1.5/1.6/1.7、路径指向 docs/、劝止整节全跑）——v1.4.3 的修复确认生效。
+         但现场要照着动手时暴露了下一步的问题：**作业单是按 MySQL + Docker 写的**，
+         而这台是 DM8 + systemd，三处对不上：
+
+         ① 迁移语法（作业单 §7）：给的是 MySQL 的
+            `ALTER TABLE t DROP PRIMARY KEY, ADD PRIMARY KEY (...)` 一条式。
+            DM8 不支持这种写法，必须拆成 DROP CONSTRAINT / ADD CONSTRAINT 两条。
+            照抄会直接语法报错。
+         ② 停服务（作业单 §5）：给的是 `docker stop ccr` 与
+            `pkill -f zing-ccr-platform`。本机由 systemd 托管，单元里
+            Restart=always + RestartSec=10 —— pkill 后 10 秒自动拉起，
+            正好撞进「DROP 已执行、ADD 未执行」的表无主键窗口，写入即产生重复行，
+            随后 ADD CONSTRAINT 必然失败。危险之处是从回显完全看不出错：
+            pkill 返回 0，进程当时确实没了。
+         ③ 预检/复核路径（§4/§9）：`cd deploy/sql/mysql` 在本机不存在
+            （实际是 /data/zing-ccr/sql/dm），且给的客户端是 mysql 而非 disql。
+
+         另有一处 SQL 缺陷（同一次翻查发现）：020 的 DM 版第 0 节把四个时间列
+         直接 `item_time || '|'` 拼接，未套 TO_CHAR。DM8 的 || 不接受 TIMESTAMP，
+         会报类型不匹配 —— 第 0 节是「业务键无重复」的唯一判据，它跑不出来，
+         整个迁移就无从开工。同目录 018 从一开始就套了 TO_CHAR（7 处全覆盖），
+         020 漏了，属两份脚本对同一件事写法未对齐。
+
+         改法：
+         - 020 的 DM 版第 0 节四个时间列全部套 TO_CHAR（与 018 同口径），
+           并在注释里写明「为什么不能裸拼」与「MySQL 侧不需要也不能套」。
+         - 作业单重写为 **DM8 + systemd 为主干**：新增 §0 三条硬前提（含 pkill 禁令）、
+           §4 给可直接粘的 disql 预检、§5 systemctl 停服务 + is-active 验收
+           （并说明为什么不能用 V$SESSION 判「有没有人在写」）、§7 逐条 ALTER、
+           §11 把 MySQL/Docker 差异收进附录（含无客户端时走 DbInit 的注意事项）。
+         - install.sh 报错补一条 DM 方言下的 pkill 禁令（放在两条分支之外，
+           因为「不能用 pkill」与当前有没有单元无关，与 DM 的迁移形态有关）。
+         - check-install-hints.js 增两项（第 6/7 项）：作业单代码块里不得教人 pkill
+           停本服务；020 的 DM 版第 0 节不得裸拼时间列。两项均做过反证
+           （注入缺陷 → 报错；恢复 → 通过），不是只验证「通过」。
+         - README 的 020 章节补 systemctl 停服务与两条 DM 方言提醒。
+
+         **无 DDL、无接口变更、无数据口径变更，Java 源码一行未动**，按 §1.2 归 PATCH。
+         v1.4.3 已发到 NWSC-ICU-04 并已执行，按 §1.5 不得同号覆盖。 -->
+    <version>1.4.4</version>
     <name>zing-ccr-platform</name>
     <description>重症医学临床科研数据平台（CCR）· 单容器应用（配置驱动多库）</description>
 

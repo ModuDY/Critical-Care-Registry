@@ -335,12 +335,18 @@ IMAGE=zing-ccr-platform:v1.0.0 sh run.sh
 `sql/{mysql,dm}/020_fact_pk_drop_batch.sql`：
 
 ```bash
-# 1) 先停 ETL（关掉调度），确认没有抽取任务在跑
+# 1) 停服务。systemd 托管时必须用 systemctl，绝不能 pkill：
+#    unit 里 Restart=always + RestartSec=10，pkill 后 10 秒自动拉起，
+#    正好撞进 DM 侧「DROP 与 ADD 之间表无主键」的窗口 → 写入即产生重复行。
+systemctl stop ccr-research
+systemctl is-active ccr-research        # 验收：inactive
 # 2) 跑第 0 节前置检查：要迁的那几张表都必须 total_rows = biz_keys
 #    （有重复时 ADD PRIMARY KEY 会失败，别跳过这一步）
+#    ⚠️ DM 侧时间列必须套 TO_CHAR，裸拼 TIMESTAMP 会报类型不匹配（018 同口径）
 # 3) 留维护窗口执行迁移：只要迁第 0 节点名的那几张，不要 7 张全跑
 #    （已迁移的表重跑只是白重建；7 张全量是 2,700,084 行 / 2.4 GB）
 #    （逐步命令、逐表小节号与回滚方案见 docs/020主键迁移作业单.md）
+#    ⚠️ DM 侧 DROP CONSTRAINT 与 ADD CONSTRAINT 是两条语句，必须逐条执行
 # 4) 跑第 2 节复核：主键不应含 load_batch，且 load_batch 列必须仍然存在
 ```
 
@@ -349,6 +355,9 @@ IMAGE=zing-ccr-platform:v1.0.0 sh run.sh
 > `fact_output` / `fact_medication` 三张）。`install.sh` 第 3 步的报错会直接点名
 > 差哪几张、各自对应第 1 节的哪个小节（1.5 / 1.6 / 1.7）。
 > 多跑不给任何好处，反而多担几次「DM 侧 DROP 与 ADD 之间表无主键」的窗口。
+>
+> **作业单以 DM8 + systemd 为主干**（NWSC-ICU-04 即此形态），MySQL / Docker
+> 的差异集中在作业单 §11。两边的迁移语法**不通用**：DM 是两条语句、MySQL 一条。
 
 该脚本**刻意不自动执行**（已登记在 `OPTIONAL_SQL_FILES`）：
 迁移要重建整表，不能在无人值守的部署流程里跑。

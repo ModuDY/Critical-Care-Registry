@@ -38,36 +38,54 @@
 
 -- ============ 第 0 节：前置检查（只读，必须全部 total = biz_keys）============
 --
--- 【为什么用 || 拼接而不是 COUNT(DISTINCT a, b, c)】
--- 多列 DISTINCT 是 MySQL 的扩展语法，DM8 不支持。
--- 用 || 拼成一个串再 DISTINCT，两种方言都认 —— 与 018 的写法保持一致。
--- 主键列必然 NOT NULL，故拼接不会因 NULL 产生误判。
+-- 【为什么用 GROUP BY 取组数，而不是 COUNT(DISTINCT 拼接串)】
+-- 这份预检的唯一目的是**精确**回答「业务键有没有重复」——它的结论直接决定
+-- 运维要不要去跑 018 去重（那是会 DELETE 的脚本）。判错的方向只有一种有害：
+-- 把「没重复」误判成「有重复」→ 白跑一次会删数据的脚本。
+--
+-- 曾考虑两端都用 || 拼成串再 DISTINCT（018 就是这么写的），但那条路有两个坑：
+--   ① 裸拼时间列：DM8 的 || 要求操作数能隐式转字符型，TIMESTAMP 不在其列，
+--      直接 `item_time || '|'` 会报类型不匹配，整节一条结果都出不来。
+--   ② 套 TO_CHAR 截断：TO_CHAR(t,'YYYY-MM-DD HH24:MI:SS') 只到秒。而主键里的
+--      item_time 是完整精度，若数据带亚秒，两个**不同**的业务键会被截成同一个串，
+--      biz_keys 于是算少 → 看起来像有重复 → 引导运维去跑会删数据的 018。
+--      这个方向的错最危险，而且从结果上完全看不出是截断造成的。
+--   ③ 换更长的格式串（如带小数秒）能绕开 ②，但那是在赌 DM 的格式符实现，
+--      而我手边没有 DM 实例可以验证 —— 不赌。
+--
+-- GROUP BY 直接按列的**真实值**分组，不经过任何字符串转换：精度、格式、
+-- 隐式转换全都不参与判断。这是唯一不需要额外假设的写法。
+-- （MySQL 侧用 COUNT(DISTINCT a, b, c) 多列 DISTINCT，同样是按列值判，同样精确；
+--   那是 MySQL 的扩展语法，DM 不支持，故两侧写法不同，但口径一致。）
 
-SELECT 'fact_observation' AS table_name, COUNT(*) AS total_rows,
-       COUNT(DISTINCT stay_id || '|' || item_id || '|' || item_time || '|'
-                       || source_type || '|' || src_record_id) AS biz_keys
-  FROM zing_ccr_db_prod.fact_observation
-UNION ALL SELECT 'fact_lab', COUNT(*),
-       COUNT(DISTINCT encounter_id || '|' || item_id || '|' || check_time || '|'
-                       || source_type || '|' || src_record_id)
-  FROM zing_ccr_db_prod.fact_lab
-UNION ALL SELECT 'fact_bloodgas', COUNT(*),
-       COUNT(DISTINCT stay_id || '|' || item_id || '|' || item_time || '|'
-                       || source_type || '|' || src_record_id)
-  FROM zing_ccr_db_prod.fact_bloodgas
-UNION ALL SELECT 'fact_score', COUNT(*),
-       COUNT(DISTINCT stay_id || '|' || score_code || '|' || score_time || '|'
-                       || src_record_id)
-  FROM zing_ccr_db_prod.fact_score
-UNION ALL SELECT 'fact_input', COUNT(*),
-       COUNT(DISTINCT stay_id || '|' || item_id || '|' || item_time || '|' || src_record_id)
-  FROM zing_ccr_db_prod.fact_input
-UNION ALL SELECT 'fact_output', COUNT(*),
-       COUNT(DISTINCT stay_id || '|' || item_id || '|' || item_time || '|' || src_record_id)
-  FROM zing_ccr_db_prod.fact_output
-UNION ALL SELECT 'fact_medication', COUNT(*),
-       COUNT(DISTINCT stay_id || '|' || execute_time || '|' || src_record_id)
-  FROM zing_ccr_db_prod.fact_medication;
+SELECT 'fact_observation' AS table_name, t.total_rows,
+       (SELECT COUNT(*) FROM (SELECT 1 FROM zing_ccr_db_prod.fact_observation
+                               GROUP BY stay_id, item_id, item_time, source_type, src_record_id) k) AS biz_keys
+  FROM (SELECT COUNT(*) AS total_rows FROM zing_ccr_db_prod.fact_observation) t
+UNION ALL SELECT 'fact_lab', t.total_rows,
+       (SELECT COUNT(*) FROM (SELECT 1 FROM zing_ccr_db_prod.fact_lab
+                               GROUP BY encounter_id, item_id, check_time, source_type, src_record_id) k)
+  FROM (SELECT COUNT(*) AS total_rows FROM zing_ccr_db_prod.fact_lab) t
+UNION ALL SELECT 'fact_bloodgas', t.total_rows,
+       (SELECT COUNT(*) FROM (SELECT 1 FROM zing_ccr_db_prod.fact_bloodgas
+                               GROUP BY stay_id, item_id, item_time, source_type, src_record_id) k)
+  FROM (SELECT COUNT(*) AS total_rows FROM zing_ccr_db_prod.fact_bloodgas) t
+UNION ALL SELECT 'fact_score', t.total_rows,
+       (SELECT COUNT(*) FROM (SELECT 1 FROM zing_ccr_db_prod.fact_score
+                               GROUP BY stay_id, score_code, score_time, src_record_id) k)
+  FROM (SELECT COUNT(*) AS total_rows FROM zing_ccr_db_prod.fact_score) t
+UNION ALL SELECT 'fact_input', t.total_rows,
+       (SELECT COUNT(*) FROM (SELECT 1 FROM zing_ccr_db_prod.fact_input
+                               GROUP BY stay_id, item_id, item_time, src_record_id) k)
+  FROM (SELECT COUNT(*) AS total_rows FROM zing_ccr_db_prod.fact_input) t
+UNION ALL SELECT 'fact_output', t.total_rows,
+       (SELECT COUNT(*) FROM (SELECT 1 FROM zing_ccr_db_prod.fact_output
+                               GROUP BY stay_id, item_id, item_time, src_record_id) k)
+  FROM (SELECT COUNT(*) AS total_rows FROM zing_ccr_db_prod.fact_output) t
+UNION ALL SELECT 'fact_medication', t.total_rows,
+       (SELECT COUNT(*) FROM (SELECT 1 FROM zing_ccr_db_prod.fact_medication
+                               GROUP BY stay_id, execute_time, src_record_id) k)
+  FROM (SELECT COUNT(*) AS total_rows FROM zing_ccr_db_prod.fact_medication) t;
 -- 判据：每一行 total_rows = biz_keys 才继续。有任一不等，停止执行。
 
 

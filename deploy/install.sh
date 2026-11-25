@@ -2860,6 +2860,25 @@ check_fact_pk(){
     err "       不要整节 7 条全跑（已迁移的表重跑只是白重建一遍）。"
   fi
 
+  # 【为什么必须点名警告 pkill，且放在分支之外】
+  # 两条分支都在教人 systemctl stop，但作业单里另有「pkill -f zing-ccr-platform」
+  # 这条（原为 java -jar 直连场景写的），现场很容易顺手用——尤其它「看起来也停了」。
+  # unit 里 Restart=always + RestartSec=10：pkill 只杀进程，10 秒后 systemd 自己
+  # 拉起来。DM 的 DROP 与 ADD 是两条语句，那 10 秒刚好落在「表已无主键、新主键
+  # 还没建」的窗口里，写入即产生重复行，随后 ADD CONSTRAINT 必然失败。
+  #
+  # 这一步错在「停了但没停住」，从回显上完全看不出来：pkill 返回 0，进程当时
+  # 确实没了，运维会认为停服务成功。所以不能只在有 systemd 单元时提示——
+  # 「为什么不能用 pkill」这件事与当前有没有单元无关，与 DM 的迁移形态有关。
+  if [ "$DB_DIALECT" = "dm" ]; then
+    err ""
+    err "    ⚠️ 停服务必须用 systemctl，绝不能用 pkill -f zing-ccr-platform："
+    err "       systemd 单元是 Restart=always + RestartSec=10，pkill 后 10 秒自动拉起；"
+    err "       而达梦的 DROP CONSTRAINT 与 ADD CONSTRAINT 是两条语句，中间有「表无主键」"
+    err "       的窗口——被拉起的实例一写入，重复行就进去了，随后建主键必然失败。"
+    err "       停完必须确认：systemctl is-active ccr-research  →  inactive"
+  fi
+
   err "    完成后重跑本脚本即可（建表幂等，已迁移的表不会重做）。"
   err "    详细步骤与回滚方案：$(_fact_pk_doc)"
   exit 1

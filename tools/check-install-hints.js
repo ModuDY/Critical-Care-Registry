@@ -207,6 +207,93 @@ function checkNoDirnameDocPath(code) {
 }
 
 // ---------------------------------------------------------------------------
+// 6) 作业单不得教人用 pkill 停 systemd 托管的本服务
+// ---------------------------------------------------------------------------
+// 【这条守的是什么（NWSC-ICU-04 现场，v1.4.3）】
+// install.sh 的报错说 `systemctl stop ccr-research`，但作业单 §5 同时写着
+// 「java -jar 直连部署：找到进程并结束 pkill -f zing-ccr-platform」。
+// 现场按作业单执行会出事：unit 里有 Restart=always + RestartSec=10，
+// pkill 只杀进程，10 秒后 systemd 自己拉起来。而 DM 的 DROP CONSTRAINT 与
+// ADD CONSTRAINT 是两条语句，那 10 秒正好落在「表已无主键、新主键未建」的窗口里 ——
+// 写入即产生重复行，随后 ADD CONSTRAINT 必然失败。
+//
+// 危险之处在于「从回显上看不出错」：pkill 返回 0，进程当时确实没了，
+// 运维会认为停服务成功。这类缺陷无法靠读代码发现，只能靠一条规则钉住。
+function checkDocNoPkill() {
+    const docCandidates = [
+        path.join(ROOT, 'deploy', '020主键迁移作业单.md'),
+        path.join(ROOT, 'docs', '020主键迁移作业单.md'),
+    ];
+    const docPath = docCandidates.find((p) => fs.existsSync(p));
+    if (!docPath) return;   // 第 1 项已报「文件不存在」，这里不重复报
+
+    const doc = fs.readFileSync(docPath, 'utf8');
+    // 只看代码块里的行：正文里解释「为什么不能用 pkill」是必要的，不算违规。
+    const codeLines = [];
+    let inBlock = false;
+    for (const ln of doc.split(/\r?\n/)) {
+        if (/^\s*```/.test(ln)) { inBlock = !inBlock; continue; }
+        if (inBlock) codeLines.push(ln);
+    }
+    const pkillLine = codeLines.find((ln) => /pkill\s+-f/.test(ln) && !/^\s*#/.test(ln));
+    if (pkillLine) {
+        problems.push(
+            '020 作业单的代码块里让人用 pkill 停服务：' + pkillLine.trim() + '\n' +
+            '  本服务由 systemd 托管（Restart=always + RestartSec=10），pkill 后 10 秒自动拉起，\n' +
+            '  正好撞进「表已无主键、新主键未建」的窗口 → 写入即产生重复行，随后 ADD CONSTRAINT 必失败。\n' +
+            '  改用 systemctl stop ccr-research，并以 is-active 为 inactive 作为验收。');
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 7) 020 的 DM 版第 0 节：业务键判重不得依赖字符串拼接
+// ---------------------------------------------------------------------------
+// 【这条守的是什么（两次都踩过的同一个地方）】
+// 第 0 节要精确回答「业务键有没有重复」，其结论直接决定运维要不要跑 018 去重
+// ——那是会 DELETE 的脚本。判错的唯一有害方向是「没重复 → 说有重复」。
+//
+// 曾经有两种写法，都在 DM 上不成立：
+//   ① 裸拼 `item_time || '|'`：DM8 的 || 要求操作数能隐式转字符型，TIMESTAMP
+//      不在其列，报类型不匹配 → 第 0 节一条结果都出不来（迁移无从开工）。
+//   ② 套 `TO_CHAR(t,'YYYY-MM-DD HH24:MI:SS')` 再拼：只到秒。主键里的 item_time
+//      是完整精度，数据带亚秒时两个不同业务键会被截成同一个串，biz_keys 算少
+//      → 看起来像有重复 → 引导运维去跑会删数据的 018。这个方向的错最危险，
+//      且从结果完全看不出是截断造成的。
+//
+// 正解是 GROUP BY：直接按列的真实值分组，不经过任何字符串转换，
+// 精度 / 格式 / 隐式转换都不参与判断。
+function checkDmNoStringConcatDedup() {
+    if (!fs.existsSync(SQL_DM)) return;   // 第 2 项已报缺文件
+
+    const src = fs.readFileSync(SQL_DM, 'utf8');
+    const sec0End = src.indexOf('第 1 节');
+    const sec0 = sec0End > 0 ? src.slice(0, sec0End) : src;
+
+    // 去掉注释行：注释里解释「曾经裸拼过什么」是必要的，不算违规。
+    const code = sec0.split(/\r?\n/).filter((ln) => !/^\s*--/.test(ln)).join('\n');
+
+    const timeCols = ['item_time', 'check_time', 'score_time', 'execute_time'];
+    const naked = [];
+    for (const col of timeCols) {
+        if (new RegExp('\\|\\|\\s*' + col + '\\b').test(code)) naked.push(col);
+    }
+
+    if (naked.length > 0) {
+        problems.push(
+            '020 的 DM 版第 0 节仍用 || 拼接时间列（' + naked.join('、') + '）。\n' +
+            '  裸拼 TIMESTAMP 在 DM8 上会报类型不匹配；套 TO_CHAR 截断到秒又会把不同业务键\n' +
+            '  拼成同一个串，导致 biz_keys 算少 → 误判有重复 → 引导去跑会删数据的 018。\n' +
+            '  改用 GROUP BY 业务键取组数：不经过字符串转换，精度与格式都不参与判断。');
+    } else if (!/GROUP\s+BY/i.test(code)) {
+        problems.push(
+            '020 的 DM 版第 0 节既没有裸拼时间列，也没看到 GROUP BY —— 无法确认判重口径。\n' +
+            '  这一节必须能精确回答「业务键有没有重复」，它的结论决定要不要跑会删数据的 018。');
+    } else {
+        notes.push('020 的 DM 版第 0 节：业务键判重用 GROUP BY 按列值分组，不依赖字符串拼接');
+    }
+}
+
+// ---------------------------------------------------------------------------
 
 function main() {
     if (!fs.existsSync(INSTALL)) {
@@ -222,6 +309,8 @@ function main() {
     checkNoFullRunInstruction(code);
     checkNoDirnameDocPath(code);
     checkSectionResolution();
+    checkDocNoPkill();
+    checkDmNoStringConcatDedup();
 
     if (problems.length > 0) {
         console.log('install.sh 的现场指引与包内容不一致：');
