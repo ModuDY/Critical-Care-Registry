@@ -403,19 +403,76 @@ public class StgExtractor {
                     // 其余两片的起点：区间间的历史被重搬、区间后的补录行被永久跳过。
                     startAfter = wm.read(wmConn, task.taskCode(), mapping.srcTable(),
                             cursorType, shardIndex);
+
+                    // 【目标表实有数据：判断水位线是否自相矛盾】
+                    //
+                    // 一次「取一行」的存在性探测，问的是「这一份数据到底有没有进过表」。
+                    // 它与水位线是两个独立事实，而两者矛盾的组合只有一种：
+                    //   水位线有值（说「已经搬到 X 了」）+ 目标表 0 行（说「一行都没有」）
+                    // 这个组合只可能来自「历史被跳过」：要么首跑把源表 MAX 当起点
+                    // 写进了水位线（2026-11-25 B 院首轮的成因），要么表被清空过
+                    // 而水位线没同步清。
+                    //
+                    // 【为什么不能只在 startAfter == null 的分支里判断】
+                    // 已经踩过的这一轮，水位线里落了 13 条错误起点。
+                    // 只修「首跑分支」的话，下次运行 startAfter 非 null，
+                    // 直接走增量路径，仍然一行不搬——修复对现场不生效，
+                    // 必须人工 DELETE 水位线才动。那种「代码修了但要手工擦库」
+                    // 的修复在现场等于没修：没人知道要擦哪 13 行、擦键怎么写。
+                    //
+                    // 【为什么必须按分片判断，不能只看整表】
+                    // LIS 是三分片表，三片各有独立水位线（键形如 patient_info_lis_item@s0）。
+                    // 若只看「整表有没有行」：s0 搬成功后整表就非空了，
+                    // 于是 s1/s2 即便水位线错到表尾也永远不会触发自愈——
+                    // 它们会一行不搬、且永远一行不搬，而整表的非空恰好掩盖了这件事。
+                    // 故探测条件跟着分片走：本片历史上到底有没有搬过东西。
+                    long existingRows = countTargetAnyBatch(wmConn, target, shardIndex);
+                    if (existingRows == 0 && startAfter != null) {
+                        log.warn("{} 水位线={} 但本{}表 0 行：该位置的数据并不在表里"
+                                        + "（历史被跳过的典型形态）。本次忽略该水位线、从零全量重搬；"
+                                        + "水位线随后按本次真实进度重写",
+                                mapping.stgTable(), startAfter,
+                                shardIndex < 0 ? "表" : "分片 s" + shardIndex + " 的");
+                        startAfter = null;
+                    }
+
                     if (startAfter == null) {
-                        // 首次运行：把源表现有数据视为已完成
-                        watermarkHigh = currentSourceMax(wmConn, mapping, source, effectiveScope);
+                        // 【首次运行：必须区分「库里已有历史」与「库是空的」】
+                        //
+                        // 原逻辑一律把源表现有数据视为已完成，起点取当前最大值。
+                        // 在「库里已经有历史数据」的升级场景下这是对的：避免重搬。
+                        // 但在**全新装的库**上，它等于把全部历史一次性跳过——
+                        // 目标表 0 行、水位线却已停在表尾，之后只增量抓新数据。
+                        //
+                        // 实测（B 院 2026-11-25 首轮 app-console.log）：
+                        // 13 个 STG 通道全部报「首次增量：起点=<源表MAX>」，
+                        // 随后每个都「对账通过：0 = 0（入仓）」——因为分母按
+                        // 空区间算也是 0，等式天衣无缝地闭合。
+                        // 结果：64 秒跑完 13 个通道，库里一行没进，
+                        // 下游 CORE/DERIVED 全部空转，页面显示「无数据」。
+                        // 这类失败不报错、不告警，只表现为「什么都没发生」。
+                        //
+                        // 判据用**目标表是否已有该表任一历史行**（不限批次），
+                        // 该值已在上面算好（existingRows），这里直接复用。
+                        // 有 → 老库升级，历史视为已完成；无 → 全新库，从零搬全。
+                        if (existingRows > 0) {
+                            watermarkHigh = currentSourceMax(wmConn, mapping, source, effectiveScope);
+                        } else {
+                            // 目标表一行都没有：本次必须是全量，起点取零哨兵
+                            watermarkHigh = null;
+                        }
                         // 【空表哨兵】源（scope 内）一行都没有时，起点取 0 / epoch 而不是 null。
                         // null 会让 INSERT 不带游标下界（从头扫），更糟的是水位线无从记录
                         // 「已完成到哪」——之后写入的每一行都会在下一轮「伪首跑」里被
                         // 当作历史跳过。哨兵让下界从 0 开始，之后的数据全部可被抓到。
                         startAfter = watermarkHigh != null
                                 ? watermarkHigh : zeroCursor(cursorType);
-                        log.info("{} 首次增量：起点={}（{}）", mapping.stgTable(), startAfter,
-                                watermarkHigh != null
-                                        ? "源表当前最大值，历史视为已完成，不重搬"
-                                        : "空表哨兵，从零等待新数据");
+                        log.info("{} 首次运行：起点={}（{}）", mapping.stgTable(), startAfter,
+                                existingRows > 0
+                                        ? "目标表已有 " + existingRows + " 行，历史视为已完成，不重搬"
+                                        : watermarkHigh != null
+                                                ? "目标表为空，从零搬全部历史"
+                                                : "源表 scope 内无数据，空表哨兵，从零等待新数据");
                         // 【起点必须立即落库】
                         // 下面那次抽取通常 loaded=0（历史不重搬），而水位线只在 loaded>0
                         // 且对账通过后才推进——若不在这里写，「首次运行」这个状态
@@ -1147,6 +1204,51 @@ public class StgExtractor {
             ps.setString(1, batch);
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next() ? rs.getLong(1) : 0;
+            }
+        }
+    }
+
+    /**
+     * 这份数据（整表或某个分片）是否已经搬进过目标表——用来判断「全新库还是老库升级」，
+     * 以及「水位线是否已失效」。
+     *
+     * <p><b>为什么不能只看本批号的行数：</b>本批当然是空的（刚开始跑），
+     * 那恒为 0，等于永远判成「全新库」，每次启动都会把历史重搬一遍——
+     * 正是水位线机制要消灭的问题。
+     *
+     * <p><b>为什么要带分片条件：</b>LIS 三片各有独立水位线，但共用一个目标表。
+     * 若只问「整表有没有行」，s0 搬成功后整表非空，s1/s2 的错误水位线
+     * 就再也不会触发自愈——那两片的数据会永久缺失，而整表非空掩盖了这一点。
+     * 分片批号是 {@code base@s<i>}，用前缀精确匹配本片，不会串到别片。
+     *
+     * <p><b>为什么用 {@code ROWNUM <= 1} / {@code LIMIT 1} 而不是 {@code COUNT(*)}：</b>
+     * 目标 STG 表最大有 1,812 万行，{@code COUNT(*)} 在首跑路径上就是一次全表扫描，
+     * 而这个问题只需要一个是/否。取一行即可停。
+     *
+     * @return 是否有可用的行；{@code false} 表示这份数据从未搬入（或已被清空）
+     */
+    private long countTargetAnyBatch(Connection c, String target, int shardIndex)
+            throws SQLException {
+        // 分片：批号形如 `20261125@s1`，用前缀 + 精确后缀匹配，避免 @s1 误中 @s10
+        // 不分片：整表任意一行即可
+        StringBuilder where = new StringBuilder();
+        java.util.List<String> params = new java.util.ArrayList<>();
+        if (shardIndex >= 0) {
+            where.append(" WHERE load_batch LIKE ?");
+            params.add("%" + EtlWatermark.SHARD_SEP + shardIndex);
+        }
+        String base = "SELECT 1 FROM " + target + where;
+        String sql = mysqlDialect
+                ? base + " LIMIT 1"
+                : "SELECT * FROM (" + base + ") WHERE ROWNUM <= 1";
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setQueryTimeout(120);
+            for (int i = 0; i < params.size(); i++) {
+                ps.setString(i + 1, params.get(i));
+            }
+            try (ResultSet rs = ps.executeQuery()) {
+                // 只关心有无，不数总量
+                return rs.next() ? 1 : 0;
             }
         }
     }

@@ -67,4 +67,28 @@ class ScalarQueryTest {
         assertTrue(ScalarQuery.TIMEOUT_SECONDS <= 60,
                 "超时过长等于没有保护: " + ScalarQuery.TIMEOUT_SECONDS);
     }
+
+    @Test
+    @DisplayName("「聚合值为 NULL」与「SQL 没这一列」必须分开报，不能混成一条假告警")
+    void nullValueIsNotEmptyColumn() throws Exception {
+        // 【背景：这是 B 院 2026-11-25 空库首轮里最误导人的一条日志】
+        //
+        //   「批量查询少返回了列。期望 [stays, avgMissing]，实际 [stays]」
+        //
+        // 这条告警出现在每一次空库启动里。读的人会去查 SQL 是不是列名写错了，
+        // 而 SQL 完全正确——真相只是空表上 AVG() 必然返回 NULL，
+        // 而原判据 out.size() < columns.length 把「值为 NULL」当成「列不存在」。
+        //
+        // 结论：判据必须基于结果集的列元数据，而不是 map 里成功放进去几项。
+        // 这里用结构化断言钉住这个区分，避免以后又退回「数 size」。
+        java.nio.file.Path p = java.nio.file.Path.of("src/main/java/com/ccr/web/ScalarQuery.java");
+        String src = java.nio.file.Files.readString(p).replaceAll("(?m)^\\s*//.*$", "");
+
+        assertFalse(src.contains("out.size() < columns.length"),
+                "不能用 map 的 size 判断「列是否缺失」——空表上 AVG 为 NULL 会被误报成缺列，"
+                        + "而那条假告警恰好会淹没真正需要看的消息");
+
+        assertTrue(src.contains("getColumnLabel") || src.contains("getColumnName"),
+                "必须用结果集元数据判断列是否存在，才能把「值为 NULL」与「列不存在」分开");
+    }
 }

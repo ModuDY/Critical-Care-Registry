@@ -95,9 +95,16 @@
 
     /* ---- 字号 ----
        正文 14px。两档小字：note 是要读的口径，micro 是扫一眼的注。
-       11.5px 以下的中文在 1 倍屏上笔画糊，不承担阅读。 */
-    --fs-note: 12.5px;
-    --fs-micro: 11.5px;
+       11px 以下的中文在 1 倍屏上笔画糊，不承担阅读。
+
+       v5.7 收编：原来是 11 / 11.5 / 12 / 12.5 / 13 / 13.5 六档挤在 2.5px 里。
+       半像素档在 1 倍屏上要么被栅格化成同一个字重，要么差半像素导致
+       baseline 对不齐——肉眼看不出区别，只觉得"整页有点松散、说不清哪里不齐"。
+       现在只留整像素，相邻两档至少差 1px，每一档都有可辨的视觉差。
+       阶梯（11 档）：10 / 11 / 12 / 13 / 14 / 15 / 19 / 22 / 26 / 28 / 38。
+       10px 只给侧栏副标题这种全大写拉丁，12px 以下不承担中文阅读。 */
+    --fs-note: 13px;
+    --fs-micro: 12px;
 
     /* ---- 侧栏：固定常显 232px ----
        v5.1 改回常显。之前是 72px 图标轨 + 悬停展开的覆盖层，
@@ -261,7 +268,7 @@ a:hover { color: var(--a1-hover); }
        切边的原因是字距不是字号：12 个字符的大写英文在 .06em 下约 70px，
        62 + 70 = 132，离 152 的盒子边界留有余量。
        .1em 时实测顶穿边界，末字母被侧栏裁掉。 */
-    font-size: 9.5px;
+    font-size: 10px;
     letter-spacing: .06em;
     text-transform: uppercase;
     color: var(--muted);
@@ -384,7 +391,7 @@ a:hover { color: var(--a1-hover); }
     display: flex;
     align-items: center;
     justify-content: center;
-    font-size: 12.5px;
+    font-size: 13px;
     font-weight: 600;
 }
 
@@ -400,7 +407,7 @@ a:hover { color: var(--a1-hover); }
 }
 
 .side-user .who .nm {
-    font-size: 12.5px;
+    font-size: 13px;
     font-weight: 500;
     color: var(--ink-2);
     white-space: nowrap;
@@ -589,7 +596,7 @@ a:hover { color: var(--a1-hover); }
 .card-title .count {
     font-family: var(--mono);
     font-variant-numeric: tabular-nums;
-    font-size: 11.5px;
+    font-size: 12px;
     font-weight: 400;
     color: var(--sub);
 }
@@ -654,7 +661,7 @@ a:hover { color: var(--a1-hover); }
     align-items: baseline;
     gap: 10px;
     margin: 2px 0 10px;
-    font-size: 12.5px;
+    font-size: 13px;
     font-weight: 600;
     color: var(--ink-2);
 }
@@ -693,7 +700,7 @@ a:hover { color: var(--a1-hover); }
 
 .kpi .v .unit,
 .kpi .v small {
-    font-size: 12.5px;
+    font-size: 13px;
     font-weight: 400;
     color: var(--sub);
     letter-spacing: 0;
@@ -717,7 +724,7 @@ table {
     width: 100%;
     border-collapse: separate;
     border-spacing: 0;
-    font-size: 13.5px;
+    font-size: 14px;
     background: transparent;
 }
 
@@ -878,7 +885,7 @@ td.num, th.num { text-align: right; }
     font-weight: 600;
 }
 
-.btn.btn-primary { height: 38px; padding: 0 18px; font-size: 13.5px; }
+.btn.btn-primary { height: 38px; padding: 0 18px; font-size: 14px; }
 
 .btn-primary:hover {
     background: var(--a1-hover);
@@ -1037,7 +1044,7 @@ td.num, th.num { text-align: right; }
     display: inline-flex;
     align-items: center;
     gap: 7px;
-    font-size: 12.5px;
+    font-size: 13px;
     color: var(--text-2);
     cursor: pointer;
 }
@@ -1120,7 +1127,7 @@ td.num, th.num { text-align: right; }
 .filter-extra > summary {
     width: fit-content;
     color: var(--sub);
-    font-size: 12.5px;
+    font-size: 13px;
     cursor: pointer;
     user-select: none;
 }
@@ -1168,7 +1175,7 @@ td.num, th.num { text-align: right; }
 .filter-error {
     margin-top: 14px;
     padding: 10px 12px;
-    font-size: 12.5px;
+    font-size: 13px;
     line-height: 1.65;
     color: var(--bad-text);
     background: var(--bad-bg);
@@ -1187,7 +1194,7 @@ td.num, th.num { text-align: right; }
     gap: 12px;
     padding: 11px 14px;
     margin-bottom: 16px;
-    font-size: 12.5px;
+    font-size: 13px;
     line-height: 1.7;
     color: var(--text-2);
     background: var(--surface);
@@ -1233,7 +1240,7 @@ td.num, th.num { text-align: right; }
 .empty-line {
     display: block;
     padding: 10px 0;
-    font-size: 12.5px;
+    font-size: 13px;
     line-height: 1.7;
     color: var(--sub);
 }
@@ -1256,7 +1263,7 @@ td.num, th.num { text-align: right; }
 }
 
 .empty .d {
-    font-size: 12.5px;
+    font-size: 13px;
     line-height: 1.72;
     color: var(--sub);
     max-width: 52ch;
@@ -1420,7 +1427,7 @@ td.num, th.num { text-align: right; }
     display: flex;
     align-items: center;
     gap: 10px;
-    font-size: 12.5px;
+    font-size: 13px;
     color: rgba(255, 255, 255, .72);
 }
 
@@ -1540,7 +1547,7 @@ td.num, th.num { text-align: right; }
 }
 
 .login-sub {
-    font-size: 12.5px;
+    font-size: 13px;
     color: var(--sub);
     margin: 0 0 26px;
 }
@@ -1554,7 +1561,7 @@ td.num, th.num { text-align: right; }
     gap: 9px;
     padding: 9px 11px;
     margin-bottom: 16px;
-    font-size: 12.5px;
+    font-size: 13px;
     line-height: 1.6;
     color: var(--bad-text);
     background: var(--bad-bg);
@@ -1749,7 +1756,7 @@ td.num, th.num { text-align: right; }
         display: block;
         position: static;
         transform: none;
-        font-size: 12.5px;
+        font-size: 13px;
     }
 
     .side-user {
@@ -1850,7 +1857,7 @@ td.num, th.num { text-align: right; }
    ============================================================ */
 
 .tp-note {
-    font-size: 12.5px;
+    font-size: 13px;
     line-height: 1.75;
     color: var(--sub);
     margin: 0 0 14px;
@@ -1874,7 +1881,7 @@ td.num, th.num { text-align: right; }
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    font-size: 12.5px;
+    font-size: 13px;
     color: var(--text-2);
     cursor: pointer;
 }
@@ -1933,7 +1940,7 @@ td.num, th.num { text-align: right; }
 .tp-excluded {
     margin: 0 0 14px;
     padding-left: 18px;
-    font-size: 12.5px;
+    font-size: 13px;
     color: var(--sub);
     line-height: 1.8;
 }
@@ -1955,7 +1962,7 @@ td.num, th.num { text-align: right; }
     margin-left: 8px;
     padding-left: 12px;
     border-left: 1px solid var(--line);
-    font-size: 12.5px;
+    font-size: 13px;
     color: var(--sub);
     white-space: nowrap;
 }
@@ -1967,7 +1974,7 @@ td.num, th.num { text-align: right; }
     border-radius: var(--r-sm);
     background: var(--input-bg);
     font: inherit;
-    font-size: 12.5px;
+    font-size: 13px;
     color: var(--text);
 }
 

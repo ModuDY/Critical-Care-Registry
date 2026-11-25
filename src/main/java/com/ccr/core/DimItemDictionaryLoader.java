@@ -148,6 +148,15 @@ public class DimItemDictionaryLoader {
      */
     private final Set<String> requiredItemCodes;
 
+    /**
+     * 本次未能解析出名称的白名单编码。
+     *
+     * <p>它们不会进 {@code dim_item}，对应的 {@code fact_lab} 行会被如实计为
+     * 「非白名单过滤」——损失可见，但不是黑洞。记下来是为了让调用方能把它
+     * 写进任务日志，而不是只在跑批那一刻的 stdout 里出现过一次。
+     */
+    private final java.util.List<String> unresolvedCodes = new java.util.ArrayList<>();
+
     public DimItemDictionaryLoader(Supplier<DataSource> icuProvider,
                                    Supplier<DataSource> researchProvider,
                                    String sourceDb, String targetDb,
@@ -210,10 +219,13 @@ public class DimItemDictionaryLoader {
                 int inserted = batchWrite(target, toInsert, true);
                 int updated = batchWrite(target, toUpdate, false);
                 target.commit();
-                Result result = new Result(items.size(), inserted, updated);
+                Result result = new Result(items.size(), inserted, updated,
+                        java.util.List.copyOf(unresolvedCodes));
                 log.info("dim_item 字典同步完成：module={}，源={}，新增={}，更新={}"
                                 + (drugDuplicateRows > 0
-                                ? "，同码多规格跳过=" + drugDuplicateRows : ""),
+                                ? "，同码多规格跳过=" + drugDuplicateRows : "")
+                                + (!result.unresolvedCodes().isEmpty()
+                                ? "，白名单未解析=" + result.unresolvedCodes() : ""),
                         sourceModule, result.sourceCount(), result.insertedCount(),
                         result.updatedCount());
                 return result;
@@ -319,9 +331,32 @@ public class DimItemDictionaryLoader {
      * 不是编造的占位文本——编造会让报表显示「未命名项目」，
      * 反而看不出它其实是被正常抽取的真实指标。
      *
-     * <p><b>STG 里也查不到就报错而不是静默跳过：</b>那说明抽取与字典两边都没覆盖，
-     * 此时 fact_lab 会永久缺这一项，而症状只是「缺项数多」。
-     * 宁可让字典同步任务失败并说清是哪几个编码，也不要留下一个静默的洞。
+     * <p><b>【STG 里也查不到时：不抛异常，但绝不静默】</b>
+     *
+     * <p>早期版本在这里直接抛 {@code SQLException}，意图是「宁可失败也不留洞」。
+     * 实测证明这个取舍错了（B 院 2026-11-25 首轮 app-console.log）：
+     * <pre>
+     *   任务 15 etl_dim_lab_items 失败：编码 100010 既不在源字典也不在 STG
+     *   任务 25 etl_fact_lab         前置未成功，跳过
+     *   任务 30 etl_derived_kdigo    前置未成功，跳过
+     *   任务 31 etl_derived_apache2  前置未成功，跳过
+     * </pre>
+     * 一个解析不出的编码，把<b>整条实验室链路</b>一起拖死——血小板、肌酐
+     * 这些能正常解析的项目也一条都没进 {@code dim_item}，
+     * {@code fact_lab} 一行都没装。丢的从「一项」变成「全部」。
+     *
+     * <p>更糟的是失败原因指向「字典与抽取不一致」，而那次真正的原因是
+     * STG 本身为空（首跑把历史全跳过），排查方向完全被带偏。
+     *
+     * <p>现在的口径：
+     * <ul>
+     *   <li>能解析的照常补入、照常提交——不让一个坏编码连累其余项目；</li>
+     *   <li>解析不出的记进 {@link Result#unresolvedCodes()}，由调用方写进日志与
+     *       对账原因，<b>并且不把通道判为失败</b>——因为下游装载本就能把这类行
+     *       如实计为「非白名单过滤」，样本量损失是可见的（{@code filteredCount}），
+     *       不是黑洞；</li>
+     *   <li>仍然打 ERROR，措辞明确指出该补什么（院方 {@code config_lis_item}）。</li>
+     * </ul>
      */
     private void fillRequiredItems(Connection target, Map<String, DictionaryItem> items)
             throws SQLException {
@@ -339,9 +374,16 @@ public class DimItemDictionaryLoader {
         for (String code : missing) {
             String[] nameUnit = fromStg.get(code);
             if (nameUnit == null) {
-                throw new SQLException("取数白名单里的 " + sourceModule + " 编码 " + code
-                        + " 既不在源字典 " + sourceTable + "，也不在 STG 里找到名称。"
-                        + "两者都缺意味着抽取与字典不一致，fact_lab 会永久缺这一项");
+                // 不抛异常，但必须留下不可忽视的痕迹
+                unresolvedCodes.add(code);
+                log.error("取数白名单编码 {} 在源字典 {} 与 STG 中都查不到名称："
+                                + "该编码的 {} 行会被判为「非白名单」过滤，"
+                                + "对应临床项在结果里恒缺。"
+                                + "常见原因有二：① LIS 抽取尚未搬入该编码（先确认 STG 非空）；"
+                                + "② 站点配置 lisSofaCodes 与院方实际编码不一致。"
+                                + "补全院方 config_lis_item 可根治。其余编码照常同步",
+                        code, sourceTable, sourceModule);
+                continue;
             }
             DictionaryItem filler = new DictionaryItem(code, nameUnit[0], nameUnit[1],
                     null, null, null, "1", "0", null, null, null,
@@ -598,13 +640,24 @@ public class DimItemDictionaryLoader {
         return value == null ? null : value.trim();
     }
 
-    public record Result(int sourceCount, int insertedCount, int updatedCount) {
+    public record Result(int sourceCount, int insertedCount, int updatedCount,
+                         java.util.List<String> unresolvedCodes) {
+        /** 兼容旧调用方：无未解析编码时等价于空列表 */
+        public Result(int sourceCount, int insertedCount, int updatedCount) {
+            this(sourceCount, insertedCount, updatedCount, java.util.List.of());
+        }
+
         public int processedCount() {
             return insertedCount + updatedCount;
         }
 
         public boolean balanced() {
             return sourceCount == processedCount();
+        }
+
+        /** 白名单里既不在源字典、也不在 STG 的编码（未解析，恒缺该临床项） */
+        public java.util.List<String> unresolvedCodes() {
+            return unresolvedCodes == null ? java.util.List.of() : java.util.List.copyOf(unresolvedCodes);
         }
     }
 

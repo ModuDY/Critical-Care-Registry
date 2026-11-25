@@ -251,6 +251,73 @@ curl -s http://127.0.0.1:2003/actuator/health
 
 ---
 
+## 6.1 首轮 ETL 必须验「库里真进了数据」（v1.4.6 新增）
+
+> **这一节是踩出来的，不是预防性的。** 2026-11-25 首轮，13 个 STG 通道
+> 64 秒全部「执行完成」，日志里每一条都写着**对账通过**，而库里**一行都没有**。
+> 页面显示「无数据」，没有任何 ERROR。只看任务状态会得出「跑成功了」的结论。
+
+### 为什么会这样
+
+首跑把「源表现有数据」一律视为已完成，起点取源表当前最大值。在升级场景
+（库里本来有数据）这是对的，避免重搬；但在**全新库**上等于一次性跳过全部历史，
+而水位线已经停在表尾。对账之所以「通过」，是因为分母按空区间算也是 0，
+`0 = 0 + 0` 等式天衣无缝。
+
+### 判据：不看任务状态，数行数
+
+```bash
+# 连科研库（DM8 用 disql；连接串不要带 schema=，否则空库连不上）
+disql SYSDBA/'<口令>'@<HOST>:<PORT>
+```
+
+```sql
+-- ① 每条通道到底搬了多少（这一条就能识破「全部 0 行」）
+SELECT task_code, load_batch, run_status,
+       start_time, end_time
+  FROM zing_ccr_db_prod.job_etl_task
+ WHERE load_batch = TO_CHAR(SYSDATE,'YYYYMMDD')
+ ORDER BY id;
+
+-- ② 目标表真实行数（row_count 只信这个，不信 run_status）
+SELECT 'stg_patient_info'              AS t, COUNT(*) FROM zing_ccr_db_prod.stg_patient_info
+UNION ALL SELECT 'stg_observe_module_item_record', COUNT(*) FROM zing_ccr_db_prod.stg_observe_module_item_record
+UNION ALL SELECT 'stg_patient_info_lis_item',      COUNT(*) FROM zing_ccr_db_prod.stg_patient_info_lis_item
+UNION ALL SELECT 'stg_advice_execute',             COUNT(*) FROM zing_ccr_db_prod.stg_advice_execute
+UNION ALL SELECT 'dim_stay',                       COUNT(*) FROM zing_ccr_db_prod.dim_stay;
+
+-- ③ 水位线与目标表是否自相矛盾（v1.4.6 的自愈判据就是这个）
+SELECT w.task_code, w.src_table, w.watermark, w.loaded_count
+  FROM zing_ccr_db_prod.job_etl_watermark w
+ ORDER BY w.task_code;
+```
+
+**通过判据**：② 里 `stg_patient_info` 应为数千行（等于源库 `patient_info` 行数），
+`stg_observe_module_item_record` 应为千万量级。**只要有一条是 0，本条验收不通过。**
+
+### 若发现全是 0（或部分为 0）
+
+v1.4.6 起**不需要手工擦水位线**：代码会自愈——发现「目标表空而水位线有值」时
+忽略该水位线、从零全量重搬，并在日志留一行 WARN：
+
+```
+stg_xxx 水位线=<某值> 但本表 0 行：该位置的数据并不在表里（历史被跳过的典型形态）。
+本次忽略该水位线、从零全量重搬；水位线随后按本次真实进度重写
+```
+
+直接重启服务、等下一轮 ETL 即可。**但必须确认日志里出现了这行 WARN**——
+没出现说明跑的还是旧版 jar。
+
+> 旧版（≤ v1.4.5）没有自愈，必须手工清理：
+> ```sql
+> DELETE FROM zing_ccr_db_prod.job_etl_watermark;
+> COMMIT;
+> ```
+> 清完重启。清之前先备份该表：`CREATE TABLE ... AS SELECT * FROM job_etl_watermark;`
+> （水位线丢失的代价是下次全量重搬一遍，不会丢数据；但跑的时长要按全量估。）
+
+---
+
 ## 7. 常见失败对照
 
 | 现象 | 原因 | 处理 |
@@ -266,6 +333,9 @@ curl -s http://127.0.0.1:2003/actuator/health
 | `research schema '...' 不是本系统自建对象` | 目标库名没以 `ZING_CCR_` 开头 | 必须是 `zing_ccr_db_prod` |
 | `deid.hmac-key 未配置` 或长度不足 | `ccr.env` 缺 `CCR_DEID_KEY` | 补上至少 32 字节 |
 | 反复重启、日志无输出 | 内存不足被 OOM kill | `docker inspect ccr --format '{{.State.OOMKilled}}'` |
+| **ETL 全部「执行完成」但库里 0 行** | 首跑把历史当已完成跳过（≤ v1.4.5） | 见 §6.1。v1.4.6 起自愈；旧版需清 `job_etl_watermark` |
+| **`etl_dim_lab_items` 报「编码 x 既不在源字典也不在 STG」** | lab 字典缺依赖声明（≤ v1.4.5），先于 LIS 抽取执行 | v1.4.6 起声明了依赖并降级不阻断；同时确认 `lis-sofa-codes` 与院方实际编码一致 |
+| **`fact_lab` / `derived_kdigo` / `derived_apache2` 前置未成功** | 上面那条的连带 | 修好 lab 字典后同批重跑即可，不需要单独处理这三个 |
 | 时区 WARN | 未传 `TZ` | `run.sh` 已带 `-e TZ=Asia/Shanghai` |
 
 ---

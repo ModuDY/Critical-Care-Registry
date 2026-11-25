@@ -75,7 +75,21 @@ public class DimItemEtlConfig {
 
     @Bean
     public EtlTaskHandler etlDimLabItems(DimItemDictionaryLoader dimLabItemLoader) {
-        return new DimItemDictionaryHandler(dimLabItemLoader, LAB_TASK_CODE);
+        // 【lab 字典必须声明依赖 LIS 的 STG 通道】
+        //
+        // 它不是「只读源库配置表」那么纯粹：取数白名单里源字典缺的编码
+        // （B 院 100010 总胆红素、A 院 502330/502338），名称要从
+        // stg_patient_info_lis_item 里读。STG 还没搬完时它必然失败。
+        //
+        // 实测（B 院 2026-11-25 首轮）：lab 字典先于 LIS 抽取完成执行，
+        // 报「100010 既不在源字典也不在 STG」，随即 fact_lab / kdigo / apache2
+        // 三个下游全部因「前置未成功」跳过——一条字典报错打断整条实验室链。
+        // 声明依赖后由调度器拓扑排序保证顺序，不再靠注册顺序碰运气。
+        //
+        // 通道号按「etl_ + STG 表名」拼（见 StgTableHandler#taskCode），
+        // 故这里只需表名，不构造完整映射（那要求站点已配好三个 LIS 编码）。
+        return new DimItemDictionaryHandler(dimLabItemLoader, LAB_TASK_CODE,
+                java.util.Set.of("etl_stg_patient_info_lis_item"));
     }
 
     @Bean

@@ -78,7 +78,7 @@ public class EtlWatermark {
      * 复用同一张表、同一唯一键，<b>无需任何 DDL</b>，升级即刻生效。
      * 源表名本身不含 {@code @}，因此后缀不会与真实表名冲突。
      */
-    static final String SHARD_SEP = "@s";
+    public static final String SHARD_SEP = "@s";
 
     private final String db;
 

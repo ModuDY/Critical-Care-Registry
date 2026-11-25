@@ -86,9 +86,32 @@ final class ScalarQuery {
                         }
                     }
                 }
-                if (out.size() < columns.length) {
-                    log.warn("批量查询少返回了列。期望 {}，实际 {}；SQL: {}",
-                            java.util.Arrays.toString(columns), out.keySet(), sql);
+                // 【「列为 NULL」与「列不存在」必须分开报】
+                //
+                // 原判据是 out.size() < columns.length，把两者混为一谈。
+                // 实测（B 院 2026-11-25 空库首轮）：表是空的，COUNT 返回 0、
+                // AVG 返回 NULL，于是 avgMissing 没进 map，日志打出
+                // 「批量查询少返回了列。期望 [stays, avgMissing]，实际 [stays]」——
+                // 读的人会去查 SQL 是否写错列名，而 SQL 完全正确，
+                // 真相只是「空表上 AVG 必然为 NULL」。这条假告警出现在
+                // 每一次空库启动里，恰好会淹没真正需要看的那类消息。
+                //
+                // 正确判据：先看结果集里到底有没有这个列名。
+                // 有而值为 NULL → 合法，用默认值即可（longValue/doubleValue 会返回 0）；
+                // 没有 → 这才是编码错误（SQL 少 select 了列 / 别名写错）。
+                java.util.Set<String> missing = new java.util.LinkedHashSet<>();
+                java.util.Set<String> present = new java.util.HashSet<>();
+                for (int i = 1; i <= md.getColumnCount(); i++) {
+                    present.add(md.getColumnLabel(i));
+                }
+                for (String col : columns) {
+                    if (!out.containsKey(col) && !present.contains(col)) {
+                        missing.add(col);
+                    }
+                }
+                if (!missing.isEmpty()) {
+                    log.warn("批量查询缺少列（SQL 未 select 或别名不一致）。缺少 {}，结果集有 {}；SQL: {}",
+                            missing, present, sql);
                 }
             }
         }

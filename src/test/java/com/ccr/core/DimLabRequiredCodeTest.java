@@ -56,19 +56,34 @@ class DimLabRequiredCodeTest {
     }
 
     @Test
-    @DisplayName("取数编码在源字典与 STG 都查不到时，报错而不是静默放过")
-    void failsWhenCodeExistsNowhere() throws Exception {
+    @DisplayName("取数编码在源字典与 STG 都查不到时，不失败但必须记入未解析清单")
+    void recordsButDoesNotFailWhenCodeExistsNowhere() throws Exception {
         Fixture f = new Fixture(false);
 
-        SQLException ex = assertThrows(SQLException.class, () ->
+        DimItemDictionaryLoader.Result result =
                 new DimItemDictionaryLoader(f.sourceSupplier(), f.targetSupplier(),
                         "icu_test", "research_test", "lab",
                         Set.of("102", "502338"))
-                        .load());
+                        .load();
 
-        assertTrue(ex.getMessage().contains("502338"),
-                "必须指出具体编码，否则运维不知道该补哪一项。实际: " + ex.getMessage());
-        verify(f.target, never()).commit();
+        // 【这条断言的方向换过一次，原因必须写清】
+        //
+        // 旧行为是抛 SQLException（「宁可失败也不留洞」）。
+        // 实测证明那个取舍代价太大：B 院 2026-11-25 首轮，一个编码 100010
+        // 解析不出，etl_dim_lab_items 直接失败 → fact_lab / kdigo / apache2
+        // 三个下游全部「前置未成功」跳过。丢的从「一项」变成「整条实验室链」，
+        // 而血小板、肌酐这些能正常解析的项目也一条没进字典。
+        //
+        // 新契约：不失败，但未解析的编码必须出现在返回值里，由 handler 写进
+        // 对账原因与日志——「不静默」这条要求没有放松，只是从「炸掉整条链」
+        // 换成「如实记账并继续」。
+        assertEquals(List.of("502338"), result.unresolvedCodes(),
+                "未解析编码必须逐个报出，否则运维不知道该补哪一项");
+        // 能解析的（102）必须照常落库，不被坏编码连累
+        assertEquals(1, result.sourceCount());
+        assertEquals(1, result.insertedCount());
+        assertTrue(result.balanced());
+        verify(f.target, times(1)).commit();
     }
 
     @Test
