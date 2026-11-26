@@ -395,13 +395,18 @@ public final class StgMappings {
                 // 执行计划显示 IN 把 ref 变 range（预估 776 万行），回表量放大数倍后
                 // 撞上 A 院约 15 秒的单语句窗口。分片让每片保持 ref 形状。
                 codes.stream().map(c -> "lis_item_code = '" + c + "'").toList(),
-                // 【游标列必须是 check_time】源表 id 是 32 位随机 UUID，实测同一 code、
+                // 【游标的第一段必须是 check_time】源表 id 是 32 位随机 UUID，实测同一 code、
                 // 同一时间窗内 id 与时间毫无相关：
                 //   ORDER BY id ASC 前三行 check_time = 2026-06 / 2026-10 / 2025-04
                 //   ORDER BY id DESC 首行   check_time = 2026-02
-                // 按 id 推进无法利用索引顺序（每批都要扫并排序整个 range，
-                // 最终 Socket error），也不代表真实进度。
-                // check_time 在 idx_pili_lic_ct 内，分片固定 code 后天然有序。
+                // 拿 create_time 当第一段同样不行（此表 create_time 也不在
+                // idx_pili_lic_ct 内）。check_time 在索引内，分片固定 code 后天然有序。
+                //
+                // 【但光有时间不够——必须带 id 做第二段】2026-11-26 首轮全量实测：
+                // 单列 check_time 游标丢掉 19 行，全都发生在「同一秒有 2~3 行」的批边界。
+                // 只写 check_time > 批尾时间 会把同秒剩余行整批跳过。
+                // 第二段固定 id（由 StgCursor 拼装），它只需在同秒内可比较，
+                // 不要求有序——索引顺序由第一段保证。
                 "check_time",
                 // 【批量 5,000】LIS 是本项目唯一「单批要几十秒」的表。
                 //

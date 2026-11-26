@@ -187,35 +187,37 @@ public record StgMapping(
     }
 
     /**
-     * 分批抽取时用作推进游标的列；返回 {@code null} 表示用默认的 {@code id}。
+     * 分批抽取时用作推进游标的<b>时间列</b>；返回 {@code "id"} 表示「不特别指定，
+     * 用默认的 {@code create_time}」。
      *
-     * <p><b>为什么 LIS 必须换成 {@code check_time}——实测 id 是随机 UUID：</b>
+     * <p><b>为什么 LIS 的时间列必须是 {@code check_time} 而不是 {@code create_time}
+     * ——实测 id 是随机 UUID，与时间无关：</b>
      * <pre>
      *   ORDER BY id ASC  首行 id=000031e0…  check_time=2026-06-20
      *                    次行 id=00004b52…  check_time=2026-10-20
      *                    三行 id=00004be9…  check_time=2025-04-24
      *   ORDER BY id DESC 首行 id=fffff232…  check_time=2026-02-21
      * </pre>
-     * 同一 code、同一时间窗内，id 与时间毫无相关性——它是 32 位随机串，不是自增序列。
+     * 同一 code、同一时间窗内，id 与时间毫无相关性。若拿 {@code create_time}
+     * 做第一段，{@code WHERE create_time > 随机串对应的时刻} 既无索引可用，
+     * 也不代表临床进度；而 {@code check_time} 就在
+     * {@code idx_pili_lic_ct (lis_item_code, check_time)} 里，分片固定一个 code 后天然有序。
      *
-     * <p>后果有两层：
-     * <ol>
-     *   <li>{@code WHERE id > '随机串' ORDER BY id} 没有可利用的索引顺序，
-     *       每批都要扫描并排序整个 range，批数越多越慢，最终 Socket error；</li>
-     *   <li>即使能跑完，游标也<b>不代表进度</b>——按 id 推进并不覆盖时间窗内的全部行。</li>
-     * </ol>
+     * <p><b>⚠ 这段注释曾写「替代方案是按 (check_time, id) 复合推进……实测不可行」，
+     * 那个结论在 2026-11-26 被现场数据推翻，已废弃：</b>
+     * 当时的理由是「id 是随机 UUID，复合推进不能利用索引顺序」。前半句对，
+     * 后半句把两件事混成了一件——复合游标<b>不要求 id 有序</b>，只要求它在
+     * <b>同一秒内</b>提供可比较的次序，让「批尾之后」有定义。
+     * 索引顺序由第一段 {@code check_time} 保证，同秒内只有极少数几行需要二次排序。
      *
-     * <p>{@code check_time} 就在 {@code idx_pili_lic_ct (lis_item_code, check_time)} 里，
-     * 分片固定一个 code 后，它天然有序，可以顺序推进，每批只读增量。
+     * <p><b>单列时间游标的代价已实测出来，不是「比例很小」：</b>
+     * B 院首轮全量三片合计丢掉 19 行（378,888→378,883、241,279→241,268、
+     * 222,006→222,003），丢失点全部是「同一秒有 2~3 行」的批边界。
+     * 5,000 行一批、193 批，每批边界都有概率撞上同秒组，丢行是必然而非偶然。
+     * 详见 {@link #compositeCursor()}。
      *
-     * <p><b>代价：同秒内可能重复或漏行。</b>{@code check_time} 只到秒，
-     * 同一秒内同一 code 可能有多条。若游标用 {@code > 该秒}，同秒剩余的行走丢；
-     * 用 {@code >=} 则重复。这里选择 {@code >}（宁可下一批补，不可重复插入）并说明：
-     * 分片内时间窗起点是 2024-10，单个 code 单秒多行的比例很小，
-     * 而重复插入会破坏 {@code uq_stg_lis_src} 的幂等前提，代价更高。
-     *
-     * <p>替代方案是按 {@code (check_time, id)} 复合推进，但 {@code id} 是随机 UUID，
-     * 复合推进既不能利用索引顺序，也无法定义「下一行」——实测不可行。
+     * <p>因此 {@code cursorColumn} 现在的语义是：<b>复合游标的第一段（时间列）</b>。
+     * 第二段固定为 {@code id}，由 {@link StgCursor#of} 拼装。
      */
     public String cursorColumn() {
         return cursorColumn;
@@ -224,16 +226,19 @@ public record StgMapping(
     /**
      * 游标类型，供表级水位线按正确类型解析与比较。
      *
-     * <p>LIS 用 {@code check_time}（TIMESTAMP）；其余表用复合游标
-     * {@code create_time|id}。水位线存字符串，但比较时必须知道类型——
-     * 把时间戳按数字比、或把 id 按字符串比（{@code '9' > '10'} 为真但 9 &lt; 10），
-     * 都会静默错位。
+     * <p>现在全部表都是 {@code TYPE_TIME_ID}（{@code 时间|id} 复合串）：
+     * LIS 用 {@code check_time|id}，其余表用 {@code create_time|id}。
      *
-     * <p><b>非 LIS 的表为什么不再是 {@code TYPE_ID}：</b>B 院达梦的 13 张源表
-     * {@code id} 全是 {@code VARCHAR(128)}，同一列里混着 19 位雪花 ID 与
-     * 32 位大写 UUID。按 {@code MAX(id)} 取起点会停在 UUID 组
-     * （{@code 'F' > '2'}），此后新写入的雪花 ID 比它小、永远取不到。
-     * 详见 {@link StgCursor} 与 {@link EtlWatermark#TYPE_TIME_ID}。
+     * <p><b>为什么 LIS 从 {@code check_time} 改成 {@code time_id}：</b>
+     * 与 {@link #compositeCursor()} 同一件事的两面。单列时间游标丢行（实测 19 行），
+     * 改成复合后水位线里多了一段 id，类型标记必须跟着变——否则
+     * {@code EtlWatermark} 会按纯时间解析 {@code check_time|id} 这类串而报类型不符。
+     *
+     * <p><b>现场升级注意</b>：类型变了，旧库里 LIS 那三条
+     * {@code watermark_type='check_time'} 的水位线不能再续跑（会抛「类型不符，拒绝续跑」）。
+     * 这是<b>期望行为</b>而不是故障：旧值本就是丢行的产物，续跑只会继续丢。
+     * 处置见《v1.4.8-B院现场处置作业单》第 8 节——删掉 LIS 三条水位线重搬
+     * （约 3 分钟），不要试图手工转换类型。
      */
     public String cursorType() {
         if (compositeCursor()) {
@@ -245,20 +250,56 @@ public record StgMapping(
     }
 
     /**
-     * 是否使用 {@code (create_time, id)} 复合游标。
+     * 是否使用复合游标 {@code (时间列, id)}。
      *
-     * <p>判据是「游标没有显式指定成别的列」——即 LIS 那种自带
-     * {@code check_time} 的表排除在外，其余全部升级。
+     * <p><b>判据是「游标列是不是 id」——但 2026-11-26 现场证明这个判据漏了一类表。</b>
+     * 原实现 {@code return "id".equals(cursorColumn)} 让 LIS 这种显式指定
+     * {@code check_time} 的表退回单列时间游标，理由是「check_time 已在
+     * {@code idx_pili_lic_ct} 里、硬套复合会破坏索引顺序」。
+     * 索引顺序的担忧是真的，但<b>少算了另一件事：单列时间游标在同秒多行时必然丢行</b>。
      *
-     * <p><b>不按「id 是不是数字」来判断，因为那判断不了：</b>
-     * 判据若写成「列类型是数值就用 id」，必须查库元数据才知道，
-     * 而元数据在构造映射时拿不到；退而求其次按值判断也不行——
-     * 观测表 964 万行里 9,641,428 行是 19 位数字、31 行是 UUID，
-     * 抽样到哪一类决定结论，等于随机。
-     * 「默认 id 游标一律升级为复合」这个判据只看代码声明，稳定可测。
+     * <p><b>实测反证（B 院 2026-11-26 首轮全量，LIS 三片）</b>：
+     * <pre>
+     *   片        code      源     入仓    差
+     *   s0        200050   378,888  378,883  -5
+     *   s1        100010   241,279  241,268  -11
+     *   s2        100210   222,006  222,003  -3
+     *                                  合计  -19
+     * </pre>
+     * 逐秒核对 s2 的差额，丢失点全部落在「同一秒有 2~3 行」的秒上：
+     * <pre>
+     *    check_time           源行数  STG行数
+     *    2026-03-15 10:47:09     2       1
+     *    2026-09-10 07:55:34     2       1
+     *    2026-10-29 07:49:46     3       2
+     * </pre>
+     * 机制：每批 5,000 行按 {@code check_time} 排序取批尾，批尾游标只记时间；
+     * 下一批用 {@code check_time > 批尾时间}，于是<b>与批尾同一秒、但排在批尾之后的行</b>
+     * 被整批跳过。这不是「比例很小」，是「批数 × 每批边界」的必然结果——
+     * 19 行正好等于三片在 5,000 行边界上撞到同秒组的次数。
+     *
+     * <p><b>为什么带上 id 不会破坏索引顺序</b>：{@code idx_pili_lic_ct} 是
+     * {@code (lis_item_code, check_time)}，分片固定 code 后 {@code check_time} 仍可利用索引；
+     * 同秒内只有极少数几行需要按 id 二次排序，代价可忽略。
+     * 实测真实中段游标 {@code ORDER BY check_time, id ... ROWNUM <= 5000}：
+     * <b>1.17 秒</b>（对同一片、{@code check_time > '2026-03-15 10:47:09'} 的区间），
+     * 与单列排序同量级。原先「复合必破坏索引」的判断没有数据支撑，
+     * 而「单列必丢行」有 19 行实测差额。
+     *
+     * <p><b>{@code id} 是否适合作次序键</b>：{@code patient_info_lis_item.id} 是
+     * {@code VARCHAR} 随机 UUID，无法利用有序性 —— 但那不是复合游标对它的要求。
+     * 它只需要在<b>同一秒内</b>提供确定的、可比较的次序，让「批尾之后」有定义。
+     * 实测该表 scope 内 842,173 行 {@code COUNT(DISTINCT id) = 842,173}、无 NULL，
+     * 唯一性成立，边界可以精确到行。
+     *
+     * <p><b>不按「id 是不是数字」判断，因为那判断不了</b>：判据若写成
+     * 「列类型是数值就用 id」，必须查库元数据才知道，而元数据在构造映射时拿不到；
+     * 退而求其次按值判断也不行——观测表 964 万行里 9,641,428 行是 19 位数字、
+     * 31 行是 UUID，抽样到哪一类决定结论，等于随机。
+     * 「凡有 id 列即用复合」这个判据只看代码声明，稳定可测。
      */
     public boolean compositeCursor() {
-        return "id".equals(cursorColumn);
+        return true;
     }
 
     /**

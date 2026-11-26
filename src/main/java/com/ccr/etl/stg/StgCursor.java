@@ -53,7 +53,11 @@ final class StgCursor {
      * {@code patient_abs_record_item} 可空但 0 行），且取值覆盖全部历史
      * （观测表 2025-12-31 23:49:29 → 2026-11-26 11:00:41）。
      */
+    /** 默认时间列：游标声明为 {@code id} 时，用写入时间做第一段 */
     static final String TIME_COLUMN = "create_time";
+
+    /** 第二段固定是这个列名。它不是「表的主键名」，而是「同秒内的次序键」 */
+    static final String ID_COLUMN = "id";
 
     /** 复合游标的水位线编码分隔符。时间戳与 id 都不含它，故不会歧义 */
     static final char SEP = '|';
@@ -66,11 +70,29 @@ final class StgCursor {
         this.idCol = idCol;
     }
 
-    /** 按映射取游标。默认 id 游标的表一律升级为复合；LIS 保持单列时间 */
+    /**
+     * 按映射取游标。
+     *
+     * <p><b>{@code cursorColumn} 有两种语义，必须分开处理</b>：
+     * <ul>
+     *   <li>{@code "id"} —— 表示「没特别指定」，此时第一段取 {@code create_time}，
+     *       第二段取 {@code id}。这是 12 张模块表的情形。</li>
+     *   <li>其它列名（如 LIS 的 {@code "check_time"}）—— 表示「显式指定了时间列」，
+     *       第一段就用它，第二段仍是 {@code id} 做同秒内的次序键。</li>
+     * </ul>
+     *
+     * <p><b>不能统一写成 {@code new StgCursor(TIME_COLUMN, mapping.cursorColumn())}</b>：
+     * 对 LIS 会拼出 {@code (create_time, check_time)} —— 两段都是时间，
+     * {@code create_time} 在 LIS 表里甚至不在索引内，等于既丢索引又丢语义。
+     * 2026-11-26 改 {@code compositeCursor()} 时差点这样接上，此处钉住。
+     */
     static StgCursor of(StgMapping mapping) {
-        return mapping.compositeCursor()
-                ? new StgCursor(TIME_COLUMN, mapping.cursorColumn())
-                : new StgCursor(mapping.cursorColumn(), null);
+        if (!mapping.compositeCursor()) {
+            return new StgCursor(mapping.cursorColumn(), null);
+        }
+        String declared = mapping.cursorColumn();
+        String timeCol = ID_COLUMN.equals(declared) ? TIME_COLUMN : declared;
+        return new StgCursor(timeCol, ID_COLUMN);
     }
 
     boolean composite() {

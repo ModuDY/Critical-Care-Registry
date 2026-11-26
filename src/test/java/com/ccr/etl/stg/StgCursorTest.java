@@ -50,22 +50,51 @@ class StgCursorTest {
     }
 
     @Test
-    @DisplayName("默认 id 游标的表必须升级为复合，LIS 保持 check_time 单列")
-    void defaultIdTablesUpgradeToComposite() {
-        // 12 张非 LIS 表：id 都是 varchar，必须走复合
+    @DisplayName("全部表都用复合游标；LIS 的第一段是 check_time 而不是 create_time")
+    void allTablesUseCompositeCursor() {
         for (StgMapping m : StgMappings.all()) {
-            if ("stg_patient_info_lis_item".equals(m.stgTable())) {
-                continue;
-            }
             assertTrue(m.compositeCursor(),
-                    m.stgTable() + " 的 id 是 varchar，必须用复合游标；"
-                            + "裸 id 会让水位线停在 32 位 UUID 上，此后新雪花 ID 永远取不到");
+                    m.stgTable() + " 必须用复合游标：单列时间游标在同秒多行时会丢行"
+                            + "（LIS 实测丢 19 行），裸 id 游标会让水位线停在 32 位 UUID 上"
+                            + "（此后新雪花 ID 永远取不到）");
             assertEquals(EtlWatermark.TYPE_TIME_ID, m.cursorType(),
-                    m.stgTable() + " 的游标类型必须是 time_id，否则水位线按 id 类型解析会错位");
+                    m.stgTable() + " 的游标类型必须是 time_id，否则水位线按纯时间解析会错位");
         }
-        // LIS 不能改：check_time 在 idx_pili_lic_ct 内，硬套复合会破坏索引顺序
-        assertFalse(single().composite(),
-                "LIS 的 check_time 已在复合索引内，改成 (create_time, id) 会丢掉索引顺序");
+    }
+
+    @Test
+    @DisplayName("LIS 的复合游标必须是 (check_time, id)，不能退化成 (create_time, check_time)")
+    void lisCursorUsesCheckTimeAsFirstSegment() {
+        // 2026-11-26 修复 compositeCursor() 时差点踩的坑：
+        // 若 of() 统一写成 new StgCursor(TIME_COLUMN, mapping.cursorColumn())，
+        // LIS 会拼出 (create_time, check_time) —— 两段都是时间，
+        // create_time 在 LIS 表里不在 idx_pili_lic_ct 内，等于既丢索引又丢语义。
+        assertEquals("check_time, id", single().orderBy(""),
+                "LIS 的第一段必须是 check_time（在 idx_pili_lic_ct 内），第二段是 id");
+
+        String b = single().lowerBound("", "2026-03-15 10:47:09|0000abc");
+        assertTrue(b.contains("check_time > '2026-03-15 10:47:09'"),
+                "LIS 下界必须按 check_time 比较，实得: " + b);
+        assertTrue(b.contains("check_time = '2026-03-15 10:47:09'"),
+                "LIS 下界必须含同秒分支，否则同秒剩余行被丢；实得: " + b);
+        assertTrue(b.contains("id > '0000abc'"),
+                "LIS 同秒内必须按 id 继续推进，实得: " + b);
+        assertFalse(b.contains("create_time"),
+                "LIS 的游标里不该出现 create_time，实得: " + b);
+    }
+
+    @Test
+    @DisplayName("非 id 的第一段不会被误替换成 create_time")
+    void explicitTimeColumnIsRespected() {
+        // 用 LIS 实例钉住「显式指定时间列」这条语义：
+        // cursorColumn 返回 "check_time"（不是 "id"），故第一段用它本身
+        assertEquals("check_time", StgMappings.lis().cursorColumn(),
+                "LIS 声明的时间列就是 check_time");
+        // 而默认表声明 "id"，第一段应替换为 create_time
+        assertEquals("id", StgMappings.observe().cursorColumn(),
+                "观测表声明 id 表示「不特别指定」");
+        assertEquals("create_time, id", composite().orderBy(""),
+                "声明 id 的表，第一段必须换成 create_time");
     }
 
     @Test
@@ -75,8 +104,8 @@ class StgCursorTest {
                 "排序主键必须是写入时间——它随时间单调，与 id 的编码形态无关");
         assertEquals("s.create_time, s.id", composite().orderBy("s."),
                 "JOIN 场景每列都要带别名，否则 del_flag/id 这类同名列会报歧义");
-        assertEquals("check_time", single().orderBy(""),
-                "LIS 仍是单列 check_time");
+        assertEquals("check_time, id", single().orderBy(""),
+                "LIS 是 check_time + id（第二段用于同秒内定次序）");
     }
 
     @Test
