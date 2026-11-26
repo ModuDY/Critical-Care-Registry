@@ -96,14 +96,37 @@ public class CoreDimLoader {
      */
     public Reconciliation load(String loadBatch) throws SQLException {
         List<CoreDimPlanner.StgRow> rows;
+        long anyRows;
         try (Connection c = researchProvider.get().getConnection()) {
             rows = readStg(c, loadBatch);
+            // 探测必须在这条连接关闭前做：它和 readStg 是同一次「问上游有没有数据」
+            anyRows = countAnyStgRow(c);
         }
         if (rows.isEmpty()) {
-            // 空批次不报错，但也不能算「对账通过」——没有源数据就没法证明任何事
-            log.warn("stg_patient_info 在批次 {} 无数据，跳过维表加载", loadBatch);
+            // 【本批为空有两种含义，必须分开处理——这是 B 院「跑完但库里没有」的直接教训】
+            //
+            // ① 上游确实没有新数据：增量模式下某个批次没有新行，属正常。
+            // ② 上游整层是空的：13 个 STG 通道全部 0 行（首跑把历史当已完成跳过，
+            //    或游标错到表尾），此时维表必然建不出来。
+            //    原实现把 ② 也当成功返回——日志只有一条 WARN，任务标绿、5 毫秒完成，
+            //    下游 dim_stay 为空，五条事实层通道随后全部失败，
+            //    而失败原因指向「维表无停留窗口」，看不出根因在上游 STG。
+            //
+            // 判据取「stg_patient_info 整表是否有行」而不是「本批是否有行」：
+            // 前者能区分两者，后者不能。它必须走一次存在性探测（取一行即停），
+            // 因为这张表在正常库里有几十万行。
+            if (anyRows == 0) {
+                throw new SQLException("CORE 维表无法建立：上游 stg_patient_info 整表 0 行"
+                        + "（本批 " + loadBatch + " 也是 0 行）。"
+                        + "这不是「本批没有新数据」，而是 STG 层从未成功抽取过——"
+                        + "请先检查 13 个 STG 通道的对账结果与 job_etl_watermark 的游标值。"
+                        + "若确认是全新库，需清空水位线后重跑 STG 以全量搬迁。");
+            }
+            // 整表非空、仅本批无行：正常的「本批无新增」，不算失败
+            log.info("stg_patient_info 在批次 {} 无新增（整表已有 {} 行），跳过维表加载",
+                    loadBatch, anyRows);
             return new Reconciliation("etl_core_dims", loadBatch, 0, 0, 0, 0,
-                    List.of("源批次为空"));
+                    List.of("本批无新增（上游 STG 整表非空）"));
         }
 
         CoreDimPlanner.Plan plan = CoreDimPlanner.plan(rows);
@@ -132,6 +155,27 @@ public class CoreDimLoader {
                 // 回滚不能覆盖主因（连接断掉时回滚也会失败），详见 SafeRollback
                 SafeRollback.attempt(c, e);
                 throw e;
+            }
+        }
+    }
+
+    /**
+     * 上游 STG 整表是否有任何一行——用来区分「本批无新增」与「STG 从未抽到过数据」。
+     *
+     * <p>必须是存在性探测（取一行即停），不能用 {@code COUNT(*)}：
+     * 这张表在正常库里有几十万行，而这个问题只需要一个是/否。
+     */
+    private long countAnyStgRow(Connection c) throws SQLException {
+        // 用 JDBC 标准的 setMaxRows 而不是 LIMIT / ROWNUM：
+        // 目标库在 A 院是 MariaDB、B 院是达梦，两者分页语法不同，
+        // 而这里只需要「取一行即停」。驱动会按各自方言改写，
+        // 不必在业务代码里判断方言，也不会走「先试错再异常兜底」那种脆弱写法。
+        try (Statement st = c.createStatement()) {
+            st.setQueryTimeout(120);
+            st.setMaxRows(1);
+            try (ResultSet rs = st.executeQuery(
+                    "SELECT 1 FROM " + db + ".stg_patient_info")) {
+                return rs.next() ? 1 : 0;
             }
         }
     }

@@ -9,6 +9,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -298,9 +299,36 @@ class DeployScriptTest {
         List<String> dm = names(DM_DIR);
         List<String> my = names(MYSQL_DIR);
 
-        assertEquals(new java.util.TreeSet<>(dm), new java.util.TreeSet<>(my),
-                "两个方言目录的脚本集合必须一致。少一侧意味着该方言缺少建表脚本，"
+        // 【有意单侧的脚本，逐条登记理由】
+        //
+        // 这条门禁的目的是「防止某个方言漏了建表脚本」——部署时按方言目录
+        // 整批执行，缺一份就会缺表。但它不该拦下「只对某个方言成立」的处置脚本，
+        // 那类脚本在另一侧根本无从写起。
+        //
+        // 039：v1.4.8 的清库重搬处置。它清的是「旧口径遗留的错误水位线」，
+        // 而这个缺陷只存在于达梦侧——A 院（MySQL）的源 id 是 BIGINT 自增，
+        // 没有雪花 ID 与 UUID 混在同一 varchar 列的问题，游标口径无需变更。
+        // 在 MySQL 侧放一份空的同号脚本是更坏的选择：它会让「两侧一致」
+        // 这条断言通过，却制造出「A 院也有这个问题」的错觉。
+        Set<String> dmOnlyByDesign = Set.of("039_v148_full_reload_prep.sql");
+
+        Set<String> dmSet = new java.util.TreeSet<>(dm);
+        Set<String> mySet = new java.util.TreeSet<>(my);
+        dmSet.removeAll(dmOnlyByDesign);
+
+        assertEquals(dmSet, mySet,
+                "两个方言目录的脚本集合必须一致（除已登记的有意单侧脚本 "
+                        + dmOnlyByDesign + "）。少一侧意味着该方言缺少建表脚本，"
                         + "而部署时是按方言目录整批执行的。DM=" + dm + " MySQL=" + my);
+
+        // 已登记的单侧脚本必须真的只在一侧存在：若哪天有人在 MySQL 侧也补了一份，
+        // 上面那句 removeAll 会把它掩盖掉，这里的断言负责把这种不一致暴露出来。
+        for (String oneSided : dmOnlyByDesign) {
+            assertTrue(dm.contains(oneSided), "登记为达梦单侧，但 dm 目录里没有: " + oneSided);
+            assertFalse(my.contains(oneSided),
+                    "登记为达梦单侧，但 MySQL 侧也出现了: " + oneSided
+                            + "（要么删掉它，要么从 dmOnlyByDesign 移除）");
+        }
     }
 
     private static List<String> names(Path dir) throws IOException {

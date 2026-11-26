@@ -120,6 +120,64 @@ class EtlWatermarkTest {
     }
 
     @Test
+    @DisplayName("复合游标 time_id：先时间、后 id；缺 id 段视为最靠前")
+    void compositeCursorComparesTimeThenId() throws Exception {
+        // 【次序错了就是丢数据】水位线只有一个用途——当下次 SQL 的下界。
+        // 若 Java 侧按 id 先比，而 SQL 侧按 create_time 排序，
+        // 两侧对「A 是否已越过 B」的答案会相反，被判定「已处理」的行永久跳过。
+        String t = "2026-01-02 19:44:56";
+
+        // 时间不同：时间说了算，与 id 大小无关
+        assertTrue(EtlWatermark.compare(EtlWatermark.TYPE_TIME_ID,
+                        t + "|9999999999999999999", "2026-01-02 19:44:57|0000000000000000001") < 0,
+                "时间晚的必须在后，即使它的 id 更小");
+        assertTrue(EtlWatermark.compare(EtlWatermark.TYPE_TIME_ID,
+                        "2026-01-02 19:44:57|0000000000000000001", t + "|9999999999999999999") > 0);
+
+        // 时间相同：按 id 字典序比较，与 SQL 侧 varchar 口径一致
+        assertTrue(EtlWatermark.compare(EtlWatermark.TYPE_TIME_ID,
+                t + "|aaa", t + "|aab") < 0);
+        assertEquals(0, EtlWatermark.compare(EtlWatermark.TYPE_TIME_ID,
+                t + "|abc", t + "|abc"));
+        // id 是 varchar：'9' > '10' 必须成立（按字典序），不能按数值
+        assertTrue(EtlWatermark.compare(EtlWatermark.TYPE_TIME_ID,
+                        t + "|9", t + "|10") > 0,
+                "varchar 的 id 段必须按字典序比（'9' > '10'），否则与 SQL 侧口径不一致");
+
+        // 缺 id 段 = 该时间点的最早位置（零哨兵就是这个形态）
+        assertTrue(EtlWatermark.compare(EtlWatermark.TYPE_TIME_ID, t, t + "|0") < 0,
+                "缺 id 段必须排在同时间的任何具体 id 之前，"
+                        + "否则零哨兵会被判成「已前进」而让 advance 静默跳过");
+        assertEquals(0, EtlWatermark.compare(EtlWatermark.TYPE_TIME_ID, t, t));
+
+        // 零哨兵必须早于任何真实游标
+        assertTrue(EtlWatermark.compare(EtlWatermark.TYPE_TIME_ID,
+                "1970-01-01 00:00:00", "2026-01-02 19:44:56|0") < 0);
+    }
+
+    @Test
+    @DisplayName("复合游标的时间段归一化：不同写法表示的同一时刻必须相等")
+    void compositeCursorNormalizesTime() throws Exception {
+        // 水位线存字符串，来源可能是 JDBC、toString()、或手写的短格式。
+        // 若 '2026-11-05 9:00' 与 '2026-11-05 09:00:00' 判成不等，
+        // advance 的「只前进不后退」会误判，水位线可能反复横跳。
+        assertEquals(0, EtlWatermark.compare(EtlWatermark.TYPE_TIME_ID,
+                "2026-11-05 9:00|abc", "2026-11-05 09:00:00|abc"));
+        assertEquals(0, EtlWatermark.compare(EtlWatermark.TYPE_TIME_ID,
+                "2026-11-05T09:00:00|abc", "2026-11-05 09:00:00|abc"));
+    }
+
+    @Test
+    @DisplayName("复合游标的时间段无法解析时必须抛异常，不能静默当归零")
+    void compositeCursorRejectsBadTime() {
+        // 静默当归零等于「水位线回到表头」，下次会重搬全表；
+        // 而抛异常会让任务标失败、有人来看——后者才是对的。
+        assertThrows(java.sql.SQLException.class,
+                () -> EtlWatermark.compare(EtlWatermark.TYPE_TIME_ID,
+                        "not-a-date|abc", "2026-01-01 00:00:00|abc"));
+    }
+
+    @Test
     @DisplayName("空库名必须拒绝——拼 SQL 时会变成 .job_etl_watermark")
     void blankDbRejected() {
         assertThrows(IllegalArgumentException.class, () -> new EtlWatermark(""));

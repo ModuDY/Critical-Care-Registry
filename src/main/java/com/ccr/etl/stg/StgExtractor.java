@@ -30,12 +30,15 @@ import java.util.function.Supplier;
  * 全量在单事务里跑，一个锁等待就能拖死整批，且失败后无法知道做到哪。
  * 分批后每批独立提交，失败只影响本批，且对账可以逐批做。
  *
- * <p><b>幂等靠唯一键而不是靠 DELETE 后重插：</b>
- * STG 每张表都有 {@code (src_record_id, load_batch)} 唯一键。
+ * <p><b>幂等靠唯一键 + 「先删本批」双重保证：</b>
+ * 每张 STG 表都有 {@code (src_record_id, load_batch)} 唯一索引
+ * （现场实测：{@code uq_stg_observe_src} / {@code uq_stg_io_src} /
+ * {@code uq_stg_diagnosis_src} … 均为这两列，顺序一致）。
  * 同一批重跑时先删本批再插，等价于「重做这一批」；
  * 不同批次各自保留，历史可查（这正是 load_batch 存在的原因）。
- * 不用 UPSERT：DM 的 MERGE 在千万行规模上比 DELETE+INSERT 慢得多，
- * 且迁移到单库后同实例搬迁本来就是批处理，不需要逐行判断。
+ * 万一游标边界多算导致重复读，唯一索引会让那批插入直接报错——
+ * 这是刻意保留的第二道闸：静默写进重复行比报错危险得多。
+ * 不用 UPSERT：DM 的 MERGE 在千万行规模上比 DELETE+INSERT 慢得多。
  */
 public class StgExtractor {
 
@@ -852,8 +855,13 @@ public class StgExtractor {
      */
     private String currentSourceMax(Connection c, StgMapping mapping, String source,
                                     String scope) throws SQLException {
-        String cursorCol = mapping.cursorColumn();
-        String idRef = mapping.hasJoin() ? "s." + cursorCol : cursorCol;
+        // 【不能再用 MAX(游标列)】这是本缺陷的源头之一：
+        // B 院达梦 13 张源表的 id 是 VARCHAR(128)，MAX(id) 按字典序取到的是
+        // 32 位 UUID（'F' > '2'），而不是最新写入的雪花 ID。
+        // 换成「按游标次序倒序取第一行」——它同时给出了「时间 + id」两段，
+        // 与后续增量比较同序，且与 SQL 的 ORDER BY 完全一致。
+        StgCursor cursor = StgCursor.of(mapping);
+        String cursorPrefix = mapping.hasJoin() ? "s." : "";
         String from = mapping.hasJoin() ? source + " s" : source;
         StringBuilder where = new StringBuilder();
         if (!scope.isEmpty()) {
@@ -863,12 +871,19 @@ public class StgExtractor {
             }
             where.append("(").append(s).append(")");
         }
-        String sql = "SELECT MAX(" + idRef + ") FROM " + from
-                + (where.length() > 0 ? " WHERE " + where : "");
+        String cols = cursor.orderBy(cursorPrefix);
+        String sql = mysqlDialect
+                ? "SELECT " + cols + " FROM " + from
+                  + (where.length() > 0 ? " WHERE " + where : "")
+                  + " ORDER BY " + cursor.orderByDesc(cursorPrefix) + " LIMIT 1"
+                : "SELECT * FROM (SELECT " + cols + " FROM " + from
+                  + (where.length() > 0 ? " WHERE " + where : "")
+                  + " ORDER BY " + cursor.orderByDesc(cursorPrefix)
+                  + ") WHERE ROWNUM <= 1";
         try (Statement st = c.createStatement()) {
             st.setQueryTimeout(120);
             try (ResultSet rs = st.executeQuery(sql)) {
-                return rs.next() ? rs.getString(1) : null;
+                return rs.next() ? cursor.read(rs) : null;
             }
         }
     }
@@ -881,6 +896,13 @@ public class StgExtractor {
      * 水位线无从落库（{@code advance} 对空值直接忽略），上面描述的丢失就会发生。
      */
     static String zeroCursor(String cursorType) {
+        // 复合游标（time_id）与单列时间游标共用同一个 epoch 哨兵：
+        // 它只有时间段、没有 id 段，下界会退化成「时间严格大于」——
+        // 此后写入的第一行无论 id 是什么形态都落在水位线之后。
+        // 若给 id 段填 '0'，以 '0' 开头的 32 位 UUID 会恰好等于边界而被跳过。
+        if (EtlWatermark.TYPE_TIME_ID.equals(cursorType)) {
+            return "1970-01-01 00:00:00";
+        }
         return EtlWatermark.TYPE_TIME.equals(cursorType) ? "1970-01-01 00:00:00" : "0";
     }
 
@@ -941,17 +963,17 @@ public class StgExtractor {
             }
             where.append("(").append(predicate).append(")");
             // 归因也受游标约束：与分母同一口径（原因见 insertInChunksDetailed 的注释）。
-            // 游标列必须随 mapping 走——LIS 用 check_time，其余用 id；
-            // 写死 id 会让 LIS 的归因边界与它的实际游标完全不同，两边数不到一起去。
-            String cursorCol = mapping.cursorColumn();
-            String idRef = mapping.hasJoin() ? "s." + cursorCol : cursorCol;
-            if (afterId != null) {
-                where.append(" AND ").append(idRef)
-                        .append(" > ").append(quote(afterId));
+            // 游标边界必须走 StgCursor，不能各写一遍——六处 SQL 一旦口径不一致，
+            // 分母与分子圈的不是同一批行，对账会报出看起来像丢数据的假差额。
+            StgCursor cursor = StgCursor.of(mapping);
+            String cursorPrefix = mapping.hasJoin() ? "s." : "";
+            String lower = cursor.lowerBound(cursorPrefix, afterId);
+            if (!lower.isEmpty()) {
+                where.append(" AND ").append(lower);
             }
-            if (upToId != null) {
-                where.append(" AND ").append(idRef)
-                        .append(" <= ").append(quote(upToId));
+            String upper = cursor.notAfter(cursorPrefix, upToId);
+            if (!upper.isEmpty()) {
+                where.append(" AND ").append(upper);
             }
 
             String sql = "SELECT COUNT(*) FROM " + fromClause + " WHERE " + where;
@@ -1042,9 +1064,10 @@ public class StgExtractor {
                                  String afterId, String upToId, String scope)
             throws SQLException {
         String from = mapping.hasJoin() ? source + " s" : source;
-        // 游标列随 mapping 走：LIS 用 check_time，其余用 id
-        String cursorCol = mapping.cursorColumn();
-        String idRef = mapping.hasJoin() ? "s." + cursorCol : cursorCol;
+        // 游标边界统一走 StgCursor：复合游标的上下界必须严格互补
+        // （下界 >、上界 <=），两者合起来把行切成「已处理/未处理」两段，不留缝不重叠。
+        StgCursor cursor = StgCursor.of(mapping);
+        String cursorPrefix = mapping.hasJoin() ? "s." : "";
 
         StringBuilder where = new StringBuilder();
         if (!scope.isEmpty()) {
@@ -1054,10 +1077,11 @@ public class StgExtractor {
             }
             where.append("(").append(s).append(") AND ");
         }
-        if (afterId != null) {
-            where.append(idRef).append(" > ").append(quote(afterId)).append(" AND ");
+        String lower = cursor.lowerBound(cursorPrefix, afterId);
+        if (!lower.isEmpty()) {
+            where.append(lower).append(" AND ");
         }
-        where.append(idRef).append(" <= ").append(quote(upToId));
+        where.append(cursor.notAfter(cursorPrefix, upToId));
 
         String sql = "SELECT COUNT(*) FROM " + from + " WHERE " + where;
         try (Statement st = c.createStatement()) {
@@ -1089,12 +1113,13 @@ public class StgExtractor {
         if (where.length() > 0) {
             where.append(" AND ");
         }
-        String cursorCol = mapping.cursorColumn();
-        String idRef = mapping.hasJoin() ? "s." + cursorCol : cursorCol;
-        if (afterId != null) {
-            where.append(idRef).append(" > ").append(quote(afterId)).append(" AND ");
+        StgCursor cursor = StgCursor.of(mapping);
+        String cursorPrefix = mapping.hasJoin() ? "s." : "";
+        String lower = cursor.lowerBound(cursorPrefix, afterId);
+        if (!lower.isEmpty()) {
+            where.append(lower).append(" AND ");
         }
-        where.append(idRef).append(" <= ").append(quote(upToId));
+        where.append(cursor.notAfter(cursorPrefix, upToId));
 
         String from = mapping.hasJoin() ? source + " s" : source;
         try (Statement st = c.createStatement()) {
@@ -1164,12 +1189,15 @@ public class StgExtractor {
             where.append("(").append(filter).append(")");
         }
         if (afterId != null) {
-            String cursorCol = mapping.cursorColumn();
-            String idRef = mapping.hasJoin() ? "s." + cursorCol : cursorCol;
-            if (where.length() > 0) {
-                where.append(" AND ");
+            StgCursor cursor = StgCursor.of(mapping);
+            String cursorPrefix = mapping.hasJoin() ? "s." : "";
+            String lower = cursor.lowerBound(cursorPrefix, afterId);
+            if (!lower.isEmpty()) {
+                if (where.length() > 0) {
+                    where.append(" AND ");
+                }
+                where.append(lower);
             }
-            where.append(idRef).append(" > ").append(quote(afterId));
         }
         String from = mapping.hasJoin() ? source + " s" : source;
         String sql = "SELECT COUNT(*) FROM " + from
@@ -1439,14 +1467,17 @@ public class StgExtractor {
         if (!scope.isEmpty()) {
             filter = filter.isEmpty() ? "(" + scope + ")" : filter + " AND (" + scope + ")";
         }
-        // 游标列：默认 id；LIS 用 check_time。
-        // 【为什么 LIS 不能用 id】源表 id 是 32 位随机 UUID，实测同一 code、
-        // 同一时间窗内 id 与时间毫无相关（ORDER BY id ASC 前三行 check_time
-        // 是 2026-06/2026-10/2025-04）。按 id 推进既无法利用索引顺序
-        // （每批都要扫并排序整个 range，最终 Socket error），也不代表真实进度。
-        // check_time 在 idx_pili_lic_ct 内，分片固定 code 后天然有序。
-        String cursorCol = mapping.cursorColumn();
-        String idRef = mapping.hasJoin() ? "s." + cursorCol : cursorCol;
+        // 游标列：默认走 (create_time, id) 复合；LIS 用 check_time 单列。
+        // 【为什么默认不再是裸 id】B 院达梦 13 张源表的 id 全是 VARCHAR(128)，
+        // 同一列混着 19 位雪花 ID 与 32 位大写 UUID（观测表 9,641,428 + 31 行）。
+        // 字典序 'F'(0x46) > '2'(0x32)，MAX(id) 停在 UUID 组，此后新雪花 ID
+        // 比它小、永远取不到——「抽取部分失败」的完整机制。
+        // 按 LENGTH(id), id 排也躲不开：19 位全排在 32 位之前，搬完后水位线
+        // 同样落在 UUID 组。只有换成随时间单调的 create_time 才与 id 形态脱钩；
+        // 带 id 是因为实测同一秒最多 80 行，单列时间做边界必然丢行。
+        // 详细论证见 StgCursor 类注释。
+        StgCursor cursor = StgCursor.of(mapping);
+        String cursorPrefix = mapping.hasJoin() ? "s." : "";
 
         while (true) {
             StringBuilder where = new StringBuilder();
@@ -1456,13 +1487,12 @@ public class StgExtractor {
             // 推进位置：批内用 lastId，首批用增量起点 cursorStart。
             // 两者都是「已处理到的最后一行」，故统一用严格大于。
             String after = lastId != null ? lastId : cursorStart;
-            if (after != null && !after.isBlank()) {
+            String lower = cursor.lowerBound(cursorPrefix, after);
+            if (!lower.isEmpty()) {
                 if (where.length() > 0) {
                     where.append(" AND ");
                 }
-                // after 来自源表游标列的原样字符串（id 为 varchar(32) 时也按原类型比较；
-                // check_time 为 datetime，用同样的 quote 后由数据库做类型转换）
-                where.append(idRef).append(" > ").append(quote(after));
+                where.append(lower);
             }
             String whereClause = where.length() > 0 ? " WHERE " + where : "";
 
@@ -1471,19 +1501,20 @@ public class StgExtractor {
             // 字符串常量、以及 p.simple_time 这类已限定的表达式。
             String select = resolveBatch(mapping.selectExpressionList(), batch);
 
+            String orderBy = cursor.orderBy(cursorPrefix);
             String sql = mysqlDialect
                     ? "INSERT INTO " + target + " (" + mapping.insertColumnList() + ")"
                       + " SELECT " + select + " FROM " + fromClause + whereClause
-                      + " ORDER BY " + idRef + " LIMIT " + chunk
+                      + " ORDER BY " + orderBy + " LIMIT " + chunk
                     : "INSERT INTO " + target + " (" + mapping.insertColumnList() + ")"
                       + " SELECT * FROM ("
                       + "   SELECT " + select + " FROM " + fromClause + whereClause
-                      + "   ORDER BY " + idRef
+                      + "   ORDER BY " + orderBy
                       + " ) WHERE ROWNUM <= " + chunk;
 
             // 每批独立连接 + 独立事务：见方法头上方的实测说明
             int n;
-            String nextId;
+            String nextCursor;
             try (Connection c = researchProvider.get().getConnection()) {
                 c.setAutoCommit(false);
                 try {
@@ -1492,7 +1523,7 @@ public class StgExtractor {
                         n = st.executeUpdate(sql);
                     }
 
-                    // 游标推进：取【本批最后一次插入所覆盖的最大 id】，而不是全表 MAX。
+                    // 游标推进：取【本批最后一行的游标】，而不是全表 MAX。
                     //
                     // 【这是一个真机才暴露的严重缺陷】原写法取的是
                     //   SELECT MAX(s.id) FROM 源表 WHERE 过滤条件
@@ -1501,21 +1532,21 @@ public class StgExtractor {
                     // 结果是：814,427 行的表只搬了 100,000 行，然后对账报「71 万行去向不明」。
                     // 若没有对账，这批数据会以「跑成功了」的姿态少掉 88%。
                     //
-                    // 正确写法：在【同样的 WHERE + ORDER BY + LIMIT】下取本批的最大 id。
-                    // 用子查询包一层 SELECT MAX，避免 LIMIT 与聚合的语义冲突。
-                    String lastIdSql = mysqlDialect
-                            ? "SELECT MAX(chunk_id) FROM ("
-                              + "SELECT " + idRef + " AS chunk_id FROM " + fromClause + whereClause
-                              + " ORDER BY " + idRef + " LIMIT " + chunk + ") t"
-                            : "SELECT MAX(chunk_id) FROM ("
-                              + "SELECT " + idRef + " AS chunk_id FROM " + fromClause + whereClause
-                              + " ORDER BY " + idRef
-                              + ") WHERE ROWNUM <= " + chunk;
+                    // 正确写法：在【同样的 WHERE + ORDER BY + LIMIT】下取本批最后一行的游标。
+                    // 达梦必须三层嵌套（内层排序、中层 ROWNUM 截断、外层倒序取 1），
+                    // 因为 ROWNUM 在 ORDER BY 之前赋值。实测观测表 964 万行/5 万一批，3.1 秒。
+                    //
+                    // 列清单必须与 WHERE 用同一个前缀：JOIN 场景下上级表也有
+                    // create_time，裸列名会报「ambiguous column」。
+                    String tailSql = cursor.tailSql(
+                            "SELECT " + cursor.orderBy(cursorPrefix) + " FROM " + fromClause
+                                    + whereClause,
+                            chunk, mysqlDialect);
 
                     try (Statement st = c.createStatement()) {
                         st.setQueryTimeout(600);
-                        try (ResultSet rs = st.executeQuery(lastIdSql)) {
-                            nextId = rs.next() ? rs.getString(1) : null;
+                        try (ResultSet rs = st.executeQuery(tailSql)) {
+                            nextCursor = rs.next() ? cursor.read(rs) : null;
                         }
                     }
                     c.commit();
@@ -1538,17 +1569,17 @@ public class StgExtractor {
             // 水位线推进条件（scannedTo 非空）永不满足 → 增量失效。
             // 实测（探针）：loaded=3、STG 落库 3 行，scannedTo 却是 null。
             if (n < chunk) {
-                if (nextId != null) {
-                    lastId = nextId;
+                if (nextCursor != null) {
+                    lastId = nextCursor;
                 }
                 break;
             }
-            if (nextId == null || nextId.equals(lastId)) {
+            if (nextCursor == null || nextCursor.equals(lastId)) {
                 // 拿不到新游标却继续循环，会每轮重复插 DEFAULT_CHUNK 行直到写满磁盘
                 throw new SQLException("游标未推进（" + mapping.stgTable()
                         + "，上一游标=" + lastId + "），中止以免死循环");
             }
-            lastId = nextId;
+            lastId = nextCursor;
         }
         return new ChunkedInsert(total, lastId);
     }

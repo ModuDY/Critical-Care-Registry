@@ -224,14 +224,41 @@ public record StgMapping(
     /**
      * 游标类型，供表级水位线按正确类型解析与比较。
      *
-     * <p>LIS 用 {@code check_time}（TIMESTAMP），其余用 {@code id}（BIGINT）。
-     * 水位线存字符串，但比较时必须知道类型——把时间戳按数字比、
-     * 或把 id 按字符串比（{@code '9' > '10'} 为真但 9 &lt; 10），都会静默错位。
+     * <p>LIS 用 {@code check_time}（TIMESTAMP）；其余表用复合游标
+     * {@code create_time|id}。水位线存字符串，但比较时必须知道类型——
+     * 把时间戳按数字比、或把 id 按字符串比（{@code '9' > '10'} 为真但 9 &lt; 10），
+     * 都会静默错位。
+     *
+     * <p><b>非 LIS 的表为什么不再是 {@code TYPE_ID}：</b>B 院达梦的 13 张源表
+     * {@code id} 全是 {@code VARCHAR(128)}，同一列里混着 19 位雪花 ID 与
+     * 32 位大写 UUID。按 {@code MAX(id)} 取起点会停在 UUID 组
+     * （{@code 'F' > '2'}），此后新写入的雪花 ID 比它小、永远取不到。
+     * 详见 {@link StgCursor} 与 {@link EtlWatermark#TYPE_TIME_ID}。
      */
     public String cursorType() {
+        if (compositeCursor()) {
+            return EtlWatermark.TYPE_TIME_ID;
+        }
         return "id".equals(cursorColumn)
                 ? EtlWatermark.TYPE_ID
                 : EtlWatermark.TYPE_TIME;
+    }
+
+    /**
+     * 是否使用 {@code (create_time, id)} 复合游标。
+     *
+     * <p>判据是「游标没有显式指定成别的列」——即 LIS 那种自带
+     * {@code check_time} 的表排除在外，其余全部升级。
+     *
+     * <p><b>不按「id 是不是数字」来判断，因为那判断不了：</b>
+     * 判据若写成「列类型是数值就用 id」，必须查库元数据才知道，
+     * 而元数据在构造映射时拿不到；退而求其次按值判断也不行——
+     * 观测表 964 万行里 9,641,428 行是 19 位数字、31 行是 UUID，
+     * 抽样到哪一类决定结论，等于随机。
+     * 「默认 id 游标一律升级为复合」这个判据只看代码声明，稳定可测。
+     */
+    public boolean compositeCursor() {
+        return "id".equals(cursorColumn);
     }
 
     /**

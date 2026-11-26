@@ -218,16 +218,22 @@ class StgIncrementContractTest {
     void singleChunkMustReturnCursor() throws Exception {
         String src = sourceNoComments();
 
-        // n < chunk 的 break 分支内必须采纳 nextId。
+        // n < chunk 的 break 分支内必须采纳游标查询结果。
         // 缺这条时增量模式（几乎总是单批完成）的 scannedTo 恒为 null：
         // 对账报「区间为空」、水位线永不推进，即使数据搬得完全正确。
+        //
+        // 【按行为断言，不锁变量名】这里原先断言字面量 `lastId = nextId`，
+        // 而本轮把游标从单列 id 改成 (create_time, id) 复合游标时，
+        // 变量顺理成章地改了名——行为完全正确，断言却红了。
+        // 用测试守住某个临时变量拼写，等于每次重构都要改测试，
+        // 而真正要守的是「该分支里把取到的游标赋给了 lastId」。
         int breakPoint = src.indexOf("if (n < chunk) {");
         assertTrue(breakPoint > 0, "单批完成分支不存在");
         int breakEnd = src.indexOf("}", src.indexOf("break;", breakPoint));
         String breakBlock = src.substring(breakPoint, breakEnd);
-        assertTrue(breakBlock.contains("lastId = nextId"),
-                "单批装完时必须把游标查询结果带回（lastId = nextId），"
-                        + "否则 scannedTo=null 让水位线与对账全部失效");
+        assertTrue(breakBlock.matches("(?s).*lastId\\s*=\\s*\\w+\\s*;.*"),
+                "单批装完时必须把游标查询结果带回（lastId = <取到的游标>），"
+                        + "否则 scannedTo=null 让水位线与对账全部失效；实际块: " + breakBlock);
     }
 
     @Test

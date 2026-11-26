@@ -49,6 +49,28 @@ public class EtlWatermark {
     public static final String TYPE_ID = "id";
     /** 游标类型：时间戳，必须按时间类型比较与格式化 */
     public static final String TYPE_TIME = "check_time";
+    /**
+     * 游标类型：{@code (写入时间, 源主键)} 复合游标，编码为 {@code 时间|id}。
+     *
+     * <p><b>为什么需要第三种类型——单一 id 游标在 B 院根本不成立：</b>
+     * 现场达梦 13 张源表的 {@code id} 全是 {@code VARCHAR(128)}，且同一列里
+     * 混着 19 位雪花 ID 与 32 位大写 UUID（观测表 9,641,428 + 31 行）。
+     * 字典序下 {@code 'F'(0x46) > '2'(0x32)}，于是 {@code MAX(id)} 停在 UUID 组，
+     * 此后新写入的雪花 ID 比它小、永远取不到。
+     * 按 {@code LENGTH(id), id} 排序也躲不开：19 位全排在 32 位之前，
+     * 搬完之后水位线同样落在 UUID 组，增量照样断。
+     * 只有换成随时间单调的 {@code create_time} 才与 id 的编码形态脱钩。
+     *
+     * <p>带 id 而不是只用时间，是因为实测同一秒最多 80 行——
+     * 单列时间做边界必然丢行或重复。
+     *
+     * <p><b>类型必须显式存、不能靠猜：</b>这与 {@link #TYPE_ID} 的理由相同。
+     * 存量库里这一批通道此前记的是 {@code "id"}，升级后读出来会与期望的
+     * {@code "time_id"} 不符——{@link #read} 会抛异常要求人工确认，而不是
+     * 把 {@code '2125...'} 当时间解析成垃圾值。本版本配套的手工处置步骤见
+     * {@code docs/版本说明-v1.4.8.md}。
+     */
+    public static final String TYPE_TIME_ID = "time_id";
 
     private static final String TABLE = "job_etl_watermark";
     private static final Logger log = LoggerFactory.getLogger(EtlWatermark.class);
@@ -290,11 +312,57 @@ public class EtlWatermark {
         if (TYPE_ID.equals(type)) {
             return compareId(a, b);
         }
+        if (TYPE_TIME_ID.equals(type)) {
+            return compareTimeId(a, b);
+        }
         try {
             return Timestamp.valueOf(normalizeTime(a)).compareTo(Timestamp.valueOf(normalizeTime(b)));
         } catch (RuntimeException e) {
             throw new SQLException("水位线值无法按 " + type + " 解析：" + a + " / " + b, e);
         }
+    }
+
+    /**
+     * 复合游标 {@code 时间|id} 的比较，次序必须与抽取 SQL 的
+     * {@code ORDER BY create_time, id} 完全一致。
+     *
+     * <p><b>为什么次序错了就是丢数据：</b>水位线只有一个用途——当下次 SQL 的下界。
+     * 若 Java 侧认为「A 已经越过 B」（例如按 id 先比），而 SQL 侧按时间排序
+     * 把 B 排在 A 之后，那么 B 会被当成「已处理」永久跳过。
+     * 两边必须逐级同序：先时间，再 id。
+     *
+     * <p><b>缺 id 段时视为「该时间点的最早位置」</b>：{@code 2026-01-01 00:00:00}
+     * 小于 {@code 2026-01-01 00:00:00|abc}。零哨兵就是这种形态，
+     * 它必须小于任何真实游标，否则首行会被判成「未前进」。
+     */
+    private static int compareTimeId(String a, String b) throws SQLException {
+        String[] pa = splitCursor(a);
+        String[] pb = splitCursor(b);
+        int byTime;
+        try {
+            byTime = Timestamp.valueOf(normalizeTime(pa[0]))
+                    .compareTo(Timestamp.valueOf(normalizeTime(pb[0])));
+        } catch (RuntimeException e) {
+            throw new SQLException("复合游标的时间段无法解析：" + a + " / " + b, e);
+        }
+        if (byTime != 0) {
+            return byTime;
+        }
+        // 同一时刻：没有 id 段的一方排在前面（等价于 SQL 的「时间相同则比 id」，
+        // 而缺省 id 代表「比任何具体 id 都早」）
+        if (pa[1].isEmpty() || pb[1].isEmpty()) {
+            return pa[1].isEmpty() && pb[1].isEmpty() ? 0 : (pa[1].isEmpty() ? -1 : 1);
+        }
+        // id 是 varchar：与 SQL 侧一致地按字典序比，不能按数值
+        return pa[1].compareTo(pb[1]);
+    }
+
+    /** 拆分 {@code 时间|id}；无分隔符时 id 段为空串 */
+    static String[] splitCursor(String v) {
+        int i = v.indexOf('|');
+        return i < 0
+                ? new String[]{v.trim(), ""}
+                : new String[]{v.substring(0, i).trim(), v.substring(i + 1).trim()};
     }
 
     /**

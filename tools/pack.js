@@ -790,6 +790,14 @@ const docFiles = [
   // 这份单子恰好写清了「先预检、先停 ETL、逐条 ALTER、怎么回滚」，缺了它，
   // 一个必须人工介入的迁移就变成了没有作业指导的高风险操作。
   ['deploy/020主键迁移作业单.md', '020主键迁移作业单.md'],
+  // v1.4.8 现场处置作业单：**必须随包**，理由与 020 那份同构。
+  // v1.4.7 及更早的现场升级到 v1.4.8 时，read() 会因 watermark_type 由
+  // id 变 time_id 而抛「类型不符，拒绝续跑」——那是设计意图（宁可停下
+  // 也不静默错位），但现场只会看到一条报错，不知道该清哪些水位线、
+  // 清完怎么核对、首轮日志该长什么样。
+  // 039 脚本只有 30 条 TRUNCATE，不写清楚「为什么清、清错了怎么办」，
+  // 一份能毁掉整个库的脚本就躺在包里等人误用。
+  ['deploy/v1.4.8-B院现场处置作业单.md', 'v1.4.8-B院现场处置作业单.md'],
   ['deploy/T1.1执行记录模板.md', 'T1.1执行记录模板.md'],
   ['docs/打包与版本管理规范.md', '打包与版本管理规范.md'],
   // LIS 编码配置的功能设计与待实现项：现场实施时解释「这三项编码为什么必须自己填」
@@ -1187,10 +1195,18 @@ for (const dialect of ['mysql', 'dm']) {
   //      存量库才要跑，故与 020 同属「随包交付但不自动执行」。
   //      漏跑不会崩，只会让 Table 1 继续显示「非计划入科 100.0%」——
   //      一条看着完全正常的假结论，比报错更难发现。
+  // 039：v1.4.8 的清库重搬处置（仅 dm）。含 30 条 TRUNCATE，绝不能自动执行；
+  //      但必须随包交付——旧口径的现场升级后 read() 会因 watermark_type
+  //      由 id 变 time_id 而拒绝续跑，得靠它告诉运维该清哪些、怎么核对。
+  //      MySQL 侧没有对应脚本（A 院源 id 是 BIGINT，无 UUID 混入问题），
+  //      故只在 dm 目录登记。
   const optional = [
     '017_perf_index.sql', '018_factor_batch_dedup.sql', '020_fact_pk_drop_batch.sql',
     '024_stay_flags_unknown.sql',
   ];
+  if (dialect === 'dm') {
+    optional.push('039_v148_full_reload_prep.sql');
+  }
   const optionalMiss = optional.filter((f) => !files.includes(f));
   if (optionalMiss.length) die(`sql/${dialect} 缺可选脚本: ${optionalMiss.join(', ')}`);
 

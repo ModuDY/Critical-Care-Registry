@@ -102,8 +102,26 @@ function checkDocReference(src) {
 }
 
 // ---------------------------------------------------------------------------
-// 2) 引用到的 .sql 必须双方言都存在
+// 2) 引用到的 .sql 必须双方言都存在（除非已登记为「有意单侧」）
 // ---------------------------------------------------------------------------
+//
+// 【为什么需要豁免清单】这条检查的目的是「防止现场拿到半个包」——
+// 装 A 院和 B 院用的是同一份 install.sh，引用了一份只存在于一边的脚本，
+// 另一边执行时就会「文件不存在」。但它拦不住真正需要单侧的场合：
+// 有些脚本描述的是某个方言独有的缺陷，另一侧根本没有对应物。
+//
+// 039（v1.4.8 清库重搬）：清的是「旧口径遗留的错误水位线」，而这个缺陷
+// 只在达梦侧成立——B 院源表 id 是 VARCHAR 且混着雪花 ID 与 UUID；
+// A 院（MySQL）的 id 是 BIGINT 自增，没有这个问题，游标口径不变。
+// 在 mysql 侧补一份空脚本是更坏的选择：检查会过，却制造出
+// 「A 院也有这个缺陷、也需要清库」的错觉——那会导致一次不该有的停机。
+//
+// 豁免必须在这里显式登记并写明理由，不能靠文件名通配，
+// 否则将来真漏了一份反而没人发现。
+const DIALECT_EXEMPT = {
+    '039_v148_full_reload_prep.sql': 'dm',
+};
+
 function checkSqlReferences(src) {
     const names = new Set();
     const re = /\b(\d{3}_[a-z0-9_]+\.sql)\b/g;
@@ -116,12 +134,23 @@ function checkSqlReferences(src) {
     }
 
     for (const name of [...names].sort()) {
+        // 登记为单侧的脚本：只在指定方言下要求存在，另一侧连引用都不该有
+        const only = DIALECT_EXEMPT[name];
         for (const dialect of ['mysql', 'dm']) {
             const p = path.join(ROOT, 'deploy', 'sql', dialect, name);
+            if (only && dialect !== only) {
+                if (fs.existsSync(p)) {
+                    problems.push(
+                        `${name} 已登记为「仅 ${only} 侧」，但 deploy/sql/${dialect}/ 下也有。\n` +
+                        '  要么删掉它，要么从 check-install-hints.js 的 DIALECT_EXEMPT 移除。');
+                }
+                continue;
+            }
             if (!fs.existsSync(p)) {
                 problems.push(
                     `引用了 ${name}，但 deploy/sql/${dialect}/ 下没有这个文件。\n` +
-                    '  两套方言必须同时存在：现场是 A 院 MariaDB、B 院达梦，缺一套就有一半装不上。');
+                    '  两套方言必须同时存在：现场是 A 院 MariaDB、B 院达梦，缺一套就有一半装不上。\n' +
+                    '  若该脚本确实只对一侧成立，请在 DIALECT_EXEMPT 里登记并写明理由。');
             }
         }
     }
