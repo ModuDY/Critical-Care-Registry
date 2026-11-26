@@ -155,6 +155,14 @@ class StgIncrementContractTest {
         assertTrue(callLine.contains("shardIndex"),
                 "探测必须传分片序号（实际: " + callLine + "）——"
                         + "不传时三片共用「整表是否为空」，s1/s2 的失效水位线永远不会被纠正");
+        // 【必须把本批传下去并被排除】
+        // 本批的行下面就要被 deleteBatch 删掉，它不是「历史已搬完」的证据。
+        // 现场组合：失败重跑时表里留着本批残留 → 探到「有历史」→ 起点取源表 MAX
+        // → 本批被删干净 → 从表尾开抽、入仓 0 行 → 对账按 scope 口径自洽给出 0=0 通过。
+        // 84 万行被清空、任务报成功，比原来丢 19 行严重得多。
+        assertTrue(callLine.contains("batch"),
+                "探测必须把本批批号传下去（实际: " + callLine + "）——"
+                        + "否则失败重跑时本批残留会被当成历史，导致清零且报成功");
 
         // 分片探测的 SQL 必须真的带上批号条件，不能只取一行了事
         int def = src.indexOf("private long countTargetAnyBatch");
@@ -165,6 +173,9 @@ class StgIncrementContractTest {
         assertTrue(defBlock.contains("SHARD_SEP"),
                 "分片批号后缀必须复用 EtlWatermark.SHARD_SEP，不能手写 \"@s\"——"
                         + "两处字面量各写一次，改一处就静默错配");
+        assertTrue(defBlock.contains("load_batch <> ?"),
+                "探测必须排除本批（load_batch <> 本批号），"
+                        + "否则「删水位线重跑」会把已入仓的数据清零而任务仍报成功");
     }
 
     @Test

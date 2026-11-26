@@ -429,7 +429,16 @@ public class StgExtractor {
                     // 于是 s1/s2 即便水位线错到表尾也永远不会触发自愈——
                     // 它们会一行不搬、且永远一行不搬，而整表的非空恰好掩盖了这件事。
                     // 故探测条件跟着分片走：本片历史上到底有没有搬过东西。
-                    long existingRows = countTargetAnyBatch(wmConn, target, shardIndex);
+                    //
+                    // 【必须排除本批——否则「删水位线重跑」会把数据清零】
+                    // 本批的行下面就要被 deleteBatch 删掉，它不能作为
+                    // 「历史已搬完」的证据。2026-11-26 现场实测这个组合：
+                    // LIS 失败后表里留着本批 378,883 行，按作业单删掉三条水位线重跑，
+                    // 探到「本批残留」→ 判成老库升级 → 起点取源表 MAX
+                    // → 紧接着本批被删干净 → 从表尾开抽，入仓 0 行
+                    // → 分母按 scope 口径自洽给出 0，于是「对账通过：0 = 0」。
+                    // 结果是 84 万行被清空、任务却报成功——比原来丢 19 行严重得多。
+                    long existingRows = countTargetAnyBatch(wmConn, target, shardIndex, batch);
                     if (existingRows == 0 && startAfter != null) {
                         log.warn("{} 水位线={} 但本{}表 0 行：该位置的数据并不在表里"
                                         + "（历史被跳过的典型形态）。本次忽略该水位线、从零全量重搬；"
@@ -1253,10 +1262,19 @@ public class StgExtractor {
      * 目标 STG 表最大有 1,812 万行，{@code COUNT(*)} 在首跑路径上就是一次全表扫描，
      * 而这个问题只需要一个是/否。取一行即可停。
      *
+     * @param batch  本批批号（分片时含 {@code @s<i>} 后缀）。<b>本批的行会被排除</b>——
+     *               它们下面就要被 {@link #deleteBatch} 删掉，不能当作「历史已搬完」的证据
      * @return 是否有可用的行；{@code false} 表示这份数据从未搬入（或已被清空）
      */
-    private long countTargetAnyBatch(Connection c, String target, int shardIndex)
+    private long countTargetAnyBatch(Connection c, String target, int shardIndex, String batch)
             throws SQLException {
+        // 【排除本批是本方法的正确性前提，不是优化】
+        // 若不排除：失败重跑时本批残留会被当成历史，起点取源表 MAX，
+        // 紧接着本批被删，于是从表尾开抽、入仓 0 行，而对账按 scope 口径
+        // 自洽给出「0 = 0 通过」。现场表现为「重跑成功了，但新数据一行没进来」。
+        // 2026-11-26 实测：LIS 失败后表里留着本批 378,883 行，
+        // 按作业单删水位线重跑就会踩中这个组合，84 万行会被清空且报成功。
+        //
         // 分片：批号形如 `20261125@s1`，用前缀 + 精确后缀匹配，避免 @s1 误中 @s10
         // 不分片：整表任意一行即可
         StringBuilder where = new StringBuilder();
@@ -1264,6 +1282,11 @@ public class StgExtractor {
         if (shardIndex >= 0) {
             where.append(" WHERE load_batch LIKE ?");
             params.add("%" + EtlWatermark.SHARD_SEP + shardIndex);
+            where.append(" AND load_batch <> ?");
+            params.add(batch);
+        } else if (batch != null) {
+            where.append(" WHERE load_batch <> ?");
+            params.add(batch);
         }
         String base = "SELECT 1 FROM " + target + where;
         String sql = mysqlDialect
