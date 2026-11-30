@@ -183,7 +183,7 @@ public class StartupVerifier implements ApplicationRunner {
         //
         // 【为什么放在启动期硬拦，而不是只写进运维手册】
         // 020 是「存量库升级」脚本，按设计不自动执行。但漏跑的后果是静默的：
-        // REPLACE INTO 按含 load_batch 的旧主键判重，跨批次重复照旧产生，
+        // 按业务键的 DELETE+INSERT 对含 load_batch 的旧主键不判重，跨批次重复照旧产生，
         // 不报错、不告警，只是统计报表把同一行算两遍。
         // 实测吃过这个亏：fact_score 曾静默积累 560,051 条重复（98%），
         // 是人工比对行数才发现的。既然重复本身无声，就必须在启动时替它出声。

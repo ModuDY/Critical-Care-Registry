@@ -169,9 +169,9 @@ class FactLabLoaderTest {
                         && statement.contains("id > ?")) {
                     return source;
                 }
-                // 主键改为只含业务键后，装载器用 REPLACE 做幂等覆盖
-                if (statement.startsWith("INSERT INTO")
-                        || statement.startsWith("REPLACE INTO")) {
+                // 主键改为只含业务键后，装载器用按业务键的 DELETE+INSERT 做幂等覆盖
+                // （达梦不支持 REPLACE INTO）
+                if (statement.startsWith("INSERT INTO")) {
                     return insert;
                 }
                 return fail("未预期的 SQL: " + statement);

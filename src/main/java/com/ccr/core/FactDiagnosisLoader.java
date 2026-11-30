@@ -634,9 +634,21 @@ public class FactDiagnosisLoader {
     /**
      * 写入一块。
      *
-     * <p><b>【REPLACE INTO 而不是 INSERT INTO】</b>主键只含业务键
+     * <p><b>【DELETE+INSERT 而不是 REPLACE INTO】</b>主键只含业务键
      * （{@code (encounter_id, src_record_id)}），同业务键重复写入会撞主键。
-     * REPLACE = 删同键旧行再插入，满足幂等；全部列显式给值，不会抹成 NULL。
+     * 幂等覆盖曾在 MySQL 上用 REPLACE INTO 实现，但达梦不支持该语法
+     * （B 院生产实测解析报错），仓库既有约定（dialect/common/replace_row.sql）
+     * 正是「DM 用 DELETE+INSERT」。故在同一事务内先按业务键删本块命中的旧行、
+     * 再整块插入：同键存在即覆盖、不存在即普通插入；全部列显式给值，不会抹成 NULL。
+     *
+     * <p><b>【事务边界】</b>DELETE 与 INSERT 在同一连接、同一事务里
+     * （见 {@code insertChunkFresh}），要么一起提交、要么一起回滚，
+     * 不会出现「删了没插」的中间态。
+     *
+     * <p><b>【块内同键去重，后者为准】</b>REPLACE 对块内重复业务键是
+     * 「后写覆盖先写」，纯 INSERT 会撞主键；故按业务键去重
+     * （LinkedHashMap 保序、同键留最后一条）。对账口径不变：
+     * 每个 ACCEPTED 源行仍各计一次 loaded。
      *
      * <p><b>【列必须与占位符逐个数对齐】</b>本项目出过「插一列不报错，
      * 之后每个值整体错一位」的事故，故此处下标写在 {@link #bind} 里，
@@ -656,45 +668,63 @@ public class FactDiagnosisLoader {
             }
             placeholders.append('?');
         }
-        String sql = "REPLACE INTO " + db + "." + FACT_TABLE
+        String deleteSql = "DELETE FROM " + db + "." + FACT_TABLE
+                + " WHERE encounter_id = ? AND src_record_id = ?";
+        String insertSql = "INSERT INTO " + db + "." + FACT_TABLE
                 + " (" + String.join(", ", INSERT_COLUMNS) + ")"
                 + " VALUES (" + placeholders + ")";
         Instant loadedAt = Instant.now();
         // 本块落库行涉及的住院：只有这些住院的 final 标记需要复查
         Set<Long> touchedEncounters = new LinkedHashSet<>();
 
-        try (PreparedStatement ps = c.prepareStatement(sql)) {
-            int pending = 0;
-            for (SourceRow source : rows) {
-                FactDiagnosisMapper.Outcome outcome = mapper.map(source.toStgRow(), loadedAt);
-                switch (outcome.status()) {
-                    case ACCEPTED -> {
-                        bind(ps, outcome.fact());
-                        ps.addBatch();
-                        pending++;
-                        tally.loaded++;
-                        touchedEncounters.add(outcome.fact().encounterId());
-                    }
-                    case FILTERED -> {
-                        // 主动不收：诊断时间为空，或不在住院窗内（上一次住院 / 出院后迟录）。
-                        // 本表 filtered 占五成（A 院实测 35,508/69,973 = 50.7%），
-                        // 是正常形态（见类注释）；
-                        // 三条原因是固定文案、由 Tally 分组计数，
-                        // 所以对账里能看出到底丢在哪一段，而不是一个笼统的「过滤」。
-                        tally.filtered++;
-                        tally.note("过滤", outcome.reason());
-                    }
-                    case QUARANTINED -> {
-                        tally.quarantined++;
-                        tally.note("隔离", outcome.reason());
-                    }
+        Map<BusinessKey, FactDiagnosisMapper.FactRow> accepted = new LinkedHashMap<>();
+        for (SourceRow source : rows) {
+            FactDiagnosisMapper.Outcome outcome = mapper.map(source.toStgRow(), loadedAt);
+            switch (outcome.status()) {
+                case ACCEPTED -> {
+                    FactDiagnosisMapper.FactRow fact = outcome.fact();
+                    accepted.put(new BusinessKey(fact.encounterId(), fact.srcRecordId()), fact);
+                    tally.loaded++;
+                    touchedEncounters.add(fact.encounterId());
+                }
+                case FILTERED -> {
+                    // 主动不收：诊断时间为空，或不在住院窗内（上一次住院 / 出院后迟录）。
+                    // 本表 filtered 占五成（A 院实测 35,508/69,973 = 50.7%），
+                    // 是正常形态（见类注释）；
+                    // 三条原因是固定文案、由 Tally 分组计数，
+                    // 所以对账里能看出到底丢在哪一段，而不是一个笼统的「过滤」。
+                    tally.filtered++;
+                    tally.note("过滤", outcome.reason());
+                }
+                case QUARANTINED -> {
+                    tally.quarantined++;
+                    tally.note("隔离", outcome.reason());
                 }
             }
-            if (pending > 0) {
+        }
+        if (!accepted.isEmpty()) {
+            // 先删（按业务键）后插，两步同事务提交，见本方法头注释
+            try (PreparedStatement del = c.prepareStatement(deleteSql)) {
+                for (BusinessKey key : accepted.keySet()) {
+                    del.setLong(1, key.encounterId());
+                    del.setString(2, key.srcRecordId());
+                    del.addBatch();
+                }
+                del.executeBatch();
+            }
+            try (PreparedStatement ps = c.prepareStatement(insertSql)) {
+                for (FactDiagnosisMapper.FactRow row : accepted.values()) {
+                    bind(ps, row);
+                    ps.addBatch();
+                }
                 ps.executeBatch();
             }
         }
         tally.demoted += demoteStaleFinal(c, finalPrimary, touchedEncounters);
+    }
+
+    /** {@code fact_diagnosis} 的业务键（= 表主键，026 建表即只含业务键）。 */
+    private record BusinessKey(long encounterId, String srcRecordId) {
     }
 
     /**
@@ -706,7 +736,7 @@ public class FactDiagnosisLoader {
      *   第 1 天  住院 E 的主要诊断只有 D1(D1 是 winner) → fact 里 D1.is_primary_final='1'
      *   第 2 天  源侧补录 D2，且 D2 的 diag_time 更新           → D2 成为 winner
      *            本批写入 D2('1')，但 D1 那一行属于上一批，
-     *            主键 (encounter_id, src_record_id) 不同、REPLACE 不会碰它
+     *            主键 (encounter_id, src_record_id) 不同、按业务键的 DELETE 不会碰它
      *            → 住院 E 出现两行 '1'
      * </pre>
      * 后果不是报错，而是队列页取主要诊断时（{@code MAX(diag_name)} /

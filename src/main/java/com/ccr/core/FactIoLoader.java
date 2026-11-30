@@ -32,8 +32,10 @@ import java.util.function.Supplier;
  * 2025-12-31 起），单连接长事务会被服务端切断（同 {@code FactScoreLoader} 实测）；
  * 每块提交让失败重跑只重做未提交部分。
  *
- * <p><b>幂等靠「清理 + 重写」：</b>按 {@code load_batch} 删除本批旧行后重写，
- * 与观测/评分同一套路。主键含 {@code load_batch}，同批号重跑不会因残留旧行撞键。
+ * <p><b>幂等靠「业务键覆盖 + 按批清理」：</b>主键只含业务键（2026-11-05 起不含
+ * {@code load_batch}），同键重复写在同一事务内先按业务键 DELETE 再 INSERT
+ * （达梦不支持 REPLACE INTO，详见 {@code insertChunk}）；开头再按
+ * {@code load_batch} 清掉本批旧行，同批号重跑可从干净状态重做。
  */
 abstract class FactIoLoader {
 
@@ -325,40 +327,74 @@ abstract class FactIoLoader {
 
     private void insertChunk(Connection c, FactIoMapper mapper, List<SourceRow> rows,
                              Tally tally) throws SQLException {
-        // 【REPLACE INTO 而不是 INSERT INTO】主键已改为只含业务键（2026-11-05），
-        // 同业务键重复写入会撞主键。REPLACE = 删同键旧行再插入，满足幂等；
-        // 全部列显式给值，不会抹成 NULL。fact_input / fact_output 共用这段。
-        String sql = "REPLACE INTO " + db + "." + factTable() + " (stay_id, patient_id,"
+        // 【DELETE+INSERT 而不是 REPLACE INTO】主键已改为只含业务键（2026-11-05），
+        // 同业务键重复写入会撞主键。幂等覆盖曾在 MySQL 上用 REPLACE INTO 实现，
+        // 但达梦不支持该语法（B 院生产实测解析报错），仓库既有约定
+        // （dialect/common/replace_row.sql）正是「DM 用 DELETE+INSERT」。
+        // 故在同一事务内先按业务键删本块命中的旧行、再整块插入：
+        // 同键存在即覆盖、不存在即普通插入；全部列显式给值，不会抹成 NULL。
+        // fact_input / fact_output 共用这段（DELETE 与 INSERT 都用 factTable()）。
+        //
+        // 【事务边界】DELETE 与 INSERT 在同一连接、同一事务里（见 insertChunkFresh），
+        // 要么一起提交、要么一起回滚，不会出现「删了没插」的中间态。
+        //
+        // 【块内同键去重，后者为准】REPLACE 对块内重复业务键是「后写覆盖先写」，
+        // 纯 INSERT 会撞主键；故按业务键去重（LinkedHashMap 保序、同键留最后一条）。
+        // 对账口径不变：每个 ACCEPTED 源行仍各计一次 loaded。
+        String deleteSql = "DELETE FROM " + db + "." + factTable()
+                + " WHERE stay_id = ? AND item_id = ? AND item_time = ? AND src_record_id = ?";
+        String insertSql = "INSERT INTO " + db + "." + factTable() + " (stay_id, patient_id,"
                 + " encounter_id, item_id, item_time, store_time, item_value, item_json_value,"
                 + " item_unit, record_type, del_flag, src_record_id, load_batch)"
                 + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
         Instant loadedAt = Instant.now();
 
-        try (PreparedStatement ps = c.prepareStatement(sql)) {
-            int pending = 0;
-            for (SourceRow source : rows) {
-                FactIoMapper.Outcome outcome = mapper.map(source.toStgRow(), loadedAt);
-                switch (outcome.status()) {
-                    case ACCEPTED -> {
-                        bind(ps, outcome.fact());
-                        ps.addBatch();
-                        pending++;
-                        tally.loaded++;
-                    }
-                    case FILTERED -> {
-                        tally.filtered++;
-                        tally.note("过滤", outcome.reason());
-                    }
-                    case QUARANTINED -> {
-                        tally.quarantined++;
-                        tally.note("隔离", outcome.reason());
-                    }
+        Map<BusinessKey, FactIoMapper.FactRow> accepted = new LinkedHashMap<>();
+        for (SourceRow source : rows) {
+            FactIoMapper.Outcome outcome = mapper.map(source.toStgRow(), loadedAt);
+            switch (outcome.status()) {
+                case ACCEPTED -> {
+                    FactIoMapper.FactRow fact = outcome.fact();
+                    accepted.put(new BusinessKey(fact.stayId(), fact.itemId(),
+                            fact.itemTime(), fact.srcRecordId()), fact);
+                    tally.loaded++;
+                }
+                case FILTERED -> {
+                    tally.filtered++;
+                    tally.note("过滤", outcome.reason());
+                }
+                case QUARANTINED -> {
+                    tally.quarantined++;
+                    tally.note("隔离", outcome.reason());
                 }
             }
-            if (pending > 0) {
-                ps.executeBatch();
-            }
         }
+        if (accepted.isEmpty()) {
+            return;
+        }
+
+        // 先删（按业务键）后插，两步同事务提交，见本方法头注释
+        try (PreparedStatement del = c.prepareStatement(deleteSql)) {
+            for (BusinessKey key : accepted.keySet()) {
+                del.setLong(1, key.stayId());
+                del.setLong(2, key.itemId());
+                del.setTimestamp(3, Timestamp.from(key.itemTime()));
+                del.setString(4, key.srcRecordId());
+                del.addBatch();
+            }
+            del.executeBatch();
+        }
+        try (PreparedStatement ps = c.prepareStatement(insertSql)) {
+            for (FactIoMapper.FactRow row : accepted.values()) {
+                bind(ps, row);
+                ps.addBatch();
+            }
+            ps.executeBatch();
+        }
+    }
+
+    /** {@code fact_input}/{@code fact_output} 的业务键（= 表主键，不含 load_batch）。 */
+    private record BusinessKey(long stayId, long itemId, Instant itemTime, String srcRecordId) {
     }
 
     private static void bind(PreparedStatement ps, FactIoMapper.FactRow row)

@@ -478,7 +478,8 @@ class FactDiagnosisMapperTest {
                         + "本项目出过『插一列不报错，之后每个值整体错一位』的事故");
         assertEquals(columns.size(), mysql.size());
 
-        // 主键只含业务键（load_batch 不参与判重），REPLACE INTO 的幂等性依赖它
+        // 主键只含业务键（load_batch 不参与判重），DELETE+INSERT 幂等覆盖依赖它
+        // （达梦不支持 REPLACE INTO）
         String ddl = Files.readString(Path.of("deploy/sql/mysql/026_fact_diagnosis.sql"));
         Matcher pk = Pattern.compile("PRIMARY KEY\\s*\\(([^)]*)\\)").matcher(ddl);
         assertTrue(pk.find(), "026 应声明主键");

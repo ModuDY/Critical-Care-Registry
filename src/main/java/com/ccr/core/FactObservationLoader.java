@@ -438,48 +438,86 @@ public class FactObservationLoader {
 
     private void insertChunk(Connection c, FactObservationMapper mapper, List<SourceRow> rows,
                              Tally tally) throws SQLException {
-        // 【REPLACE INTO 而不是 INSERT INTO】主键已改为只含业务键（2026-11-05），
-        // 同业务键重复写入会撞主键。REPLACE = 删同键旧行再插入，满足幂等；
-        // 全部列显式给值，不会抹成 NULL。
+        // 【DELETE+INSERT 而不是 REPLACE INTO】主键已改为只含业务键（2026-11-05），
+        // 同业务键重复写入会撞主键。幂等覆盖曾在 MySQL 上用 REPLACE INTO 实现，
+        // 但达梦不支持该语法（B 院生产实测解析报错），仓库既有约定
+        // （dialect/common/replace_row.sql）正是「DM 用 DELETE+INSERT」。
+        // 故在同一事务内先按业务键删本块命中的旧行、再整块插入：
+        // 同键存在即覆盖、不存在即普通插入；全部列显式给值，不会抹成 NULL。
         //
-        // 【这张表的代价最高，必须说明】fact_observation 是 1,700 万行的落点。
-        // REPLACE 的「删+插」会更新二级索引并加行锁，比纯 INSERT 重。
+        // 【事务边界】DELETE 与 INSERT 在同一连接、同一事务里（见 insertChunkFresh），
+        // 要么一起提交、要么一起回滚，不会出现「删了没插」的中间态。
+        //
+        // 【这张表的代价最高，必须说明】fact_observation 是 1,810 万行的落点。
+        // DELETE 的条件是本表主键（stay_id, item_id, item_time, source_type, src_record_id），
+        // 走主键定值定位、只碰本块命中的业务键，批量绑定而不是逐行拼 SQL；
+        // 不会退化为全表或范围扫描。删+插会更新二级索引并加行锁，比纯 INSERT 重。
         // 若此处出现超时，正确的处置是把 CHUNK 调小（如 5,000 → 1,000），
-        // 而不是退回 INSERT——退回去会让重复重新变成静默污染。
-        String sql = "REPLACE INTO " + db + ".fact_observation (stay_id, patient_id,"
+        // 而不是退回裸 INSERT——退回去会让重复重新变成静默污染。
+        //
+        // 【块内同键去重，后者为准】REPLACE 对块内重复业务键是「后写覆盖先写」，
+        // 纯 INSERT 会撞主键；故按业务键去重（LinkedHashMap 保序、同键留最后一条）。
+        // 对账口径不变：每个 ACCEPTED 源行仍各计一次 loaded。
+        String deleteSql = "DELETE FROM " + db + ".fact_observation"
+                + " WHERE stay_id = ? AND item_id = ? AND item_time = ?"
+                + " AND source_type = ? AND src_record_id = ?";
+        String insertSql = "INSERT INTO " + db + ".fact_observation (stay_id, patient_id,"
                 + " encounter_id, item_id, item_time, store_time, item_value, item_json_value,"
                 + " item_unit, source_type, del_flag, src_record_id, load_batch)"
                 + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
         Instant loadedAt = Instant.now();
 
-        try (PreparedStatement ps = c.prepareStatement(sql)) {
-            int pending = 0;
-            for (SourceRow source : rows) {
-                FactObservationMapper.Outcome outcome = mapper.map(source.toStgRow(), loadedAt);
-                switch (outcome.status()) {
-                    case ACCEPTED -> {
-                        bind(ps, outcome.fact());
-                        ps.addBatch();
-                        pending++;
-                        tally.loaded++;
-                        if (outcome.reason() != null) {
-                            tally.note("DQ标记", outcome.reason());
-                        }
-                    }
-                    case FILTERED -> {
-                        tally.filtered++;
-                        tally.note("过滤", outcome.reason());
-                    }
-                    case QUARANTINED -> {
-                        tally.quarantined++;
-                        tally.note("隔离", outcome.reason());
+        Map<BusinessKey, FactObservationMapper.FactRow> accepted = new LinkedHashMap<>();
+        for (SourceRow source : rows) {
+            FactObservationMapper.Outcome outcome = mapper.map(source.toStgRow(), loadedAt);
+            switch (outcome.status()) {
+                case ACCEPTED -> {
+                    FactObservationMapper.FactRow fact = outcome.fact();
+                    accepted.put(new BusinessKey(fact.stayId(), fact.itemId(),
+                            fact.itemTime(), fact.sourceType(), fact.srcRecordId()), fact);
+                    tally.loaded++;
+                    if (outcome.reason() != null) {
+                        tally.note("DQ标记", outcome.reason());
                     }
                 }
-            }
-            if (pending > 0) {
-                ps.executeBatch();
+                case FILTERED -> {
+                    tally.filtered++;
+                    tally.note("过滤", outcome.reason());
+                }
+                case QUARANTINED -> {
+                    tally.quarantined++;
+                    tally.note("隔离", outcome.reason());
+                }
             }
         }
+        if (accepted.isEmpty()) {
+            return;
+        }
+
+        // 先删（按业务键）后插，两步同事务提交，见本方法头注释
+        try (PreparedStatement del = c.prepareStatement(deleteSql)) {
+            for (BusinessKey key : accepted.keySet()) {
+                del.setLong(1, key.stayId());
+                del.setLong(2, key.itemId());
+                del.setTimestamp(3, Timestamp.from(key.itemTime()));
+                del.setString(4, key.sourceType());
+                del.setString(5, key.srcRecordId());
+                del.addBatch();
+            }
+            del.executeBatch();
+        }
+        try (PreparedStatement ps = c.prepareStatement(insertSql)) {
+            for (FactObservationMapper.FactRow row : accepted.values()) {
+                bind(ps, row);
+                ps.addBatch();
+            }
+            ps.executeBatch();
+        }
+    }
+
+    /** {@code fact_observation} 的业务键（= 表主键，2026-11-05 起不再含 load_batch）。 */
+    private record BusinessKey(long stayId, long itemId, Instant itemTime, String sourceType,
+                               String srcRecordId) {
     }
 
     private static void bind(PreparedStatement ps, FactObservationMapper.FactRow row)

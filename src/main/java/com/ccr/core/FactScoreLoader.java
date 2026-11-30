@@ -300,56 +300,97 @@ public class FactScoreLoader {
 
     private void insertChunk(Connection c, FactScoreMapper mapper, List<SourceRow> rows,
                              Tally tally) throws SQLException {
-        // 【REPLACE INTO 而不是 INSERT INTO】
+        // 【DELETE+INSERT 而不是 REPLACE INTO】
         //
         // 事实表主键已改为「只含业务键」（2026-11-05），批号退出唯一性判定。
         // 因此同一业务键重复写入会直接撞主键——而重跑、增量追加都会遇到这种情况。
         //
-        // REPLACE 的语义是「删掉同键旧行再插入新行」，正好满足幂等：
-        //   · 同键已存在 → 覆盖为最新内容
-        //   · 不存在     → 普通插入
+        // 幂等覆盖曾在 MySQL 上用 REPLACE INTO 实现，但达梦不支持该语法
+        // （B 院生产实测：REPLACE INTO 解析报「第 8 列[INTO]附近语法分析出错」），
+        // 仓库既有约定（dialect/common/replace_row.sql）正是「DM 用 DELETE+INSERT」。
+        // 故在同一事务内先按业务键删掉本块命中的旧行、再整块插入：
+        //   · 同键已存在 → 先删后插，等价于覆盖为最新内容
+        //   · 不存在     → DELETE 命中 0 行，退化为普通插入
         // 这样装载器不再依赖「先按批号删干净」，也就不再需要批号互斥。
         //
-        // 全部列都显式给值（无 DEFAULT 依赖），所以 REPLACE 不会因缺列把值抹成 NULL。
+        // 【事务边界】DELETE 与 INSERT 在同一连接、同一事务里
+        // （见 insertChunkFresh：autoCommit=false，insertChunk 返回后才 commit），
+        // 要么一起提交、要么一起回滚，不会出现「删了没插」的中间态。
         //
-        // 【代价说明】REPLACE 是删除+插入，会更新二级索引、触发行级锁。
-        // 实测该表 570,827 行、按 2,000 行一批，单批在窗口内；
-        // 若将来批量放大导致超时，应降到 1,000 而不是退回 INSERT。
-        String sql = "REPLACE INTO " + db + ".fact_score (stay_id, patient_id, encounter_id,"
+        // 【DELETE 的代价】条件是本表主键（stay_id, score_code, score_time, src_record_id），
+        // 走主键定值定位，只碰本块命中的业务键；批量绑定，不逐行拼 SQL。
+        //
+        // 【块内同键去重，后者为准】REPLACE 对同一块内的重复业务键是「后写覆盖先写」，
+        // 纯 INSERT 会直接撞主键。故先按业务键去重（LinkedHashMap 保序、同键留最后一条），
+        // 与 REPLACE 的最终结果一致。对账口径不变：每个 ACCEPTED 源行仍各计一次 loaded。
+        //
+        // 全部列都显式给值（无 DEFAULT 依赖），覆盖不会把缺列抹成 NULL。
+        String deleteSql = "DELETE FROM " + db + ".fact_score"
+                + " WHERE stay_id = ? AND score_code = ? AND score_time = ?"
+                + " AND src_record_id = ?";
+        String insertSql = "INSERT INTO " + db + ".fact_score (stay_id, patient_id, encounter_id,"
                 + " score_time, store_time, score_code, score_value, score_text, score_json,"
                 + " parse_status, source_type, del_flag, src_record_id, load_batch)"
                 + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
         Instant loadedAt = Instant.now();
 
-        try (PreparedStatement ps = c.prepareStatement(sql)) {
-            int pending = 0;
-            for (SourceRow source : rows) {
-                // store_time 在 STG 铺平时已取上级 create_time；这里不再回源
-                FactScoreMapper.SourceRow row = new FactScoreMapper.SourceRow(
-                        source.patientId(), source.docCode(), source.recordTime(),
-                        source.scoreValue(), source.scoreJson(), source.srcRecordId());
-                FactScoreMapper.Outcome outcome = mapper.map(row, loadedAt);
-                switch (outcome.status()) {
-                    case ACCEPTED -> {
-                        bind(ps, outcome.fact(), source.storeTime());
-                        ps.addBatch();
-                        pending++;
-                        tally.loaded++;
-                    }
-                    case FILTERED -> {
-                        tally.filtered++;
-                        tally.note("过滤", outcome.reason());
-                    }
-                    case QUARANTINED -> {
-                        tally.quarantined++;
-                        tally.note("隔离", outcome.reason());
-                    }
+        // 业务键 → 待写行；store_time 来自源行（STG 铺平的上级 create_time），随行保留
+        Map<BusinessKey, Accepted> accepted = new LinkedHashMap<>();
+        for (SourceRow source : rows) {
+            // store_time 在 STG 铺平时已取上级 create_time；这里不再回源
+            FactScoreMapper.SourceRow row = new FactScoreMapper.SourceRow(
+                    source.patientId(), source.docCode(), source.recordTime(),
+                    source.scoreValue(), source.scoreJson(), source.srcRecordId());
+            FactScoreMapper.Outcome outcome = mapper.map(row, loadedAt);
+            switch (outcome.status()) {
+                case ACCEPTED -> {
+                    FactScoreMapper.FactRow fact = outcome.fact();
+                    accepted.put(new BusinessKey(fact.stayId(), fact.scoreCode(),
+                                    fact.scoreTime(), fact.srcRecordId()),
+                            new Accepted(fact, source.storeTime()));
+                    tally.loaded++;
+                }
+                case FILTERED -> {
+                    tally.filtered++;
+                    tally.note("过滤", outcome.reason());
+                }
+                case QUARANTINED -> {
+                    tally.quarantined++;
+                    tally.note("隔离", outcome.reason());
                 }
             }
-            if (pending > 0) {
-                ps.executeBatch();
-            }
         }
+        if (accepted.isEmpty()) {
+            return;
+        }
+
+        // 先删（按业务键）后插，两步同事务提交，见本方法头注释
+        try (PreparedStatement del = c.prepareStatement(deleteSql)) {
+            for (BusinessKey key : accepted.keySet()) {
+                del.setLong(1, key.stayId());
+                del.setString(2, key.scoreCode());
+                del.setTimestamp(3, Timestamp.from(key.scoreTime()));
+                del.setString(4, key.srcRecordId());
+                del.addBatch();
+            }
+            del.executeBatch();
+        }
+        try (PreparedStatement ps = c.prepareStatement(insertSql)) {
+            for (Accepted row : accepted.values()) {
+                bind(ps, row.fact(), row.storeTime());
+                ps.addBatch();
+            }
+            ps.executeBatch();
+        }
+    }
+
+    /** {@code fact_score} 的业务键（= 表主键，2026-11-05 起不再含 load_batch）。 */
+    private record BusinessKey(long stayId, String scoreCode, Instant scoreTime,
+                               String srcRecordId) {
+    }
+
+    /** 一条待写行及其源侧 {@code store_time}（见 {@link #bind}）。 */
+    private record Accepted(FactScoreMapper.FactRow fact, Instant storeTime) {
     }
 
     private static void bind(PreparedStatement ps, FactScoreMapper.FactRow row, Instant storeTime)

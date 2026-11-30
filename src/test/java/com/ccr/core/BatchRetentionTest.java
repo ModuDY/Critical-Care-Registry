@@ -19,7 +19,8 @@ import static org.junit.jupiter.api.Assertions.*;
  * {@code fact_score} 1,130,878 行 / 业务键 570,827 → 重复 98%。
  *
  * <p>但那个阶段的结论现在<b>只对全量批次成立</b>。主键改为「只含业务键」
- * 且装载改 {@code REPLACE INTO} 之后，跨批重复从结构上不再可能；
+ * 且装载改为按业务键的 {@code DELETE+INSERT} 幂等覆盖之后
+ * （达梦不支持 REPLACE INTO），跨批重复从结构上不再可能；
  * 而 STG 改增量之后，事实层只按 {@code load_batch = ?} 读本批——
  * 「本批增量 + 删光其它批次」会把历史真实行整段抹掉，且两侧对账都显示通过。
  *

@@ -350,44 +350,80 @@ public class FactBloodgasLoader {
 
     private void insertChunk(Connection c, FactBloodgasMapper mapper, List<SourceRow> rows,
                              Tally tally) throws SQLException {
-        // 【REPLACE INTO 而不是 INSERT INTO】
+        // 【DELETE+INSERT 而不是 REPLACE INTO】
         // 主键已改为只含业务键（2026-11-05），批号退出唯一性判定；
         // 同业务键重复写入会撞主键，而重跑与增量追加都会遇到。
-        // REPLACE = 删同键旧行再插入，正好满足幂等；全部列显式给值，不会抹成 NULL。
-        String sql = "REPLACE INTO " + db + ".fact_bloodgas (stay_id, patient_id, encounter_id,"
+        // 幂等覆盖曾在 MySQL 上用 REPLACE INTO 实现，但达梦不支持该语法
+        // （B 院生产实测解析报错），仓库既有约定（dialect/common/replace_row.sql）
+        // 正是「DM 用 DELETE+INSERT」。故在同一事务内先按业务键删本块命中的旧行、
+        // 再整块插入：同键存在即覆盖、不存在即普通插入；全部列显式给值，不会抹成 NULL。
+        //
+        // 【事务边界】DELETE 与 INSERT 在同一连接、同一事务里（见 insertChunkFresh），
+        // 要么一起提交、要么一起回滚，不会出现「删了没插」的中间态。
+        //
+        // 【块内同键去重，后者为准】REPLACE 对块内重复业务键是「后写覆盖先写」，
+        // 纯 INSERT 会撞主键；故按业务键去重（LinkedHashMap 保序、同键留最后一条）。
+        // 对账口径不变：每个 ACCEPTED 源行仍各计一次 loaded。
+        String deleteSql = "DELETE FROM " + db + ".fact_bloodgas"
+                + " WHERE stay_id = ? AND item_id = ? AND item_time = ?"
+                + " AND source_type = ? AND src_record_id = ?";
+        String insertSql = "INSERT INTO " + db + ".fact_bloodgas (stay_id, patient_id, encounter_id,"
                 + " item_id, item_time, store_time, item_value, item_json_value, item_unit,"
                 + " source_type, del_flag, src_record_id, load_batch)"
                 + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
         Instant loadedAt = Instant.now();
 
-        try (PreparedStatement ps = c.prepareStatement(sql)) {
-            int pending = 0;
-            for (SourceRow source : rows) {
-                FactBloodgasMapper.Outcome outcome = mapper.map(source.toStgRow(), loadedAt);
-                switch (outcome.status()) {
-                    case ACCEPTED -> {
-                        bind(ps, outcome.row());
-                        ps.addBatch();
-                        pending++;
-                        tally.loaded++;
-                        if (outcome.reason() != null) {
-                            tally.note("DQ标记", outcome.reason());
-                        }
-                    }
-                    case FILTERED -> {
-                        tally.filtered++;
-                        tally.note("过滤", outcome.reason());
-                    }
-                    case QUARANTINED -> {
-                        tally.quarantined++;
-                        tally.note("隔离", outcome.reason());
+        Map<BusinessKey, FactBloodgasMapper.FactRow> accepted = new LinkedHashMap<>();
+        for (SourceRow source : rows) {
+            FactBloodgasMapper.Outcome outcome = mapper.map(source.toStgRow(), loadedAt);
+            switch (outcome.status()) {
+                case ACCEPTED -> {
+                    FactBloodgasMapper.FactRow fact = outcome.row();
+                    accepted.put(new BusinessKey(fact.stayId(), fact.itemId(),
+                            fact.itemTime(), fact.sourceType(), fact.srcRecordId()), fact);
+                    tally.loaded++;
+                    if (outcome.reason() != null) {
+                        tally.note("DQ标记", outcome.reason());
                     }
                 }
-            }
-            if (pending > 0) {
-                ps.executeBatch();
+                case FILTERED -> {
+                    tally.filtered++;
+                    tally.note("过滤", outcome.reason());
+                }
+                case QUARANTINED -> {
+                    tally.quarantined++;
+                    tally.note("隔离", outcome.reason());
+                }
             }
         }
+        if (accepted.isEmpty()) {
+            return;
+        }
+
+        // 先删（按业务键）后插，两步同事务提交，见本方法头注释
+        try (PreparedStatement del = c.prepareStatement(deleteSql)) {
+            for (BusinessKey key : accepted.keySet()) {
+                del.setLong(1, key.stayId());
+                del.setLong(2, key.itemId());
+                del.setTimestamp(3, Timestamp.from(key.itemTime()));
+                del.setString(4, key.sourceType());
+                del.setString(5, key.srcRecordId());
+                del.addBatch();
+            }
+            del.executeBatch();
+        }
+        try (PreparedStatement ps = c.prepareStatement(insertSql)) {
+            for (FactBloodgasMapper.FactRow row : accepted.values()) {
+                bind(ps, row);
+                ps.addBatch();
+            }
+            ps.executeBatch();
+        }
+    }
+
+    /** {@code fact_bloodgas} 的业务键（= 表主键，2026-11-05 起不再含 load_batch）。 */
+    private record BusinessKey(long stayId, long itemId, Instant itemTime, String sourceType,
+                               String srcRecordId) {
     }
 
     private static void bind(PreparedStatement ps, FactBloodgasMapper.FactRow row)

@@ -35,7 +35,8 @@ import org.junit.jupiter.api.Test;
  *   <li>主键<b>只含业务键</b>，{@code load_batch} 退出唯一性判定
  *       → 重复写入当场撞键，从「静默污染」变成「可见错误」</li>
  *   <li>{@code load_batch} 仍保留为普通列（记录该行最近由哪个批次写入）</li>
- *   <li>装载器用 {@code REPLACE INTO} 实现幂等覆盖，不再依赖「先按批号删干净」</li>
+ *   <li>装载器用按业务键的 {@code DELETE+INSERT} 实现幂等覆盖
+ *       （达梦不支持 REPLACE INTO），不再依赖「先按批号删干净」</li>
  * </ol>
  *
  * <p><b>为什么改成扫描 DDL 的测试：</b>人工核对容易漏（历史上就漏过

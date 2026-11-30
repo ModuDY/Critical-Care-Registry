@@ -13,14 +13,16 @@ import java.util.List;
  * 事实表主键一致性校验：主键<b>不得</b>包含 {@code load_batch}。
  *
  * <p><b>【为什么这条校验必须存在】</b>
- * 装载器已从 {@code INSERT INTO} 改为 {@code REPLACE INTO}，判重依据就是表的主键。
+ * 装载器的幂等覆盖按表主键判重（同一事务内先按业务键 DELETE 再 INSERT；
+ * 达梦不支持 REPLACE INTO，2026-11-30 起不再使用它）。
  * 而 005_p2_facts.sql 的主键变更<b>只对新建库生效</b>——建表语句是裸 CREATE TABLE，
  * 表已存在就整条跳过。于是存量库会停在这样一个状态：
  * <pre>
- *   代码侧：REPLACE INTO，假设主键 = 业务键
+ *   代码侧：按业务键 DELETE+INSERT，假设主键 = 业务键
  *   库侧：  PRIMARY KEY (业务键..., load_batch)
  * </pre>
- * 结果 {@code REPLACE INTO} 按含批号的旧主键判重：不同批次的同一条业务记录仍算两行，
+ * 结果按业务键的 DELETE 命中 0 行、INSERT 又因含批号的旧主键不判重：
+ * 不同批次的同一条业务记录仍算两行，
  * <b>跨批次重复原样回归，而且不报错</b>——查询时同一行被统计两遍。
  *
  * <p><b>【为什么不能只靠 BatchRetention 兜底】</b>
@@ -116,7 +118,7 @@ public final class FactPrimaryKeyGuard {
      */
     private static String describe(String table, String columns) {
         return "事实表 " + table + " 的主键仍包含 load_batch（当前 PK = " + columns + "）。"
-                + "装载器已改用 REPLACE INTO 并按业务键判重，主键未迁移会让跨批次重复静默回归"
+                + "装载器已改用按业务键的 DELETE+INSERT 幂等覆盖，主键未迁移会让跨批次重复静默回归"
                 + "（不报错，只是查询时同一行被统计两遍）。"
                 + "请停 ETL 后执行 020_fact_pk_drop_batch.sql 完成迁移"
                 + "（交付包：sql/<方言>/020_fact_pk_drop_batch.sql；"
