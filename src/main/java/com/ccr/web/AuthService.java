@@ -149,6 +149,24 @@ public class AuthService {
             // 登录页只会显示"网络异常"，而真正原因（没配库）被藏起来了。
             log.warn("读取 job_sys_user 失败，本次登录按失败处理（账号 {}）：{}", name, e.getMessage());
             return null;
+        } catch (RuntimeException e) {
+            // ⚠️ 第三类异常，real 启动时才发现：**配置了 url 但主机连不通**。
+            // 此时抛的是 HikariPool$PoolInitializationException —— 它是
+            // RuntimeException 的子类，既不继承 SQLException 也不继承
+            // IllegalStateException，于是前一个 catch 接不住，异常穿透到控制器。
+            //
+            // 为什么这条必须守住而不是「反正会 500，运维能看见」：
+            // Spring 会把未处理异常转发到 /error，而 /error 不在鉴权拦截器的放行
+            // 名单里（它只放行 /login.html、/js/ 等），于是 500 被改写成
+            // **302 跳登录页**。现场看到的是一次莫名其妙的重定向，登录页只会说
+            // 「账号或密码不正确」或「网络异常」，日志里是一池连接超时 ——
+            // 三者都指不到「库连不上」这个真实原因。
+            //
+            // 放在最后而不是并进上一个 catch：上一个 catch 先接住已知的两类，
+            // 这里兜底所有其它运行时异常，顺序不能反（父类在前会让前者永不可达）。
+            log.warn("读取 job_sys_user 时数据源不可用，本次登录按失败处理（账号 {}）：{}",
+                    name, e.getMessage());
+            return null;
         }
     }
 

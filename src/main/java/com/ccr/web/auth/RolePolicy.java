@@ -81,7 +81,26 @@ public final class RolePolicy {
          * 「所有人下次出包的单位都换了」，而这个改动不会出现在任何课题记录里。
          * 故只给 ADMIN。
          */
-        VARIABLE_DEF_MANAGE
+        VARIABLE_DEF_MANAGE,
+        /**
+         * 文献库导入（把 CSV 灌进 {@code research_literature}）。
+         *
+         * <p><b>为什么是独立一项，而不是复用 {@link #WRITE}：</b>WRITE 的语义是
+         * 「能建本课题的数据集、能出包」——那是我自己的研究动作，影响范围限于
+         * 自己名下。文献库是<b>全院共用的一份参照</b>：导入一次，所有人的检索结果
+         * 都跟着变；导错一批（重复、错期刊、兽医文献混进来）也没有「撤回到上一版」
+         * 的路径，只能靠再导一次覆盖。把这件事和「建数据集」放在同一项能力上，
+         * 等于让每个研究助理都能改全院的文献库。
+         *
+         * <p><b>为什么只给 ADMIN（而不是按 §10 第 3 问另设「文献管理员」）：</b>
+         * 现网账号不到二十个、维护人就是管理员本人；多一个角色意味着登录页、
+         * 账号页、审计页三处都要多一档说明，而实际收益是零。等图书馆或科研处
+         * 真的要代管时再加角色，那时也只改这一个 switch。
+         *
+         * <p><b>只读文献不需要它</b>：检索与详情任何登录用户都能用 ——
+         * 「能查别人写过什么」是研究的起点，给只读角色也开着。
+         */
+        LITERATURE_MANAGE
     }
 
     private RolePolicy() {
@@ -148,6 +167,9 @@ public final class RolePolicy {
             // 变量字典定义是全院共用的显示层配置：只有 ADMIN 能改。
             // 理由见 Capability.VARIABLE_DEF_MANAGE 的注释
             case VARIABLE_DEF_MANAGE -> false;
+            // 文献导入同理但更强：文献库全院共用，且没有版本回退路径，
+            // 导错一批只能再导一次覆盖。故也只给 ADMIN（理由见能力注释）
+            case LITERATURE_MANAGE -> false;
         };
     }
 

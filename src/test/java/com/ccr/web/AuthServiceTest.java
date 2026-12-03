@@ -110,4 +110,42 @@ class AuthServiceTest {
     void trimsUsername() {
         assertNotNull(a.login("  admin  ", "zing@123"));
     }
+
+    /**
+     * 连库模式下「库连不上」必须被当成登录失败，而不是把异常放出去。
+     *
+     * <p><b>这条守的是真实启动时发现的一个缺陷</b>：{@code loadAccount} 只捕获
+     * {@code SQLException | IllegalStateException}，而 Hikari 在「配置了 url 但主机连不通」
+     * 时抛的是 {@code HikariPool$PoolInitializationException} —— 它继承
+     * {@code RuntimeException}，不在这两个类型之下，于是异常穿透到控制器。
+     *
+     * <p>后果不是「登录失败」，而是「登录失败得看不见」：Spring 的 {@code /error}
+     * 转发被鉴权拦截器当成页面请求，改成 302 跳登录页，于是运维看到的是一次
+     * 莫名其妙的跳转，日志里却只有一池连接超时。故这里断言的是
+     * <b>不抛异常</b>（返回 null），而不是某种具体异常类型。
+     */
+    @Test
+    @DisplayName("数据源不可用（连不上）时按登录失败处理，不抛异常")
+    void unreachableDataSourceFailsLoginQuietly() {
+        // 关键差异：这里给的是**有 url 但连不通**的数据源，而不是 url 为空。
+        //
+        // 两者抛的异常完全不同类型：
+        //   url 为空            → IllegalStateException（本项目自己抛的，已被捕获）
+        //   url 有值但连不通     → HikariPool$PoolInitializationException（RuntimeException 子类）
+        // 只有后者能暴露「catch 只写了两类」的漏洞。端口用 1（几乎不可能有服务），
+        // 连接超时压到 1 秒以内，避免这条用例拖慢构建。
+        com.ccr.config.DataSourceProperties props = new com.ccr.config.DataSourceProperties();
+        com.ccr.config.DataSourceProperties.Research research =
+                new com.ccr.config.DataSourceProperties.Research();
+        research.setUrl("jdbc:mysql://127.0.0.1:1/none?connectTimeout=500");
+        research.setUsername("nobody");
+        research.setPassword("nobody");
+        props.setResearch(research);
+
+        AuthService dbMode = new AuthService(new com.ccr.db.DataSourceRegistry(props));
+
+        assertDoesNotThrow(() -> dbMode.login("admin", "zing@123"),
+                "库连不上时不得让异常穿透（否则 /error 转发会把 500 变成 302）");
+        assertNull(dbMode.login("admin", "zing@123"), "拿不到账号就是登录失败");
+    }
 }

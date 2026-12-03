@@ -14,6 +14,23 @@ spring:
   main:
     # 启动自检失败时直接退出，不要保留 Web 容器半可用
     web-application-type: servlet
+  servlet:
+    multipart:
+      # 文献 CSV 导入（/api/literature/import）是本站唯一的上传入口。
+      # 20MB 对应约 6 万行二十列的文献：722 条的种子 CSV 是 1.6MB，
+      # 而 LiteratureImportService.MAX_ROWS 卡在 2 万行（约 5MB），
+      # 所以 20MB 是「文件本身没坏，但行数超了」与「文件坏了」的分界余量。
+      #
+      # 为什么显式写出来而不是用 Spring 的默认值（1MB / 10MB）：
+      # 默认值下，一份 1.6MB 的正常种子文件会被容器在进入控制器<b>之前</b>
+      # 拒掉，抛的是 MaxUploadSizeExceededException，页面只能看到
+      # 一个 500 —— 而真正的原因（上限太小）在日志里也只是一行堆栈。
+      max-file-size: 20MB
+      max-request-size: 20MB
+      # 延迟解析：不写这一项时，Spring 会在过滤链阶段就把 multipart 拆完，
+      # 于是「越权用户上传 20MB」也会被完整解包到磁盘再被 403 拦下。
+      # 延迟解析后，控制器不碰 file.getBytes() 就不会落盘。
+      resolve-lazily: true
 
 management:
   endpoints:

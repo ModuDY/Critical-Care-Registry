@@ -17,8 +17,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * 少给一项 → 某个角色的按钮点了 403，而报错只会说「限管理员」。
  * 两者都不会在编译期或集成测试里暴露，只会被某个具体的人在某天撞到。
  *
- * <p>本测试逐个角色把 11 项能力全部断言一遍（不是只断言「关心的那几项」）：
+ * <p>本测试逐个角色把能力清单全部断言一遍（不是只断言「关心的那几项」）：
  * 只断言 DATA_ENTRY 的话，将来有人「顺手」把 EXIT 打开给 ENTERER 也不会红。
+ * 能力项数<b>不写成字面量</b>：每次新增一项都要回来改数字，改漏了就是一条
+ * 永远为假的「覆盖度」断言 —— 断言本身成了维护负担，比不写更糟。
  */
 class RolePolicyTest {
 
@@ -42,6 +44,8 @@ class RolePolicyTest {
         assertFalse(RolePolicy.can(r, RolePolicy.Capability.ACL_MANAGE));
         assertFalse(RolePolicy.can(r, RolePolicy.Capability.WRITE),
                 "ENTERER 不是「VIEWER + 写」：它只能往一个受限入口写，不能建数据集/出包");
+        assertFalse(RolePolicy.can(r, RolePolicy.Capability.LITERATURE_MANAGE),
+                "文献导入改的是全院共用的参照库，不能随写权限一起下放");
     }
 
     @Test
@@ -77,7 +81,18 @@ class RolePolicyTest {
     }
 
     @Test
-    @DisplayName("capabilities 快照覆盖全部 11 项，且键名就是枚举名")
+    @DisplayName("文献导入只有 ADMIN：连 PI 也没有（它改的是全院共用参照库）")
+    void literatureManageIsAdminOnly() {
+        assertTrue(RolePolicy.can("ADMIN", RolePolicy.Capability.LITERATURE_MANAGE));
+        for (String r : new String[]{"PI", "RA", "ANALYST", "VIEWER", "ENTERER"}) {
+            assertFalse(RolePolicy.can(r, RolePolicy.Capability.LITERATURE_MANAGE),
+                    r + " 不该能导入文献：WRITE 管的是自己课题内的资产，"
+                            + "而文献库导入一次全院检索结果都变，且没有回退路径");
+        }
+    }
+
+    @Test
+    @DisplayName("capabilities 快照覆盖全部能力，且键名就是枚举名")
     void capabilitiesSnapshot() {
         Map<String, Boolean> caps = RolePolicy.capabilities("ENTERER");
         assertEquals(RolePolicy.Capability.values().length, caps.size(),
@@ -87,6 +102,10 @@ class RolePolicyTest {
         assertEquals(Boolean.FALSE, caps.get("EXPORT"));
         // 前端按枚举名取，不在前端维护第二份矩阵
         assertTrue(caps.containsKey("DATASET_BUILD"));
+        // 新增项也必须真的下发，否则「上传 CSV」区块永远不显示 ——
+        // 而管理员不会认为这是「权限没给」，只会认为「上传功能没做」
+        assertEquals(Boolean.FALSE, caps.get("LITERATURE_MANAGE"));
+        assertEquals(Boolean.TRUE, RolePolicy.capabilities("ADMIN").get("LITERATURE_MANAGE"));
     }
 
     @Test

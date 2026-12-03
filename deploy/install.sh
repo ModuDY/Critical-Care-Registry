@@ -467,9 +467,9 @@ fi
 # 而这里每项都绑定了具体脚本，将来脚本变动只需同步这份清单。
 # ⚠️ 新增脚本时必须同时改三处：这里、下面的 SQL_FILES、以及 tools/pack.js 的 expected。
 #    只改其中一处会出现「脚本执行了但复核不查」或「打包时判定缺脚本」两种不一致。
-KEY_TABLES="map_patient,job_etl_task,dim_stay,fact_observation,derived_sofa,stg_observe_module_item_record,stg_patient_info_lis_item,stg_advice_execute,stg_doc_record_score,job_etl_checkpoint,job_table_stat,fact_medication,job_sys_user,fact_observation_revision,research_project,research_dataset,research_export,job_etl_watermark,derived_fluid,research_dataset_manifest,research_pack_task,research_project_member,research_dataset_acl,job_audit_log,stg_diagnosis,fact_diagnosis,research_project_step,research_topic,research_topic_tag,research_topic_tag_rel,research_topic_project,research_topic_achievement,job_notify_message,job_notify_rule,job_notify_channel,job_datasource,job_home_pref,job_home_saved_search,job_home_content,job_notify_pref,research_tag_bind,research_topic_dataset,job_etl_task_ctrl,research_variable_def"
-KEY_TOTAL=44
-# 34 份建表脚本，按编号顺序执行（顺序 = 依赖顺序，不要随意调整）
+KEY_TABLES="map_patient,job_etl_task,dim_stay,fact_observation,derived_sofa,stg_observe_module_item_record,stg_patient_info_lis_item,stg_advice_execute,stg_doc_record_score,job_etl_checkpoint,job_table_stat,fact_medication,job_sys_user,fact_observation_revision,research_project,research_dataset,research_export,job_etl_watermark,derived_fluid,research_dataset_manifest,research_pack_task,research_project_member,research_dataset_acl,job_audit_log,stg_diagnosis,fact_diagnosis,research_project_step,research_topic,research_topic_tag,research_topic_tag_rel,research_topic_project,research_topic_achievement,job_notify_message,job_notify_rule,job_notify_channel,job_datasource,job_home_pref,job_home_saved_search,job_home_content,job_notify_pref,research_tag_bind,research_topic_dataset,job_etl_task_ctrl,research_variable_def,research_literature"
+KEY_TOTAL=45
+# 35 份建表脚本，按编号顺序执行（顺序 = 依赖顺序，不要随意调整）
 # ⚠️ 这个数字由 SqlManifestTest 断言与数组实际长度一致——新增脚本时忘了改它就会红。
 #    写死数字而不是让它只存在于 ${#SQL_FILES[@]} 里，是因为现场断电中断后运维要靠
 #    「应该跑了 20 份」和日志里「已跑 12 份」对账；文档里搜不到的数字没法对账。
@@ -612,6 +612,13 @@ SQL_FILES=(
   # 变量字典页与升级前完全一致。但那意味着「运营改过的名字一个都不生效」，
   # 而页面上没有任何东西提示这件事，故必须自动执行。
   "038_variable_def.sql"
+  # 040 是文献库（research_literature）：离线导入的文献元数据。
+  # **必须自动建**：新装库装完就该有这个模块的入口，而不是让管理员先发现
+  # 「上传报错」再去翻文档找脚本。纯建表，不含任何 INSERT，跑空库也安全。
+  # 表空时页面显示「库中暂无文献，请联系管理员导入」，不是 500。
+  # 种子数据（041_literature_seed.sql）**不在本清单**：722 条 INSERT 属于
+  # 内容而非结构，且各院要导入的学科范围不同，必须由管理员按需执行。
+  "040_literature.sql"
 )
 # 可选脚本：**刻意不放进 SQL_FILES**，部署时绝不自动执行。
 #
@@ -661,6 +668,21 @@ OPTIONAL_SQL_FILES=(
   # 只有 dm 侧有这一份：MySQL 侧（A 院）的源 id 是 BIGINT 自增，
   # 没有 UUID 混入问题，游标口径不变。
   "039_v148_full_reload_prep.sql"
+  # 041 是文献库的种子数据（722 条真实文献，Europe PMC 抓取）。
+  #
+  # **绝不能自动执行**——它不是建表，是 722 条 INSERT：
+  #   ① 全新库跑了，管理员第一次打开文献页就会看到 722 条别人挑的文献，
+  #      而他会以为是本院的数据，分不清哪些是「平台带的样例」；
+  #   ② 各院要导入的学科范围不同（有的做脓毒症、有的做 AKI、有的只做
+  #      COVID 后遗症），铺一批通用文献只会让「先删掉再导自己的」变成第一步；
+  #   ③ 它 2.7 MB / 722 条语句，装机日志会被淹掉，而这一步本来是「可选」的。
+  #
+  # 那为什么还要随包交付：内网没有出网通道，抓取脚本跑不了。
+  # 若完全不带数据，管理员装完只能看到一个空库，而「空库」与
+  # 「导入通道坏了」在页面上长得一样。带上它，现场才有东西可试通流程。
+  # 正确用法写在这份脚本的文件头：管理员按需 `DbInit --exec`，
+  # 或干脆走页面上传（推荐，会留导入批次号）。
+  "041_literature_seed.sql"
 )
 
 # ---------- 1. 环境检查 ----------

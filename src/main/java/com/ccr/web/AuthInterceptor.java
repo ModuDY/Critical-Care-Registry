@@ -62,6 +62,12 @@ public class AuthInterceptor implements HandlerInterceptor {
 
     private boolean isPublic(String path) {
         return path.equals("/")
+                // ⚠️ /error 必须放行：Spring 把未处理异常转发到这里渲染错误页。
+                // 不放行时它会被下面的「页面请求」分支接住，一次 500 被改写成
+                // 302 跳登录页 —— 现场看到的是「被踢回登录」，真实原因只剩日志。
+                // 错误页不含任何业务数据（生产 profile 下不显示堆栈），
+                // 放行它的风险面只是「能看到错误码」。详见 AuthInterceptorErrorPathTest。
+                || path.equals("/error")
                 || path.startsWith("/login.html")
                 || path.startsWith("/css/")
                 || path.startsWith("/js/")

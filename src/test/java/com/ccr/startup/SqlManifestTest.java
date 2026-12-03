@@ -53,7 +53,11 @@ class SqlManifestTest {
             // 029 是课题五步的证据表。缺表不会让页面报错——ProjectService 会降级
             // 返回 degraded，工作台照常显示，只是「定变量/出表/出包」三步静默退回
             // 浏览器本地存储。那种缺失最难发现：功能看起来在，跨设备一用就没了。
-            "029_project_step.sql"));
+            "029_project_step.sql",
+            // 040 是文献库。缺表时页面走「库中暂无文献」空态（不 500），
+            // 但管理员一上传就报 SQL 错误 —— 而这条路径要等到有人真去导入
+            // 才会被触发，验收时很可能没人试。纯建表、无 DML，自动执行零风险。
+            "040_literature.sql"));
 
     /**
      * 刻意不自动执行的脚本，以及各自的原因。
@@ -62,7 +66,11 @@ class SqlManifestTest {
     private static final Set<String> MUST_NOT_AUTO_RUN = new LinkedHashSet<>(Set.of(
             "017_perf_index.sql",           // 大表建索引，按需 opt-in
             "018_factor_batch_dedup.sql",   // 含真实 DELETE，一次性数据修复
-            "020_fact_pk_drop_batch.sql")); // 存量库升级，要重建整表 + 停 ETL
+            "020_fact_pk_drop_batch.sql",   // 存量库升级，要重建整表 + 停 ETL
+            // 041 是文献种子数据。不是「危险」，而是「该由管理员决定导不导」：
+            // 自动灌进去，页面第一次打开就是 722 条通用文献，而管理员会以为
+            // 那是本院数据。数据的内容决策不该发生在装机器的时候。
+            "041_literature_seed.sql"));
 
     /** 从 shell 的 {@code NAME=( "a" "b" )} 块里取出带引号的 .sql 文件名 */
     private static Set<String> shArray(String script, String varName) {

@@ -1178,6 +1178,7 @@ for (const dialect of ['mysql', 'dm']) {
     '033_home.sql', '034_notify.sql',
     '035_tags.sql', '036_etl_ctrl.sql',
     '037_pack_extra_figures.sql', '038_variable_def.sql',
+    '040_literature.sql',
   ];
   const miss = expected.filter((f) => !files.includes(f));
   if (miss.length) die(`sql/${dialect} 缺脚本: ${miss.join(', ')}`);
@@ -1203,6 +1204,10 @@ for (const dialect of ['mysql', 'dm']) {
   const optional = [
     '017_perf_index.sql', '018_factor_batch_dedup.sql', '020_fact_pk_drop_batch.sql',
     '024_stay_flags_unknown.sql',
+    // 041 是文献库种子数据（722 条 INSERT）。随包交付但不自动执行：
+    // 内网抓不了数据，不带就等于「装完是个空库」；但各院学科范围不同，
+    // 自动灌一遍只会让「先清掉再导自己的」成为第一步。见 install.sh 同项注释。
+    '041_literature_seed.sql',
   ];
   if (dialect === 'dm') {
     optional.push('039_v148_full_reload_prep.sql');

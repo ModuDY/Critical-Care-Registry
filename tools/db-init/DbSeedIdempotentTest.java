@@ -95,9 +95,14 @@ public final class DbSeedIdempotentTest {
         // 只测 013 等于只锁住一扇门 —— 后来新增的种子照样能在重跑时撞唯一键。
         // 035 的 INSERT 是「老表迁新表」，本来就是 INSERT ... SELECT ... WHERE
         // NOT EXISTS，一并纳入，防止将来被改成裸插入。
+        // 041 是文献种子（722 条 INSERT，由 scripts/lit_make_seed_sql.py 生成）。
+        // **必须纳入**：它条数最多，一条漏守卫就整轮重跑 rc=1；
+        // 而它是「可选脚本」，平时不跑，一旦有人手抖改了生成脚本
+        // （比如为了「提速」改成多行 VALUES），没有这条测试就永远发现不了。
         String[] seeded = {
             "013_sys_user.sql", "028_topics.sql", "030_notify.sql",
-            "033_home.sql", "034_notify.sql", "035_tags.sql"
+            "033_home.sql", "034_notify.sql", "035_tags.sql",
+            "041_literature_seed.sql"
         };
         for (String d : dialects) {
             for (String f : seeded) {

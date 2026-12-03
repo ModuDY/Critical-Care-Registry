@@ -1,0 +1,1256 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>文献检索 · 重症科研数据平台</title>
+    <link rel="stylesheet" href="/css/app.css?v=6.1">
+</head>
+<body>
+
+<div class="shell">
+    <main class="main">
+        <div class="page-head">
+            <div>
+                <div class="eyebrow">研究支撑</div>
+                <h1 class="page-title">文献检索</h1>
+                <!--
+                  副标题必须把「离线」「快照」两件事写在首屏。
+                  这一页面最容易被误读的地方就是：读者会以为引用数是实时的、
+                  以为搜不到等于这片领域没人写过。两句话放在这里，
+                  比写进帮助文档有用——没人会去看帮助文档。
+                -->
+                <p class="page-desc">离线文献库。引用数为导入时的快照，不是实时值。</p>
+            </div>
+            <div class="page-actions" id="pageActions"></div>
+        </div>
+
+        <div id="noticeSlot"></div>
+
+        <div class="kpis k4" id="kpis"></div>
+        <div id="kpiNote"></div>
+
+        <!-- 库概览：全库口径的构成图，与检索结果无关。
+             列表一页只有 20 条，拿它画分布是把样本当总体 ——
+             这里的数据来自 /api/literature/stats 的全库 GROUP BY。 -->
+        <section class="card" id="libChartCard" hidden>
+            <h2 class="card-title">
+                库概览
+                <span class="count">全库口径，与检索条件无关</span>
+            </h2>
+            <div class="lit-charts">
+                <div>
+                    <div class="lit-chart-t">出版年分布</div>
+                    <div class="chart-wrap lit-chart"><canvas id="yearChart"></canvas></div>
+                </div>
+                <div>
+                    <div class="lit-chart-t">来源通道构成</div>
+                    <div class="chart-wrap lit-chart"><canvas id="sourceChart"></canvas></div>
+                </div>
+                <div>
+                    <div class="lit-chart-t">主要期刊（Top 10）</div>
+                    <div class="chart-wrap lit-chart"><canvas id="journalChart"></canvas></div>
+                </div>
+            </div>
+        </section>
+
+        <!-- 检索与排序 ---------------------------------------------------
+             检索条与排序条分成两块，而不是挤在一行：
+             检索是「我要找什么」，排序是「找到的这批怎么排」，是两件事，
+             而屏幕窄下来时一行放不下两者 —— 那时必然有一边被挤成两行字，
+             看起来像两个无关的控件碰巧挨着。
+        -->
+        <section class="card" id="searchCard">
+            <h2 class="card-title">
+                检索
+                <span class="count" id="libCount"></span>
+            </h2>
+
+            <form class="lit-search" id="searchForm">
+                <!-- 模式切换用真实 radio + label：键盘 Tab 能到、方向键能切、
+                     读屏会念「精确检索，单选，已选中」。用一组按钮自己模拟选中态
+                     则三者都要手写，而且总有一处漏掉。 -->
+                <div class="lit-mode" role="radiogroup" aria-label="检索模式">
+                    <input type="radio" name="mode" id="modeFuzzy" value="FUZZY" checked>
+                    <label for="modeFuzzy">模糊检索</label>
+                    <input type="radio" name="mode" id="modeExact" value="EXACT">
+                    <label for="modeExact">精确检索</label>
+                </div>
+
+                <div class="lit-q">
+                    <input id="q" type="search" class="form-input" autocomplete="off"
+                           placeholder="关键词，多个用空格分开：脓毒症 液体复苏">
+                    <button class="btn btn-primary" id="btnSearch" type="submit">检索</button>
+                </div>
+            </form>
+
+            <!--
+              【这行提示是本页最容易被当成「多余的说明文字」删掉的一句】
+              中文没有分词器，按空格切词意味着「脓毒症患者的液体复苏策略」
+              是一个词元、只能命中连续出现该串的标题。不写这句，
+              用户搜一整句会得到 0 条，然后认为库里没有 —— 那比
+              「检索不好用」坏得多：它会让整个文献库被判定为没用。
+            -->
+            <p class="lit-hint" id="searchHint">
+                多个关键词<b>用空格分开</b>（同时满足才命中）。
+                精确检索可粘贴 DOI、PubMed ID 或完整标题。
+            </p>
+        </section>
+
+        <!-- 结果 ------------------------------------------------------- -->
+        <section class="card" id="resultCard">
+            <h2 class="card-title">
+                结果
+                <span class="count" id="resultCount"></span>
+            </h2>
+
+            <!-- 排序条：key 来自接口的 sorts 数组，页面不维护第二份列表 -->
+            <div class="lit-sorts" id="sorts" role="tablist" aria-label="排序方式"></div>
+
+            <div id="resultSlot"></div>
+            <div class="pager" id="pager" hidden></div>
+        </section>
+
+        <!-- 导入：只有管理员看得到 ---------------------------------------
+             非管理员连 DOM 都不生成。隐藏不是鉴权（接口仍逐个校验），
+             但不隐藏的代价是每个研究者看到一个自己点不动的区块，
+             点一次吃一次 403 —— 那看起来像坏了。
+        -->
+        <section class="card" id="importCard" hidden>
+            <h2 class="card-title">
+                导入文献
+                <span class="count">管理员</span>
+                <button class="link-btn toggle" id="toggleImport" type="button">展开</button>
+            </h2>
+
+            <div id="importBody" hidden>
+                <p class="lit-hint">
+                    CSV 格式，UTF-8 编码（Excel 请选「CSV UTF-8（逗号分隔）」）。
+                    20 列，表头与导出脚本一致；重复的文献按唯一键更新，不会产生第二行。
+                    单次上限 20000 行。
+                </p>
+
+                <form class="lit-import" id="importForm">
+                    <div class="field">
+                        <label for="csvFile">CSV 文件</label>
+                        <input id="csvFile" type="file" name="file" accept=".csv,text/csv">
+                    </div>
+                    <div class="field lit-batch">
+                        <label for="batch">批次号（可留空）</label>
+                        <input id="batch" type="text" class="form-input"
+                               placeholder="留空自动生成，如 20261203-01">
+                    </div>
+                    <button class="btn btn-primary" id="btnImport" type="submit">开始导入</button>
+                </form>
+
+                <div id="importResult"></div>
+            </div>
+        </section>
+    </main>
+</div>
+
+<style>
+    /*
+       本页样式全部限定在 .lit- 前缀下，不改 app.css 里的任何既有类。
+       理由与其它页一致：app.css 被十七个页面共用，为一个页面的局部
+       布局去动全局类，风险面是十七倍。
+    */
+
+    /* 检索条 ---------------------------------------------------------- */
+    .lit-search {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        flex-wrap: wrap;
+    }
+
+    /* 模式切换：容器做成一整块，看起来是「一个控件有两种状态」，
+       而不是「两个互不相干的按钮」。 */
+    .lit-mode {
+        display: inline-flex;
+        align-items: stretch;
+        background: var(--surface-3);
+        border-radius: var(--r-sm);
+        padding: 3px;
+        flex: 0 0 auto;
+    }
+
+    /* radio 本体必须留在文档里（用于键盘与读屏），只把它视觉上移出。
+       用 display:none 会让它从 Tab 序列里消失，键盘用户就切不了模式。 */
+    .lit-mode input {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        opacity: 0;
+        pointer-events: none;
+    }
+
+    .lit-mode label {
+        display: inline-flex;
+        align-items: center;
+        height: 30px;
+        padding: 0 14px;
+        font-size: 13px;
+        font-weight: 500;
+        color: var(--sub);
+        border-radius: var(--r-xs);
+        cursor: pointer;
+        white-space: nowrap;
+        transition: background-color .14s, color .14s;
+    }
+
+    .lit-mode label:hover { color: var(--text); }
+
+    .lit-mode input:checked + label {
+        color: var(--ink);
+        background: var(--surface);
+        box-shadow: var(--shadow-1);
+    }
+
+    /* 焦点环画在 label 上：radio 本身不可见，环画在它身上等于没画 */
+    .lit-mode input:focus-visible + label {
+        outline: 2px solid var(--a1);
+        outline-offset: 1px;
+    }
+
+    .lit-q {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex: 1 1 320px;
+        min-width: 0;
+    }
+
+    /* min-width:0 是这行输入框能被压窄的前提：flex 子项默认 min-width:auto，
+       而 input 的默认宽度（约 170px）会让它在窄屏上把按钮挤出去。 */
+    .lit-q .form-input {
+        flex: 1 1 auto;
+        min-width: 0;
+    }
+
+    .lit-hint {
+        margin: 12px 0 0;
+        font-size: 12px;
+        line-height: 1.7;
+        color: var(--sub);
+    }
+
+    .lit-hint b { color: var(--text-2); font-weight: 600; }
+
+    /* 排序条 ---------------------------------------------------------- */
+    .lit-sorts {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        flex-wrap: wrap;
+        margin-bottom: 14px;
+        padding-bottom: 12px;
+        border-bottom: 1px solid var(--line-2);
+    }
+
+    .lit-sorts:empty { display: none; }
+
+    .lit-sort {
+        height: 28px;
+        padding: 0 12px;
+        font-family: inherit;
+        font-size: 12px;
+        color: var(--sub);
+        background: none;
+        border: 1px solid transparent;
+        border-radius: var(--r-xs);
+        cursor: pointer;
+        white-space: nowrap;
+        transition: color .14s, border-color .14s, background-color .14s;
+    }
+
+    .lit-sort:hover { color: var(--text); background: var(--surface-2); }
+
+    .lit-sort.on {
+        color: var(--a1);
+        border-color: var(--a1-line);
+        background: var(--a1-tint-2);
+        font-weight: 600;
+    }
+
+    .lit-sort:focus-visible { outline: 2px solid var(--a1); outline-offset: 1px; }
+
+    /* 结果卡片 -------------------------------------------------------- */
+    .lit-item {
+        padding: 14px 0;
+        border-bottom: 1px solid var(--line-2);
+    }
+
+    .lit-item:last-child { border-bottom: 0; padding-bottom: 4px; }
+
+    /* 标题可点：点击既展开详情，也是「这篇被关注过」的计数来源 */
+    .lit-title {
+        display: block;
+        width: 100%;
+        padding: 0;
+        margin: 0 0 6px;
+        font-family: inherit;
+        font-size: 15px;
+        font-weight: 600;
+        line-height: 1.5;
+        color: var(--ink);
+        text-align: left;
+        background: none;
+        border: 0;
+        cursor: pointer;
+    }
+
+    .lit-title:hover { color: var(--a1); }
+
+    .lit-title:focus-visible {
+        outline: 2px solid var(--a1);
+        outline-offset: 2px;
+        border-radius: var(--r-xs);
+    }
+
+    .lit-meta {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        flex-wrap: wrap;
+        font-size: 12px;
+        line-height: 1.7;
+        color: var(--sub);
+    }
+
+    /* 用中点分隔而不是给每一项加边框：窄屏换行时边框会变成
+       一行断断续续的竖线，读起来是噪音。 */
+    .lit-meta > span:not(:last-child)::after {
+        content: "·";
+        margin-left: 10px;
+        color: var(--line-strong);
+    }
+
+    .lit-authors {
+        margin: 6px 0 0;
+        font-size: 12px;
+        line-height: 1.7;
+        color: var(--text-2);
+    }
+
+    .lit-facts {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        flex-wrap: wrap;
+        margin-top: 8px;
+        font-size: 12px;
+        color: var(--sub);
+        font-variant-numeric: tabular-nums;
+    }
+
+    .lit-facts b { color: var(--ink); font-weight: 600; }
+
+    /* 快照日期贴在引用数右边，中间不留大空隙：
+       两者在语义上是一件事（「这个数字是那一天的」），
+       分开摆会让读者把它们读成两个独立指标。 */
+    .lit-snap { color: var(--muted); }
+
+    /* 详情展开块 */
+    .lit-detail {
+        margin-top: 12px;
+        padding: 14px 16px;
+        background: var(--surface-2);
+        border-radius: var(--r-sm);
+        font-size: 13px;
+        line-height: 1.8;
+        color: var(--text-2);
+    }
+
+    .lit-detail p { margin: 0 0 10px; }
+    .lit-detail p:last-child { margin-bottom: 0; }
+
+    /* 标识符用等宽：DOI 与 PMID 是要被复制走的字符串，
+       比例字体里 1 与 l、0 与 O 分不开，抄错一个字符就查不到原文。 */
+    .lit-code {
+        font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+        font-size: 12px;
+        padding: 1px 5px;
+        background: var(--surface);
+        border: 1px solid var(--line);
+        border-radius: var(--r-xs);
+        user-select: all;
+    }
+
+    /* 空结果与骨架 */
+    .lit-empty {
+        padding: 28px 0;
+        text-align: center;
+        font-size: 13px;
+        line-height: 1.8;
+        color: var(--sub);
+    }
+
+    /* 库概览图表 -------------------------------------------------------
+       三栏：年份轴要宽（柱多），环图最窄（只有两三个扇区）。
+       与 cohort 页同一套 .chart-wrap + 标题小字的写法。 */
+    .lit-charts {
+        display: grid;
+        grid-template-columns: 1.5fr 1fr 1.5fr;
+        gap: 18px 24px;
+        align-items: start;
+    }
+
+    .lit-chart { height: 220px; }
+
+    .lit-chart-t {
+        font-size: 12px;
+        color: var(--sub);
+        margin-bottom: 6px;
+    }
+
+    /* 导入区 ---------------------------------------------------------- */
+    .lit-import {
+        display: flex;
+        align-items: flex-end;
+        gap: 12px;
+        flex-wrap: wrap;
+        margin-bottom: 14px;
+    }
+
+    .lit-import .field { margin: 0; }
+
+    .lit-import .field label {
+        display: block;
+        margin-bottom: 5px;
+        font-size: 12px;
+        color: var(--sub);
+    }
+
+    .lit-batch { flex: 0 1 220px; }
+
+    .lit-import-sum {
+        display: flex;
+        align-items: center;
+        gap: 16px;
+        flex-wrap: wrap;
+        padding: 12px 14px;
+        border-radius: var(--r-sm);
+        background: var(--surface-2);
+        font-size: 13px;
+        color: var(--text-2);
+    }
+
+    .lit-import-sum b { color: var(--ink); font-variant-numeric: tabular-nums; }
+
+    .lit-err-table {
+        width: 100%;
+        margin-top: 10px;
+        border-collapse: collapse;
+        font-size: 12px;
+    }
+
+    .lit-err-table th,
+    .lit-err-table td {
+        padding: 5px 8px;
+        text-align: left;
+        border-bottom: 1px solid var(--line-2);
+        vertical-align: top;
+    }
+
+    .lit-err-table th {
+        font-weight: 600;
+        color: var(--sub);
+        background: var(--surface-2);
+    }
+
+    .lit-err-table td:first-child {
+        width: 72px;
+        font-variant-numeric: tabular-nums;
+        color: var(--muted);
+    }
+
+    /* 分页条：与队列页同一套视觉，本页单独定义是因为那一套写在
+       cohort.html 的 <style> 里，不在 app.css —— 加进 app.css 会
+       影响十七个页面，而这里只需要这几条。 */
+    .pager {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        flex-wrap: wrap;
+        margin-top: 14px;
+        padding-top: 12px;
+        border-top: 1px solid var(--line-2);
+    }
+
+    .pg-info {
+        font-size: 12px;
+        color: var(--sub);
+        font-variant-numeric: tabular-nums;
+    }
+
+    .pg-nav { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+
+    .pg-btn {
+        min-width: 30px;
+        height: 28px;
+        padding: 0 9px;
+        border: 1px solid var(--line-strong);
+        border-radius: var(--r-xs);
+        background: var(--surface);
+        color: var(--text-2);
+        font-family: inherit;
+        font-size: 13px;
+        font-variant-numeric: tabular-nums;
+        cursor: pointer;
+        transition: border-color .14s, color .14s, background-color .14s;
+    }
+
+    .pg-btn:hover:not(:disabled) { border-color: var(--a1); color: var(--a1); }
+    .pg-btn:focus-visible { outline: 2px solid var(--a1); outline-offset: 1px; }
+    .pg-btn:disabled { color: var(--muted); cursor: default; background: var(--surface-2); }
+
+    .pg-btn.on {
+        background: var(--a1);
+        border-color: var(--a1);
+        color: #FFFFFF;
+        font-weight: 600;
+    }
+
+    .pg-gap { color: var(--muted); font-size: 13px; padding: 0 2px; }
+
+    /* 窄屏 ------------------------------------------------------------
+       965px 是本页最容易出事的宽度：模式切换（约 190px）+ 输入框
+       + 检索按钮挤在一行还剩不下，flex-wrap 会把按钮单独甩到第二行，
+       看起来像两个无关的控件。这里让输入框优先占满整行。
+       不写这一段时出现过「检索」按钮被压成竖排单字（每个字一行）。
+    */
+    @media (max-width: 1020px) {
+        .lit-q { flex: 1 1 100%; }
+        .lit-mode { flex: 1 1 100%; justify-content: flex-start; }
+        .lit-charts { grid-template-columns: 1fr 1fr; }
+    }
+
+    @media (max-width: 640px) {
+        .lit-import { align-items: stretch; }
+        .lit-batch { flex: 1 1 100%; }
+        .lit-item { padding: 12px 0; }
+        .lit-meta { font-size: 12px; }
+        .lit-charts { grid-template-columns: 1fr; }
+    }
+</style>
+
+<script src="/js/vendor/chart.umd.js?v=4.7"></script>
+<script src="/js/app.js?v=6.1"></script>
+<script>
+    (async function () {
+        var session = await CCR.shell('literature');
+
+        var canImport = !!(session && session.capabilities
+            && session.capabilities.LITERATURE_MANAGE);
+
+        var noticeSlot = document.getElementById('noticeSlot');
+        var kpiSlot = document.getElementById('kpis');
+        var kpiNote = document.getElementById('kpiNote');
+        var resultSlot = document.getElementById('resultSlot');
+        var pager = document.getElementById('pager');
+        var sortsSlot = document.getElementById('sorts');
+        var libCount = document.getElementById('libCount');
+        var resultCount = document.getElementById('resultCount');
+        var form = document.getElementById('searchForm');
+        var qInput = document.getElementById('q');
+
+        // 当前检索状态。翻页与切排序都改它，然后重新请求 —— 三者共用一份，
+        // 任何一处各自维护状态都会导致「切了排序，翻页后又变回去」。
+        var state = { q: '', mode: 'FUZZY', sort: '', page: 1, size: 20 };
+        var last = null;      // 上一次接口响应的原样，供翻页时复用页面信息
+        var openId = null;    // 当前展开详情的 id
+
+        var PAGE_SIZE = 20;
+
+        // ---------------- 导航里不显示「文献检索」以外的入口 ----------
+
+        // ---------------- 首屏 ----------------
+        renderKpisEmpty();
+        await run('');
+        renderLibStats();
+
+        // ---------------- 库概览图表 ----------------
+        // 配色与 quality/cohort 同一套令牌值：十七页看起来是一个系统
+        var LC = {
+            a1: '#1A5C97', ok: '#12805C', warn: '#A96A11',
+            grid: '#EEF2F6', axis: '#D2DAE3', tick: '#5D6B7A'
+        };
+        // 环图多扇区配色：从令牌里取，不足循环——来源通道最多四类，够用
+        var LC_DONUT = ['#1A5C97', '#12805C', '#A96A11', '#B03A34', '#5D6B7A'];
+
+        function fmtN(n) {
+            return Number(n).toLocaleString('zh-CN');
+        }
+
+        /**
+         * 库概览：年份分布（直条）、来源通道构成（环图）、期刊 Top10（横条）。
+         *
+         * <p>口径是「全库」，不是「当前检索结果」——列表一页只有 20 条，
+         * 拿它画分布是把样本当总体。数据来自 /api/literature/stats 的
+         * 全库 GROUP BY，与下方的检索互不影响，也不随检索刷新。
+         *
+         * <p>聚合失败（040 未执行）时静默隐藏整张卡：检索页的降级提示
+         * 已经写在 noticeSlot，同一句红条不必出现两次。
+         */
+        async function renderLibStats() {
+            var card = document.getElementById('libChartCard');
+            try {
+                var data = await CCR.api('/api/literature/stats');
+                if (data.degraded || !data.total) {
+                    return; // 空库不该有概览图：留空比画一排 0 更诚实
+                }
+                card.hidden = false;
+
+                var byYear = data.byYear || [];
+                new Chart(document.getElementById('yearChart').getContext('2d'), {
+                    type: 'bar',
+                    data: {
+                        labels: byYear.map(function (r) { return String(r.key); }),
+                        datasets: [{
+                            data: byYear.map(function (r) { return r.n; }),
+                            backgroundColor: LC.a1, borderWidth: 0
+                        }]
+                    },
+                    options: {
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        animation: { duration: 0 },
+                        plugins: {
+                            legend: { display: false },
+                            tooltip: {
+                                padding: 10,
+                                displayColors: false,
+                                backgroundColor: '#0B131C',
+                                callbacks: {
+                                    label: function (c) {
+                                        return fmtN(c.parsed.y) + ' 篇';
+                                    }
+                                }
+                            }
+                        },
+                        scales: {
+                            x: {
+                                grid: { display: false },
+                                border: { color: LC.axis },
+                                ticks: { color: LC.tick, font: { size: 11 } }
+                            },
+                            y: {
+                                grid: { color: LC.grid },
+                                border: { color: LC.axis },
+                                beginAtZero: true,
+                                ticks: {
+                                    color: LC.tick,
+                                    font: { size: 11 },
+                                    precision: 0,
+                                    callback: function (v) {
+                                        return v >= 10000 ? (v / 10000) + '万' : String(v);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                });
+
+                // 环图中心写全库总篇数：扇区形状读不出比例数字，中心数字才是读数
+                var total = data.total;
+                var centerText = {
+                    id: 'litCenterText',
+                    afterDraw: function (ch) {
+                        var meta = ch.getDatasetMeta(0);
+                        if (!meta || !meta.data || !meta.data[0]) {
+                            return;
+                        }
+                        var x = meta.data[0].x, y = meta.data[0].y;
+                        var ctx = ch.ctx;
+                        ctx.save();
+                        ctx.textAlign = 'center';
+                        ctx.textBaseline = 'middle';
+                        ctx.fillStyle = LC.a1;
+                        ctx.font = '600 18px ' + (CCR.fontMono || 'monospace');
+                        ctx.fillText(fmtN(total), x, y - 8);
+                        ctx.fillStyle = LC.tick;
+                        ctx.font = '11px sans-serif';
+                        ctx.fillText('全库篇数', x, y + 12);
+                        ctx.restore();
+                    }
+                };
+                var bySource = data.bySource || [];
+                new Chart(document.getElementById('sourceChart').getContext('2d'), {
+                    type: 'doughnut',
+                    data: {
+                        labels: bySource.map(function (r) { return String(r.key); }),
+                        datasets: [{
+                            data: bySource.map(function (r) { return r.n; }),
+                            backgroundColor: bySource.map(function (r, i) {
+                                return LC_DONUT[i % LC_DONUT.length];
+                            }),
+                            borderWidth: 0
+                        }]
+                    },
+                    options: {
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        animation: { duration: 0 },
+                        cutout: '62%',
+                        plugins: {
+                            legend: {
+                                position: 'bottom',
+                                labels: {
+                                    color: LC.tick,
+                                    font: { size: 11 },
+                                    boxWidth: 10,
+                                    boxHeight: 10
+                                }
+                            },
+                            tooltip: {
+                                padding: 10,
+                                displayColors: false,
+                                backgroundColor: '#0B131C',
+                                callbacks: {
+                                    label: function (c) {
+                                        return c.label + ' ' + fmtN(c.parsed) + ' 篇（'
+                                            + (total ? (c.parsed / total * 100).toFixed(1) : '0')
+                                            + '%）';
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    plugins: [centerText]
+                });
+
+                // 期刊名很长（英文全名几十个字符），横条 + 截断才放得下；
+                // 截断不是丢信息——悬停提示里放全名。
+                var byJournal = data.byJournal || [];
+                var JOURNAL_MAX = 26;
+                new Chart(document.getElementById('journalChart').getContext('2d'), {
+                    type: 'bar',
+                    data: {
+                        labels: byJournal.map(function (r) {
+                            var s = String(r.key);
+                            return s.length > JOURNAL_MAX
+                                ? s.slice(0, JOURNAL_MAX - 1) + '…' : s;
+                        }),
+                        datasets: [{
+                            data: byJournal.map(function (r) { return r.n; }),
+                            backgroundColor: LC.ok, borderWidth: 0
+                        }]
+                    },
+                    options: {
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        animation: { duration: 0 },
+                        indexAxis: 'y',
+                        plugins: {
+                            legend: { display: false },
+                            tooltip: {
+                                padding: 10,
+                                displayColors: false,
+                                backgroundColor: '#0B131C',
+                                callbacks: {
+                                    title: function (items) {
+                                        // tooltip 标题放全名，轴标签放截断名
+                                        var i = items[0].dataIndex;
+                                        return String(byJournal[i].key);
+                                    },
+                                    label: function (c) {
+                                        return fmtN(c.parsed.x) + ' 篇';
+                                    }
+                                }
+                            }
+                        },
+                        scales: {
+                            x: {
+                                grid: { color: LC.grid },
+                                border: { color: LC.axis },
+                                beginAtZero: true,
+                                ticks: {
+                                    color: LC.tick,
+                                    font: { size: 11 },
+                                    precision: 0,
+                                    callback: function (v) {
+                                        return v >= 10000 ? (v / 10000) + '万' : String(v);
+                                    }
+                                }
+                            },
+                            y: {
+                                grid: { display: false },
+                                border: { color: LC.axis },
+                                ticks: { color: LC.tick, font: { size: 11 } }
+                            }
+                        }
+                    }
+                });
+            } catch (e) {
+                // 聚合接口挂掉不该让检索也用不了：静默隐藏，检索照常
+                card.hidden = true;
+            }
+        }
+
+        // ---------------- 事件 ----------------
+
+        form.addEventListener('submit', function (e) {
+            e.preventDefault();
+            run(qInput.value);
+        });
+
+        // 模式切换后立刻重跑：留着旧结果会让人以为「切了模式但结果没变」——
+        // 尤其精确模式常常是 0 条，与模糊模式的几十条并列时极易误读。
+        Array.prototype.forEach.call(
+            document.querySelectorAll('.lit-mode input'),
+            function (r) {
+                r.addEventListener('change', function () {
+                    if (r.checked) run(qInput.value);
+                });
+            });
+
+        // 排序条走事件委托：排序条会被重绘，逐个绑定会累积监听器
+        sortsSlot.addEventListener('click', function (ev) {
+            var b = ev.target.closest('button[data-sort]');
+            if (!b) return;
+            var key = b.getAttribute('data-sort');
+            if (key === state.sort) return;
+            state.sort = key;
+            // 切排序回到第 1 页：停在第 3 页会让人以为「排序没变」——
+            // 其实第 3 页的内容在新排序下本来就不同，只是他没看见前面两页。
+            state.page = 1;
+            run(state.q);
+        });
+
+        pager.addEventListener('click', function (ev) {
+            var b = ev.target.closest('button[data-page]');
+            if (!b || b.disabled) return;
+            var p = Number(b.getAttribute('data-page'));
+            if (!p || p === state.page) return;
+            state.page = p;
+            run(state.q);
+        });
+
+        // ---------------- 检索 ----------------
+
+        async function run(q) {
+            state.q = q == null ? '' : String(q);
+            try {
+                var data = await CCR.api('/api/literature?mode=' + encodeURIComponent(state.mode)
+                    + '&q=' + encodeURIComponent(state.q)
+                    + '&sort=' + encodeURIComponent(state.sort)
+                    + '&page=' + state.page + '&size=' + PAGE_SIZE);
+                last = data;
+                // 接口会把非法 mode/sort 回落成 FUZZY/RELEVANCE 并回显，
+                // 这里以回显为准 —— 否则页面上的高亮与后端实际口径会不一致，
+                // 而那种不一致在界面上完全看不出来。
+                state.mode = data.mode || state.mode;
+                state.sort = data.sort === 'RELEVANCE' ? '' : (data.sort || '');
+                state.page = data.page || 1;
+                render(data);
+            } catch (e) {
+                resultSlot.innerHTML = '';
+                resultSlot.appendChild(CCR.errorNotice(e.message || '检索请求失败'));
+                pager.hidden = true;
+                sortsSlot.innerHTML = '';
+                libCount.textContent = '';
+                resultCount.textContent = '';
+                renderKpisEmpty();
+            }
+        }
+
+        function render(data) {
+            renderNotice(data);
+            renderKpis(data);
+            renderSorts(data.sorts || []);
+            renderRows(data);
+            renderPager(data);
+        }
+
+        function renderNotice(data) {
+            noticeSlot.innerHTML = '';
+            // 降级（表不存在 / 连不上库）必须说清是哪一份脚本没跑。
+            // 只说「加载失败」会让人去查网络，而那并不是原因。
+            if (data.degraded) {
+                noticeSlot.appendChild(CCR.warnNotice(
+                    data.note || '文献表不可读，请确认 040_literature.sql 已执行。'));
+                return;
+            }
+            // 截断提示：不说明的话，「共 5000 条」会被当成全量。
+            if (data.truncated && data.note) {
+                noticeSlot.appendChild(CCR.warnNotice(data.note));
+            }
+        }
+
+        function renderKpis(data) {
+            var rows = data.rows || [];
+            var items = [
+                {
+                    label: '库中文献',
+                    value: data.rowTotal != null ? CCR.n(data.rowTotal)
+                        : (data.total != null ? CCR.n(data.total) : '—'),
+                    note: '已导入并可通过检索取到的篇数'
+                },
+                {
+                    label: '本次命中',
+                    value: CCR.n(data.total || 0),
+                    note: data.q || state.q
+                        ? '当前检索条件下的结果数'
+                        : '尚未输入关键词'
+                },
+                {
+                    label: '引用数',
+                    value: rows.length ? CCR.n(maxCited(rows)) : '—',
+                    note: '当前结果中的最高值，导入时快照'
+                },
+                {
+                    label: '快照截至',
+                    value: snapshotLabel(rows),
+                    note: '引用数与作者数的抓取日期'
+                }
+            ];
+            CCR.renderKpiBand(kpiSlot, items);
+            kpiNote.innerHTML = '';
+        }
+
+        function renderKpisEmpty() {
+            CCR.renderKpiBand(kpiSlot, [
+                { label: '库中文献', value: '—', note: '正在读取' },
+                { label: '本次命中', value: '—', note: '正在读取' },
+                { label: '引用数', value: '—', note: '正在读取' },
+                { label: '快照截至', value: '—', note: '正在读取' }
+            ]);
+        }
+
+        function maxCited(rows) {
+            var m = 0;
+            rows.forEach(function (r) { if (r.citedByCount > m) m = r.citedByCount; });
+            return m;
+        }
+
+        /**
+         * 快照月份的展示值。
+         *
+         * 取结果里出现最多的那个月份，而不是「最新」或「最早」：
+         * 一次导入通常只有一个快照日，取众数即那一日；
+         * 多批导入混杂时，众数代表的是「大部分数据截止到什么时候」——
+         * 这比取极值更不容易让人误读（取最新会让人以为全库都是新的）。
+         */
+        function snapshotLabel(rows) {
+            var cnt = {};
+            var best = null;
+            var bestN = 0;
+            rows.forEach(function (r) {
+                var m = r.snapshotMonth;
+                if (!m) return;
+                cnt[m] = (cnt[m] || 0) + 1;
+                if (cnt[m] > bestN) { bestN = cnt[m]; best = m; }
+            });
+            return best || '—';
+        }
+
+        function renderSorts(sorts) {
+            if (!sorts.length) {
+                sortsSlot.innerHTML = '';
+                return;
+            }
+            // 排序条的第一项是「不排序」的落点（相关度 = 引用数降序）。
+            // 不把它做成一个可点项，用户切到「最新」之后就没有办法回到默认，
+            // 而那正是「我只是想看看原样」时唯一的动作。
+            var html = '<button type="button" class="lit-sort' + (state.sort ? '' : ' on') + '"' +
+                ' data-sort=""' + (state.sort ? '' : ' aria-selected="true"') +
+                ' role="tab">默认</button>';
+            sorts.forEach(function (s) {
+                var on = s.key === state.sort;
+                html += '<button type="button" class="lit-sort' + (on ? ' on' : '') + '"' +
+                    ' data-sort="' + CCR.escape(s.key) + '"' +
+                    (on ? ' aria-selected="true"' : '') +
+                    ' role="tab">' + CCR.escape(s.label) + '</button>';
+            });
+            sortsSlot.innerHTML = html;
+        }
+
+        function renderRows(data) {
+            var rows = data.rows || [];
+            libCount.textContent = data.rowTotal != null
+                ? '库中共 ' + CCR.n(data.rowTotal) + ' 篇' : '';
+            resultCount.textContent = data.total != null
+                ? '共 ' + CCR.n(data.total) + ' 条' : '';
+
+            if (!rows.length) {
+                resultSlot.innerHTML = '';
+                var msg = data.note || '没有匹配的文献。';
+                var d = document.createElement('div');
+                d.className = 'lit-empty';
+                // note 来自后端，可能含用户输入（关键词），必须转义
+                d.innerHTML = CCR.escape(msg);
+                resultSlot.appendChild(d);
+                return;
+            }
+
+            var html = '';
+            rows.forEach(function (r) {
+                html += '<article class="lit-item" data-id="' + r.id + '">' +
+                    '<button type="button" class="lit-title" data-open="' + r.id + '">' +
+                    CCR.escape(r.title) + '</button>' +
+                    '<div class="lit-meta">' +
+                    (r.journalName ? '<span>' + CCR.escape(r.journalName) + '</span>' : '') +
+                    (r.pubYear ? '<span>' + CCR.escape(String(r.pubYear)) + '</span>' : '') +
+                    (citeLine(r)) +
+                    (r.language && r.language !== 'eng'
+                        ? '<span>' + CCR.escape(r.language) + '</span>' : '') +
+                    '</div>' +
+                    (r.authorsText
+                        ? '<p class="lit-authors">' + CCR.escape(r.authorsText) + '</p>'
+                        : '') +
+                    '<div class="lit-facts">' +
+                    '<span>引用 <b>' + CCR.n(r.citedByCount) + '</b>' +
+                    ' <span class="lit-snap">' + snapshotText(r.snapshotMonth) + '</span></span>' +
+                    '<span>作者 <b>' + CCR.n(r.authorCount) + '</b></span>' +
+                    // 机构数只展示不排序：同一科室三种写法很常见，去重不可靠。
+                    // 但「只展示」也得给人一个不去排序的理由，否则下一个人
+                    // 会顺手把它加成第五个排序键。
+                    (r.institutionCount
+                        ? '<span>机构 <b>' + CCR.n(r.institutionCount) + '</b></span>' : '') +
+                    '<span>站内点击 <b>' + CCR.n(r.clickCount) + '</b></span>' +
+                    '</div>' +
+                    '<div class="lit-detail" id="d' + r.id + '" hidden></div>' +
+                    '</article>';
+            });
+            resultSlot.innerHTML = html;
+
+            // 展开状态在新结果里没有意义：换了关键词之后「第 7 条」是另一篇文献。
+            openId = null;
+        }
+
+        /** 卷期页一行。全部缺失时返回空串，不留一个孤零零的分隔点 */
+        function citeLine(r) {
+            var parts = [];
+            if (r.volume) parts.push(r.volume);
+            if (r.issue) parts.push('(' + r.issue + ')');
+            var head = parts.join('');
+            var s = head + (head && r.pages ? ':' : '') + (r.pages || '');
+            return s ? '<span>' + CCR.escape(s) + '</span>' : '';
+        }
+
+        /**
+         * 引用数后面的日期。
+         *
+         * 【这一处是本页唯一必须成对显示的地方】
+         * 「引用 3878」单独出现，三个月后一定会有人拿它当实时数据质问，
+         * 而系统里没有任何东西能自证它是快照。写成「截至 2026-12」之后，
+         * 那个数字的含义就不再依赖读者的记忆。
+         */
+        function snapshotText(month) {
+            return month ? '（截至 ' + CCR.escape(month) + '）' : '（快照日期缺失）';
+        }
+
+        function renderPager(data) {
+            var pages = data.pages || 0;
+            if (pages <= 1) {
+                pager.hidden = true;
+                pager.innerHTML = '';
+                return;
+            }
+            pager.hidden = false;
+
+            var cur = data.page || 1;
+            var nums = '';
+            for (var p = 1; p <= pages; p++) {
+                if (p === 1 || p === pages || Math.abs(p - cur) <= 1) {
+                    nums += '<button class="pg-btn' + (p === cur ? ' on' : '') + '"' +
+                        ' type="button" data-page="' + p + '"' +
+                        (p === cur ? ' aria-current="page"' : '') + '>' + p + '</button>';
+                } else if ((p === 2 && cur > 3) || (p === pages - 1 && cur < pages - 2)) {
+                    nums += '<span class="pg-gap">…</span>';
+                }
+            }
+
+            var from = (cur - 1) * (data.size || PAGE_SIZE) + 1;
+            var to = Math.min(from + (data.rows || []).length - 1, data.total || 0);
+
+            pager.innerHTML = '<span class="pg-info">第 ' + CCR.n(from) + '–' + CCR.n(to) +
+                ' 条，共 ' + CCR.n(data.total || 0) + ' 条</span>' +
+                '<span class="pg-nav">' +
+                '<button class="pg-btn" type="button" data-page="' + (cur - 1) + '"' +
+                (cur === 1 ? ' disabled' : '') + '>上一页</button>' +
+                nums +
+                '<button class="pg-btn" type="button" data-page="' + (cur + 1) + '"' +
+                (cur === pages ? ' disabled' : '') + '>下一页</button>' +
+                '</span>';
+        }
+
+        // ---------------- 点开一条：展开详情 + 记一次点击 ----------------
+
+        resultSlot.addEventListener('click', async function (ev) {
+            var btn = ev.target.closest('[data-open]');
+            if (!btn) return;
+            var id = Number(btn.getAttribute('data-open'));
+            var box = document.getElementById('d' + id);
+            if (!box) return;
+
+            if (openId === id) {
+                box.hidden = true;
+                openId = null;
+                return;
+            }
+
+            // 先展开再取数：点击的反馈必须是即时的，而详情要一次请求。
+            // 反过来（等请求回来再展开）会让人以为点了没反应 ——
+            // 在本地库上差 20ms，在现场的 DM8 上可能是 300ms。
+            box.hidden = false;
+            openId = id;
+
+            // 计数是旁路：失败静默。读者点开一篇文献，不该看到「计数失败」。
+            // sendBeacon 在页面即将跳走时也能发出，但这里没有跳转，
+            // fetch + keepalive 更简单，且能带 Cookie。
+            if (btn.dataset.counted !== '1') {
+                btn.dataset.counted = '1';
+                try {
+                    fetch('/api/literature/' + id + '/click',
+                        { method: 'POST', credentials: 'same-origin', keepalive: true });
+                } catch (e) {
+                    // 故意留空：计数失败不是错误，不打扰读者
+                }
+            }
+
+            if (box.dataset.loaded === '1') return;
+            box.innerHTML = '<span class="muted">正在读取摘要…</span>';
+            try {
+                var data = await CCR.api('/api/literature/' + id);
+                box.innerHTML = detailHtml(data.row);
+                box.dataset.loaded = '1';
+            } catch (e) {
+                box.innerHTML = '';
+                box.appendChild(CCR.errorNotice(e.message || '详情读取失败'));
+            }
+        });
+
+        function detailHtml(r) {
+            if (!r) return '';
+            var out = '';
+            if (r.abstractText) {
+                out += '<p>' + CCR.escape(r.abstractText) + '</p>';
+            } else {
+                out += '<p class="muted">这条记录没有摘要（源库未收录）。</p>';
+            }
+            // 【为什么不做 doi.org 外链】
+            // 本系统内网部署，点了也打不开 —— 而一个点了没反应的外链
+            // 比没有链接更让人困惑。改成展示可复制的标识符，
+            // 让人拿走自己去院内外文数据库里查。这一点必须写出来，
+            // 否则读者会以为是链接坏了。
+            var ids = [];
+            if (r.doi) {
+                ids.push('DOI <span class="lit-code">' + CCR.escape(r.doi) + '</span>');
+            }
+            if (r.pmid) {
+                ids.push('PMID <span class="lit-code">' + CCR.escape(r.pmid) + '</span>');
+            }
+            if (ids.length) {
+                out += '<p>' + ids.join('　') +
+                    '<br><span class="muted" style="font-size:12px">' +
+                    '内网不跳转外链，请复制标识符到院内外文数据库检索。</span></p>';
+            } else {
+                out += '<p class="muted">这条记录没有 DOI 与 PMID。</p>';
+            }
+            if (r.keywords) {
+                out += '<p><span class="muted">关键词：</span>' + CCR.escape(r.keywords) + '</p>';
+            }
+            out += '<p><span class="muted">引用数 ' + CCR.n(r.citedByCount) +
+                ' 为 ' + CCR.escape(r.snapshotMonth || '未知日期') +
+                ' 的快照值，本站不实时更新。</span></p>';
+            return out;
+        }
+
+        // ---------------- 导入（仅管理员） ----------------
+
+        if (canImport) {
+            var card = document.getElementById('importCard');
+            var body = document.getElementById('importBody');
+            var toggle = document.getElementById('toggleImport');
+            card.hidden = false;
+
+            toggle.addEventListener('click', function () {
+                body.hidden = !body.hidden;
+                toggle.textContent = body.hidden ? '展开' : '收起';
+            });
+
+            document.getElementById('importForm').addEventListener('submit', async function (e) {
+                e.preventDefault();
+                var file = document.getElementById('csvFile').files[0];
+                var out = document.getElementById('importResult');
+                if (!file) {
+                    out.innerHTML = '';
+                    out.appendChild(CCR.errorNotice('请先选择 CSV 文件。'));
+                    return;
+                }
+
+                var btn = document.getElementById('btnImport');
+                btn.disabled = true;
+                btn.textContent = '导入中…';
+                out.innerHTML = '<span class="muted">正在导入，请勿关闭页面…</span>';
+
+                var fd = new FormData();
+                fd.append('file', file);
+                var batch = document.getElementById('batch').value;
+                if (batch) fd.append('batch', batch);
+
+                try {
+                    // 直接 fetch 而不是 CCR.api：后者只在 !resp.ok 时抛错，
+                    // 而导入的 400/500 正文里带着「第几行、什么原因」，
+                    // 那是管理员唯一能照着改的线索，必须原样显示出来。
+                    var resp = await fetch('/api/literature/import',
+                        { method: 'POST', body: fd, credentials: 'same-origin' });
+                    var payload = null;
+                    try { payload = await resp.json(); } catch (e2) { payload = null; }
+
+                    if (!resp.ok) {
+                        out.innerHTML = '';
+                        out.appendChild(CCR.errorNotice(
+                            (payload && (payload.message || payload.error))
+                            || ('导入失败（HTTP ' + resp.status + '）')));
+                        return;
+                    }
+                    out.innerHTML = importHtml(payload || {});
+                    // 导完立刻重跑当前检索：不重跑的话，库里多了几百条
+                    // 而页面上的「库中共 N 篇」还是旧数字，看起来像没导进去。
+                    await run(state.q);
+                } catch (err) {
+                    out.innerHTML = '';
+                    out.appendChild(CCR.errorNotice(err.message || '导入请求失败'));
+                } finally {
+                    btn.disabled = false;
+                    btn.textContent = '开始导入';
+                }
+            });
+        }
+
+        function importHtml(r) {
+            var html = '<div class="lit-import-sum">' +
+                '<span>批次 <b>' + CCR.escape(r.batch || '—') + '</b></span>' +
+                '<span>读入 <b>' + CCR.n(r.total || 0) + '</b></span>' +
+                '<span>新增 <b>' + CCR.n(r.inserted || 0) + '</b></span>' +
+                '<span>更新 <b>' + CCR.n(r.updated || 0) + '</b></span>' +
+                '<span>跳过 <b>' + CCR.n(r.skipped || 0) + '</b></span>' +
+                '<span>失败 <b>' + CCR.n(r.failed || 0) + '</b></span>' +
+                '</div>';
+
+            // 部分失败时两个数字必须同时出现：只说「导入了 480 条」
+            // 而不说另 20 条为什么没进去，等于让人下次再踩一遍。
+            var errs = r.errors || [];
+            if (errs.length) {
+                html += '<table class="lit-err-table"><thead><tr>' +
+                    '<th>行号</th><th>原因</th></tr></thead><tbody>';
+                errs.forEach(function (e) {
+                    html += '<tr><td>' + CCR.n(e.line) + '</td><td>' +
+                        CCR.escape(e.reason) + '</td></tr>';
+                });
+                html += '</tbody></table>';
+                if (r.errorsTruncated) {
+                    html += '<p class="lit-hint">仅显示前 ' + errs.length +
+                        ' 条，共 ' + CCR.n(r.failed) + ' 条未通过。修好后可只传这几行。</p>';
+                }
+            }
+            return html;
+        }
+    })();
+</script>
+</body>
+</html>

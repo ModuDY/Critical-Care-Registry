@@ -69,6 +69,9 @@ function settle(rounds) {
         this.dataset = {};
         this.options = [];
     }
+    // canvas 元素才需要：页面把 getContext('2d') 的结果交给 Chart。
+    // 桩不必真能画，但必须回一个对象，否则 mkChart 在取上下文那一步就断。
+    getContext() { return { canvas: this }; }
     get className() { return Array.from(this._cls).join(' '); }
     set className(v) { this._cls = new Set(String(v || '').split(/\s+/).filter(Boolean)); }
     get classList() {
@@ -192,8 +195,31 @@ function build(payloads, pageHtml, search) {
         return els[id];
     };
     const apiCalls = [];
+
+    // Chart 桩：只做两件事 —— 记下每次 new Chart 的配置，并提供 destroy()。
+    //
+    // 【为什么不直接跳过】图表块是 renderOverview 的一部分，语句顺序上排在
+    // 表格之后、概览注脚之前。把 Chart 桩掉才能让 render() 整条走完；否则
+    // 页面在这里抛错，后面所有断言读到的都是「渲染中断」的中间态。
+    //
+    // 【为什么桩里绝不算数】图上画出来几根柱子，取决于页面自己的分档逻辑
+    // （10 岁一档、'未知' 单列、≥30 天合并）。桩若顺手把 counts 算一遍，
+    // 「页面的分档对不对」就变成了「桩的分档对不对」，断言自己满足自己。
+    // 桩只负责记录，分档的正确性由下面的断言从 chartCalls 里读回来核对。
+    const chartCalls = [];
+    class ChartStub {
+        constructor(ctx, cfg) {
+            this.ctx = ctx;
+            this.config = cfg;
+            this.destroyed = false;
+            chartCalls.push(cfg);
+        }
+        destroy() { this.destroyed = true; }
+    }
+
     const sandbox = {
         console,
+        Chart: ChartStub,
         document: {
             getElementById: get,
             createElement: (t) => new El(t),
@@ -236,7 +262,7 @@ function build(payloads, pageHtml, search) {
     };
     vm.createContext(sandbox);
     const done = vm.runInContext(script, sandbox);
-    return { els, get, apiCalls, done, sandbox };
+    return { els, get, apiCalls, done, sandbox, chartCalls };
 }
 
 const VARIABLES = {
@@ -303,6 +329,88 @@ const COHORT = {
     // ---- 2. 字典到位后按钮可用（此前是 disabled，防止「点了弹没有项目」）----
     ok(env.get('obsAdd').disabled === false, '字典到位后「＋ 添加观察项」可用');
     ok(env.get('labAdd').disabled === false, '字典到位后「＋ 添加检验项目」可用');
+
+    // ---- 2b. 结果概览四张图：分档规则（桩只记录配置，断言从配置里读回来核对）----
+    // 【为什么这块必须验】图上画错了不会报错，也不会有人发现 —— 一根柱子少算
+    // 两例，看起来和真相一模一样。而分档是本页唯一「把连续值切成桶」的逻辑，
+    // 切错的表现是「70 岁的人被算进 60–69」。故用边界值钉：
+    // 0/9/10/89/90 与 0.5/3/7/14/30 各卡一次，再验缺失值单列「未知」而不是被当 0。
+    await checkOverviewBins();
+
+    async function checkOverviewBins() {
+        // 每个人都在某个边界上：年龄 0、9、10、89、90、缺失；停留 0.5、3、7、14、30、缺失
+        const rows = [
+            { patientId: 'A', sex: '男', age: 0, losDays: 0.5, outcome: 'discharge' },
+            { patientId: 'B', sex: '男', age: 9, losDays: 3, outcome: 'death' },
+            { patientId: 'C', sex: '女', age: 10, losDays: 7, outcome: 'transfer_ward' },
+            { patientId: 'D', sex: '女', age: 89, losDays: 14, outcome: 'hospice' },
+            { patientId: 'E', sex: '', age: 90, losDays: 30, outcome: '' },
+            { patientId: 'F', sex: '未知', age: null, losDays: null, outcome: null }
+        ];
+        const env2 = build({
+            variables: VARIABLES, obsStats: OBS_STATS, labStats: LAB_STATS, funnel: FUNNEL,
+            cohort: {
+                total: 6, patientTotal: 6, filter: [], filterEmpty: false, rows,
+                note: null, diagnosisCoverage: null, itemCoverage: null
+            }
+        }, html);
+        // 这个页面的启动链靠定时回调推进（不等 await），故用 settle 让队列排空；
+        // 不能等 build 返回的 done —— 它不是 Promise。
+        await settle();
+        {
+            const calls = env2.chartCalls;
+            ok(calls.length === 4, '渲染 4 张概览图（年龄/停留/性别/结局）', String(calls.length));
+            if (calls.length !== 4) return;
+
+            const [age, los, sex, out] = calls;
+
+            // 年龄：0–9 一档，故 0 与 9 落同一桶、10 进下一桶；90+ 单列
+            ok(age.type === 'bar', '年龄用柱状（分布要看形状）', age.type);
+            const ageD = age.data.datasets[0].data;
+            const ageAt = (label) => ageD[age.data.labels.indexOf(label)];
+            ok(ageAt('0–9') === 2, '0 岁与 9 岁同属 0–9', String(ageAt('0–9')));
+            ok(ageAt('10–19') === 1, '10 岁进 10–19（不留在 0–9）', String(ageAt('10–19')));
+            ok(ageAt('80–89') === 1, '89 岁进 80–89', String(ageAt('80–89')));
+            ok(ageAt('90+') === 1, '90 岁进 90+ 而不是截到 89', String(ageAt('90+')));
+            ok(ageAt('未知') === 1, '年龄缺失单列「未知」而不是并入 0–9',
+                String(ageAt('未知')));
+            ok(ageD.reduce((a, b) => a + b, 0) === rows.length,
+                '年龄各桶之和等于行数（不重不漏）', String(ageD.reduce((a, b) => a + b, 0)));
+
+            // 停留：临床分界 3 / 7 / 14 / 30
+            const losD = los.data.datasets[0].data;
+            const losAt = (label) => losD[los.data.labels.indexOf(label)];
+            ok(losAt('0–2') === 1, '0.5 天进 0–2', String(losAt('0–2')));
+            ok(losAt('3–6') === 1, '整 3 天进 3–6（边界归右桶）', String(losAt('3–6')));
+            ok(losAt('7–13') === 1, '整 7 天进 7–13', String(losAt('7–13')));
+            ok(losAt('14–29') === 1, '整 14 天进 14–29', String(losAt('14–29')));
+            ok(losAt('≥ 30') === 1, '整 30 天进 ≥ 30', String(losAt('≥ 30')));
+            ok(losAt('未知') === 1, '停留缺失单列「未知」', String(losAt('未知')));
+            ok(losD.reduce((a, b) => a + b, 0) === rows.length, '停留各桶之和等于行数');
+
+            // 性别/结局：构成图用环图，且空值归「未知」而不是丢掉
+            ok(sex.type === 'doughnut', '性别用环图（看构成）', sex.type);
+            const sexLabels = sex.data.labels;
+            ok(sexLabels.indexOf('男') > -1 && sexLabels.indexOf('女') > -1, '性别含男/女', sexLabels.join(','));
+            ok(sexLabels.indexOf('未知') > -1, '性别空值归「未知」（不是被丢掉）', sexLabels.join(','));
+            ok(sex.data.datasets[0].data.reduce((a, b) => a + b, 0) === rows.length,
+                '性别各片之和等于行数');
+
+            ok(out.type === 'doughnut', '结局用环图', out.type);
+            const outLabels = out.data.labels;
+            // 结局码要翻成中文再上标签：图上直接印 death 就是没给读者看
+            ok(outLabels.indexOf('死亡') > -1, '结局标签翻成中文（死亡）', outLabels.join(','));
+            ok(outLabels.indexOf('death') < 0, '不得把原始码 death 印在图上', outLabels.join(','));
+            ok(outLabels.indexOf('未知') > -1, '结局空值归「未知」', outLabels.join(','));
+            ok(out.data.datasets[0].data.reduce((a, b) => a + b, 0) === rows.length,
+                '结局各片之和等于行数');
+
+            // 概览注脚必须写清分母：队列 6 行全返回时说的是「6 例」
+            const note = env2.get('overviewNote').textContent;
+            ok(note.indexOf('6') > -1, '概览注脚写出分母', note);
+            ok(note.indexOf('前 6 行') < 0, '没被截断时不说「前 N 行」', note);
+        }
+    }
 
     // ---- 3. 点一次「＋ 添加观察项」真的加出一行 ----
     env.get('obsAdd')._h.click();
