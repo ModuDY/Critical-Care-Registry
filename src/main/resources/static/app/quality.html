@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>数据质量 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=6.0">
+    <link rel="stylesheet" href="/css/app.css?v=6.1">
 </head>
 <body>
 
@@ -22,6 +22,25 @@
 
         <div class="kpis" id="kpis"></div>
         <div id="kpiNote"></div>
+
+        <!-- 本批构成：左环图给「整体通过/失败」的规模感，右条图按规则拆开
+             （与下方明细表同一顺序同一口径），两张图互为总览与拆解。 -->
+        <section class="card" style="margin-top:40px" id="chartCard" hidden>
+            <h2 class="card-title">
+                本批构成
+                <span class="count">左＝整体通过/失败 · 右＝按规则拆解（与明细表同序）</span>
+            </h2>
+            <div class="dq-charts">
+                <div>
+                    <div class="dq-chart-t">整体构成</div>
+                    <div class="chart-wrap dq-donut"><canvas id="donutChart"></canvas></div>
+                </div>
+                <div>
+                    <div class="dq-chart-t">各规则检查量（通过 / 失败）</div>
+                    <div class="chart-wrap"><canvas id="ruleChart"></canvas></div>
+                </div>
+            </div>
+        </section>
 
         <section class="card" style="margin-top:40px">
             <h2 class="card-title">
@@ -75,11 +94,205 @@
         color: var(--sub);
         font-weight: 400;
     }
+
+    /* 本批构成：环图占 1/3 即可（两个扇区没有信息量压力），
+       规则拆解条图给 2/3——六个规则的名字要完整放得下。 */
+    .dq-charts {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+        gap: 28px;
+        align-items: start;
+    }
+    .dq-chart-t {
+        font-size: 12px;
+        color: var(--sub);
+        margin-bottom: 6px;
+    }
+    .dq-donut { height: 240px; }
+
+    @media (max-width: 980px) {
+        .dq-charts { grid-template-columns: 1fr; }
+    }
 </style>
 
-<script src="/js/app.js?v=6.0"></script>
+<script src="/js/vendor/chart.umd.js?v=4.7"></script>
+<script src="/js/app.js?v=6.1"></script>
 <script>
     (function () {
+        'use strict';
+
+        // 图表配色与 dashboard 同一套令牌值，两边看起来是一个系统
+        var C = {
+            ok: '#12805C', bad: '#B03A34', warn: '#A96A11',
+            grid: '#EEF2F6', axis: '#D2DAE3', tick: '#5D6B7A'
+        };
+
+        function fmtNum(n) {
+            return Number(n).toLocaleString('zh-CN');
+        }
+
+        /** 坐标轴用紧凑格式：1,000,000 写成「100万」才放得下 */
+        function fmtAxis(v) {
+            if (v >= 10000) return (v / 10000) + '万';
+            return String(v);
+        }
+
+        /**
+         * 整体构成环图 + 各规则堆叠条图。
+         *
+         * <p>环图中心写整体通过率：环图本身只有两个扇区，单看形状
+         * 读不出 1.9% 和 5% 的差别，中心数字是它真正的读数。
+         * 条图按失败率降序（与明细表同序），读图和读表不用换算顺序。
+         */
+        function renderCharts(displayRules, totalPassed, totalFailed) {
+            var totalChecked = totalPassed + totalFailed;
+            if (totalChecked === 0) {
+                return; // 本批没检查任何行：留空比画一个 0 饼更诚实
+            }
+            document.getElementById('chartCard').hidden = false;
+
+            var passRate = totalPassed / totalChecked * 100;
+            // 99.96% 若按一位小数显示成 100.0%，读者会以为没有失败项——
+            // 越接近满分越要多给小数位，区分「很高」与「全过」。
+            var passText = passRate >= 99.9 ? passRate.toFixed(2) : passRate.toFixed(1);
+            var centerText = {
+                id: 'dqCenterText',
+                afterDraw: function (ch) {
+                    var meta = ch.getDatasetMeta(0);
+                    if (!meta || !meta.data || !meta.data[0]) {
+                        return;
+                    }
+                    var x = meta.data[0].x, y = meta.data[0].y;
+                    var ctx = ch.ctx;
+                    ctx.save();
+                    ctx.textAlign = 'center';
+                    ctx.textBaseline = 'middle';
+                    ctx.fillStyle = totalFailed === 0 ? C.ok : C.bad;
+                    ctx.font = '600 22px ' + (CCR.fontMono || 'monospace');
+                    ctx.fillText(passText + '%', x, y - 8);
+                    ctx.fillStyle = C.tick;
+                    ctx.font = '11px sans-serif';
+                    ctx.fillText('整体通过率', x, y + 14);
+                    ctx.restore();
+                }
+            };
+
+            new Chart(document.getElementById('donutChart').getContext('2d'), {
+                type: 'doughnut',
+                data: {
+                    labels: ['通过', '失败'],
+                    datasets: [{
+                        data: [totalPassed, totalFailed],
+                        backgroundColor: [C.ok, C.bad],
+                        borderWidth: 0
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    animation: { duration: 0 },
+                    cutout: '64%',
+                    plugins: {
+                        legend: {
+                            position: 'bottom',
+                            labels: { color: C.tick, font: { size: 11 }, boxWidth: 10, boxHeight: 10 }
+                        },
+                        tooltip: {
+                            padding: 10,
+                            displayColors: false,
+                            backgroundColor: '#0B131C',
+                            callbacks: {
+                                label: function (c) {
+                                    var v = c.parsed;
+                                    return c.label + ' ' + fmtNum(v) + ' 项（'
+                                        + (v / totalChecked * 100).toFixed(1) + '%）';
+                                }
+                            }
+                        }
+                    }
+                },
+                plugins: [centerText]
+            });
+
+            // 条图只画有检查量的规则；与明细表同序（失败率降序）。
+            // 分组条 + 对数轴：观察项 172 万 vs SOFA 1910，线性轴下小规则的
+            // 条只剩几个像素、红段完全不可见——那恰恰是最需要处理的一条。
+            var rows = displayRules.filter(function (r) {
+                return (r.passed || 0) + (r.failed || 0) > 0;
+            });
+            new Chart(document.getElementById('ruleChart').getContext('2d'), {
+                type: 'bar',
+                data: {
+                    labels: rows.map(function (r) { return r.name; }),
+                    datasets: [
+                        {
+                            label: '通过',
+                            // 0 值用 null：对数轴上没有 0 的位置，硬画 1 是撒谎
+                            data: rows.map(function (r) {
+                                return (r.passed || 0) > 0 ? r.passed : null;
+                            }),
+                            backgroundColor: C.ok,
+                            borderWidth: 0
+                        },
+                        {
+                            label: '失败',
+                            data: rows.map(function (r) {
+                                return (r.failed || 0) > 0 ? r.failed : null;
+                            }),
+                            backgroundColor: C.bad,
+                            borderWidth: 0
+                        }
+                    ]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    animation: { duration: 0 },
+                    indexAxis: 'y',
+                    plugins: {
+                        legend: {
+                            position: 'bottom',
+                            labels: { color: C.tick, font: { size: 11 }, boxWidth: 10, boxHeight: 10 }
+                        },
+                        tooltip: {
+                            padding: 10,
+                            displayColors: false,
+                            backgroundColor: '#0B131C',
+                            callbacks: {
+                                label: function (c) {
+                                    return c.dataset.label + ' ' + fmtNum(c.parsed.x) + ' 项';
+                                }
+                            }
+                        }
+                    },
+                    scales: {
+                        x: {
+                            type: 'logarithmic',
+                            grid: { color: C.grid },
+                            border: { color: C.axis },
+                            // 只留 10 的幂次刻度：默认对数刻度含 2/3/4…9，
+                            // 几十个标签挤在一排谁也读不了。
+                            afterBuildTicks: function (axis) {
+                                axis.ticks = axis.ticks.filter(function (t) {
+                                    return Math.log10(t.value) % 1 === 0;
+                                });
+                            },
+                            ticks: {
+                                color: C.tick,
+                                font: { size: 11 },
+                                callback: function (v) { return fmtAxis(v); }
+                            }
+                        },
+                        y: {
+                            grid: { display: false },
+                            border: { color: C.axis },
+                            ticks: { color: C.tick, font: { size: 11 } }
+                        }
+                    }
+                }
+            });
+        }
+
         (async function () {
             await CCR.shell('quality');
             var slot = document.getElementById('noticeSlot');
@@ -238,6 +451,8 @@
             }
 
             document.getElementById('tableSlot').innerHTML = html;
+
+            renderCharts(displayRules, totalPassed, totalFailed);
         })();
     })();
 </script>

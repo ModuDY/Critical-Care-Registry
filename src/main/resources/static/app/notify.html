@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>通知与提醒 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=6.0">
+    <link rel="stylesheet" href="/css/app.css?v=6.1">
 </head>
 <body>
 
@@ -39,6 +39,22 @@
                     <label class="chk"><input id="qUnread" type="checkbox"> 只看未读</label>
                     <button class="btn btn-sm" id="btnSearch" type="button">查询</button>
                     <button class="btn btn-sm" id="btnReadAll" type="button">全部标记已读</button>
+                </div>
+                <!-- 概览：82 条失败通知堆叠的教训——先看构成再看列表，
+                     「哪个模块在刷屏、有多少要处理」一眼可见。 -->
+                <div class="nt-charts" id="inboxCharts" hidden>
+                    <div>
+                        <div class="nt-chart-t">级别构成</div>
+                        <div class="chart-wrap nt-chart"><canvas id="lvlChart"></canvas></div>
+                    </div>
+                    <div>
+                        <div class="nt-chart-t">处理状态</div>
+                        <div class="chart-wrap nt-chart"><canvas id="readChart"></canvas></div>
+                    </div>
+                    <div>
+                        <div class="nt-chart-t">来源模块</div>
+                        <div class="chart-wrap nt-chart"><canvas id="bizChart"></canvas></div>
+                    </div>
                 </div>
                 <div id="msgList" class="nt-list"></div>
             </div>
@@ -473,12 +489,31 @@
 
     /* .nt-grid-note 已删：0 处引用（说明文字统一用 app.css 的 .hint） */
 
+    /* 收件箱概览：三张图等高并排，窄屏堆叠 */
+    .nt-charts {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 24px;
+        margin: 4px 0 20px;
+    }
+    .nt-chart { height: 200px; }
+    .nt-chart-t {
+        font-size: 12px;
+        color: var(--sub);
+        margin-bottom: 6px;
+    }
+    .nt-chart-note { grid-column: 1 / -1; margin-top: 4px; }
+    @media (max-width: 1100px) {
+        .nt-charts { grid-template-columns: 1fr; }
+    }
+
     @media (max-width: 1100px) {
         .nt-prev-grid { grid-template-columns: 1fr; }
     }
 </style>
 
-<script src="/js/app.js?v=6.0"></script>
+<script src="/js/vendor/chart.umd.js?v=4.7"></script>
+<script src="/js/app.js?v=6.1"></script>
 <script>
     (async function () {
         var session = await CCR.shell('notify');
@@ -487,6 +522,171 @@
         var RULES = [], CHANNELS = [], EVENTS = {}, CUR_CH = null;
         var IS_ADMIN = (session.role || '') === 'ADMIN';
         var CAN_SEND = IS_ADMIN || session.role === 'PI';
+
+        // ---------------- 收件箱概览图表 ----------------
+        // 配色与其他页同一套令牌值
+        var CH = {
+            info: '#1A5C97', warn: '#A96A11', urgent: '#B03A34',
+            ok: '#12805C', grid: '#EEF2F6', axis: '#D2DAE3', tick: '#5D6B7A'
+        };
+        var CHARTS = { lvl: null, read: null, biz: null };
+
+        function fmtNum(n) {
+            return Number(n).toLocaleString('zh-CN');
+        }
+
+        function donut(canvasId, labels, values, colors, centerLabel) {
+            if (CHARTS[canvasId]) {
+                CHARTS[canvasId].destroy();
+            }
+            var total = values.reduce(function (a, b) { return a + b; }, 0);
+            var centerText = {
+                id: 'ntCenter',
+                afterDraw: function (ch) {
+                    var meta = ch.getDatasetMeta(0);
+                    if (!meta || !meta.data || !meta.data[0]) return;
+                    var ctx = ch.ctx;
+                    ctx.save();
+                    ctx.textAlign = 'center';
+                    ctx.textBaseline = 'middle';
+                    ctx.fillStyle = '#1A2530';
+                    ctx.font = '600 20px ' + (CCR.fontMono || 'monospace');
+                    ctx.fillText(fmtNum(total), meta.data[0].x, meta.data[0].y - 8);
+                    ctx.fillStyle = CH.tick;
+                    ctx.font = '11px sans-serif';
+                    ctx.fillText(centerLabel, meta.data[0].x, meta.data[0].y + 13);
+                    ctx.restore();
+                }
+            };
+            CHARTS[canvasId] = new Chart($(canvasId).getContext('2d'), {
+                type: 'doughnut',
+                data: {
+                    labels: labels,
+                    datasets: [{ data: values, backgroundColor: colors, borderWidth: 0 }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    animation: { duration: 0 },
+                    cutout: '64%',
+                    plugins: {
+                        legend: {
+                            position: 'bottom',
+                            labels: { color: CH.tick, font: { size: 11 }, boxWidth: 10, boxHeight: 10 }
+                        },
+                        tooltip: {
+                            padding: 10,
+                            displayColors: false,
+                            backgroundColor: '#0B131C',
+                            callbacks: {
+                                label: function (c) {
+                                    return c.label + ' ' + fmtNum(c.parsed) + ' 条（'
+                                        + (total ? (c.parsed / total * 100).toFixed(1) : '0') + '%）';
+                                }
+                            }
+                        }
+                    }
+                },
+                plugins: [centerText]
+            });
+        }
+
+        /**
+         * 收件箱概览：级别构成 / 处理状态 / 来源模块。
+         * 82 条失败通知的教训是「列表越长越看不出构成」，三张图回答的是：
+         * 有多严重（级别）、还有多少没处理（未读）、谁在刷屏（来源）。
+         * 口径与当前列表一致（未读筛选、关键词也作用于图表）。
+         */
+        function renderInboxCharts(rows, total, truncated) {
+            var box = $('inboxCharts');
+            if (!rows.length) {
+                box.hidden = true;
+                return;
+            }
+            box.hidden = false;
+
+            var lvl = { INFO: 0, WARN: 0, URGENT: 0 };
+            var read = { unread: 0, read: 0 };
+            var biz = {};
+            rows.forEach(function (m) {
+                lvl[m.level || 'INFO'] = (lvl[m.level || 'INFO'] || 0) + 1;
+                if (m.readFlag === '1') read.read++; else read.unread++;
+                var b = m.bizType || '未标注';
+                biz[b] = (biz[b] || 0) + 1;
+            });
+
+            donut('lvlChart', ['提示', '需关注', '需立即处理'],
+                [lvl.INFO, lvl.WARN, lvl.URGENT],
+                [CH.info, CH.warn, CH.urgent], '本页消息');
+            donut('readChart', ['未读', '已读'],
+                [read.unread, read.read],
+                [CH.warn, CH.ok], '本页消息');
+
+            if (CHARTS.biz) {
+                CHARTS.biz.destroy();
+            }
+            var bizKeys = Object.keys(biz).sort(function (a, b) { return biz[b] - biz[a]; });
+            CHARTS.biz = new Chart($('bizChart').getContext('2d'), {
+                type: 'bar',
+                data: {
+                    labels: bizKeys,
+                    datasets: [{
+                        label: '消息数',
+                        data: bizKeys.map(function (k) { return biz[k]; }),
+                        backgroundColor: CH.info,
+                        borderWidth: 0
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    animation: { duration: 0 },
+                    indexAxis: 'y',
+                    plugins: {
+                        legend: { display: false },
+                        tooltip: {
+                            padding: 10,
+                            displayColors: false,
+                            backgroundColor: '#0B131C',
+                            callbacks: {
+                                label: function (c) {
+                                    return fmtNum(c.parsed.x) + ' 条';
+                                }
+                            }
+                        }
+                    },
+                    scales: {
+                        x: {
+                            grid: { color: CH.grid },
+                            border: { color: CH.axis },
+                            ticks: {
+                                color: CH.tick,
+                                font: { size: 11 },
+                                precision: 0,
+                                callback: function (v) { return fmtNum(v); }
+                            }
+                        },
+                        y: {
+                            grid: { display: false },
+                            border: { color: CH.axis },
+                            ticks: { color: CH.tick, font: { size: 11 } }
+                        }
+                    }
+                }
+            });
+
+            // 截断说明：列表只装载了前 N 条时，图表反映的是这 N 条，
+            // 不写出来会让人以为「全部通知里只有这些」。
+            var note = box.querySelector('.nt-chart-note');
+            if (!note) {
+                note = document.createElement('div');
+                note.className = 'nt-chart-note hint';
+                box.appendChild(note);
+            }
+            note.textContent = truncated
+                ? '图表按当前列表前 ' + fmtNum(rows.length) + ' 条统计（共 ' + fmtNum(total) + ' 条）。'
+                : '图表按当前列表 ' + fmtNum(rows.length) + ' 条统计。';
+        }
 
         function notice(text, bad) {
             var slot = $('noticeSlot');
@@ -540,6 +740,7 @@
         }
 
         function renderMessages(rows, total, truncated) {
+            renderInboxCharts(rows, total, truncated);
             if (!rows.length) {
                 $('msgList').innerHTML = '<div class="empty">' +
                     '没有通知。研究包完成、抽取失败、质量告警与数据集就绪会在这里出现。</div>';

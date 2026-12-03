@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>队列检索 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=6.0">
+    <link rel="stylesheet" href="/css/app.css?v=6.1">
 </head>
 <body>
 
@@ -312,6 +312,27 @@
              原来这一段是后端 note + 诊断覆盖率 + 观察项/检验覆盖率三块叠着，
              1440×900 下约 200px，第一屏看不到任何一行数据。 -->
         <div id="coverageStrip" class="coverage-strip" hidden></div>
+        <!-- 结果概览：年龄/停留天数分布 + 性别/结局构成。
+             队列表一行行读不出人群画像，四张图先把「这批人长什么样」交代了。 -->
+        <div class="co-charts" id="overviewCharts" hidden>
+            <div>
+                <div class="co-chart-t">年龄分布</div>
+                <div class="chart-wrap co-chart"><canvas id="ageChart"></canvas></div>
+            </div>
+            <div>
+                <div class="co-chart-t">停留天数分布</div>
+                <div class="chart-wrap co-chart"><canvas id="losChart"></canvas></div>
+            </div>
+            <div>
+                <div class="co-chart-t">性别构成</div>
+                <div class="chart-wrap co-chart"><canvas id="sexChart"></canvas></div>
+            </div>
+            <div>
+                <div class="co-chart-t">结局构成</div>
+                <div class="chart-wrap co-chart"><canvas id="outcomeChart"></canvas></div>
+            </div>
+            <div class="co-chart-note hint" id="overviewNote"></div>
+        </div>
         <div id="tableSlot"></div>
         <!-- 表注：按诊断筛选时说明命中依据（匹配全部诊断类型，而不是表里那一列）。
              放在表格之后，与全站「先看数字，再看口径」的顺序一致。 -->
@@ -704,6 +725,24 @@
     .pg-btn:hover:not(:disabled) { border-color: var(--a1); color: var(--a1); }
     .pg-btn:focus-visible { outline: 2px solid var(--a1); outline-offset: 1px; }
     .pg-btn:disabled { color: var(--muted); cursor: default; background: var(--surface-2); }
+    /* 结果概览：2×2 网格，每张图等高；窄屏单列堆叠 */
+    .co-charts {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 20px 28px;
+        margin: 14px 0 20px;
+    }
+    .co-chart { height: 220px; }
+    .co-chart-t {
+        font-size: 12px;
+        color: var(--sub);
+        margin-bottom: 6px;
+    }
+    .co-chart-note { grid-column: 1 / -1; margin-top: 2px; }
+    @media (max-width: 900px) {
+        .co-charts { grid-template-columns: 1fr; }
+    }
+
     /* 当前页用实底：在一排按钮里，它是唯一需要"定位"的那一个 */
     .pg-btn.on {
         background: var(--a1);
@@ -723,7 +762,8 @@
     }
 </style>
 
-<script src="/js/app.js?v=6.0"></script>
+<script src="/js/vendor/chart.umd.js?v=4.7"></script>
+<script src="/js/app.js?v=6.1"></script>
 <script>
     (function () {
         /**
@@ -2141,6 +2181,8 @@
             // 后端 note 同理：它和两个覆盖率并排收在同一个 details 里，
             // 只清其中一个，展开时就会看到「上一组条件的解释 + 这一组还没算出来的空行」。
             document.getElementById('resultNote').innerHTML = '';
+            // 概览图同理：上一组条件的人群画像不能留在新队列头上。
+            document.getElementById('overviewCharts').hidden = true;
             // 表头摘要同理，而且它离表头最近，留着最容易被当成新结果。
             clearCoverageStrip();
             // 三处都清空了，details 的显隐也要跟着收：否则加载中的一两秒里
@@ -2316,6 +2358,7 @@
 
             pageRows = data.rows;
             currentPage = 1;
+            renderOverview(data);
             renderPage();
 
             /** 渲染当前页的行 + 分页条。翻页只碰 tbody，不重建表头。 */
@@ -2447,6 +2490,221 @@
                 case 'unknown': return '未结算';
                 default: return raw;
             }
+        }
+
+        // ---------------- 结果概览图表 ----------------
+        // 配色与其他页同一套令牌值；结局颜色与表格里 tag 的语义色一致
+        var OC = {
+            a1: '#1A5C97', ok: '#12805C', warn: '#A96A11', bad: '#B03A34',
+            none: '#D2DAE3', grid: '#EEF2F6', axis: '#D2DAE3', tick: '#5D6B7A'
+        };
+        var OVERVIEW_CHARTS = [];
+
+        function fmtN(n) {
+            return Number(n).toLocaleString('zh-CN');
+        }
+
+        function killOverview() {
+            OVERVIEW_CHARTS.forEach(function (c) { c.destroy(); });
+            OVERVIEW_CHARTS = [];
+        }
+
+        function mkChart(id, cfg) {
+            OVERVIEW_CHARTS.push(new Chart(
+                document.getElementById(id).getContext('2d'), cfg));
+        }
+
+        function barOpts(color) {
+            return {
+                responsive: true,
+                maintainAspectRatio: false,
+                animation: { duration: 0 },
+                plugins: {
+                    legend: { display: false },
+                    tooltip: {
+                        padding: 10,
+                        displayColors: false,
+                        backgroundColor: '#0B131C',
+                        callbacks: {
+                            label: function (c) { return fmtN(c.parsed.y) + ' 例'; }
+                        }
+                    }
+                },
+                scales: {
+                    x: {
+                        grid: { display: false },
+                        border: { color: OC.axis },
+                        ticks: { color: OC.tick, font: { size: 11 } }
+                    },
+                    y: {
+                        grid: { color: OC.grid },
+                        border: { color: OC.axis },
+                        ticks: {
+                            color: OC.tick,
+                            font: { size: 11 },
+                            precision: 0,
+                            callback: function (v) { return fmtN(v); }
+                        },
+                        beginAtZero: true
+                    }
+                }
+            };
+        }
+
+        function donutOpts() {
+            return {
+                responsive: true,
+                maintainAspectRatio: false,
+                animation: { duration: 0 },
+                cutout: '62%',
+                plugins: {
+                    legend: {
+                        position: 'bottom',
+                        labels: { color: OC.tick, font: { size: 11 }, boxWidth: 10, boxHeight: 10 }
+                    },
+                    tooltip: {
+                        padding: 10,
+                        displayColors: false,
+                        backgroundColor: '#0B131C',
+                        callbacks: {
+                            label: function (c) {
+                                var total = c.chart.data.datasets[0].data
+                                    .reduce(function (a, b) { return a + b; }, 0);
+                                return c.label + ' ' + fmtN(c.parsed) + ' 例（'
+                                    + (total ? (c.parsed / total * 100).toFixed(1) : '0') + '%）';
+                            }
+                        }
+                    }
+                }
+            };
+        }
+
+        /**
+         * 结果概览：年龄与停留天数分布（直方）、性别与结局构成（环图）。
+         *
+         * <p>口径与下方表格完全一致——同一份 data.rows。队列超过 200 行时
+         * 接口只回前 200 行，概览覆盖的也就是这 200 行，note 里写明分母。
+         */
+        function renderOverview(data) {
+            var rows = data.rows || [];
+            var box = document.getElementById('overviewCharts');
+            killOverview();
+            if (!rows.length) {
+                box.hidden = true;
+                return;
+            }
+            box.hidden = false;
+
+            // 年龄直方：10 岁一档，缺失单列「未知」
+            var AGE_LABELS = ['0–9', '10–19', '20–29', '30–39', '40–49',
+                '50–59', '60–69', '70–79', '80–89', '90+', '未知'];
+            var ageCounts = AGE_LABELS.map(function () { return 0; });
+            rows.forEach(function (r) {
+                var a = Number(r.age);
+                if (r.age === null || r.age === undefined || r.age === '' || isNaN(a)) {
+                    ageCounts[10]++;
+                } else if (a >= 90) {
+                    ageCounts[9]++;
+                } else {
+                    ageCounts[Math.min(9, Math.floor(Math.max(0, a) / 10))]++;
+                }
+            });
+            mkChart('ageChart', {
+                type: 'bar',
+                data: {
+                    labels: AGE_LABELS,
+                    datasets: [{ data: ageCounts, backgroundColor: OC.a1, borderWidth: 0 }]
+                },
+                options: barOpts(OC.a1)
+            });
+
+            // 停留天数直方：ICU 停留的临床分界（72h 转归观察窗、7 天、14 天、30 天）
+            var LOS_LABELS = ['0–2', '3–6', '7–13', '14–29', '≥ 30'];
+            var losCounts = LOS_LABELS.map(function () { return 0; });
+            var losUnknown = 0;
+            rows.forEach(function (r) {
+                var v = Number(r.losDays);
+                if (r.losDays === null || r.losDays === undefined || r.losDays === '' || isNaN(v)) {
+                    losUnknown++;
+                } else if (v < 3) {
+                    losCounts[0]++;
+                } else if (v < 7) {
+                    losCounts[1]++;
+                } else if (v < 14) {
+                    losCounts[2]++;
+                } else if (v < 30) {
+                    losCounts[3]++;
+                } else {
+                    losCounts[4]++;
+                }
+            });
+            if (losUnknown > 0) {
+                LOS_LABELS.push('未知');
+                losCounts.push(losUnknown);
+            }
+            mkChart('losChart', {
+                type: 'bar',
+                data: {
+                    labels: LOS_LABELS,
+                    datasets: [{ data: losCounts, backgroundColor: OC.a1, borderWidth: 0 }]
+                },
+                options: barOpts(OC.a1)
+            });
+
+            // 性别构成
+            var sexCount = {};
+            rows.forEach(function (r) {
+                var s = (r.sex === null || r.sex === undefined || r.sex === '') ? '未知' : String(r.sex);
+                sexCount[s] = (sexCount[s] || 0) + 1;
+            });
+            var sexKeys = Object.keys(sexCount).sort(function (a, b) { return sexCount[b] - sexCount[a]; });
+            var SEX_COLOR = { '男': OC.a1, '女': OC.warn };
+            mkChart('sexChart', {
+                type: 'doughnut',
+                data: {
+                    labels: sexKeys,
+                    datasets: [{
+                        data: sexKeys.map(function (k) { return sexCount[k]; }),
+                        backgroundColor: sexKeys.map(function (k) { return SEX_COLOR[k] || OC.none; }),
+                        borderWidth: 0
+                    }]
+                },
+                options: donutOpts()
+            });
+
+            // 结局构成：与表格 tag 同一套语义色
+            var outCount = {};
+            rows.forEach(function (r) {
+                var label = (r.outcome === null || r.outcome === undefined || r.outcome === '')
+                    ? '未知' : outcomeLabel(r.outcome);
+                var tone = (r.outcome === null || r.outcome === undefined || r.outcome === '')
+                    ? 'gray' : outcomeTone(r.outcome);
+                var key = label;
+                outCount[key] = (outCount[key] || { n: 0, tone: tone });
+                outCount[key].n++;
+            });
+            var TONE_HEX = { red: OC.bad, green: OC.ok, blue: OC.a1, gray: OC.none };
+            var outKeys = Object.keys(outCount).sort(function (a, b) { return outCount[b].n - outCount[a].n; });
+            mkChart('outcomeChart', {
+                type: 'doughnut',
+                data: {
+                    labels: outKeys,
+                    datasets: [{
+                        data: outKeys.map(function (k) { return outCount[k].n; }),
+                        backgroundColor: outKeys.map(function (k) { return TONE_HEX[outCount[k].tone] || OC.none; }),
+                        borderWidth: 0
+                    }]
+                },
+                options: donutOpts()
+            });
+
+            var approx = rows.some(function (r) { return r.ageApproximate; });
+            document.getElementById('overviewNote').textContent =
+                (data.total > rows.length
+                    ? '概览按当前返回的前 ' + fmtN(rows.length) + ' 行绘制（队列共 '
+                        + fmtN(data.total) + ' 例）。'
+                    : '概览按当前队列 ' + fmtN(rows.length) + ' 例绘制。')
+                + (approx ? '年龄含按「入科年 − 出生年」推算的近似值（≈），误差 ≤ 1 岁。' : '');
         }
 
         (async function () {

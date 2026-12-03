@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>数据集 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=6.0">
+    <link rel="stylesheet" href="/css/app.css?v=6.1">
 </head>
 <body>
 
@@ -129,6 +129,16 @@
             <div id="buildError" class="filter-error" hidden></div>
         </section>
 
+        <!-- 分层规模图：STG 百万级、DIM 千级，线性轴下小层会压成零。
+             对数轴让七层在同一视野里可比；数值仍是真实估算行数。 -->
+        <section class="card" id="scaleCard" hidden>
+            <h2 class="card-title">
+                分层规模
+                <span class="count">估算行数 · 对数轴</span>
+            </h2>
+            <div class="chart-wrap ds-scale"><canvas id="scaleChart"></canvas></div>
+        </section>
+
         <!-- 分层资产：七行。这是"系统里有什么"，一行一层。 -->
         <section class="card">
             <h2 class="card-title">
@@ -173,6 +183,9 @@
         color: var(--sub);
     }
 
+    /* 分层规模图高度：7 层横向条，260px 时每条约 28px，标签不挤 */
+    .ds-scale { height: 260px; }
+
     /* 已登记数据集有 9 列，固定宽度合计约 1116px。窄屏下表格宽度仍取 100%，
        浏览器只能压缩列宽，最后的「操作」列被挤成 预览/导出/删除 逐字竖排。
        给表一个下限：列宽保持可读，超出部分交给 .table-wrap 横向滚动。 */
@@ -180,7 +193,8 @@
     .ds-table td:last-child { white-space: nowrap; }
 </style>
 
-<script src="/js/app.js?v=6.0"></script>
+<script src="/js/vendor/chart.umd.js?v=4.7"></script>
+<script src="/js/app.js?v=6.1"></script>
 <script>
     (function () {
         'use strict';
@@ -277,6 +291,94 @@
                 '<div class="cell-code">' + CCR.escape(hit.exportCode || '') + '</div>';
         }
 
+        // 图表配色与其他页同一套令牌值
+        var CH = { a1: '#1A5C97', grid: '#EEF2F6', axis: '#D2DAE3', tick: '#5D6B7A' };
+        var SCALE_CHART = null;
+
+        /** 万/亿缩略，给对数轴刻度用（fmtRows 输出带 span 标记，不适合坐标轴） */
+        function fmtAxis(v) {
+            if (v >= 100000000) return (v / 100000000) + '亿';
+            if (v >= 10000) return (v / 10000) + '万';
+            return String(v);
+        }
+
+        /**
+         * 分层规模横向条图。
+         *
+         * <p>fact_observation 一张表就 1800 万行，dim 层只有几千，
+         * 线性轴下小层全部压成零宽——对数轴是唯一让七层可比的画法。
+         * 空层画 null（对数轴上没有 0 的位置），表格里已有「无表」标记兜底。
+         */
+        function renderScaleChart(layers) {
+            var card = document.getElementById('scaleCard');
+            var nonEmpty = layers.filter(function (l) { return (l.estimatedRows || 0) > 0; });
+            if (!nonEmpty.length) {
+                card.hidden = true;
+                return;
+            }
+            card.hidden = false;
+            if (SCALE_CHART) {
+                SCALE_CHART.destroy();
+            }
+            SCALE_CHART = new Chart(document.getElementById('scaleChart').getContext('2d'), {
+                type: 'bar',
+                data: {
+                    labels: layers.map(function (l) { return l.prefix + '　' + l.layerName; }),
+                    datasets: [{
+                        label: '估算行数',
+                        data: layers.map(function (l) {
+                            return (l.estimatedRows || 0) > 0 ? l.estimatedRows : null;
+                        }),
+                        backgroundColor: CH.a1,
+                        borderWidth: 0
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    animation: { duration: 0 },
+                    indexAxis: 'y',
+                    plugins: {
+                        legend: { display: false },
+                        tooltip: {
+                            padding: 10,
+                            displayColors: false,
+                            backgroundColor: '#0B131C',
+                            callbacks: {
+                                label: function (c) {
+                                    return '估算 ' + Number(c.parsed.x).toLocaleString('zh-CN') + ' 行';
+                                }
+                            }
+                        }
+                    },
+                    scales: {
+                        x: {
+                            type: 'logarithmic',
+                            grid: { color: CH.grid },
+                            border: { color: CH.axis },
+                            // 只留 10 的幂次刻度：默认对数刻度把 2/3/4…9 也画出来，
+                            // 几十个标签挤在一排谁也读不了。
+                            afterBuildTicks: function (axis) {
+                                axis.ticks = axis.ticks.filter(function (t) {
+                                    return Math.log10(t.value) % 1 === 0;
+                                });
+                            },
+                            ticks: {
+                                color: CH.tick,
+                                font: { size: 11 },
+                                callback: function (v) { return fmtAxis(v); }
+                            }
+                        },
+                        y: {
+                            grid: { display: false },
+                            border: { color: CH.axis },
+                            ticks: { color: CH.tick, font: { size: 11 } }
+                        }
+                    }
+                }
+            });
+        }
+
         /** 加载并渲染整页。构建/删除后要重新拉取，故独立成函数而非一次性 IIFE */
         async function loadAll() {
             var slot = document.getElementById('noticeSlot');
@@ -318,6 +420,8 @@
                 { label: '有数据的层', value: nonEmptyLayers + ' / ' + layers.length, note: '空层需先跑 ETL' },
                 { label: '已登记数据集', value: String((data.datasets && data.datasets.rows || []).length), note: '由队列条件生成' }
             ]);
+
+            renderScaleChart(layers);
 
             document.getElementById('layerCount').textContent =
                 '7 层 · ' + totalTables + ' 张表';
