@@ -147,6 +147,20 @@ public class UserController {
         return m;
     }
 
+    /**
+     * 审计全表聚合（按日趋势 / 动作分布 / 结果构成）。仅 ADMIN。
+     *
+     * <p><b>为什么不是前端拿列表画</b>：列表截断在最近 100 条，
+     * 拿它画趋势只有最近一两天。这里从 SQL 侧 GROUP BY 全表直出，
+     * 口径是全表、不随筛选 —— 趋势回答「有没有异常」，
+     * 筛选回答「找一条具体记录」，两件事用两份数据。
+     */
+    @GetMapping("/audit-logs/stats")
+    public Map<String, Object> auditStats(HttpServletRequest req) {
+        requireAdmin(req);
+        return audit.stats();
+    }
+
     // ---------------- 能力矩阵（供前端隐藏按钮） ----------------
 
     /**

@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>基线表 Table 1 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=6.0">
+    <link rel="stylesheet" href="/css/app.css?v=6.1">
 </head>
 <body>
 
@@ -65,6 +65,17 @@
         <div id="tableNote"></div>
         <!-- 「记下这一步」只在这张表真的出表之后出现 -->
         <div id="markSlot"></div>
+    </section>
+
+    <!-- 组间分布对比图：与上面 Table 1 同一份数据。
+         表格回答「差多少」，图回答「一眼看出来吗」——
+         组间均衡时两根条几乎一样高，这本身就是结论。 -->
+    <section class="card" id="compareCard" hidden>
+        <h2 class="card-title">
+            组间分布对比
+            <span class="count">与上表同一份数据；连续变量画均值或中位数（随正态性），分类变量画构成比</span>
+        </h2>
+        <div class="b-charts" id="compareCharts"></div>
     </section>
 </main>
 </div>
@@ -279,9 +290,27 @@
 
     /* 窄屏：横向滚动而不是挤压列宽 */
     .t1-scroll { overflow-x: auto; }
+
+    /* 组间分布对比图：两列网格，每个变量一张小图 */
+    .b-charts {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 18px 24px;
+    }
+    .b-chart-t {
+        font-size: 12px;
+        color: var(--sub);
+        margin-bottom: 6px;
+    }
+    .b-chart-t .u { color: var(--muted); }
+    .b-chart { height: 190px; }
+    @media (max-width: 760px) {
+        .b-charts { grid-template-columns: 1fr; }
+    }
 </style>
 
-<script src="/js/app.js?v=6.0"></script>
+<script src="/js/vendor/chart.umd.js?v=4.7"></script>
+<script src="/js/app.js?v=6.1"></script>
 <script>
     (function () {
         // 当前生效的筛选条件。
@@ -608,6 +637,218 @@
             return n.toFixed(1) + '%';
         }
 
+        // ---------------- 组间分布对比图 ----------------
+        // 配色与其他页同一套令牌值；组颜色在整页所有小图里保持一致，
+        // 读者不必每张图重新学一遍「蓝的是哪组」
+        var BC = {
+            tick: '#5D6B7A', grid: '#EEF2F6', axis: '#D2DAE3'
+        };
+        var GROUP_COLORS = ['#1A5C97', '#12805C', '#A96A11',
+            '#B03A34', '#5D6B7A', '#7A4E8F'];
+        var COMPARE_CHARTS = [];
+
+        function killCompare() {
+            COMPARE_CHARTS.forEach(function (c) { c.destroy(); });
+            COMPARE_CHARTS = [];
+            document.getElementById('compareCharts').innerHTML = '';
+            document.getElementById('compareCard').hidden = true;
+        }
+
+        /**
+         * 组间分布对比：每个变量一张小图。
+         *
+         * <p><b>数据来自接口的原始数值，不是解析 display 字符串</b>：
+         * 连续格带 mean/sd/median/q1/q3，分类格带各类别 n/pct。
+         * 解析「69.1 ± 16.4」这种格式串等于在前端再维护一份后端格式化口径，
+         * 两处迟早分叉。
+         *
+         * <p><b>连续变量的取值与表格同一判据</b>：normal=true 画均值、否则画中位数，
+         * 与后端 display 的选择一致——图上那根条和表里的数字是同一件事，
+         * 不会出现「表里 62 [48–74]，图上 69.1」这种并排矛盾。
+         *
+         * <p><b>条从 0 起</b>：基线表的作用是证明组间均衡，
+         * 「两根条几乎一样高」在 0 起轴上是准确的读法；截断轴会把
+         * 0.5 岁的差画成两倍高，那正是这张表要防止的误读。
+         */
+        function renderCompareCharts(d) {
+            killCompare();
+            var groupLabels = d.groupValues || [];
+            // 不分组时只有一列整体，没有「对比」可言：留空比画一排单条图诚实
+            if (!groupLabels.length || d.error) {
+                return;
+            }
+            var rows = d.rows || [];
+            if (!rows.length) {
+                return;
+            }
+            document.getElementById('compareCard').hidden = false;
+            var host = document.getElementById('compareCharts');
+
+            rows.forEach(function (r) {
+                var wrap = document.createElement('div');
+                var title = document.createElement('div');
+                title.className = 'b-chart-t';
+                title.textContent = r.label + (r.unit ? '' : '');
+                if (r.unit) {
+                    var u = document.createElement('span');
+                    u.className = 'u';
+                    u.textContent = '（' + r.unit + '）';
+                    title.appendChild(u);
+                }
+                var box = document.createElement('div');
+                box.className = 'chart-wrap b-chart';
+                var canvas = document.createElement('canvas');
+                box.appendChild(canvas);
+                wrap.appendChild(title);
+                wrap.appendChild(box);
+                host.appendChild(wrap);
+
+                if (r.kind === 'continuous') {
+                    // 取值判据与表格一致：正态画均值、非正态画中位数
+                    var cells = groupLabels.map(function (lb) {
+                        return (r.byGroup || {})[lb] || null;
+                    });
+                    var vals = cells.map(function (c) {
+                        if (!c) return null;
+                        var v = c.normal ? c.mean : c.median;
+                        var n = Number(v);
+                        return (v === null || v === undefined || !isFinite(n))
+                            ? null : n;
+                    });
+                    COMPARE_CHARTS.push(new Chart(canvas.getContext('2d'), {
+                        type: 'bar',
+                        data: {
+                            labels: groupLabels,
+                            datasets: [{
+                                data: vals,
+                                backgroundColor: groupLabels.map(function (lb, i) {
+                                    return GROUP_COLORS[i % GROUP_COLORS.length];
+                                }),
+                                borderWidth: 0
+                            }]
+                        },
+                        options: {
+                            responsive: true,
+                            maintainAspectRatio: false,
+                            animation: { duration: 0 },
+                            plugins: {
+                                legend: { display: false },
+                                tooltip: {
+                                    padding: 10,
+                                    displayColors: false,
+                                    backgroundColor: '#0B131C',
+                                    callbacks: {
+                                        // tooltip 给的是表格里那行原文与分母，
+                                        // 图与表的对应关系不靠读者心算
+                                        label: function (c) {
+                                            var cell = cells[c.dataIndex];
+                                            if (!cell) return '无数据';
+                                            return (cell.display || '—') + '（n='
+                                                + CCR.n(cell.n || 0) + '）';
+                                        }
+                                    }
+                                }
+                            },
+                            scales: {
+                                x: {
+                                    grid: { display: false },
+                                    border: { color: BC.axis },
+                                    ticks: { color: BC.tick, font: { size: 11 } }
+                                },
+                                y: {
+                                    grid: { color: BC.grid },
+                                    border: { color: BC.axis },
+                                    beginAtZero: true,
+                                    ticks: {
+                                        color: BC.tick, font: { size: 11 },
+                                        callback: function (v) {
+                                            return v >= 10000
+                                                ? (v / 10000) + '万' : String(v);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }));
+                } else {
+                    // 分类变量：类别做轴、组做系列，画构成比（%）
+                    var cats = ((r.overall || {}).categories || [])
+                        .map(function (cat) { return cat.label; });
+                    var datasets = groupLabels.map(function (lb, gi) {
+                        var cell = (r.byGroup || {})[lb] || {};
+                        var byLabel = {};
+                        (cell.categories || []).forEach(function (cat) {
+                            byLabel[cat.label] = cat.pct;
+                        });
+                        return {
+                            label: lb,
+                            data: cats.map(function (k) {
+                                var v = byLabel[k];
+                                return (v === null || v === undefined
+                                    || isNaN(Number(v))) ? null : Number(v);
+                            }),
+                            backgroundColor: GROUP_COLORS[gi % GROUP_COLORS.length],
+                            borderWidth: 0
+                        };
+                    });
+                    COMPARE_CHARTS.push(new Chart(canvas.getContext('2d'), {
+                        type: 'bar',
+                        data: { labels: cats, datasets: datasets },
+                        options: {
+                            responsive: true,
+                            maintainAspectRatio: false,
+                            animation: { duration: 0 },
+                            plugins: {
+                                legend: {
+                                    position: 'bottom',
+                                    labels: {
+                                        color: BC.tick, font: { size: 10 },
+                                        boxWidth: 9, boxHeight: 9
+                                    }
+                                },
+                                tooltip: {
+                                    padding: 10,
+                                    displayColors: false,
+                                    backgroundColor: '#0B131C',
+                                    callbacks: {
+                                        label: function (c) {
+                                            var cell = (r.byGroup || {})[c.dataset.label]
+                                                || {};
+                                            var cats2 = cell.categories || [];
+                                            var k = c.chart.data.labels[c.dataIndex];
+                                            var found = null;
+                                            cats2.forEach(function (cat) {
+                                                if (cat.label === k) found = cat;
+                                            });
+                                            return c.dataset.label + '：'
+                                                + (found ? found.display : '—');
+                                        }
+                                    }
+                                }
+                            },
+                            scales: {
+                                x: {
+                                    grid: { display: false },
+                                    border: { color: BC.axis },
+                                    ticks: { color: BC.tick, font: { size: 11 } }
+                                },
+                                y: {
+                                    grid: { color: BC.grid },
+                                    border: { color: BC.axis },
+                                    beginAtZero: true,
+                                    max: 100,
+                                    ticks: {
+                                        color: BC.tick, font: { size: 11 },
+                                        callback: function (v) { return v + '%'; }
+                                    }
+                                }
+                            }
+                        }
+                    }));
+                }
+            });
+        }
+
         /**
          * 「记下这一步」：把这一版表的口径与规模写进课题进度。
          *
@@ -694,6 +935,8 @@
             // 旧条件那一版表已经不在页上了，按钮也必须一起撤掉：
             // 留着它，用户会在骨架屏上点「记下这一步」，记的是上一组条件的 total。
             document.getElementById('markSlot').innerHTML = '';
+            // 对比图同理：旧条件的图留着，新条件换成不分组时会「凭空多一组对比」
+            killCompare();
 
             try {
                 var d = await CCR.api(url);
@@ -703,6 +946,7 @@
                 showError('');
                 renderEcho(d.filter, d.filterEmpty);
                 renderTable(d);
+                renderCompareCharts(d);
                 // 落库必须排在这个判断之后：gb 是发出请求时读到的分组键，
                 // 与 mySeq 一起构成「这份响应到底对应哪一组条件」。放在判断之前，
                 // 一个被丢弃的旧响应会带着旧 total/groupBy 把当前条件记成完成。

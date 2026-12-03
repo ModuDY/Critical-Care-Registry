@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>变量字典 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=6.0">
+    <link rel="stylesheet" href="/css/app.css?v=6.1">
 </head>
 <body>
 
@@ -27,6 +27,26 @@
 
         <div class="kpis" id="kpis"></div>
         <div id="kpiNote"></div>
+
+        <!-- 构成概览：模块分布 + 类型构成。
+             清单有几百到几千行，逐行扫读看不出「药品占了九成」；
+             两张图先把构成交代了，口径与 KPI 数带完全一致（同一份 DATA.groups）。 -->
+        <section class="card" id="varChartCard" hidden>
+            <h2 class="card-title">
+                构成概览
+                <span class="count">与下方清单同一份数据</span>
+            </h2>
+            <div class="v-charts">
+                <div>
+                    <div class="v-chart-t">各模块变量数（对数轴）</div>
+                    <div class="chart-wrap v-chart"><canvas id="moduleChart"></canvas></div>
+                </div>
+                <div>
+                    <div class="v-chart-t">类型构成</div>
+                    <div class="chart-wrap v-chart"><canvas id="typeChart"></canvas></div>
+                </div>
+            </div>
+        </section>
 
         <section class="card" style="margin-top:40px">
             <h2 class="card-title">
@@ -128,6 +148,23 @@
 </div>
 
 <style>
+    /* 构成概览图表：模块条图要宽（标签是中文模块名），环图窄些即可 */
+    .v-charts {
+        display: grid;
+        grid-template-columns: 1.6fr 1fr;
+        gap: 18px 28px;
+        align-items: start;
+    }
+    .v-chart { height: 240px; }
+    .v-chart-t {
+        font-size: 12px;
+        color: var(--sub);
+        margin-bottom: 6px;
+    }
+    @media (max-width: 900px) {
+        .v-charts { grid-template-columns: 1fr; }
+    }
+
     /* 筛选栏：输入框吃掉剩余宽度，下拉定宽。两者高度一致、基线对齐。 */
     .v-toolbar {
         display: flex;
@@ -290,7 +327,8 @@
     }
 </style>
 
-<script src="/js/app.js?v=6.0"></script>
+<script src="/js/vendor/chart.umd.js?v=4.7"></script>
+<script src="/js/app.js?v=6.1"></script>
 <script>
     (function () {
         /** 全量数据。前端本地筛选，不再发请求 —— dim_item 只有几百到两千行 */
@@ -488,6 +526,179 @@
                     '只有观察项写了 is_number，检验、药品、出入量均为空。' +
                     '这些变量能否计算，要看覆盖率一节的实际取值，不能按字典类型判定。');
             }
+        }
+
+        // ---------------- 构成概览图表 ----------------
+        // 配色与 quality/cohort/literature 同一套令牌值
+        var VC = {
+            a1: '#1A5C97', ok: '#12805C', warn: '#A96A11', none: '#D2DAE3',
+            grid: '#EEF2F6', axis: '#D2DAE3', tick: '#5D6B7A'
+        };
+        var VAR_CHARTS = [];
+
+        /**
+         * 构成概览：各模块变量数（横条，对数轴）+ 类型构成（环图）。
+         *
+         * <p>口径与 KPI 数带完全一致——同一份 DATA.groups，同一份
+         * 「数值型 / 文本型 / 未声明」分类逻辑。两套口径并排在同一屏上，
+         * 读者只会得出「数据自相矛盾」，所以这里不重新发明分类。
+         *
+         * <p><b>为什么是对数轴</b>：药品模块 8,745 项 vs 血气模块几十项，
+         * 线性轴下小模块的条只剩几个像素 —— 而那些恰恰是需要核对的稀有变量。
+         * 0 值模块画 null：对数轴上没有 0 的位置，硬画 1 是撒谎。
+         */
+        function renderVarCharts() {
+            VAR_CHARTS.forEach(function (c) { c.destroy(); });
+            VAR_CHARTS = [];
+            var card = document.getElementById('varChartCard');
+            if (!DATA.groups.length) {
+                card.hidden = true; // 空库不该有概览图
+                return;
+            }
+            card.hidden = false;
+
+            var mk = function (id, cfg) {
+                VAR_CHARTS.push(new Chart(
+                    document.getElementById(id).getContext('2d'), cfg));
+            };
+
+            // 模块分布：按数量降序，与「哪个模块最有得看」的直觉同序
+            var mods = DATA.groups.slice().sort(function (a, b) {
+                return b.count - a.count;
+            });
+            mk('moduleChart', {
+                type: 'bar',
+                data: {
+                    labels: mods.map(function (g) { return g.name; }),
+                    datasets: [{
+                        data: mods.map(function (g) {
+                            return g.count > 0 ? g.count : null;
+                        }),
+                        backgroundColor: VC.a1, borderWidth: 0
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    animation: { duration: 0 },
+                    indexAxis: 'y',
+                    plugins: {
+                        legend: { display: false },
+                        tooltip: {
+                            padding: 10,
+                            displayColors: false,
+                            backgroundColor: '#0B131C',
+                            callbacks: {
+                                label: function (c) {
+                                    return CCR.n(c.parsed.x) + ' 项';
+                                }
+                            }
+                        }
+                    },
+                    scales: {
+                        x: {
+                            type: 'logarithmic',
+                            grid: { color: VC.grid },
+                            border: { color: VC.axis },
+                            // 只留 10 的幂次刻度：默认对数刻度含 2/3/4…9，
+                            // 几十个标签挤在一排谁也读不了
+                            afterBuildTicks: function (axis) {
+                                axis.ticks = axis.ticks.filter(function (t) {
+                                    return Math.log10(t.value) % 1 === 0;
+                                });
+                            },
+                            ticks: {
+                                color: VC.tick,
+                                font: { size: 11 },
+                                callback: function (v) {
+                                    return v >= 10000 ? (v / 10000) + '万' : String(v);
+                                }
+                            }
+                        },
+                        y: {
+                            grid: { display: false },
+                            border: { color: VC.axis },
+                            ticks: { color: VC.tick, font: { size: 11 } }
+                        }
+                    }
+                }
+            });
+
+            // 类型构成：与 renderKpis 同一分类逻辑（数值型 / 文本型 / 未声明）
+            var total = 0, numeric = 0, text = 0;
+            DATA.groups.forEach(function (g) {
+                total += g.count;
+                g.items.forEach(function (v) {
+                    if (v.type && v.type.indexOf('数值') === 0) {
+                        numeric++;
+                    } else if (v.type === '文本') {
+                        text++;
+                    }
+                });
+            });
+            var undeclared = Math.max(0, total - numeric - text);
+            var centerText = {
+                id: 'vcCenterText',
+                afterDraw: function (ch) {
+                    var meta = ch.getDatasetMeta(0);
+                    if (!meta || !meta.data || !meta.data[0]) {
+                        return;
+                    }
+                    var x = meta.data[0].x, y = meta.data[0].y;
+                    var ctx = ch.ctx;
+                    ctx.save();
+                    ctx.textAlign = 'center';
+                    ctx.textBaseline = 'middle';
+                    ctx.fillStyle = VC.a1;
+                    ctx.font = '600 18px ' + (CCR.fontMono || 'monospace');
+                    ctx.fillText(CCR.n(total), x, y - 8);
+                    ctx.fillStyle = VC.tick;
+                    ctx.font = '11px sans-serif';
+                    ctx.fillText('变量总数', x, y + 12);
+                    ctx.restore();
+                }
+            };
+            mk('typeChart', {
+                type: 'doughnut',
+                data: {
+                    labels: ['数值型', '文本型', '未声明'],
+                    datasets: [{
+                        data: [numeric, text, undeclared],
+                        backgroundColor: [VC.ok, VC.warn, VC.none],
+                        borderWidth: 0
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    animation: { duration: 0 },
+                    cutout: '62%',
+                    plugins: {
+                        legend: {
+                            position: 'bottom',
+                            labels: {
+                                color: VC.tick,
+                                font: { size: 11 },
+                                boxWidth: 10,
+                                boxHeight: 10
+                            }
+                        },
+                        tooltip: {
+                            padding: 10,
+                            displayColors: false,
+                            backgroundColor: '#0B131C',
+                            callbacks: {
+                                label: function (c) {
+                                    return c.label + ' ' + CCR.n(c.parsed) + ' 项（'
+                                        + (total ? (c.parsed / total * 100).toFixed(1) : '0')
+                                        + '%）';
+                                }
+                            }
+                        }
+                    }
+                },
+                plugins: [centerText]
+            });
         }
 
         /**
@@ -1267,6 +1478,7 @@
             });
 
             renderGroups();
+            renderVarCharts();
         }
 
         (async function () {

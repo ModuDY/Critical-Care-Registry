@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>用户与权限 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=6.0">
+    <link rel="stylesheet" href="/css/app.css?v=6.1">
 </head>
 <body>
 
@@ -87,7 +87,16 @@
                         <tr>
                             <td>管理员</td>
                             <td><span class="tag tag-gray">ADMIN</span></td>
-                            <td>全部能力，含账号管理、数据集授权、ETL 运行与运营内容</td>
+                            <td>
+                                全部能力，含账号管理、数据集授权、ETL 运行、运营内容与
+                                <b>文献库导入</b>。
+                                <div class="cell-sub">
+                                    文献导入只有管理员：文献库是全院共用的一份参照，
+                                    导入一次所有人的检索结果都变，且没有回退路径——
+                                    导错一批只能再导一次覆盖。它有独立的能力点
+                                    （LITERATURE_MANAGE），不随「写操作」一起下放。
+                                </div>
+                            </td>
                         </tr>
                         <tr>
                             <td>首席研究员</td>
@@ -113,10 +122,11 @@
                             <td>数据录入员</td>
                             <td><span class="tag tag-gray">ENTERER</span></td>
                             <td>
-                                仅「数据录入」一项能力，<b>不含</b>检索、导出、建数据集、出包。
+                                仅「数据录入」一项能力，<b>不含</b>队列检索、导出、建数据集、出包。
                                 <div class="cell-sub">
                                     录入功能待确认范围后开通；当前平台没有任何录入端点消费这项能力，
                                     因此不会显示录入入口，也不会因为缺入口而报错。
+                                    文献检索不在此列：它是只读的公开元数据，任何登录用户都能查。
                                 </div>
                             </td>
                         </tr>
@@ -244,6 +254,31 @@
                     </div>
                 </form>
             </div>
+
+            <!-- 审计概览：按日趋势 + 动作分布 + 结果构成。
+                 全表口径、不随上面筛选——趋势回答「有没有异常」，
+                 筛选回答「找一条具体记录」，两者不能用同一份数据。 -->
+            <div class="card" id="auditChartCard" hidden>
+                <h2 class="card-title">
+                    审计概览
+                    <span class="count">全表口径（近 90 天趋势），不随筛选</span>
+                </h2>
+                <div class="a-charts">
+                    <div>
+                        <div class="a-chart-t">按日操作量（近 90 天）</div>
+                        <div class="chart-wrap a-chart"><canvas id="auditDayChart"></canvas></div>
+                    </div>
+                    <div>
+                        <div class="a-chart-t">动作分布</div>
+                        <div class="chart-wrap a-chart"><canvas id="auditActionChart"></canvas></div>
+                    </div>
+                    <div>
+                        <div class="a-chart-t">结果构成</div>
+                        <div class="chart-wrap a-chart"><canvas id="auditResultChart"></canvas></div>
+                    </div>
+                </div>
+            </div>
+
             <div class="card">
                 <div class="table-wrap" id="logTable"></div>
             </div>
@@ -329,7 +364,30 @@
     </main>
 </div>
 
-<script src="/js/app.js?v=6.0"></script>
+<script src="/js/vendor/chart.umd.js?v=4.7"></script>
+<script src="/js/app.js?v=6.1"></script>
+
+<style>
+    /* 审计概览图表：趋势条图宽，动作分布与结果环图各占一份 */
+    .a-charts {
+        display: grid;
+        grid-template-columns: 1.6fr 1fr 1fr;
+        gap: 18px 24px;
+        align-items: start;
+    }
+    .a-chart { height: 220px; }
+    .a-chart-t {
+        font-size: 12px;
+        color: var(--sub);
+        margin-bottom: 6px;
+    }
+    @media (max-width: 1020px) {
+        .a-charts { grid-template-columns: 1fr 1fr; }
+    }
+    @media (max-width: 640px) {
+        .a-charts { grid-template-columns: 1fr; }
+    }
+</style>
 <script>
     (async function () {
         await CCR.shell('admin');
@@ -376,6 +434,7 @@
             // 运营内容按需拉：管理员打开这一页多半是为了看账号，
             // 一进页就多发一个查询是没有意义的开销
             if (key === 'content') loadContent();
+            if (key === 'audit') loadAuditStats();
         }
         tabs.forEach(function (t) {
             t.addEventListener('click', function () {
@@ -652,6 +711,229 @@
             ev.preventDefault();
             loadLogs();
         });
+
+        // ---------------- 审计概览图表 ----------------
+        // 配色与 quality/cohort 同一套令牌值
+        var AC = {
+            a1: '#1A5C97', ok: '#12805C', warn: '#A96A11', bad: '#B03A34',
+            none: '#D2DAE3', grid: '#EEF2F6', axis: '#D2DAE3', tick: '#5D6B7A'
+        };
+        var AUDIT_CHARTS = [];
+        var AUDIT_STATS_LOADED = false;
+
+        /**
+         * 审计概览：按日趋势（条图）、动作分布（横条）、结果构成（环图）。
+         *
+         * <p>全表口径、不随筛选刷新：筛选是给「查一条具体记录」用的，
+         * 趋势回答的是「这段时间有没有异常」。拿筛选后的结果画趋势，
+         * 会让人把「登录失败的 3 天」当成「平台只有失败登录」。
+         *
+         * <p>按需拉一次：审计页的常态用法是查记录，不是看图。
+         * 失败（表不存在）静默隐藏，与列表各自的降级提示不重复。
+         */
+        async function loadAuditStats() {
+            if (AUDIT_STATS_LOADED) return;
+            AUDIT_STATS_LOADED = true;
+            var card = document.getElementById('auditChartCard');
+            try {
+                var d = await CCR.api('/api/audit-logs/stats');
+                if (d.degraded) {
+                    return;
+                }
+                var total = 0;
+                (d.byResult || []).forEach(function (r) { total += r.n; });
+                if (!total) {
+                    return; // 空表不该有概览图
+                }
+                card.hidden = false;
+
+                var mk = function (id, cfg) {
+                    AUDIT_CHARTS.push(new Chart(
+                        document.getElementById(id).getContext('2d'), cfg));
+                };
+
+                // 按日趋势：日期标签只留月日，年份在标题里
+                var byDay = d.byDay || [];
+                mk('auditDayChart', {
+                    type: 'bar',
+                    data: {
+                        labels: byDay.map(function (r) {
+                            return String(r.key).slice(5); // '2026-12-03' → '12-03'
+                        }),
+                        datasets: [{
+                            data: byDay.map(function (r) { return r.n; }),
+                            backgroundColor: AC.a1, borderWidth: 0
+                        }]
+                    },
+                    options: {
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        animation: { duration: 0 },
+                        plugins: {
+                            legend: { display: false },
+                            tooltip: {
+                                padding: 10,
+                                displayColors: false,
+                                backgroundColor: '#0B131C',
+                                callbacks: {
+                                    title: function (items) {
+                                        return byDay[items[0].dataIndex].key;
+                                    },
+                                    label: function (c) {
+                                        return CCR.n(c.parsed.y) + ' 次';
+                                    }
+                                }
+                            }
+                        },
+                        scales: {
+                            x: {
+                                grid: { display: false },
+                                border: { color: AC.axis },
+                                ticks: {
+                                    color: AC.tick, font: { size: 10 },
+                                    autoSkip: true, maxTicksLimit: 12
+                                }
+                            },
+                            y: {
+                                grid: { color: AC.grid },
+                                border: { color: AC.axis },
+                                beginAtZero: true,
+                                ticks: {
+                                    color: AC.tick, font: { size: 11 },
+                                    precision: 0,
+                                    callback: function (v) {
+                                        return v >= 10000 ? (v / 10000) + '万' : String(v);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                });
+
+                // 动作分布：横条（动作码十几字符，横着才放得下）
+                var byAction = d.byAction || [];
+                mk('auditActionChart', {
+                    type: 'bar',
+                    data: {
+                        labels: byAction.map(function (r) { return String(r.key); }),
+                        datasets: [{
+                            data: byAction.map(function (r) { return r.n; }),
+                            backgroundColor: AC.a1, borderWidth: 0
+                        }]
+                    },
+                    options: {
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        animation: { duration: 0 },
+                        indexAxis: 'y',
+                        plugins: {
+                            legend: { display: false },
+                            tooltip: {
+                                padding: 10,
+                                displayColors: false,
+                                backgroundColor: '#0B131C',
+                                callbacks: {
+                                    label: function (c) {
+                                        return CCR.n(c.parsed.x) + ' 次';
+                                    }
+                                }
+                            }
+                        },
+                        scales: {
+                            x: {
+                                grid: { color: AC.grid },
+                                border: { color: AC.axis },
+                                beginAtZero: true,
+                                ticks: {
+                                    color: AC.tick, font: { size: 11 },
+                                    precision: 0,
+                                    callback: function (v) {
+                                        return v >= 10000 ? (v / 10000) + '万' : String(v);
+                                    }
+                                }
+                            },
+                            y: {
+                                grid: { display: false },
+                                border: { color: AC.axis },
+                                ticks: { color: AC.tick, font: { size: 11 } }
+                            }
+                        }
+                    }
+                });
+
+                // 结果构成：颜色与审计表格里的 tag 同语义（成功绿/权限不足黄/失败红）
+                var RESULT_COLOR = { SUCCESS: AC.ok, DENIED: AC.warn, FAILED: AC.bad };
+                var RESULT_LABEL = { SUCCESS: '成功', DENIED: '权限不足', FAILED: '失败' };
+                var byResult = d.byResult || [];
+                var centerText = {
+                    id: 'acCenterText',
+                    afterDraw: function (ch) {
+                        var meta = ch.getDatasetMeta(0);
+                        if (!meta || !meta.data || !meta.data[0]) {
+                            return;
+                        }
+                        var x = meta.data[0].x, y = meta.data[0].y;
+                        var ctx = ch.ctx;
+                        ctx.save();
+                        ctx.textAlign = 'center';
+                        ctx.textBaseline = 'middle';
+                        ctx.fillStyle = AC.a1;
+                        ctx.font = '600 18px ' + (CCR.fontMono || 'monospace');
+                        ctx.fillText(CCR.n(total), x, y - 8);
+                        ctx.fillStyle = AC.tick;
+                        ctx.font = '11px sans-serif';
+                        ctx.fillText('全表条数', x, y + 12);
+                        ctx.restore();
+                    }
+                };
+                mk('auditResultChart', {
+                    type: 'doughnut',
+                    data: {
+                        labels: byResult.map(function (r) {
+                            return RESULT_LABEL[r.key] || String(r.key);
+                        }),
+                        datasets: [{
+                            data: byResult.map(function (r) { return r.n; }),
+                            backgroundColor: byResult.map(function (r) {
+                                return RESULT_COLOR[r.key] || AC.none;
+                            }),
+                            borderWidth: 0
+                        }]
+                    },
+                    options: {
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        animation: { duration: 0 },
+                        cutout: '62%',
+                        plugins: {
+                            legend: {
+                                position: 'bottom',
+                                labels: {
+                                    color: AC.tick, font: { size: 11 },
+                                    boxWidth: 10, boxHeight: 10
+                                }
+                            },
+                            tooltip: {
+                                padding: 10,
+                                displayColors: false,
+                                backgroundColor: '#0B131C',
+                                callbacks: {
+                                    label: function (c) {
+                                        return c.label + ' ' + CCR.n(c.parsed) + ' 次（'
+                                            + (total ? (c.parsed / total * 100).toFixed(1) : '0')
+                                            + '%）';
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    plugins: [centerText]
+                });
+            } catch (e) {
+                // 聚合接口挂掉不该让查记录也用不了：静默隐藏
+                card.hidden = true;
+            }
+        }
 
         // ---------------- 运营内容 ----------------
         // CT_ROWS 是「库里现在是什么」的快照，CT_EDIT 是正在编辑的编码（空=新建）。

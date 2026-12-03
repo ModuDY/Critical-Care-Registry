@@ -163,6 +163,72 @@ public class AuditService {
                 "EXPORT", "PACK_CREATE", "LOGIN", "LOGIN_FAIL");
     }
 
+    /**
+     * 审计全表聚合：按日趋势 / 动作分布 / 结果构成。审计页图表的数据源。
+     *
+     * <p><b>为什么不用列表数据画图</b>：列表截断在最近 100 条
+     * （{@link #list} 的 LIMIT），拿它画「按日趋势」只有最近一两天，
+     * 趋势图变成「一条竖线」，那是把截断当全貌。聚合在 SQL 侧 GROUP BY
+     * 全表，结果集只有几十行，开销与列表查询相当。
+     *
+     * <p>口径是<b>全表、不随筛选</b>：筛选是给「查一条具体记录」用的，
+     * 趋势与构成回答的是「这段时间有没有异常」。两者混用会让筛选「登录失败」
+     * 的人看到一张被筛剩下的趋势图，以为平台只有失败登录。
+     *
+     * <p>降级纪律与 {@link #list} 一致：表不存在返回 degraded + 原因。
+     */
+    public Map<String, Object> stats() {
+        Map<String, Object> m = new LinkedHashMap<>();
+        try (Connection c = registry.getResearch().getConnection()) {
+            m.put("byDay", groupCounts(c,
+                    // create_time 是 VARCHAR(19) 的 'yyyy-MM-dd HH:mm:ss'，
+                    // 前 10 位即日期；两种库对 SUBSTR 的支持一致，不引方言函数
+                    "SUBSTR(create_time, 1, 10)", null, true, 90));
+            m.put("byAction", groupCounts(c, "action", null, false, null));
+            m.put("byResult", groupCounts(c, "result", null, false, null));
+        } catch (SQLException | IllegalStateException e) {
+            log.warn("审计聚合失败：{}", e.getMessage());
+            m.clear();
+            m.put("degraded", true);
+            m.put("note", "审计表不可读：" + e.getMessage());
+        }
+        m.put("placeholder", false);
+        return m;
+    }
+
+    /**
+     * 单列计数聚合。列名是<b>硬编码常量</b>（调用方只从 stats() 传入），
+     * 用户输入永远不进 SQL。
+     *
+     * @param days {@code true} 按分组键升序且只保留最后 N 天（趋势用）；
+     *             {@code false} 按计数降序（排名用）
+     */
+    private List<Map<String, Object>> groupCounts(Connection c, String keyExpr,
+                                                  String whereExtra, boolean asc,
+                                                  Integer recentN) throws SQLException {
+        String sql = "SELECT " + keyExpr + " AS k, COUNT(*) AS n FROM " + db
+                + ".job_audit_log WHERE del_flag = '0'"
+                + (whereExtra == null ? "" : " AND " + whereExtra)
+                + " GROUP BY " + keyExpr
+                + (asc ? " ORDER BY k ASC" : " ORDER BY n DESC");
+        List<Map<String, Object>> all = new ArrayList<>();
+        try (Statement st = c.createStatement();
+             ResultSet rs = st.executeQuery(sql)) {
+            while (rs.next()) {
+                Map<String, Object> r = new LinkedHashMap<>();
+                r.put("key", rs.getString("k"));
+                r.put("n", rs.getLong("n"));
+                all.add(r);
+            }
+        }
+        // 升序时只保留最后 N 组：趋势图只看最近窗口，
+        // 一年三百多个点挤在 600px 宽里谁也不是信息
+        if (recentN != null && all.size() > recentN) {
+            return new ArrayList<>(all.subList(all.size() - recentN, all.size()));
+        }
+        return all;
+    }
+
     /** 表是否已建。缺表时端点应给出可执行提示，而不是空列表 */
     public boolean tableReady() {
         try (Connection c = registry.getResearch().getConnection();
