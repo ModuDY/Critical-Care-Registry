@@ -12,6 +12,7 @@ import java.sql.Timestamp;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -163,6 +164,32 @@ public class EtlControlService {
         }
         out.put("rows", rows);
         out.put("total", rows.size());
+        return out;
+    }
+
+    /**
+     * 通道依赖图：节点 = 代码里注册的全部通道，边 = {@code requiredPredecessors()}。
+     *
+     * <p><b>为什么由后端给图，而不是前端画死：</b>前端写死拓扑是第二份真相 ——
+     * 代码里改了依赖（比如某个 fact 新增前置），页面不会跟着变，图就开始骗人。
+     * 这里直接吐处理器声明的依赖，图永远和闸门判定用的事实同源。
+     * 本接口不查库：拓扑是部署物的一部分，库挂了图也应当能画。
+     */
+    public Map<String, Object> graph() {
+        Map<String, Object> out = new LinkedHashMap<>();
+        List<Map<String, Object>> nodes = new ArrayList<>();
+        for (Map.Entry<String, EtlTaskHandler> e : handlers.entrySet()) {
+            Map<String, Object> n = new LinkedHashMap<>();
+            n.put("taskCode", e.getKey());
+            // 排序后输出：Set.of 的迭代顺序不稳定，同一张图两次刷新边序不同，
+            // 前端按顺序算布局时节点会轻微跳动，看起来像"数据在变"。
+            List<String> deps = new ArrayList<>(e.getValue().requiredPredecessors());
+            Collections.sort(deps);
+            n.put("predecessors", deps);
+            nodes.add(n);
+        }
+        out.put("nodes", nodes);
+        out.put("total", nodes.size());
         return out;
     }
 

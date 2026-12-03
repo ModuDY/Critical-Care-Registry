@@ -31,6 +31,18 @@
         <div class="kpis" id="kpis"></div>
         <div id="kpiNote"></div>
 
+        <!-- 依赖视图：拓扑由 /api/etl/graph 给出（代码里的 requiredPredecessors，
+             与前置闸门判定同一份事实），前端不写死；节点颜色取该通道最新批次的状态，
+             红边 = 前置失败，正是「前置通道未成功」类报错的直接图示。 -->
+        <section class="card" style="margin-top:40px">
+            <h2 class="card-title">
+                依赖视图
+                <span class="count">边＝前置依赖 · 颜色＝最新批次状态 · 红边＝前置失败 · 点节点定位到任务行</span>
+            </h2>
+            <div id="graphSlot"></div>
+            <div class="dag-legend" id="graphLegend"></div>
+        </section>
+
         <section class="card" style="margin-top:40px">
             <h2 class="card-title">
                 任务队列
@@ -140,6 +152,33 @@
     @media (max-width: 980px) {
         .cfg-list { grid-template-columns: 1fr; }
     }
+
+    /* 依赖视图：横向可滚（通道增多后列数会涨，宁可滚也不压缩节点），
+       节点可点，点击后任务表对应行闪一下背景作为「找到了」的反馈。 */
+    .dag-wrap { overflow-x: auto; padding: 6px 0 2px; }
+    .dag-node { cursor: pointer; }
+    .dag-node rect { transition: filter .12s ease; }
+    .dag-node:hover rect { filter: brightness(.97); }
+    .dag-legend {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px 18px;
+        margin-top: 10px;
+    }
+    .dag-legend .li {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        font-size: 12px;
+        color: var(--sub);
+    }
+    .dag-legend .dot {
+        width: 9px;
+        height: 9px;
+        border-radius: 50%;
+    }
+    .etl-table tbody tr td { transition: background .25s ease; }
+    .etl-table tbody tr.row-flash td { background: var(--a1-tint-2); }
 </style>
 
 <script src="/js/app.js?v=6.0"></script>
@@ -246,6 +285,206 @@
             return '<span class="etl-code" title="' + CCR.escape(s) + '">' + body + '</span>';
         }
 
+        // ---------------- 依赖视图 ----------------
+
+        // 拓扑是部署物的一部分（代码里 requiredPredecessors 声明），
+        // 一次会话取一次就够，刷新只换状态不换图。
+        var GRAPH = null;
+
+        async function loadGraph() {
+            if (GRAPH) {
+                return GRAPH;
+            }
+            var d = await CCR.api('/api/etl/graph');
+            if (d && !d.error && d.nodes) {
+                GRAPH = d;
+            }
+            return GRAPH;
+        }
+
+        // 与表格同一套状态语义，颜色令牌直接取全局色板
+        var DAG_STATUS = {
+            success: { label: '成功',   fill: 'var(--ok-bg)',   stroke: 'var(--ok)',    text: 'var(--ok-text)' },
+            failed:  { label: '失败',   fill: 'var(--bad-bg)',  stroke: 'var(--bad)',   text: 'var(--bad-text)' },
+            running: { label: '执行中', fill: 'var(--a1-tint)', stroke: 'var(--a1)',    text: 'var(--a1-hover)' },
+            paused:  { label: '已暂停', fill: 'var(--warn-bg)', stroke: 'var(--warn)',  text: 'var(--warn-text)' },
+            ready:   { label: '待执行', fill: 'var(--surface-3,#F1F4F8)', stroke: 'var(--line-strong)', text: 'var(--sub)' },
+            skipped: { label: '已跳过', fill: 'var(--surface-3,#F1F4F8)', stroke: 'var(--line-strong)', text: 'var(--sub)' }
+        };
+        var DAG_NONE = { label: '本批未登记', fill: 'var(--surface-3,#F1F4F8)', stroke: 'var(--line-strong)', text: 'var(--sub)' };
+
+        /** 节点上只显示差异段：etl_ 是全员共享前缀，没有信息量 */
+        function dagShortName(code) {
+            var s = String(code || '');
+            return s.indexOf('etl_') === 0 ? s.substring(4) : s;
+        }
+
+        /**
+         * 分层 DAG：depth = 最长前置链长度，一层一列。
+         *
+         * <p>前置失败→后继被闸门挡下是这个系统最高发的连锁失败形态
+         * （11-30 一次挂 11 条全是它）。所以边在「源头失败」时画红——
+         * 顺着红边往下游走，就是这一批被波及的清单。
+         */
+        async function renderGraph(rows) {
+            var slot = document.getElementById('graphSlot');
+            var legend = document.getElementById('graphLegend');
+            var g;
+            try {
+                g = await loadGraph();
+            } catch (e) {
+                slot.innerHTML = '';
+                legend.innerHTML = '';
+                return;
+            }
+            if (!g || !g.nodes || !g.nodes.length) {
+                slot.innerHTML = '<div class="empty-line">没有已注册的 ETL 通道。</div>';
+                legend.innerHTML = '';
+                return;
+            }
+
+            // 节点状态：任务列表里同一通道可能留有多批历史，取最新批次那一行
+            var byCode = {};
+            (rows || []).forEach(function (r) {
+                var cur = byCode[r.taskCode];
+                if (!cur || String(r.loadBatch) > String(cur.loadBatch)) {
+                    byCode[r.taskCode] = r;
+                }
+            });
+
+            var nodes = g.nodes.map(function (n) {
+                return { code: n.taskCode, deps: n.predecessors || [] };
+            });
+            var byId = {};
+            nodes.forEach(function (n) { byId[n.code] = n; });
+
+            // depth 记忆化 DFS；环防御：理论上无环，真有环按 0 层兜底而不是死循环
+            var memo = {}, visiting = {};
+            function depth(code) {
+                if (memo[code] !== undefined) { return memo[code]; }
+                if (visiting[code]) { return 0; }
+                visiting[code] = true;
+                var n = byId[code];
+                var d = 0;
+                if (n) {
+                    n.deps.forEach(function (p) {
+                        if (byId[p]) {
+                            d = Math.max(d, depth(p) + 1);
+                        }
+                    });
+                }
+                visiting[code] = false;
+                memo[code] = d;
+                return d;
+            }
+            nodes.forEach(function (n) { n.depth = depth(n.code); });
+
+            var cols = [];
+            nodes.forEach(function (n) {
+                (cols[n.depth] = cols[n.depth] || []).push(n);
+            });
+            cols.forEach(function (c) {
+                c.sort(function (a, b) { return a.code < b.code ? -1 : 1; });
+            });
+
+            var W = 226, H = 44, GX = 72, GY = 14, PADX = 20, PADY = 16;
+            var maxRows = 0;
+            cols.forEach(function (c) { maxRows = Math.max(maxRows, c.length); });
+            var pos = {};
+            cols.forEach(function (c, ci) {
+                c.forEach(function (n, ri) {
+                    pos[n.code] = { x: PADX + ci * (W + GX), y: PADY + ri * (H + GY) };
+                });
+            });
+            var vw = PADX * 2 + cols.length * W + (cols.length - 1) * GX;
+            var vh = PADY * 2 + maxRows * H + (maxRows > 0 ? (maxRows - 1) * GY : 0);
+
+            function styleOf(code) {
+                var r = byCode[code];
+                return r ? (DAG_STATUS[r.runStatus] || DAG_NONE) : DAG_NONE;
+            }
+
+            var s = '<div class="dag-wrap"><svg width="' + vw + '" height="' + vh
+                + '" viewBox="0 0 ' + vw + ' ' + vh + '" role="img" aria-label="ETL 通道依赖图">';
+            s += '<defs>'
+                + '<marker id="dagArrow" viewBox="0 0 8 8" refX="7" refY="4"'
+                + ' markerWidth="7" markerHeight="7" orient="auto-start-reverse">'
+                + '<path d="M0,0 L8,4 L0,8 z" style="fill:var(--line-strong)"/></marker>'
+                + '<marker id="dagArrowBad" viewBox="0 0 8 8" refX="7" refY="4"'
+                + ' markerWidth="7" markerHeight="7" orient="auto-start-reverse">'
+                + '<path d="M0,0 L8,4 L0,8 z" style="fill:var(--bad)"/></marker></defs>';
+
+            // 先画边：压在节点底下，跨列连线不遮字
+            nodes.forEach(function (n) {
+                var t = pos[n.code];
+                n.deps.forEach(function (p) {
+                    var f = pos[p];
+                    if (!f) {
+                        return; // 前置不是已注册通道（历史残留配置）：画不出，跳过
+                    }
+                    var x1 = f.x + W, y1 = f.y + H / 2, x2 = t.x, y2 = t.y + H / 2;
+                    var mx = (x1 + x2) / 2;
+                    var srcFailed = byCode[p] && byCode[p].runStatus === 'failed';
+                    s += '<path d="M' + x1 + ',' + y1 + ' C' + mx + ',' + y1 + ' '
+                        + mx + ',' + y2 + ' ' + x2 + ',' + y2 + '" fill="none"'
+                        + ' style="stroke:' + (srcFailed ? 'var(--bad)' : 'var(--line-strong)') + '"'
+                        + ' stroke-width="' + (srcFailed ? 1.8 : 1.2) + '"'
+                        + ' marker-end="url(#' + (srcFailed ? 'dagArrowBad' : 'dagArrow') + ')"/>';
+                });
+            });
+
+            // 再画节点
+            nodes.forEach(function (n) {
+                var p = pos[n.code];
+                var st = styleOf(n.code);
+                var r = byCode[n.code];
+                var name = dagShortName(n.code);
+                var line2 = st.label;
+                if (r && r.runStatus === 'success' && r.costSeconds !== null
+                        && r.costSeconds !== undefined) {
+                    line2 += ' · ' + r.costSeconds + ' 秒';
+                }
+                var tip = n.code + '　' + st.label
+                    + (r && r.lastError ? '\n' + r.lastError : '')
+                    + (n.deps.length ? '\n前置: ' + n.deps.join(', ') : '\n无前置（首层通道）');
+                s += '<g class="dag-node" data-code="' + CCR.escape(n.code) + '">'
+                    + '<title>' + CCR.escape(tip) + '</title>'
+                    + '<rect x="' + p.x + '" y="' + p.y + '" width="' + W + '" height="' + H + '" rx="6"'
+                    + ' style="fill:' + st.fill + ';stroke:' + st.stroke + '" stroke-width="1.2"/>'
+                    + '<text x="' + (p.x + 10) + '" y="' + (p.y + 18) + '" font-size="11"'
+                    + ' style="font-family:var(--mono);fill:' + st.text + '">'
+                    + CCR.escape(name.length > 31 ? name.substring(0, 30) + '…' : name) + '</text>'
+                    + '<text x="' + (p.x + 10) + '" y="' + (p.y + 34) + '" font-size="11"'
+                    + ' style="fill:' + st.text + '">'
+                    + CCR.escape(line2) + '</text>'
+                    + '</g>';
+            });
+
+            s += '</svg></div>';
+            slot.innerHTML = s;
+
+            slot.querySelectorAll('.dag-node').forEach(function (el) {
+                el.addEventListener('click', function () {
+                    var code = el.getAttribute('data-code');
+                    var tr = document.querySelector('#tableSlot tr[data-code="' + code + '"]');
+                    if (!tr) {
+                        return; // 本批没登记这条通道：表里无行可定位，节点仍保留在图上
+                    }
+                    tr.scrollIntoView({ block: 'center', behavior: 'smooth' });
+                    tr.classList.add('row-flash');
+                    setTimeout(function () { tr.classList.remove('row-flash'); }, 1600);
+                });
+            });
+
+            legend.innerHTML = ['success', 'running', 'failed', 'paused', 'ready']
+                .map(function (k) {
+                    var st = DAG_STATUS[k];
+                    return '<span class="li"><span class="dot" style="background:'
+                        + st.stroke + '"></span>' + st.label + '</span>';
+                }).join('')
+                + '<span class="li"><span class="dot" style="background:var(--line-strong)"></span>本批未登记 / 已跳过</span>';
+        }
+
         async function load() {
             var slot = document.getElementById('noticeSlot');
             slot.innerHTML = '';
@@ -315,6 +554,10 @@
             document.getElementById('total').textContent =
                 rows.length ? rows.length + ' 条' : '';
 
+            // 依赖视图先画：队列可能为空（窗口外还没登记），
+            // 但拓扑图永远有内容——空队列时它正好是「还没开始」的直接证据。
+            renderGraph(rows);
+
             if (!rows.length) {
                 document.getElementById('tableSlot').innerHTML =
                     '<div class="empty">' +
@@ -347,7 +590,7 @@
                 // 「补跑某批」唯一的出口就是把它重置为 ready
                 var canReset = r.runStatus === 'success' || r.runStatus === 'failed'
                     || r.runStatus === 'skipped';
-                html += '<tr>' +
+                html += '<tr data-code="' + CCR.escape(r.taskCode) + '">' +
                     '<td><span class="num" style="font-size:12px">' + CCR.escape(r.loadBatch) + '</span></td>' +
                     '<td>' + codeCell(r.taskCode) + '</td>' +
                     '<td>' + tag(r.runStatus) + '</td>' +

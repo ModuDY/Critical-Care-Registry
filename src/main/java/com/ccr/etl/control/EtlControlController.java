@@ -48,6 +48,18 @@ public class EtlControlController {
     }
 
     /**
+     * 通道依赖图：节点 = 已注册通道，边 = 代码里声明的前置依赖。
+     *
+     * <p>拓扑来自处理器本身（与调度器前置闸门同一份事实），不查库，
+     * 库不可读时依赖视图仍能渲染——排障时恰恰最需要它。
+     */
+    @GetMapping("/graph")
+    public Map<String, Object> graph(HttpServletRequest req) {
+        requireAdmin(req);
+        return control.graph();
+    }
+
+    /**
      * 暂停一个通道。
      *
      * <p>请求体 {@code {taskCode, reason?}}。{@code reason} 会写进任务表的
