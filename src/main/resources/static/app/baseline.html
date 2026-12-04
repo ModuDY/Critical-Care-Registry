@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>基线表 Table 1 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=6.2">
+    <link rel="stylesheet" href="/css/app.css?v=6.3">
 </head>
 <body>
 
@@ -310,7 +310,7 @@
 </style>
 
 <script src="/js/vendor/chart.umd.js?v=4.7"></script>
-<script src="/js/app.js?v=6.2"></script>
+<script src="/js/app.js?v=6.3"></script>
 <script>
     (function () {
         // 当前生效的筛选条件。
@@ -583,7 +583,7 @@
             // 表注：口径必须写在数字之后。读者要先看到数字，
             // "分母是什么"才有对象。
             // 表注：口径必须写在数字之后。读者要先看到数字，
-            // "分母是什么"才有对象。后端给结构化 notes（三条编号注），
+            // "分母是什么"才有对象。后端给结构化 notes（按编号逐条渲染），
             // 缺字段时退回整段 note，避免老接口返回时页面空白。
             var notes = d.notes || [];
             if (notes.length) {

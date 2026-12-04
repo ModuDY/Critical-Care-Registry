@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>文献检索 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=6.2">
+    <link rel="stylesheet" href="/css/app.css?v=6.3">
 </head>
 <body>
 
@@ -537,7 +537,7 @@
 </style>
 
 <script src="/js/vendor/chart.umd.js?v=4.7"></script>
-<script src="/js/app.js?v=6.2"></script>
+<script src="/js/app.js?v=6.3"></script>
 <script>
     (async function () {
         var session = await CCR.shell('literature');
@@ -567,8 +567,20 @@
         // ---------------- 导航里不显示「文献检索」以外的入口 ----------
 
         // ---------------- 首屏 ----------------
+        // 首页的全局搜索会带 ?q= 跳过来：进入即按该词检索，
+        // 输入框同步显示这个词——「URL 里有词、框里空着」会让读者
+        // 以为搜的是全库。
+        var q0 = '';
+        try {
+            var sp0 = new URLSearchParams(location.search);
+            q0 = sp0 ? (sp0.get('q') || '') : '';
+        } catch (e) {
+            q0 = '';
+        }
+        if (q0) qInput.value = q0;
+
         renderKpisEmpty();
-        await run('');
+        await run(q0);
         renderLibStats();
 
         // ---------------- 库概览图表 ----------------

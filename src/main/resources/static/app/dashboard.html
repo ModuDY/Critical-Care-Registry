@@ -3,57 +3,69 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>数据概览 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=6.2">
+    <title>首页 · 重症科研数据平台</title>
+    <link rel="stylesheet" href="/css/app.css?v=6.3">
 </head>
 <body>
 
 <div class="shell">
 <main class="main">
-    <div class="page-head">
-        <div>
-            <div class="eyebrow">全院 ICU 数据</div>
-            <h1 class="page-title">数据概览</h1>
-            <p class="page-desc" id="greet">全院 ICU 数据与在研课题。</p>
+
+    <!-- ① 问候带 + ② 全局搜索（hero 带，全页唯一视觉焦点）。
+         这一页的定位在 v6.3 从「全院数据看板」改为「科研工作者首页」：
+         首屏回答的是「我是谁、我要找什么、我的活干到哪了」，
+         全院 KPI 与趋势仍在，但收进页尾可折叠的「全院数据速览」。
+         hero 样式在 app.css（深蓝渐变带仅首页一处，其余页维持仪器风格）。 -->
+    <section class="hero" id="heroBand">
+        <p class="hero-eyebrow">重症科研平台 · 首页</p>
+        <h1 class="hero-greet" id="greet">你好</h1>
+        <p class="hero-date" id="greetDate"></p>
+
+        <div class="hero-search">
+            <input id="homeSearch" type="search" autocomplete="off"
+                   placeholder="搜索课题 / 主题 / 文献…"
+                   aria-label="全局搜索：课题、主题、文献">
+            <div class="hs-suggest" id="hsSuggest" hidden></div>
         </div>
-    </div>
+
+        <!-- 搜索历史：复活 /api/home/searches（此前是前端零调用的死接口）。
+             没有历史时整行隐藏——空标签行对读者没有信息量。 -->
+        <div class="hs-history" id="hsHistory" hidden>
+            <span class="hs-h-label">最近搜索</span>
+            <span class="hs-h-tags" id="hsHistoryTags"></span>
+        </div>
+    </section>
 
     <div id="noticeSlot"></div>
 
     <!-- 待回执的紧急通知：唯一一个「必须先处理再往下看」的块，
-         因此放在标题之下、所有内容之前。
-
-         v6.0 压成一行可展开：原来三条通知各占约 50px，加上标题共 150px，
-         1440×900 下一屏 804px，只剩 650px 给数据 —— 而这是「数据概览」页，
-         第一屏看不到任何一个数字是本末倒置。现在标题行常驻（红色左条仍在，
-         「有事情要处理」不会漏），明细默认收起，一条都不用展开也能进正文。
-         不改成完全隐藏：通知的意义就是必须有人认领，藏起来等于取消它。 -->
+         因此放在 hero 之下、所有内容之前。明细默认收起（标题行常驻），
+         只有一条时直接展开。 -->
     <div id="urgentSlot"></div>
 
-    <!-- KPI 块提到运营位之前（v6.0 调整顺序）。
-       这一页叫「数据概览」，读者进来第一件事是看数；公告、在研课题、推荐
-       都属于「顺带扫一眼」的内容。原来顺序是 通知 → 公告 → 在研课题 → KPI，
-       首屏 804px 里 KPI 落在 y≈580 且还在加载，等于一个数据页面第一屏没有数据。
-       现在：通知（折叠后约 34px）→ KPI → 趋势 → 公告 → 在研课题 → 推荐。 -->
-    <div id="kpiBlock">
-        <div class="band-head">
-            队列与评分
-            <span class="band-u">以 ICU 停留为单位 · 三项分母同为 6,623</span>
-        </div>
-        <div class="kpis" id="kpisStay"></div>
+    <!-- ③ 左列「我的在研课题」+ 右列「最新进展」时间线。
+         两块都可能被偏好或接口失败隐藏，剩哪列哪列占满（见 fixDuo）。 -->
+    <div class="home-duo" id="homeDuo">
+        <section class="card" id="myWork" hidden>
+            <h2 class="card-title">
+                我的在研课题
+                <span class="count" id="myWorkMeta"></span>
+            </h2>
+            <div id="myWorkList"></div>
+        </section>
 
-        <div class="band-head">
-            事实记录
-            <span class="band-u">以记录条数为单位，不是人数</span>
-        </div>
-        <div class="kpis" id="kpisFact"></div>
-
-        <div id="kpiNote"></div>
+        <section class="card" id="feedCard" hidden>
+            <h2 class="card-title">
+                最新进展
+                <span class="count" id="feedMeta"></span>
+            </h2>
+            <div class="tl" id="feedList"></div>
+            <div class="tl-more"><a class="link-btn" href="/app/notify">查看全部通知</a></div>
+        </section>
     </div>
 
     <!-- 运营位：公告 / 热点 / 重点课题。三者同一张卡片，因为读者对它们的
-         动作是同一个——「扫一眼有没有跟我相关的事」，拆成三张卡片会占掉
-         半屏却只说了三句话。 -->
+         动作是同一个——「扫一眼有没有跟我相关的事」。 -->
     <section class="card" id="opContent" style="margin-bottom:28px" hidden>
         <h2 class="card-title">
             平台公告与推荐
@@ -62,12 +74,13 @@
         <div id="opList"></div>
     </section>
 
-    <section class="card" id="myWork" style="margin-bottom:28px" hidden>
+    <!-- ④ 热门主题标签流：字号即热度（按在研课题数映射字号阶梯） -->
+    <section class="card" id="topicCard" style="margin-bottom:28px" hidden>
         <h2 class="card-title">
-            我的在研课题
-            <span class="count" id="myWorkMeta"></span>
+            热门主题
+            <span class="count" id="topicMeta"></span>
         </h2>
-        <div id="myWorkList"></div>
+        <div class="tagflow" id="topicFlow"></div>
     </section>
 
     <!-- 推荐课题：只在真的有推荐时出现。空着不显示，是因为「没有推荐」
@@ -77,60 +90,81 @@
             可能相关的研究
             <span class="count" id="recMeta"></span>
         </h2>
-        <div id="recList"></div>
+        <div class="rec-cards" id="recList"></div>
     </section>
 
-    <!-- KPI 与趋势各自可被用户隐藏（偏好里的 hiddenCards）：
-         同一页对不同角色关注点不同——做队列的人天天看 KPI，
-         做统计分析的人只想看趋势。故各自包一层，便于整块收起。
-         KPI 块本身已上移到页头之下（见上方 kpiBlock），此处只保留趋势。 -->
+    <!-- ⑤ 全院数据速览：KPI 两带 + 入 ICU 趋势，整块下移、可折叠。
+         馆长视角的数据不再占据首屏，但一条都不少。
+         KPI 与趋势各自尊重偏好里的 hiddenCards；两块都被隐藏时连标题行一起收掉。 -->
+    <details class="ov-fold" id="overviewFold" open>
+        <summary class="ov-head">
+            全院数据速览
+            <span class="ov-sub">队列、事实记录与入 ICU 趋势</span>
+            <span class="ov-more"></span>
+        </summary>
 
-    <!-- 本节是这一页的重心：入 ICU 人次的时间序列。 -->
-    <section class="card" style="margin-top:44px" id="trendCard">
-        <h2 class="card-title" id="trendTitle">
-            入 ICU 人次
-            <span class="meta" id="trendMeta"></span>
-        </h2>
-
-        <div class="trend-layout">
-            <div class="trend-figure">
-                <div class="chart-wrap"><canvas id="trendChart"></canvas></div>
-                <div class="chart-legend">
-                    <span><i></i>入 ICU 人次</span>
-                    <!-- 区间说明跟着图走：原来用 margin-left:auto 把它推到图注行最右端，
-                         与被说明的那条折线相隔整幅图宽。.legend-note 强制换行到图例下方。 -->
-                    <span class="legend-note" id="trendCaption"></span>
-                </div>
-                <p class="caption" id="axisNote">
-                    <b>纵轴不从零起</b>：为便于分辨月度波动，刻度区间贴合实际取值，
-                    各月数值以左侧数字与右侧「最新月份」为准。
-                </p>
+        <div id="kpiBlock">
+            <div class="band-head">
+                队列与评分
+                <span class="band-u">以 ICU 停留为单位</span>
             </div>
+            <div class="kpis" id="kpisStay"></div>
 
-            <aside class="trend-side" id="trendSide" hidden>
-                <div class="side-row">
-                    <span class="k">最新月份</span>
-                    <span class="v num" id="sLatest">—</span>
-                </div>
-                <div class="side-row">
-                    <span class="k">区间峰值</span>
-                    <span class="v num" id="sPeak">—</span>
-                    <span class="n" id="sPeakAt"></span>
-                </div>
-                <div class="side-row">
-                    <span class="k">月均</span>
-                    <span class="v num" id="sMean">—</span>
-                </div>
-                <div class="side-row">
-                    <span class="k">末月较首月</span>
-                    <span class="v num" id="sDelta">—</span>
-                </div>
-                <p class="side-note">
-                    以上均由同一序列直接算出，不做平滑、不补齐缺失月份。
-                </p>
-            </aside>
+            <div class="band-head">
+                事实记录
+                <span class="band-u">以记录条数为单位，不是人数</span>
+            </div>
+            <div class="kpis" id="kpisFact"></div>
+
+            <div id="kpiNote"></div>
         </div>
-    </section>
+
+        <!-- 入 ICU 人次的时间序列，右侧一列只放由同一序列算出的四个数。 -->
+        <section class="card" style="margin-top:20px" id="trendCard">
+            <h2 class="card-title" id="trendTitle">
+                入 ICU 人次
+                <span class="meta" id="trendMeta"></span>
+            </h2>
+
+            <div class="trend-layout">
+                <div class="trend-figure">
+                    <div class="chart-wrap"><canvas id="trendChart"></canvas></div>
+                    <div class="chart-legend">
+                        <span><i></i>入 ICU 人次</span>
+                        <!-- 区间说明跟着图走：.legend-note 强制换行到图例下方。 -->
+                        <span class="legend-note" id="trendCaption"></span>
+                    </div>
+                    <p class="caption" id="axisNote">
+                        <b>纵轴不从零起</b>：为便于分辨月度波动，刻度区间贴合实际取值，
+                        各月数值以左侧数字与右侧「最新月份」为准。
+                    </p>
+                </div>
+
+                <aside class="trend-side" id="trendSide" hidden>
+                    <div class="side-row">
+                        <span class="k">最新月份</span>
+                        <span class="v num" id="sLatest">—</span>
+                    </div>
+                    <div class="side-row">
+                        <span class="k">区间峰值</span>
+                        <span class="v num" id="sPeak">—</span>
+                        <span class="n" id="sPeakAt"></span>
+                    </div>
+                    <div class="side-row">
+                        <span class="k">月均</span>
+                        <span class="v num" id="sMean">—</span>
+                    </div>
+                    <div class="side-row">
+                        <span class="k">末月较首月</span>
+                        <span class="v num" id="sDelta">—</span>
+                    </div>
+                    <p class="side-note">
+                        以上均由同一序列直接算出，不做平滑、不补齐缺失月份。
+                    </p>
+                </aside>
+            </div>
+        </section>
+    </details>
 </main>
 </div>
 
@@ -186,10 +220,7 @@
     /* ---------------- 待回执的紧急通知 ----------------
        用一条左侧色条 + 浅底，不用整块高饱和红：这一页是"读结论"，
        整块红会把视线从数据上抢走，而待办只有一两行。
-
-       v6.0：整块改成 <details>，标题行常驻、明细可折。
-       原来三条通知展开占 150px，把 KPI 挤到折叠线以下 ——
-       「数据概览」第一屏看不到数字，是这个页面最该先修的事。 */
+       整块是 <details>，标题行常驻、明细可折。 */
     .ug-band {
         display: block;
         margin-bottom: 18px;
@@ -302,34 +333,6 @@
         color: var(--muted);
     }
 
-    /* 推荐理由跟着课题名后面，用小号标签：读者要先看"是什么课题"，
-       再看"为什么推给我"。顺序反了会读成"因为你参与过 XX，所以..." */
-    .rec-row {
-        display: flex;
-        align-items: center;
-        gap: 14px;
-        padding: 11px 0;
-        border-top: 1px solid var(--line-2);
-    }
-
-    .rec-row:first-child { border-top: 0; }
-
-    .rec-main { flex: 1; min-width: 0; }
-
-    .rec-name {
-        color: var(--ink-2);
-        font-weight: 500;
-        text-decoration: none;
-    }
-
-    .rec-name:hover { color: var(--a1); text-decoration: underline; text-underline-offset: 3px; }
-
-    .rec-why {
-        margin-left: 8px;
-        font-size: 11px;
-        color: var(--muted);
-    }
-
     @media (max-width: 1100px) {
         .trend-layout { grid-template-columns: 1fr; gap: 28px; }
         .trend-side {
@@ -346,7 +349,7 @@
 </style>
 
 <script src="/js/vendor/chart.umd.js?v=4.7"></script>
-<script src="/js/app.js?v=6.2"></script>
+<script src="/js/app.js?v=6.3"></script>
 <script>
     (function () {
         'use strict';
@@ -475,6 +478,313 @@
             document.getElementById('trendSide').hidden = false;
         }
 
+        // ---------------- ① 问候带 ----------------
+
+        var WEEK_NAMES = ['日', '一', '二', '三', '四', '五', '六'];
+
+        function pad2(n) { return (n < 10 ? '0' : '') + n; }
+
+        /**
+         * 问候语：时段 + 显示名 + 角色中文名 + 当天日期。
+         *
+         * <p>数据全部来自 /api/auth/status（CCR.shell 的返回），
+         * 时段与日期在前端拼——后端不下发「上午好」这种文案，
+         * 它不是数据，是排版。
+         */
+        function renderGreeting(session) {
+            var now = new Date();
+            var h = now.getHours();
+            var part = h < 6 ? '凌晨好' : h < 11 ? '上午好' : h < 14 ? '中午好'
+                : h < 18 ? '下午好' : '晚上好';
+            var name = (session && session.displayName) || '';
+            var role = (session && session.role) ? CCR.roleName(session.role) : '';
+            document.getElementById('greet').textContent =
+                part + (name ? '，' + name : '') + (role ? '（' + role + '）' : '');
+            document.getElementById('greetDate').textContent =
+                '今天 ' + pad2(now.getMonth() + 1) + '-' + pad2(now.getDate()) +
+                ' 周' + WEEK_NAMES[now.getDay()];
+        }
+
+        // ---------------- ② 全局搜索 ----------------
+
+        var searchInput = document.getElementById('homeSearch');
+        var suggestBox = document.getElementById('hsSuggest');
+        var searchTimer = null;
+        var searchSeq = 0;          // 慢响应不得覆盖新一次输入的结果
+        var projectCache = null;    // /api/projects 全量行，拉一次缓存住
+        var topicCache = null;      // /api/topics 全量行，同上
+
+        /**
+         * 前端包含匹配。课题与主题没有服务端检索参数（两个接口都是全量清单），
+         * 拉全量后按名称/编码过滤；文献有真检索接口，直接带 q 查。
+         */
+        function matchLocal(rows, fields, kw, limit) {
+            var k = kw.toLowerCase();
+            var out = [];
+            (rows || []).forEach(function (r) {
+                if (out.length >= limit) return;
+                var hit = fields.some(function (f) {
+                    return String(r[f] || '').toLowerCase().indexOf(k) > -1;
+                });
+                if (hit) out.push(r);
+            });
+            return out;
+        }
+
+        function suggestItem(href, title, code) {
+            return '<a class="hs-item" href="' + href + '">' +
+                '<span class="hs-t">' + CCR.escape(title) + '</span>' +
+                (code ? '<span class="hs-c">' + CCR.escape(code) + '</span>' : '') +
+                '</a>';
+        }
+
+        function renderSuggest(kw, projects, topics, lits) {
+            var html = '';
+            if (projects.length) {
+                html += '<div class="hs-grp">课题</div>' + projects.map(function (p) {
+                    // 课题列表页没有检索参数，直接进工作台是比列表更有用的落点
+                    return suggestItem('/app/workspace?code=' + encodeURIComponent(p.projectCode),
+                        p.projectName, p.projectCode);
+                }).join('');
+            }
+            if (topics.length) {
+                html += '<div class="hs-grp">主题</div>' + topics.map(function (t) {
+                    return suggestItem('/app/topics?topic=' + encodeURIComponent(t.topicCode),
+                        t.topicName, t.topicCode);
+                }).join('');
+            }
+            if (lits.length) {
+                html += '<div class="hs-grp">文献</div>' + lits.map(function (r) {
+                    // 文献详情在列表页内展开，带 q 跳到已检索好的列表
+                    return suggestItem('/app/literature?q=' + encodeURIComponent(kw),
+                        r.title, r.journalName || '');
+                }).join('');
+            }
+            if (!html) {
+                html = '<div class="hs-empty">没有匹配的课题 / 主题 / 文献</div>';
+            }
+            html += '<div class="hs-enter">回车：到文献检索查「' + CCR.escape(kw) + '」</div>';
+            suggestBox.innerHTML = html;
+            suggestBox.hidden = false;
+        }
+
+        async function runSuggest(kw) {
+            var seq = ++searchSeq;
+            var projects = [], topics = [], lits = [];
+            try {
+                if (!projectCache) {
+                    projectCache = ((await CCR.api('/api/projects')) || {}).rows || [];
+                }
+                projects = matchLocal(projectCache, ['projectName', 'projectCode'], kw, 5);
+            } catch (e) { projectCache = []; }
+            try {
+                if (!topicCache) {
+                    topicCache = ((await CCR.api('/api/topics')) || {}).topics || [];
+                }
+                topics = matchLocal(topicCache, ['topicName', 'topicCode'], kw, 5);
+            } catch (e) { topicCache = []; }
+            try {
+                var d = await CCR.api('/api/literature?mode=FUZZY&q=' +
+                    encodeURIComponent(kw) + '&page=1&size=5');
+                lits = (d && d.rows) || [];
+            } catch (e) { lits = []; }
+            if (seq !== searchSeq) return;  // 期间又有新输入，丢弃这次结果
+            renderSuggest(kw, projects, topics, lits);
+        }
+
+        function initSearch() {
+            // 300ms 防抖：低配机上每敲一个字发三个请求会把页面拖住
+            searchInput.addEventListener('input', function () {
+                var kw = searchInput.value.trim();
+                clearTimeout(searchTimer);
+                if (!kw) {
+                    // 清空必须让在途请求作废：runSuggest 末尾靠 seq 比对丢弃
+                    // 过期结果，而 seq 只在这里递增。不递增的话，清空之前发出的
+                    // 慢请求返回后仍会通过比对，把「回车：到文献检索查 xx」
+                    // 重新弹出来——框已经空了，下拉却自己打开。
+                    searchSeq++;
+                    suggestBox.hidden = true;
+                    suggestBox.innerHTML = '';
+                    return;
+                }
+                searchTimer = setTimeout(function () { runSuggest(kw); }, 300);
+            });
+
+            searchInput.addEventListener('keydown', function (ev) {
+                if (ev.key === 'Escape') {
+                    suggestBox.hidden = true;
+                    return;
+                }
+                if (ev.key === 'Enter') {
+                    var kw = searchInput.value.trim();
+                    if (!kw) return;
+                    saveSearch(kw);
+                    location.href = '/app/literature?q=' + encodeURIComponent(kw);
+                }
+            });
+
+            // 点中某条建议也算一次搜索，记入历史（跳转交给 <a> 本身）
+            suggestBox.addEventListener('click', function (ev) {
+                if (ev.target.closest('.hs-item')) {
+                    saveSearch(searchInput.value.trim());
+                }
+            });
+
+            document.addEventListener('click', function (ev) {
+                if (!suggestBox.hidden && !ev.target.closest('.hero-search')) {
+                    suggestBox.hidden = true;
+                }
+            });
+        }
+
+        // ---------------- ② 搜索历史（复活 /api/home/searches）----------------
+        // 后端把检索条件按所属页面分五类（cohort/projects/datasets/quality/etl），
+        // 首页的全局关键词归到 'projects' 一类，paramsJson 固定 {"q":"关键词"}。
+        // 读取时只认这个形状——别的页面存的筛选条件（如队列的纳排 JSON）
+        // 不该出现在这里，点过去也不是一回事。
+        async function loadHistory() {
+            var box = document.getElementById('hsHistory');
+            var tags = document.getElementById('hsHistoryTags');
+            var d;
+            try {
+                d = await CCR.api('/api/home/searches?type=projects');
+            } catch (e) {
+                return;     // 历史是锦上添花，表没建（035 未执行）不该拖累首页
+            }
+            var rows = ((d && d.rows) || []).filter(function (r) {
+                return /"q"\s*:/.test(r.paramsJson || '');
+            });
+            // 后端按 sort_no,id 升序，尾部是最新；取最近 8 个
+            rows = rows.slice(-8).reverse();
+            if (!rows.length) {
+                box.hidden = true;
+                return;
+            }
+            tags.innerHTML = rows.map(function (r) {
+                return '<button type="button" class="hs-tag" data-q="' +
+                    CCR.escape(r.searchName) + '">' + CCR.escape(r.searchName) + '</button>';
+            }).join('');
+            box.hidden = false;
+        }
+
+        async function saveSearch(kw) {
+            if (!kw) return;
+            try {
+                await CCR.api('/api/home/searches', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        searchName: kw,
+                        searchType: 'projects',
+                        paramsJson: JSON.stringify({ q: kw })
+                    })
+                });
+                // 同名已存在时后端回 ok:false——历史里已有这个词，不是失败
+            } catch (e) {
+                // 保存失败不影响检索本身
+            }
+            loadHistory().catch(function () {});
+        }
+
+        document.getElementById('hsHistoryTags').addEventListener('click', function (ev) {
+            var b = ev.target.closest('.hs-tag');
+            if (!b) return;
+            var q = b.getAttribute('data-q') || '';
+            // 点标签 = 直接执行该搜索（词已存在历史里，不重复保存）
+            if (q) location.href = '/app/literature?q=' + encodeURIComponent(q);
+        });
+
+        // ---------------- ③ 右列：最新进展时间线 ----------------
+        // 通知接口不下发 eventType（那是规则侧的字典），消息行带的是 bizType
+        // （PACK/ETL/DATASET/TOPIC/PROJECT/MILESTONE/DQ/SECURITY/SYSTEM）与
+        // level（INFO/WARN/URGENT）。文案与圆点色都由这两个字段定，
+        // 不去猜标题里的关键词。
+        var BIZ_META = {
+            PACK: { label: '研究包', tone: 'ok' },
+            ETL: { label: '抽取任务', tone: 'a1' },
+            DATASET: { label: '数据集', tone: 'a1' },
+            TOPIC: { label: '主题成果', tone: 'ok' },
+            PROJECT: { label: '课题', tone: 'a1' },
+            MILESTONE: { label: '里程碑', tone: 'warn' },
+            DQ: { label: '数据质量', tone: 'warn' },
+            SECURITY: { label: '安全', tone: 'bad' },
+            SYSTEM: { label: '系统', tone: 'gray' }
+        };
+        var FEED_SIZE = 8;
+
+        async function loadFeed() {
+            var box = document.getElementById('feedCard');
+            var d;
+            try {
+                d = await CCR.api('/api/notify/messages');
+            } catch (e) {
+                // 通知接口挂了不该拖垮首页：这一块静默隐藏
+                return;
+            }
+            // 按时间倒序（后端已是倒序，这里再守一次，防两端口径漂移）
+            var rows = ((d && d.rows) || []).slice().sort(function (a, b) {
+                return String(b.createTime || '').localeCompare(String(a.createTime || ''));
+            }).slice(0, FEED_SIZE);
+            box.hidden = false;
+            document.getElementById('feedMeta').textContent =
+                rows.length ? '最近 ' + rows.length + ' 条' : '';
+            var list = document.getElementById('feedList');
+            if (!rows.length) {
+                list.innerHTML = '<div class="empty empty-tight">' +
+                    '<div class="d">暂无新进展。出包完成、数据集就绪、' +
+                    '里程碑临期会出现在这里。</div></div>';
+                return;
+            }
+            list.innerHTML = rows.map(function (m) {
+                var meta = BIZ_META[m.bizType] || { label: m.bizType || '通知', tone: 'a1' };
+                var dotTone = m.level === 'URGENT' ? 'bad'
+                    : (m.level === 'WARN' ? 'warn' : meta.tone);
+                return '<div class="tl-item">' +
+                    '<span class="tl-rail"><i class="tl-dot tl-' + dotTone + '"></i></span>' +
+                    '<div class="tl-body">' +
+                    '<a class="tl-title" href="/app/notify">' + CCR.escape(m.title) + '</a>' +
+                    (m.content
+                        ? '<div class="tl-text">' + CCR.escape(m.content) + '</div>' : '') +
+                    '<div class="tl-meta"><span>' + CCR.escape(meta.label) + '</span>' +
+                    '<span>' + CCR.time(m.createTime) + '</span></div>' +
+                    '</div></div>';
+            }).join('');
+        }
+
+        // ---------------- ④ 热门主题标签流 ----------------
+        // 「热门」的口径是在研课题数（topic 表没有访问量字段，加计数是 P1 的事）。
+        // 字号按热度映射到字号阶梯的 12–22 档——不引词云库，
+        // 字号阶梯本身就是现成的热度刻度。
+        var TAGFLOW_SIZES = [12, 13, 14, 15, 19, 22];
+
+        async function loadHotTopics() {
+            var box = document.getElementById('topicCard');
+            var d;
+            try {
+                d = await CCR.api('/api/topics');
+            } catch (e) {
+                return;
+            }
+            var rows = ((d && d.topics) || []).filter(function (t) {
+                return (t.projectCount || 0) > 0;
+            }).sort(function (a, b) {
+                return (b.projectCount || 0) - (a.projectCount || 0);
+            }).slice(0, 20);
+            if (!rows.length) return;   // 没有主题时整块不显示（空态没有信息量）
+            var max = rows[0].projectCount || 1;
+            document.getElementById('topicMeta').textContent =
+                'Top ' + rows.length + ' · 按在研课题数排序';
+            document.getElementById('topicFlow').innerHTML = rows.map(function (t) {
+                var ratio = (t.projectCount || 0) / max;
+                var sz = TAGFLOW_SIZES[Math.min(TAGFLOW_SIZES.length - 1,
+                    Math.round(ratio * (TAGFLOW_SIZES.length - 1)))];
+                return '<a class="tf-tag" style="font-size:' + sz + 'px"' +
+                    ' href="/app/topics?topic=' + encodeURIComponent(t.topicCode) + '">' +
+                    CCR.escape(t.topicName) + '<i>' + CCR.n(t.projectCount) + '</i></a>';
+            }).join('');
+            box.hidden = false;
+        }
+
         // ---------------- 用户偏好 ----------------
 
         /**
@@ -534,7 +844,7 @@
             }).join('');
             // 用 <details> 而不是自己写展开状态：浏览器原生管键盘与可访问性。
             // 默认收起，标题行（含条数与「展开全部」）常驻——
-            // 读者一眼知道「有事要处理、有几条」，但不用先滚过三条明细才看到数据。
+            // 读者一眼知道「有事要处理、有几条」，但不用先滚过三条明细才看到内容。
             // 只有一条时直接展开：此时收起省不到高度，反而多一次点击。
             slot.innerHTML = '<details class="ug-band"' +
                 (items.length === 1 ? ' open' : '') + '>' +
@@ -636,7 +946,7 @@
             return '';
         }
 
-        // ---------------- 推荐课题 ----------------
+        // ---------------- 推荐课题（卡片流） ----------------
 
         async function loadRecommendations(prefs) {
             if (isHidden(prefs, 'RECOMMEND')) return;
@@ -649,18 +959,17 @@
             }
             var rows = (d && d.rows) || [];
             if (!rows.length) return;
-            document.getElementById('recMeta').textContent =
-                (d.note ? '' : '') + '按同主题 → 同负责人 → 最近活跃补位';
+            document.getElementById('recMeta').textContent = '按同主题 → 同负责人 → 最近活跃补位';
+            // v6.3 从文字行列表改成卡片流：推荐理由跟着课题名走，
+            // 读者先看「是什么课题」，再看「为什么推给我」。
             document.getElementById('recList').innerHTML = rows.map(function (r) {
                 var href = '/app/workspace?code=' + encodeURIComponent(r.projectCode);
-                return '<div class="rec-row">' +
-                    '<div class="rec-main">' +
-                    '<a class="rec-name" href="' + href + '">' + CCR.escape(r.projectName) + '</a>' +
-                    CCR.tag(r.reason || '', 'gray') +
-                    '<div class="cell-sub">' + CCR.escape(r.reasonDetail || '') + '</div>' +
-                    '</div>' +
-                    '<a class="btn btn-sm" href="' + href + '">查看</a>' +
-                    '</div>';
+                return '<a class="rc-card" href="' + href + '">' +
+                    '<div class="rc-name">' + CCR.escape(r.projectName) + '</div>' +
+                    '<div class="rc-why">' + CCR.tag(r.reason || '', 'blue') + '</div>' +
+                    (r.reasonDetail
+                        ? '<div class="rc-detail">' + CCR.escape(r.reasonDetail) + '</div>' : '') +
+                    '</a>';
             }).join('');
             box.hidden = false;
         }
@@ -668,7 +977,7 @@
         // ---------------- 我的在研课题 ----------------
 
         /**
-         * 「我的在研课题」：把「继续做哪一个」摆在概览页最上面。
+         * 「我的在研课题」：把「继续做哪一个」摆在首页最上面。
          *
          * <p>排序由后端给：置顶优先（按用户拖过的顺序），其余按活跃倒序。
          * 前端不再自己 sort——两处各排一次，页面顺序和设置页里看到的
@@ -686,8 +995,8 @@
             try {
                 d = await CCR.api('/api/home/projects');
             } catch (e) {
-                // 课题接口挂了不该拖垮概览页：这一块是附加通道，不是页面主体。
-                // 静默隐藏比报一个红框更合适——数据概览本身仍然可用。
+                // 课题接口挂了不该拖垮首页：这一块是附加通道，不是页面主体。
+                // 静默隐藏比报一个红框更合适——首页其余区块仍然可用。
                 return;
             }
             var rows = ((d && d.rows) || []).filter(function (p) {
@@ -762,6 +1071,18 @@
             }).join('');
         }
 
+        /** 双列布局校正：一块被隐藏时，剩下的一块占满整行，不留半宽空洞。 */
+        function fixDuo() {
+            var duo = document.getElementById('homeDuo');
+            var a = document.getElementById('myWork').hidden;
+            var b = document.getElementById('feedCard').hidden;
+            if (a && b) {
+                duo.hidden = true;
+            } else if (a !== b) {
+                duo.className = 'home-duo solo';
+            }
+        }
+
         async function loadTrend() {
             var t = await CCR.api('/api/dashboard/trend');
             if (t.error) {
@@ -791,23 +1112,44 @@
         }
 
         (async function () {
-            await CCR.shell('dashboard');
+            var session = await CCR.shell('dashboard');
+
+            // 问候带只依赖会话，先填上：首屏第一眼是「你是谁」
+            renderGreeting(session);
+
+            // 搜索交互立刻挂上（不等任何接口）；历史、进展、热门主题
+            // 与偏好无关，先行并发发出。
+            initSearch();
+            loadHistory().catch(function (e) { console.warn('搜索历史加载失败', e); });
+            var feedP = loadFeed().catch(function (e) { console.warn('最新进展加载失败', e); });
+            loadHotTopics().catch(function (e) { console.warn('热门主题加载失败', e); });
 
             // 偏好先取：四块附加内容的"显不显示"都取决于它，
             // 先发出去再并发三个内容请求，比每个请求各判一次快得多。
             var prefs = await loadPrefs();
 
-            // 四块附加内容并行发出：它们互不依赖，串行会让首屏多等三个来回。
+            // 各块互不依赖，串行会让首屏多等几个来回。
             // 每块内部都已吞掉自己的失败，这里再兜一层是防渲染期异常冒出
             // 未处理的 rejection。
             loadUrgent().catch(function (e) { console.warn('紧急通知加载失败', e); });
             loadOpContent(prefs).catch(function (e) { console.warn('运营位加载失败', e); });
-            loadMyWork(prefs).catch(function (e) { console.warn('我的课题加载失败', e); });
+            var myWorkP = loadMyWork(prefs).catch(function (e) { console.warn('我的课题加载失败', e); });
             loadRecommendations(prefs).catch(function (e) { console.warn('推荐加载失败', e); });
 
-            var slot = document.getElementById('noticeSlot');
+            Promise.all([myWorkP, feedP]).then(function () {
+                try { fixDuo(); } catch (e) { /* 布局校正失败不影响内容 */ }
+            });
 
-            if (isHidden(prefs, 'KPI')) {
+            var slot = document.getElementById('noticeSlot');
+            var hideKpi = isHidden(prefs, 'KPI');
+            var hideTrend = isHidden(prefs, 'TREND');
+
+            // 两块都被偏好隐藏时，连「全院数据速览」的标题行一起收掉
+            if (hideKpi && hideTrend) {
+                document.getElementById('overviewFold').hidden = true;
+            }
+
+            if (hideKpi) {
                 // 收起整块，连骨架都不铺：铺了再隐藏会闪一下
                 document.getElementById('kpiBlock').hidden = true;
             } else {
@@ -828,7 +1170,7 @@
 
                     var items = k.items || [];
                     // 分组依据是 unit，不是 label 白名单：
-                    // 这一页九项的语义就只有两类——「以 ICU 停留计（例）」与
+                    // 九项的语义就只有两类——「以 ICU 停留计（例）」与
                     // 「以事实记录计（条）」。label 会随文案调整，量词不会。
                     // 出现第三类单位时自然落到事实记录这一条，仍然显示得出来。
                     var stayItems = items.filter(function (it) { return it.unit === '例'; });
@@ -859,7 +1201,7 @@
                 }
             }
 
-            if (isHidden(prefs, 'TREND')) {
+            if (hideTrend) {
                 document.getElementById('trendCard').hidden = true;
                 return;
             }

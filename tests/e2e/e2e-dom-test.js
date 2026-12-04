@@ -79,7 +79,13 @@ function inlineScripts(html) {
         // 旧断言里的 'chart'/'axis' 是 v3.1 模板的残留（那两条 id 从未存在过）。
         // 度量带已按「停留侧 / 事实侧」拆成两条（kpisStay / kpisFact），
         // 旧断言仍在找合并时代的 id="kpis"。
-        'dashboard.html': ['kpisStay', 'kpisFact', 'trendChart', 'greet'],
+        // v6.3 首页改造新增：hero 问候（greet）、全局搜索（homeSearch/hsSuggest）、
+        // 搜索历史（hsHistory/hsHistoryTags）、进展时间线（feedCard/feedList）、
+        // 热门主题（topicCard/topicFlow）、可折叠数据速览（overviewFold）。
+        // KPI 与趋势容器仍在，只是整组搬进了折叠块。
+        'dashboard.html': ['kpisStay', 'kpisFact', 'trendChart', 'greet',
+            'homeSearch', 'hsSuggest', 'hsHistory', 'hsHistoryTags',
+            'homeDuo', 'feedCard', 'feedList', 'topicCard', 'topicFlow', 'overviewFold'],
         // cohort 的筛选表单 id 是 filterForm（旧断言写的是 searchForm）
         'cohort.html': ['filterForm', 'tableSlot', 'total', 'funnelSlot'],
         'datasets.html': ['layerSlot', 'dsSlot'],
@@ -587,6 +593,87 @@ function inlineScripts(html) {
     ok('数据质量先暴露最高单条失败率', /最高单条失败率/.test(uxQuality)
         && /severe/.test(uxQuality) && /高风险/.test(uxQuality));
 
+    // ---------- [5D] v6.3 首页改造与菜单重构 ----------
+    // dashboard 从「全院数据看板」重定位为「科研工作者首页」：
+    // hero 问候带 + 全局搜索 + 进展时间线 + 热门主题 + 可折叠数据速览。
+    // 这组断言守的是新结构的骨架契约，不是样式细节。
+    section('[5D] v6.3 首页（hero / 搜索 / 时间线 / 标签流 / 菜单六组）');
+
+    const homeSrc = fs.readFileSync(path.join(STATIC, 'app/dashboard.html'), 'utf8');
+
+    // 【为什么要按函数体切片】首页的多个接口在页面里有多处调用点：
+    // /api/topics 既服务「搜索建议」也服务「热门主题标签流」，/api/projects 既服务
+    // 「我的在研课题」也服务「搜索建议」。用文件级 includes 判「搜索并发三路来源」，
+    // 把搜索里查主题的那一段删掉照样能过——那不是断言，是免责声明。
+    // 这里先切出 runSuggest / loadHotTopics / initSearch 三个函数体，再在函数体内找调用点。
+    const funcBlock = (name) => {
+        let i = homeSrc.indexOf('async function ' + name);
+        if (i < 0) i = homeSrc.indexOf('function ' + name + '(');
+        if (i < 0) return '';
+        const j = homeSrc.indexOf('\n        }', i);
+        return homeSrc.slice(i, j < 0 ? homeSrc.length : j);
+    };
+    const runSuggestBlk = funcBlock('runSuggest');
+    const hotTopicsBlk = funcBlock('loadHotTopics');
+    const initSearchBlk = funcBlock('initSearch');
+
+    ok('首页含 hero 问候带', /class="hero"/.test(homeSrc) && /id="greet"/.test(homeSrc));
+    ok('问候语由会话与角色渲染', /displayName/.test(homeSrc) && /CCR\.roleName/.test(homeSrc));
+    ok('首页含全局搜索框', /id="homeSearch"/.test(homeSrc));
+    ok('搜索并发三路来源', runSuggestBlk.includes("CCR.api('/api/projects')")
+        && runSuggestBlk.includes("CCR.api('/api/topics')")
+        && runSuggestBlk.includes('/api/literature?'));
+    ok('搜索建议带 300ms 防抖', /setTimeout\([\s\S]*?,\s*300\)/.test(homeSrc));
+    // 慢响应防呆：每次请求递增序号，回来时对不上就丢弃——否则打字快的人
+    // 会看到上一个词的结果盖住当前词的。
+    ok('慢响应不覆盖新结果（序号防呆）', /var seq = \+\+searchSeq;/.test(runSuggestBlk)
+        && /if \(seq !== searchSeq\) return;/.test(runSuggestBlk));
+    // 清空输入必须让在途请求作废：序号只在「发请求」与「清空」两处递增。
+    // 少了清空这一处，清空之前发出的慢请求返回后仍能通过 seq 比对，
+    // 把「回车：到文献检索查 xx」重新弹出来——框已经空了，下拉却自己打开。
+    // 判据落在 if (!kw) { … } 这一段代码块内部：递增挪到块外、或整段删掉都得失败。
+    const emptyBranch = (initSearchBlk.match(/if \(!kw\) \{[\s\S]*?\n                \}/) || [''])[0];
+    ok('清空输入即作废在途请求', /(\+\+searchSeq|searchSeq\+\+)/.test(emptyBranch)
+        && /suggestBox\.hidden = true;/.test(emptyBranch));
+    // /api/home/searches 此前是前端零调用的死接口，本轮复活：
+    // GET 拉历史、POST 保存，两处缺一就是"接了半根线"。
+    ok('复活搜索历史接口（GET）', homeSrc.includes("/api/home/searches?type=projects"));
+    ok('复活搜索历史接口（POST）', /CCR\.api\('\/api\/home\/searches',\s*\{[\s\S]*?method:\s*'POST'/.test(homeSrc));
+    ok('进展时间线读站内消息', homeSrc.includes("'/api/notify/messages'")
+        && /<div class="tl" id="feedList">/.test(homeSrc));
+    ok('热门主题按课题数排序', hotTopicsBlk.includes("CCR.api('/api/topics')")
+        && /sort\(function \(a, b\) \{\s*return \(b\.projectCount \|\| 0\) - \(a\.projectCount \|\| 0\);/.test(hotTopicsBlk)
+        && /slice\(0, 20\)/.test(hotTopicsBlk));
+    // 标签字号只允许取规范阶梯内的档位（词云效果的合规实现）：
+    // 常量存在还不够，必须真的被算进 font-size——固定写死 14px 也该判失败。
+    ok('标签字号取自规范阶梯', /TAGFLOW_SIZES\s*=\s*\[12, 13, 14, 15, 19, 22\]/.test(homeSrc)
+        && /TAGFLOW_SIZES\[Math\.min\(/.test(hotTopicsBlk)
+        && /font-size:' \+ sz \+ 'px/.test(hotTopicsBlk));
+    ok('推荐已从文字行改卡片流', /class="rec-cards" id="recList"/.test(homeSrc));
+    ok('全院数据速览可折叠', /<details class="ov-fold" id="overviewFold"/.test(homeSrc));
+    ok('速览折叠尊重 hiddenCards 偏好', /isHidden\(prefs, 'KPI'\)/.test(homeSrc)
+        && /isHidden\(prefs, 'TREND'\)/.test(homeSrc));
+    ok('页标题与「首页」定位一致', homeSrc.includes('<title>首页')
+        && !homeSrc.includes('全院数据总览'));
+
+    // NAV：3 组 → 6 组（首页/选题/取数/分析/产出/平台），改名仅限 dashboard 一处
+    const navGroups = (navBlock.match(/group:\s*'/g) || []).length;
+    ok('导航分六组', navGroups === 6, '实测 ' + navGroups + ' 组');
+    ok('dashboard 条目已改名「首页」', /\['dashboard',\s*'首页'/.test(navBlock));
+    ok('旧导航名已退场', !navBlock.includes('全院数据总览'));
+    const iPlat = navBlock.indexOf("group: '平台'");
+    const iNotify = navBlock.indexOf("['notify'");
+    const iEtl = navBlock.indexOf("['etl'");
+    ok('通知与提醒上提至平台组首位', iPlat > -1 && iNotify > iPlat && iNotify < iEtl);
+
+    // hero 渐变与组件样式沉淀在 app.css：渐变取同一色相的医疗蓝色阶，
+    // 不是新增色值；时间线/标签流/搜索下拉是新增组件，必须全站唯一一份。
+    ok('hero 渐变取自医疗蓝色阶',
+        /\.hero\s*\{[^}]*linear-gradient\([^)]*var\(--a1-active\)[^)]*var\(--a1\)/.test(cssCode));
+    ok('时间线组件已沉淀到 app.css', /\.tl-rail/.test(cssCode) && /\.tl-dot/.test(cssCode));
+    ok('标签流组件已沉淀到 app.css', /\.tagflow/.test(cssCode) && /\.tf-tag/.test(cssCode));
+    ok('搜索建议下拉为浮层', /\.hs-suggest\s*\{[^}]*box-shadow:\s*var\(--shadow-pop\)/.test(cssCode));
+
     // ---------- 6. 服务端静态资源可达（含实际渲染验证） ----------
     section('[6] 服务端渲染');
 
@@ -612,7 +699,7 @@ function inlineScripts(html) {
 
     // 页面返回的 HTML 必须包含挂载点（说明 forward 到正确文件）
     for (const [key, ids] of Object.entries({
-        dashboard: ['kpisStay', 'kpisFact', 'trendChart'],
+        dashboard: ['kpisStay', 'kpisFact', 'trendChart', 'homeSearch', 'feedList'],
         cohort: ['filterForm', 'tableSlot'],
         settings: ['runtimeSlot'],
         // 自助绘图：左「数据来源」右「图型与字段」，下方挂 <canvas>。

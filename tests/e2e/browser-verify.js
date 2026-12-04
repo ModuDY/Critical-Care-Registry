@@ -74,7 +74,7 @@ function run(args, timeoutMs = 25000) {
         if (/\d[\d,]*(例|条)/.test(r.out) || r.out.includes('演示数据')) break;
         await new Promise(res => setTimeout(res, 1000));
     }
-    ok('登录后进入数据概览', r.out.includes('数据概览'), r.out.slice(0, 80));
+    ok('登录后进入首页', r.out.includes('首页'), r.out.slice(0, 80));
     ok('显示用户身份', r.out.includes('系统管理员'));
     // 「演示数据」提示条只在后端 placeholder=true 时渲染。真实库接通后它本就不该出现，
     // 写死 in­cludes('演示数据') 会让「接上真库」这件事反过来被记成失败。
@@ -99,7 +99,7 @@ function run(args, timeoutMs = 25000) {
     // 导航就会误报失败，而页面本身是好的。
     console.log('\n[3] 逐页导航');
     const pages = [
-        ['dashboard', ['数据概览', '入 ICU 人次']],
+        ['dashboard', ['首页', '入 ICU 人次']],
         ['cohort', ['队列检索', '纳排']],
         ['datasets', ['数据集', '分层']],
         ['variables', ['变量字典', '变量清单']],

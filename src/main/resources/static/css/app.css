@@ -2055,3 +2055,356 @@ td.num, th.num { text-align: right; }
 .step-plan-hint { font-size: var(--fs-micro); color: var(--sub); }
 .step-plan-hint.is-late { color: var(--bad-text); }
 .step-plan-hint.is-none { color: var(--muted); }
+
+/* ============================================================
+   首页（dashboard）组件 —— v6.3「真正的首页」改造新增
+   ------------------------------------------------------------
+   只服务 app/dashboard.html 一页：hero 带、全局搜索（含建议下拉与
+   历史标签）、进展时间线、热门主题标签流、推荐卡片、可折叠数据速览。
+
+   令牌来源：hero 渐变用 --a1-active → --a1，同一色相的色阶，
+   不是新增色值（规范允许的唯一强调色体系内）；其余颜色一律取
+   --surface / --line / --ink-2 / --sub / --muted / 语义三色。
+   深蓝底上的次级文字用白色透明度分级（rgba 白），不产生新色相。
+
+   低配机约束：渐变是单次绘制，无动画、无阴影堆叠（仅搜索建议
+   下拉作为浮层用一档 --shadow-pop，与全站浮层同一档）。
+   字号全部落在 11 档阶梯：12 / 13 / 14 / 15 / 19 / 22 / 26。
+   ============================================================ */
+
+/* ---- hero 带：全页唯一视觉焦点，仅首页一处 ----
+   其余页面维持「白面板 + 灰画布」的仪器风格，首页是玄关。 */
+.hero {
+    position: relative;
+    margin-bottom: 22px;
+    padding: 36px 40px 32px;
+    border-radius: var(--r-lg);
+    background: linear-gradient(120deg, var(--a1-active), var(--a1));
+    color: var(--surface);
+    text-align: center;
+}
+
+.hero-eyebrow {
+    margin: 0 0 8px;
+    font-size: var(--fs-micro);
+    color: rgba(255, 255, 255, .72);
+}
+
+.hero-greet {
+    margin: 0;
+    font-size: 26px;
+    font-weight: 600;
+    line-height: 1.4;
+    color: var(--surface);
+}
+
+.hero-date {
+    margin: 6px 0 0;
+    font-size: var(--fs-note);
+    color: rgba(255, 255, 255, .78);
+}
+
+/* 搜索框白底大圆角落在线性渐变带上，是全页唯一的控件级焦点 */
+.hero-search {
+    position: relative;
+    max-width: 560px;
+    margin: 22px auto 0;
+}
+
+.hero-search input {
+    width: 100%;
+    height: 46px;
+    padding: 0 20px;
+    border: 1px solid transparent;
+    border-radius: 999px;
+    background: var(--surface);
+    color: var(--ink);
+    font-family: inherit;
+    font-size: 15px;
+    outline: none;
+}
+
+.hero-search input:focus {
+    border-color: var(--a1-line);
+    box-shadow: 0 0 0 3px var(--a1-ring);
+}
+
+.hero-search input::placeholder { color: var(--muted); }
+
+/* 建议下拉：浮层，与全站弹层同一档阴影 */
+.hs-suggest {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 52px;
+    z-index: 40;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--r);
+    box-shadow: var(--shadow-pop);
+    text-align: left;
+    overflow: hidden;
+}
+
+.hs-grp {
+    padding: 8px 14px 4px;
+    font-size: var(--fs-micro);
+    color: var(--sub);
+}
+
+.hs-item {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    padding: 9px 14px;
+    border-top: 1px solid var(--line-2);
+    text-decoration: none;
+}
+
+.hs-item:hover { background: var(--a1-tint-2); }
+
+.hs-item .hs-t {
+    flex: 1;
+    min-width: 0;
+    font-size: 14px;
+    color: var(--ink-2);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.hs-item .hs-c {
+    font-family: var(--mono);
+    font-size: var(--fs-micro);
+    color: var(--muted);
+}
+
+.hs-empty {
+    padding: 10px 14px;
+    font-size: var(--fs-note);
+    color: var(--sub);
+}
+
+.hs-enter {
+    padding: 8px 14px;
+    font-size: var(--fs-micro);
+    color: var(--sub);
+    border-top: 1px solid var(--line-2);
+    background: var(--surface-2);
+}
+
+/* 搜索历史标签行：深蓝带上的白描边胶囊 */
+.hs-history {
+    margin-top: 14px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    justify-content: center;
+}
+
+.hs-h-label {
+    font-size: var(--fs-micro);
+    color: rgba(255, 255, 255, .72);
+}
+
+.hs-tag {
+    border: 1px solid rgba(255, 255, 255, .38);
+    background: rgba(255, 255, 255, .12);
+    color: var(--surface);
+    border-radius: 999px;
+    padding: 3px 12px;
+    font-family: inherit;
+    font-size: var(--fs-micro);
+    cursor: pointer;
+}
+
+.hs-tag:hover { background: rgba(255, 255, 255, .22); }
+
+/* ---- 左「我的在研课题」+ 右「最新进展」双列 ----
+   只挡住一列被偏好隐藏时的半宽空洞：剩哪列，哪列占满。 */
+.home-duo {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 24px;
+    margin-bottom: 28px;
+}
+
+.home-duo.solo { grid-template-columns: minmax(0, 1fr); }
+
+/* ---- 进展时间线 ----
+   视觉语言复用 workspace 的 rail/dot 竖线模式（步骤条），
+   这里泛化成「事件流」：圆点色由事件级别/业务域决定，竖线只画在
+   相邻两条之间，首尾不出头。 */
+.tl { display: flex; flex-direction: column; }
+
+.tl-item {
+    display: grid;
+    grid-template-columns: 24px 1fr;
+    position: relative;
+}
+
+.tl-item:not(:last-child) .tl-rail::after {
+    content: '';
+    position: absolute;
+    left: 5px;
+    top: 17px;
+    bottom: 0;
+    width: 1px;
+    background: var(--line);
+}
+
+.tl-rail { position: relative; }
+
+.tl-dot {
+    display: block;
+    width: 11px;
+    height: 11px;
+    margin-top: 5px;
+    border-radius: 50%;
+    background: var(--a1);
+}
+
+.tl-dot.tl-ok { background: var(--ok); }
+.tl-dot.tl-warn { background: var(--warn); }
+.tl-dot.tl-bad { background: var(--bad); }
+.tl-dot.tl-gray { background: var(--muted); }
+
+.tl-body { padding: 0 0 14px; }
+
+.tl-title {
+    font-size: 14px;
+    font-weight: 500;
+    color: var(--ink-2);
+    line-height: 1.5;
+    text-decoration: none;
+}
+
+a.tl-title:hover { color: var(--a1); text-decoration: underline; text-underline-offset: 3px; }
+
+.tl-text {
+    margin-top: 2px;
+    font-size: var(--fs-note);
+    line-height: 1.6;
+    color: var(--sub);
+}
+
+/* 时间戳与业务域标签：扫一眼的注，用 muted */
+.tl-meta {
+    margin-top: 3px;
+    display: flex;
+    gap: 10px;
+    font-size: var(--fs-micro);
+    color: var(--muted);
+}
+
+.tl-more { padding-top: 2px; }
+
+/* ---- 热门主题标签流 ----
+   字号即热度：按在研课题数映射到字号阶梯的 12–22 档，
+   不引词云库——字号阶梯本身就是现成的热度刻度。 */
+.tagflow {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px 16px;
+    align-items: baseline;
+}
+
+.tf-tag {
+    color: var(--a1);
+    line-height: 1.5;
+    text-decoration: none;
+}
+
+.tf-tag:hover { color: var(--a1-hover); text-decoration: underline; text-underline-offset: 3px; }
+
+.tf-tag i {
+    font-style: normal;
+    font-size: 11px;
+    color: var(--muted);
+    margin-left: 3px;
+}
+
+/* ---- 推荐卡片流：替代原来的文字行列表 ---- */
+.rec-cards {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 14px;
+}
+
+.rc-card {
+    display: block;
+    padding: 14px 16px;
+    border: 1px solid var(--line);
+    border-radius: var(--r);
+    background: var(--surface-2);
+    text-decoration: none;
+}
+
+.rc-card:hover { border-color: var(--a1-line); background: var(--a1-tint-2); }
+
+.rc-name {
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 1.5;
+    color: var(--ink-2);
+}
+
+.rc-card:hover .rc-name { color: var(--a1); }
+
+.rc-why { margin-top: 8px; }
+
+.rc-detail {
+    margin-top: 6px;
+    font-size: var(--fs-note);
+    line-height: 1.6;
+    color: var(--sub);
+}
+
+/* ---- 全院数据速览（可折叠）----
+   原 dashboard 的主体（KPI 两带 + 入 ICU 趋势）整块下移进
+   <details>：首页首先回答「我该接着干什么」，馆长视角的数据
+   仍在，但不再占据首屏。标题行常驻，收起态只留一行。 */
+.ov-fold { margin-top: 8px; }
+
+.ov-head {
+    display: flex;
+    align-items: baseline;
+    gap: 12px;
+    padding: 6px 0 16px;
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--ink);
+    cursor: pointer;
+    list-style: none;
+    user-select: none;
+}
+
+.ov-head::-webkit-details-marker { display: none; }
+.ov-head:focus-visible { outline: 2px solid var(--a1); outline-offset: 2px; }
+
+.ov-head .ov-sub {
+    font-size: var(--fs-micro);
+    font-weight: 400;
+    color: var(--sub);
+}
+
+/* 展开/收起文案由 CSS 出（与紧急通知折叠条同一手法），
+   标签里不写第二遍，JS 也不必为一行字挂事件 */
+.ov-head .ov-more {
+    margin-left: auto;
+    font-size: var(--fs-micro);
+    font-weight: 400;
+    color: var(--a1);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+}
+
+.ov-head .ov-more::after { content: '收起'; }
+.ov-fold:not([open]) .ov-head .ov-more::after { content: '展开'; }
+
+@media (max-width: 1100px) {
+    .home-duo { grid-template-columns: 1fr; }
+    .rec-cards { grid-template-columns: 1fr; }
+    .hero { padding: 28px 20px 24px; }
+}

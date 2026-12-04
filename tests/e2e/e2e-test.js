@@ -159,7 +159,7 @@ function section(t) { console.log('\n' + t); }
     section('[4] 页面路由');
 
     const pages = [
-        ['dashboard', '数据概览'],
+        ['dashboard', '首页'],
         ['cohort', '队列检索'],
         ['datasets', '数据集'],
         ['variables', '变量字典'],
