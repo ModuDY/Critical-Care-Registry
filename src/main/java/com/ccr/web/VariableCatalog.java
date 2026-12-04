@@ -118,6 +118,14 @@ public final class VariableCatalog {
             new Grain("drug", "fact_medication", "stay_id", "dim_stay",
                     NUMERIC_COLUMN, null));
 
+    /**
+     * 全部粒度声明。血缘视图（{@code com.ccr.web.lineage}）跨包消费，
+     * 与变量字典页同源——两处看到「模块在哪张事实表」必须是同一份事实。
+     */
+    public static List<Grain> grains() {
+        return GRAINS;
+    }
+
     /** 按模块名 + io 方向找口径 */
     public static Grain grain(String module, String ioType) {
         if (module == null) {
@@ -247,7 +255,7 @@ public final class VariableCatalog {
     }
 
     /** 模块中文名。与页面展示一致，集中在这里避免两处写不同译名 */
-    static String label(String module) {
+    public static String label(String module) {
         if (module == null) {
             return "未分类";
         }

@@ -115,6 +115,17 @@ public class PageController {
         return "forward:/app/etl.html";
     }
 
+    /**
+     * 血缘视图：数据从源系统到研究变量的全链路。
+     * <p>与 ETL 页的依赖视图互补——依赖讲「执行顺序与失败传播」，
+     * 血缘讲「数据从哪来到哪去」。分开成页：血缘图五十个节点起，
+     * 塞进 ETL 页会让排障的人在任务列表里翻半天才找到图。
+     */
+    @GetMapping("/app/lineage")
+    public String lineage() {
+        return "forward:/app/lineage.html";
+    }
+
     @GetMapping("/app/settings")
     public String settings() {
         return "forward:/app/settings.html";
