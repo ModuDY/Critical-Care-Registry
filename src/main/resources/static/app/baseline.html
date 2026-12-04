@@ -677,6 +677,10 @@
             if (!groupLabels.length || d.error) {
                 return;
             }
+            // 分组变量自身的 key：按组拆出来的图必然每个类别 100% 落在
+            // 对应组里（按性别分组时「性别」图 = 男组全男、女组全女），
+            // 退化得没有对比意义，这个 key 用来给它换一种画法
+            var groupKey = d.groupKey || null;
             var rows = d.rows || [];
             if (!rows.length) {
                 return;
@@ -694,6 +698,13 @@
                     u.className = 'u';
                     u.textContent = '（' + r.unit + '）';
                     title.appendChild(u);
+                }
+                var isGroupVar = groupKey && r.key === groupKey;
+                if (isGroupVar) {
+                    var g = document.createElement('span');
+                    g.className = 'u';
+                    g.textContent = '（分组依据）';
+                    title.appendChild(g);
                 }
                 var box = document.createElement('div');
                 box.className = 'chart-wrap b-chart';
@@ -765,6 +776,68 @@
                                             return v >= 10000
                                                 ? (v / 10000) + '万' : String(v);
                                         }
+                                    }
+                                }
+                            }
+                        }
+                    }));
+                } else if (isGroupVar) {
+                    // 分组变量自身：按组拆图必然每个类别 100% 落在对应组，
+                    // 退化成「两组各 100%」。换成整体构成——各类别在全队列中
+                    // 的占比（= 各组样本量占比），条色与组色一致，
+                    // 读者能一眼看出两组规模是否悬殊
+                    var ocats = (r.overall || {}).categories || [];
+                    var oLabels = ocats.map(function (cat) { return cat.label; });
+                    var oVals = ocats.map(function (cat) {
+                        var v = Number(cat.pct);
+                        return isFinite(v) ? v : null;
+                    });
+                    COMPARE_CHARTS.push(new Chart(canvas.getContext('2d'), {
+                        type: 'bar',
+                        data: {
+                            labels: oLabels,
+                            datasets: [{
+                                data: oVals,
+                                backgroundColor: oLabels.map(function (lb, i) {
+                                    return GROUP_COLORS[i % GROUP_COLORS.length];
+                                }),
+                                borderWidth: 0
+                            }]
+                        },
+                        options: {
+                            responsive: true,
+                            maintainAspectRatio: false,
+                            animation: { duration: 0 },
+                            plugins: {
+                                legend: { display: false },
+                                tooltip: {
+                                    padding: 10,
+                                    displayColors: false,
+                                    backgroundColor: '#0B131C',
+                                    callbacks: {
+                                        // tooltip 给表格里那行原文（n 与 %），
+                                        // 与表格的对应不靠读者换算
+                                        label: function (c) {
+                                            var cat = ocats[c.dataIndex];
+                                            return cat ? cat.display : '—';
+                                        }
+                                    }
+                                }
+                            },
+                            scales: {
+                                x: {
+                                    grid: { display: false },
+                                    border: { color: BC.axis },
+                                    ticks: { color: BC.tick, font: { size: 11 } }
+                                },
+                                y: {
+                                    grid: { color: BC.grid },
+                                    border: { color: BC.axis },
+                                    beginAtZero: true,
+                                    max: 100,
+                                    ticks: {
+                                        color: BC.tick, font: { size: 11 },
+                                        callback: function (v) { return v + '%'; }
                                     }
                                 }
                             }
