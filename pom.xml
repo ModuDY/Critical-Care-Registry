@@ -273,8 +273,29 @@
          反证 4 条全部生效：下界退化成只比时间 → 同秒丢行测试红；
          排序退回裸 id → 排序测试红；哨兵带上 id='0' → 哨兵测试红；
          复合比较忽略时间 → 水位线次序测试红。
-         新增 StgCursorTest 8 项、EtlWatermarkTest 3 项，全套 1928 项 0 失败。 -->
-    <version>1.5.0</version>
+         新增 StgCursorTest 8 项、EtlWatermarkTest 3 项，全套 1928 项 0 失败。
+
+         v1.5.0（MINOR）：文献检索模块（离线文献库检索 / CSV 导入 / 聚合，
+         新增 040 建表与 041 种子）+ 三批可视化增强。v1.4.9 已出过包，
+         按 §1.5 不得同号覆盖重打。
+
+         v1.6.0（MINOR）：两条并行改动。
+         ① 血缘视图（58cf88a）：新增 /app/lineage 页面、LineageController /
+            LineageService / LineageCatalog，把源系统 → STG → CORE → DERIVED
+            → 研究变量的全链路串成一张图。零 DDL、零接口变更，属「新增功能、
+            向后兼容」，按 §1.2 归 MINOR。
+         ② 静态资源缓存策略（64eefa7，实为 PATCH 性质，随本次一并发版）：
+            现场反馈「升级后侧栏没有文献检索」。排查六轮后确认包、部署、
+            反向代理全部正常，根因在响应头——Spring 默认只发 Last-Modified，
+            而 tools/pack.js 为可重现构建把 jar 内文件时间戳统一归零到
+            2026-01-01，浏览器据此判定「很久没变」做长期启发式缓存；即使发
+            条件请求，服务端比对 If-Modified-Since 也永远回 304。改法是在
+            WebConfig 显式声明：HTML 走 no-cache、css/js 走 max-age=7d（不设
+            immutable）、两处 setUseLastModified(false)、ETag 改按内容 SHA-256。
+            新增 StaticCachePolicyTest 5 项守门，反向验证删掉修复即变红。
+         合计全套 2031 项 0 失败，门禁 9/9。v1.5.0 的包已在 12-04 10:07 出过
+         （git d97832c），按 §1.5 不得同号覆盖重打。 -->
+    <version>1.6.0</version>
     <name>zing-ccr-platform</name>
     <description>重症医学临床科研数据平台（CCR）· 单容器应用（配置驱动多库）</description>
 
