@@ -274,7 +274,7 @@
          排序退回裸 id → 排序测试红；哨兵带上 id='0' → 哨兵测试红；
          复合比较忽略时间 → 水位线次序测试红。
          新增 StgCursorTest 8 项、EtlWatermarkTest 3 项，全套 1928 项 0 失败。 -->
-    <version>1.4.9</version>
+    <version>1.5.0</version>
     <name>zing-ccr-platform</name>
     <description>重症医学临床科研数据平台（CCR）· 单容器应用（配置驱动多库）</description>
 
