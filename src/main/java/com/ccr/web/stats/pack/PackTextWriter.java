@@ -1574,6 +1574,9 @@ public final class PackTextWriter {
         sb.append("# 评分口径,")
                 .append(csv(Table1Service.scoreCaliberNote(total, sofaUsable(table1))))
                 .append('\n');
+        sb.append("# 临床变量口径,")
+                .append(csv(Table1Service.clinicalVariableNote()))
+                .append('\n');
         sb.append("# n 列说明,")
                 .append("该行实际参与计算的例数（非缺失数）；连续变量为均值/中位数所用的 n，")
                 .append("分类变量为百分比的分母。")
@@ -1703,6 +1706,7 @@ public final class PackTextWriter {
         // 取自 Table1Service.scoreCaliberNote(...)，例数由本批结果算出——不许在这里写死。
         sb.append("6. ").append(Table1Service.scoreCaliberNote(total, sofaUsable(table1)))
                 .append('\n');
+        sb.append("7. ").append(Table1Service.clinicalVariableNote()).append('\n');
 
         return utf8(sb.toString());
     }

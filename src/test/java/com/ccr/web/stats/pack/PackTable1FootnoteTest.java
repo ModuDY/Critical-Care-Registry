@@ -67,6 +67,21 @@ class PackTable1FootnoteTest {
     }
 
     @Test
+    @DisplayName("新增临床变量口径随包外发：诊断文本的「否」不等于临床排除")
+    void mdAndCsvCarryClinicalVariableNote() {
+        String md = text(PackTextWriter.table1Md(table1(), "DS-T", "0123456789abcdef",
+                "deceased", "未加任何筛选条件"));
+        String csv = text(PackTextWriter.table1Csv(table1(), "DS-T", "0123456789abcdef",
+                "deceased", "未加任何筛选条件"));
+
+        String note = Table1Service.clinicalVariableNote();
+        assertTrue(md.contains(note), "table1.md 必须带新增变量的识别口径：\n" + md);
+        assertTrue(csv.contains("# 临床变量口径,"), "table1.csv 必须有对应说明行：\n" + csv);
+        assertTrue(csv.contains("无诊断记录计为缺失"),
+                "csv 与 md 必须同源，不能各写一份：\n" + csv);
+    }
+
+    @Test
     @DisplayName("连续变量行有 n 列：6.6 ± 1.3 必须能看出基于几例")
     void continuousRowsExposeN() {
         String md = text(PackTextWriter.table1Md(table1(), "DS-T", "0123456789abcdef",

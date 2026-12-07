@@ -295,7 +295,14 @@
             新增 StaticCachePolicyTest 5 项守门，反向验证删掉修复即变红。
          合计全套 2031 项 0 失败，门禁 9/9。v1.5.0 的包已在 12-04 10:07 出过
          （git d97832c），按 §1.5 不得同号覆盖重打。 -->
-    <version>1.6.0</version>
+    <!--
+         v1.7.0（MINOR，开发中）：Table 1 新增合并症、感染部位、入科 24h 乳酸、
+         血管活性药使用与机械通气标志。取数来自既有 fact_diagnosis / fact_bloodgas /
+         fact_medication / fact_observation，零 DDL、零接口破坏；新增变量与脚注
+         属「新增功能、向后兼容」，按规范 §1.2 升 MINOR。v1.6.0 的包已出过，
+         按 §1.5 不得同号覆盖。
+    -->
+    <version>1.7.0-SNAPSHOT</version>
     <name>zing-ccr-platform</name>
     <description>重症医学临床科研数据平台（CCR）· 单容器应用（配置驱动多库）</description>
 

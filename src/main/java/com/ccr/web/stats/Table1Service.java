@@ -257,12 +257,31 @@ public class Table1Service {
         StringBuilder sb = new StringBuilder("SELECT ");
         List<String> cols = new ArrayList<>();
         for (Table1Variables.Variable v : Table1Variables.all()) {
-            cols.add(v.sql() + " AS " + alias(v.key()));
+            cols.add(expandSql(v.sql(), mysql) + " AS " + alias(v.key()));
         }
         sb.append(String.join(", ", cols));
         sb.append(cohortFromFull(batch));
         sb.append(cohortWhere(where));
         return sb.toString();
+    }
+
+    /**
+     * 展开变量 SQL 里的服务端模板占位符。
+     *
+     * <p><b>只允许两个占位符，且都不接受外部输入：</b>{@code {db}} 来自配置的
+     * 科研库逻辑名，{@code {in24h}} 是按方言选定的固定表达式。变量注册表里
+     * 的 SQL 由代码写死，用户输入只经 {@code CohortFilterSql} 以 {@code ?}
+     * 绑定，故这里做字符串替换不引入注入面。
+     *
+     * <p><b>为什么 24h 边界要按方言展开：</b>MySQL 用
+     * {@code DATE_ADD(..., INTERVAL 24 HOUR)}，DM8 用 {@code DATEADD(HOUR, 24, ...)}；
+     * 写成「小时差 ≤ 24」会把 24h59m 的记录也算进来，边界比口径宽。
+     */
+    private String expandSql(String sql, boolean mysql) {
+        String in24h = mysql
+                ? "DATE_ADD(s.in_depart_time, INTERVAL 24 HOUR)"
+                : "DATEADD(HOUR, 24, s.in_depart_time)";
+        return sql.replace("{db}", db).replace("{in24h}", in24h);
     }
 
     /**
@@ -926,7 +945,22 @@ public class Table1Service {
         list.add(noteItem("分母与取样", noteBasis(total, groupVar)));
         list.add(noteItem("描述与检验", noteMethods()));
         list.add(noteItem("评分行的完整度过滤", scoreCaliberNote(total, sofaUsable)));
+        list.add(noteItem("新增临床变量的识别口径", clinicalVariableNote()));
         return list;
+    }
+
+    /**
+     * 合并症/感染部位/乳酸/治疗支持的口径，页面表注与出包脚注共用。
+     *
+     * <p>这段必须随包外发：诊断文本归类和「有无记录」标志若只写进代码，
+     * 包里的「否」会被读成「临床排除」，而它实际只表示「有记录但未命中」。
+     */
+    public static String clinicalVariableNote() {
+        return "合并症与感染部位由本次住院诊断名称关键词归类：「否」或「未见感染诊断」"
+                + "仅表示存在诊断记录但未命中，无诊断记录计为缺失；"
+                + "它们不是既往史确认、微生物学或临床感染判定。"
+                + "乳酸取入 ICU 后 24h 内且不晚于出科的血气最大值。"
+                + "血管活性药与机械通气仅判有无相应记录，不折算剂量、时长或通气参数。";
     }
 
     private static Map<String, String> noteItem(String title, String text) {

@@ -40,6 +40,12 @@ public final class SofaItemCodes {
     public static final String FIO2_SETTING = "oi_FiO2(设定值)";
 
     /**
+     * 血气乳酸的实测编码：A 院 505845（LA），B 院 108（Lac）。
+     * 两院编码无推导规则，展示侧必须同时覆盖，不能只写 A 院编码。
+     */
+    public static final List<String> LACTATE_CODES = List.of("505845", "108");
+
+    /**
      * 系统已算好的氧合指数（P/F），实测 66,523 条。
      * <p>
      * 保留它作<b>对账信号</b>：自己用 PaO2/FiO2 算出的 P/F 若与它差异大，

@@ -1,5 +1,8 @@
 package com.ccr.web.stats;
 
+import com.ccr.derived.SofaItemCodes;
+import com.ccr.derived.VentilationParams;
+
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -194,6 +197,135 @@ public final class Table1Variables {
         return m;
     }
 
+    /** 二分类报表统一用「否 → 是」；无源记录仍由 SQL 返回 NULL，不在这里补 0。 */
+    private static Map<String, String> yesNo() {
+        return orderedPairs("0", "否", "1", "是");
+    }
+
+    private static Variable binary(String key, String label, String sql,
+                                   String note, String group) {
+        return new Variable(key, label, Kind.BINARY, sql, "", false,
+                note, group, yesNo());
+    }
+
+    /**
+     * 住院级诊断文本标志：命中为 1；有诊断但未命中为 0；一行诊断都没有为 NULL。
+     *
+     * <p>聚合子查询没有 GROUP BY，因此空输入也会返回一行，MAX 为 NULL。
+     * 这一性质正是「无记录 ≠ 否」的实现依据。诊断按 encounter_id 关联，
+     * 不按 stay_id：后者只覆盖少量停留，且会把出院诊断和他科会诊错误丢掉。
+     */
+    private static String diagnosisFlag(String... keywords) {
+        return diagnosisFlagExcluding(null, keywords);
+    }
+
+    /** 同上，但可排除一类明确不该算作目标的文本（如「癌前病变」不是恶性肿瘤）。 */
+    private static String diagnosisFlagExcluding(String exclusion, String... keywords) {
+        String condition = likeAny("dg.diag_name", keywords);
+        if (exclusion != null) {
+            condition = "(" + condition + " AND dg.diag_name NOT LIKE '%" + exclusion + "%')";
+        }
+        return "(SELECT MAX(CASE WHEN " + condition
+                + " THEN 1 ELSE 0 END) FROM {db}.fact_diagnosis dg"
+                + " WHERE dg.encounter_id = s.encounter_id AND dg.del_flag = '0')";
+    }
+
+    private static String diagnosisNote(String... keywords) {
+        return "本次住院全部诊断名称命中关键词「" + String.join(" / ", keywords)
+                + "」为是；有诊断记录但未命中为否；无任何诊断记录为缺失。"
+                + "属诊断文本识别，不等同于既往史确认，「否」也不等于临床排除";
+    }
+
+    private static String likeAny(String column, String... keywords) {
+        if (keywords.length == 0) {
+            throw new IllegalArgumentException("诊断/治疗关键词不能为空");
+        }
+        List<String> likes = new java.util.ArrayList<>(keywords.length);
+        for (String keyword : keywords) {
+            if (keyword == null || keyword.isBlank() || keyword.contains("'")) {
+                throw new IllegalArgumentException("关键词为空或含非法引号");
+            }
+            likes.add(column + " LIKE '%" + keyword + "%'");
+        }
+        return "(" + String.join(" OR ", likes) + ")";
+    }
+
+    /** 血管活性药只判「有执行记录」，不在查询层推算剂量当量。 */
+    private static String vasoactiveFlag() {
+        return "(SELECT MAX(CASE WHEN " + likeAny("m.drug_name",
+                "去甲肾上腺素", "肾上腺素", "多巴胺", "多巴酚丁胺", "间羟胺",
+                "血管加压素", "垂体后叶素")
+                + " THEN 1 ELSE 0 END) FROM {db}.fact_medication m"
+                + " WHERE m.stay_id = s.id AND m.del_flag = '0')";
+    }
+
+    /**
+     * 机械通气按既有 VentilationParams.Snapshot 判据：PEEP 或 FiO2 设定值有值。
+     * 数值 0 也算有记录；item_value 为 NULL 不算。无任何观察记录时 MAX 返回 NULL。
+     */
+    private static String ventilationFlag() {
+        return "(SELECT MAX(CASE WHEN i.item_code IN ('" + VentilationParams.PEEP
+                + "', '" + VentilationParams.FIO2_SET + "')"
+                + " AND f.item_value IS NOT NULL THEN 1 ELSE 0 END)"
+                + " FROM {db}.fact_observation f"
+                + " JOIN {db}.dim_item i ON i.id = f.item_id"
+                + " WHERE f.stay_id = s.id AND f.del_flag = '0')";
+    }
+
+    /** 入 ICU 后 24h 内、且不晚于出科的血气乳酸最大值；{in24h} 由服务层按方言展开。 */
+    private static String lactate24hSql() {
+        List<String> codes = SofaItemCodes.LACTATE_CODES.stream()
+                .map(c -> "'" + c + "'").toList();
+        return "(SELECT MAX(f.item_value) FROM {db}.fact_bloodgas f"
+                + " JOIN {db}.dim_item i ON i.id = f.item_id"
+                + " WHERE f.stay_id = s.id AND f.del_flag = '0'"
+                + " AND i.item_code IN (" + String.join(",", codes) + ")"
+                + " AND f.item_value IS NOT NULL"
+                + " AND f.item_time >= s.in_depart_time AND f.item_time < {in24h}"
+                + " AND (s.out_depart_time IS NULL OR f.item_time <= s.out_depart_time))";
+    }
+
+    /**
+     * 感染部位：按住院级诊断文本归类，同一次住院命中多个部位时返回 multiple。
+     * 无诊断行返回 NULL；有诊断但无感染词返回 none_recorded；有感染但未指明
+     * 部位返回 other。脓毒症本身不推断为血流感染，只有明确血流/菌血症等词才归类。
+     */
+    private static String infectionSiteSql() {
+        String pulmonary = likeAny("dg.diag_name", "肺炎", "肺部感染", "肺感染",
+                "呼吸道感染", "肺脓肿", "支气管扩张伴感染");
+        String urinary = likeAny("dg.diag_name", "尿路感染", "泌尿道感染",
+                "泌尿系感染", "泌尿系统感染", "肾盂肾炎", "膀胱炎", "尿道炎", "尿管相关感染");
+        String abdominal = likeAny("dg.diag_name", "腹腔感染", "腹部感染", "腹膜炎",
+                "胆囊炎", "胆管炎", "肝脓肿", "腹腔脓肿", "肠源性感染", "阑尾炎",
+                "憩室炎", "盆腔感染", "盆腔炎");
+        String bloodstream = likeAny("dg.diag_name", "血流感染", "菌血症", "败血症",
+                "脓毒血症", "感染性心内膜炎");
+        String skin = likeAny("dg.diag_name", "皮肤感染", "软组织感染", "蜂窝织炎",
+                "蜂窝组织炎", "创面感染", "伤口感染", "压疮感染", "褥疮感染");
+        String cns = likeAny("dg.diag_name", "脑膜炎", "脑炎", "颅内感染", "脑脓肿", "脑室炎");
+        String anyInfection = likeAny("dg.diag_name", "感染", "脓毒症", "肺炎", "败血症",
+                "菌血症", "脑膜炎", "脑炎", "肾盂肾炎", "膀胱炎", "尿道炎", "蜂窝织炎",
+                "蜂窝组织炎", "脓肿", "腹膜炎", "阑尾炎", "憩室炎");
+        String siteCase = "CASE WHEN " + pulmonary + " THEN 'pulmonary'"
+                + " WHEN " + urinary + " THEN 'urinary'"
+                + " WHEN " + abdominal + " THEN 'abdominal'"
+                + " WHEN " + bloodstream + " THEN 'bloodstream'"
+                + " WHEN " + skin + " THEN 'skin'"
+                + " WHEN " + cns + " THEN 'cns' ELSE NULL END";
+        return "(SELECT CASE WHEN COUNT(*) = 0 THEN NULL"
+                + " WHEN COUNT(DISTINCT " + siteCase + ") > 1 THEN 'multiple'"
+                + " WHEN MAX(CASE WHEN " + pulmonary + " THEN 1 ELSE 0 END) = 1 THEN 'pulmonary'"
+                + " WHEN MAX(CASE WHEN " + urinary + " THEN 1 ELSE 0 END) = 1 THEN 'urinary'"
+                + " WHEN MAX(CASE WHEN " + abdominal + " THEN 1 ELSE 0 END) = 1 THEN 'abdominal'"
+                + " WHEN MAX(CASE WHEN " + bloodstream + " THEN 1 ELSE 0 END) = 1 THEN 'bloodstream'"
+                + " WHEN MAX(CASE WHEN " + skin + " THEN 1 ELSE 0 END) = 1 THEN 'skin'"
+                + " WHEN MAX(CASE WHEN " + cns + " THEN 1 ELSE 0 END) = 1 THEN 'cns'"
+                + " WHEN MAX(CASE WHEN " + anyInfection + " THEN 1 ELSE 0 END) = 1 THEN 'other'"
+                + " ELSE 'none_recorded' END"
+                + " FROM {db}.fact_diagnosis dg"
+                + " WHERE dg.encounter_id = s.encounter_id AND dg.del_flag = '0')";
+    }
+
     /**
      * 本期已落地的基线变量。
      *
@@ -217,8 +349,12 @@ public final class Table1Variables {
      *       {@code net_72h_ml}，但 {@code overload_percent} 因体重缺失
      *       全表为 NULL。只放绝对量，不放百分比——放一个全 NULL 的列
      *       等于在表里写「不知道」而不解释。</li>
-     *   <li><b>血管活性药当量、通气参数</b>：派生层未产出，不放。</li>
-     *   <li><b>合并症、感染部位</b>：事实层无结构化来源，不放。</li>
+     *   <li><b>血管活性药当量、具体通气参数</b>：派生层未产出，不放。
+     *       本轮只新增「是否使用血管活性药」与「是否有呼吸机参数记录」两个标志，
+     *       不把它们冒充为剂量、通气时长或参数明细。</li>
+     *   <li><b>合并症、感染部位</b>：本轮已从 {@code fact_diagnosis} 的住院级
+     *       诊断名称补入。它们是<b>诊断文本归类</b>，不是结构化既往史或微生物学
+     *       判定；无诊断记录者保持缺失，有记录但未命中者才显示「否/未见」。</li>
      *   <li><b>计划入科（{@code is_planned}）</b>：本轮从注册表移除。它不是「全部非计划」，
      *       而是<b>该列从未被写过</b>——{@code CoreDimLoader} 的 {@code dim_stay} INSERT
      *       自始至终没有这一列，6,623 行取到的全是 DDL 的 {@code DEFAULT '0'}。
@@ -263,6 +399,49 @@ public final class Table1Variables {
                     "p.gender", "", false,
                     "取源系统原值（中文「男」「女」）", "人口学"),
 
+            // ---------- 合并症（住院级诊断文本；无诊断记录保持缺失） ----------
+            binary("hypertension", "高血压", diagnosisFlag("高血压"),
+                    diagnosisNote("高血压"), "合并症"),
+            binary("diabetes", "糖尿病", diagnosisFlag("糖尿病"),
+                    diagnosisNote("糖尿病"), "合并症"),
+            binary("coronaryDisease", "冠心病",
+                    diagnosisFlag("冠心病", "冠状动脉粥样硬化性心脏病", "冠状动脉粥样硬化",
+                            "缺血性心脏病"),
+                    diagnosisNote("冠心病", "冠状动脉粥样硬化性心脏病", "冠状动脉粥样硬化",
+                            "缺血性心脏病"), "合并症"),
+            binary("copd", "慢性阻塞性肺疾病",
+                    diagnosisFlag("慢性阻塞性肺疾病", "慢性阻塞性肺病", "慢阻肺", "COPD"),
+                    diagnosisNote("慢性阻塞性肺疾病", "慢性阻塞性肺病", "慢阻肺", "COPD"),
+                    "合并症"),
+            binary("ckd", "慢性肾脏病",
+                    diagnosisFlag("慢性肾脏病", "慢性肾病", "慢性肾功能不全", "慢性肾衰竭",
+                            "慢性肾功能衰竭", "终末期肾病", "尿毒症"),
+                    diagnosisNote("慢性肾脏病", "慢性肾病", "慢性肾功能不全", "慢性肾衰竭",
+                            "慢性肾功能衰竭", "终末期肾病", "尿毒症"), "合并症"),
+            binary("chronicLiverDisease", "慢性肝病",
+                    diagnosisFlag("慢性肝病", "肝硬化", "肝硬变", "慢性乙型肝炎",
+                            "慢性丙型肝炎", "慢性肝炎"),
+                    diagnosisNote("慢性肝病", "肝硬化", "肝硬变", "慢性乙型肝炎",
+                            "慢性丙型肝炎", "慢性肝炎"), "合并症"),
+            binary("malignancy", "恶性肿瘤",
+                    diagnosisFlagExcluding("癌前", "恶性肿瘤", "癌", "白血病", "淋巴瘤",
+                            "骨髓瘤", "肉瘤"),
+                    diagnosisNote("恶性肿瘤", "癌", "白血病", "淋巴瘤", "骨髓瘤", "肉瘤")
+                            + "；已排除「癌前病变」",
+                    "合并症"),
+            new Variable("infectionSite", "感染部位（诊断文本）", Kind.CATEGORICAL,
+                    infectionSiteSql(), "", false,
+                    "按本次住院全部诊断名称关键词归类；命中多个部位记「多部位」，"
+                            + "仅见脓毒症等未指明部位者记「其他/未特指」；有诊断记录但未命中"
+                            + "感染词记「未见感染诊断」；无诊断记录为缺失。"
+                            + "不是微生物学或临床感染判定，脓毒症不直接归为血流感染",
+                    "感染部位",
+                    orderedPairs("none_recorded", "未见感染诊断",
+                            "pulmonary", "肺部", "urinary", "泌尿系统",
+                            "abdominal", "腹腔/盆腔", "bloodstream", "血流",
+                            "skin", "皮肤软组织", "cns", "中枢神经系统",
+                            "other", "其他/未特指", "multiple", "多部位")),
+
             // ---------- 入科情况 ----------
             new Variable("ward", "入科病区", Kind.CATEGORICAL,
                     "s.ward_name", "", false,
@@ -279,6 +458,27 @@ public final class Table1Variables {
                             + " s.out_depart_time)) / 24.0)", "天", false,
                     "优先用已结算的 los_hours；未出科者按当前时刻推算（见缺失说明）",
                     "入科情况"),
+
+            // ---------- 早期检验 ----------
+            new Variable("lactate24h", "入科 24h 最高乳酸", Kind.CONTINUOUS,
+                    lactate24hSql(), "mmol/L", false,
+                    "入 ICU 后 24h 内且不晚于出科的血气乳酸最大值；"
+                            + "同时覆盖两院实测血气编码 505845 与 108；"
+                            + "未测或窗口内无记录为缺失，不取住院全程值代替",
+                    "早期检验"),
+
+            // ---------- 治疗支持 ----------
+            binary("vasoactiveUse", "血管活性药使用", vasoactiveFlag(),
+                    "整个 ICU 停留内，医嘱执行药名命中去甲肾上腺素、肾上腺素、多巴胺、"
+                            + "多巴酚丁胺、间羟胺、血管加压素或垂体后叶素为是；"
+                            + "有用药记录但未命中为否；无用药记录为缺失。"
+                            + "只判使用，不折算剂量当量",
+                    "治疗支持"),
+            binary("mechanicalVentilation", "机械通气（呼吸机参数推断）", ventilationFlag(),
+                    "整个 ICU 停留内有 PEEP 或 FiO2 设定值（含数值 0）为是；"
+                            + "有观察记录但未检出上述参数为否；无观察记录为缺失。"
+                            + "否不等于临床排除机械通气",
+                    "治疗支持"),
 
             // ---------- 评分 ----------
             // 【这两条 CASE 是本表最重要的口径约束，且理由与「假 0」无关】
@@ -442,7 +642,8 @@ public final class Table1Variables {
      */
     public static List<String> orderedGroups() {
         List<String> declared = groups();
-        List<String> preferred = List.of("人口学", "入科情况", "评分", "液体平衡", "结局", "其他");
+        List<String> preferred = List.of("人口学", "合并症", "感染部位", "入科情况",
+                "早期检验", "治疗支持", "评分", "液体平衡", "结局", "其他");
         return preferred.stream().filter(declared::contains).toList();
     }
 

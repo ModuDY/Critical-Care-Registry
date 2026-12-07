@@ -142,6 +142,8 @@ class Table1GuardTest {
             // Binary 变量的 0 必须排在 1 前面，否则「存活/死亡」列序会颠倒。
             assertOrderedLabels("kdigo", List.of("0 期", "1 期", "2 期", "3 期"));
             assertOrderedLabels("deceased", List.of("存活", "死亡"));
+            assertOrderedLabels("infectionSite", List.of("未见感染诊断", "肺部", "泌尿系统",
+                    "腹腔/盆腔", "血流", "皮肤软组织", "中枢神经系统", "其他/未特指", "多部位"));
         }
 
         private void assertOrderedLabels(String key, List<String> expected) {
@@ -204,6 +206,91 @@ class Table1GuardTest {
                 assertFalse(v.descriptiveOnly(),
                         key + " 是临床特征，不应被标为 descriptiveOnly");
             }
+        }
+
+        @Test
+        @DisplayName("新增临床变量已登记，且归入稳定的报表分组")
+        void newClinicalVariablesRegistered() {
+            for (String key : List.of("hypertension", "diabetes", "coronaryDisease", "copd",
+                    "ckd", "chronicLiverDisease", "malignancy", "infectionSite",
+                    "lactate24h", "vasoactiveUse", "mechanicalVentilation")) {
+                assertTrue(Table1Variables.byKey(key).isPresent(), "缺少新增变量 " + key);
+            }
+            assertEquals("合并症", Table1Variables.byKey("hypertension").orElseThrow().group());
+            assertEquals("感染部位", Table1Variables.byKey("infectionSite").orElseThrow().group());
+            Table1Variables.Variable lactate = Table1Variables.byKey("lactate24h").orElseThrow();
+            assertEquals(Table1Variables.Kind.CONTINUOUS, lactate.kind());
+            assertEquals("mmol/L", lactate.unit());
+            assertEquals("早期检验", lactate.group());
+            for (String key : List.of("vasoactiveUse", "mechanicalVentilation")) {
+                Table1Variables.Variable v = Table1Variables.byKey(key).orElseThrow();
+                assertEquals(Table1Variables.Kind.BINARY, v.kind(), key + " 必须是二分类");
+                assertEquals("治疗支持", v.group());
+                assertFalse(v.valueLabels().isEmpty(), key + " 必须有是/否映射");
+            }
+
+            List<String> groups = Table1Variables.orderedGroups();
+            assertTrue(groups.indexOf("合并症") < groups.indexOf("入科情况"));
+            assertTrue(groups.indexOf("感染部位") < groups.indexOf("早期检验"));
+            assertTrue(groups.indexOf("早期检验") < groups.indexOf("评分"));
+            assertTrue(groups.indexOf("治疗支持") < groups.indexOf("评分"));
+        }
+
+        @Test
+        @DisplayName("新增变量 SQL：诊断按住院关联，乳酸有 24h 窗，通气按 PEEP/FiO2 判据")
+        void newVariableSqlSemantics() {
+            String comorbidity = Table1Variables.byKey("hypertension").orElseThrow().sql();
+            assertTrue(comorbidity.contains("fact_diagnosis"));
+            assertTrue(comorbidity.contains("dg.encounter_id = s.encounter_id"),
+                    "诊断必须按住院关联；按 stay_id 会丢掉出院诊断与他科会诊");
+            assertTrue(comorbidity.contains("MAX(CASE"),
+                    "聚合子查询必须让「无诊断行」返回 NULL，而不是 0");
+            assertFalse(comorbidity.contains("dg.stay_id = s.id"),
+                    "诊断不能按 stay_id 关联——实测仅覆盖少量停留");
+
+            String lactate = Table1Variables.byKey("lactate24h").orElseThrow().sql();
+            for (String code : List.of("505845", "108")) {
+                assertTrue(lactate.contains(code),
+                        "乳酸必须覆盖两院实测编码，缺少 " + code);
+            }
+            assertTrue(lactate.contains("{in24h}"), "乳酸必须有 24h 窗口占位符");
+            assertTrue(lactate.contains("f.item_time >= s.in_depart_time"),
+                    "24h 窗口必须从入科时刻起算");
+            assertTrue(lactate.contains("f.item_time < {in24h}"),
+                    "必须有严格的 24h 上界；用「小时差 ≤24」会把 24h59m 也算进来");
+            assertTrue(lactate.contains("s.out_depart_time IS NULL OR f.item_time <= s.out_depart_time"),
+                    "窗口不得跨过出科时刻");
+
+            String vent = Table1Variables.byKey("mechanicalVentilation").orElseThrow().sql();
+            assertTrue(vent.contains("oi_peep"), "机械通气判据必须含 PEEP");
+            assertTrue(vent.contains("oi_FiO2(设定值)"), "机械通气判据必须含 FiO2 设定值");
+            assertTrue(vent.contains("f.item_value IS NOT NULL"),
+                    "空值不能算作上机；PEEP=0 是合法有记录值");
+
+            String site = Table1Variables.byKey("infectionSite").orElseThrow().sql();
+            assertTrue(site.contains("COUNT(*) = 0 THEN NULL"), "无诊断行必须是缺失，不是「未见感染」");
+            assertTrue(site.contains("COUNT(DISTINCT"), "多部位必须单独归类");
+            assertTrue(site.contains("'none_recorded'") && site.contains("'multiple'"));
+        }
+
+        @Test
+        @DisplayName("服务层展开 SQL 模板：两种方言都无残留占位符")
+        void dialectTemplatesExpanded() {
+            Table1Service svc = new Table1Service(null, new com.ccr.config.DataSourceProperties());
+            com.ccr.web.cohort.CohortFilterSql.Compiled empty =
+                    new com.ccr.web.cohort.CohortFilterSql.Compiled("", List.of());
+
+            String mysql = svc.selectSql(true, empty, null);
+            assertFalse(mysql.contains("{db}") || mysql.contains("{in24h}"),
+                    "MySQL SQL 仍有未展开占位符，执行时会直接语法错误");
+            assertTrue(mysql.contains("DATE_ADD(s.in_depart_time, INTERVAL 24 HOUR)"));
+            assertTrue(mysql.contains(".fact_diagnosis"));
+
+            String dm = svc.selectSql(false, empty, null);
+            assertFalse(dm.contains("{db}") || dm.contains("{in24h}"),
+                    "DM8 SQL 仍有未展开占位符");
+            assertTrue(dm.contains("DATEADD(HOUR, 24, s.in_depart_time)"),
+                    "DM8 不支持 DATE_ADD(INTERVAL)，必须用 DATEADD");
         }
 
         @Test
