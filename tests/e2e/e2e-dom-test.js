@@ -674,6 +674,153 @@ function inlineScripts(html) {
     ok('标签流组件已沉淀到 app.css', /\.tagflow/.test(cssCode) && /\.tf-tag/.test(cssCode));
     ok('搜索建议下拉为浮层', /\.hs-suggest\s*\{[^}]*box-shadow:\s*var\(--shadow-pop\)/.test(cssCode));
 
+    // ---------- [5E] v6.4 角色化首页编排（P1-1） ----------
+    // 六种角色此前共用同一张脸：ADMIN 与 VIEWER 的首屏几乎无差别。
+    // 这一组守的是「角色差异真的落到了 DOM 上」，以及两条容易写错、
+    // 又不容易靠点几下发现的分支——
+    //   ① 非 ADMIN 绝不能请求 /api/etl/control（requireAdmin，会吃 403，
+    //      控制台一片红而页面上什么都没有，看起来像页面坏了）；
+    //   ② 空态 CTA 必须由 capabilities 驱动，不能写死角色或永远给
+    //      「去新建课题」——VIEWER 点了只会得到 403。
+    section('[5E] v6.4 角色化首页编排');
+
+    const roleBlk = (homeSrc.match(/var ROLE_PROFILE = \{[\s\S]*?\n        \};/) || [''])[0];
+    // 六档必须齐。逐个断言而不是数个数：漏掉 ENTERER 与漏掉 VIEWER
+    // 在「6 个键」这种计数下表现相同，但后果不同（前者少了录入员的默认页）。
+    ['ADMIN', 'PI', 'RA', 'ANALYST', 'VIEWER', 'ENTERER'].forEach(function (role) {
+        ok('角色档位覆盖 ' + role, new RegExp('\\n            ' + role + ': \\{').test(roleBlk));
+    });
+    ok('未知角色回落 VIEWER 档位',
+        /function profileOf\(role\)\s*\{[\s\S]*?ROLE_PROFILE\[role\] \|\| ROLE_PROFILE\.VIEWER/.test(homeSrc));
+    ok('每档都带 quick / pinMilestone / platform 三字段',
+        (roleBlk.match(/quick:\s*\[/g) || []).length === 6
+        && (roleBlk.match(/pinMilestone:\s*(true|false)/g) || []).length === 6
+        && (roleBlk.match(/platform:\s*(true|false)/g) || []).length === 6);
+    // 只有 ADMIN 的 platform 为 true，且只有 PI/RA 的 pinMilestone 为 true。
+    // 这两条是「角色差异」的全部内容，写反了页面照样渲染，只是编排变错。
+    ok('仅 ADMIN 开启平台运行态档位',
+        (roleBlk.match(/platform:\s*true/g) || []).length === 1
+        && /ADMIN: \{[\s\S]*?platform: true/.test(roleBlk));
+    ok('仅 PI/RA 开启里程碑置顶档位',
+        (roleBlk.match(/pinMilestone:\s*true/g) || []).length === 2
+        && /PI: \{[\s\S]*?pinMilestone: true/.test(roleBlk)
+        && /RA: \{[\s\S]*?pinMilestone: true/.test(roleBlk));
+
+    ok('快捷入口行挂载点存在', /<div class="quick-row" id="quickRow" hidden>/.test(homeSrc));
+    ok('快捷入口渲染项来自 ROLE_PROFILE.quick',
+        /profile\.quick \|\| \[\]/.test(homeSrc) && /class="qk"/.test(homeSrc));
+    ok('快捷入口链接按 key 拼 /app/',
+        /'<a class="qk" href="\/app\/' \+ CCR\.escape\(it\.key\)/.test(homeSrc));
+    // 每档的入口条数与条目本身都要守：只判「六档都在」抓不到「给只读岗
+    // 多塞一个新建课题」——那样的页面照样渲染，只是把用户送去吃 403。
+    // 按档切出 quick 数组再逐个数，不靠全文件匹配 key 字面量。
+    const quickOf = (role) => {
+        const at = roleBlk.indexOf('\n            ' + role + ': {');
+        if (at < 0) return [];
+        const blk = roleBlk.slice(at, roleBlk.indexOf('\n            }', at));
+        const arr = (blk.match(/quick:\s*\[([\s\S]*?)\n                \]/) || ['', ''])[1];
+        return (arr.match(/key:\s*'([a-z]+)'/g) || []).map((s) => s.replace(/^key:\s*'|'$/g, ''));
+    };
+    ok('ENTERER 只有 3 个快捷入口（录入员无建课题/建数据集能力）',
+        quickOf('ENTERER').length === 3, '实测 ' + quickOf('ENTERER').length + ' 个');
+    ok('可写档位各有 4 个快捷入口',
+        ['ADMIN', 'PI', 'RA', 'ANALYST', 'VIEWER'].every((r) => quickOf(r).length === 4),
+        ['ADMIN', 'PI', 'RA', 'ANALYST', 'VIEWER'].map((r) => r + '=' + quickOf(r).length).join(' '));
+    // 只读岗（VIEWER / ENTERER）的快捷入口不得含 projects：
+    // 该页的「新建课题」背后是 requireWriter，只读角色点进去必然 403。
+    ok('只读档位的快捷入口不含新建课题',
+        quickOf('VIEWER').indexOf('projects') < 0 && quickOf('ENTERER').indexOf('projects') < 0,
+        'VIEWER=' + quickOf('VIEWER').join('/') + ' ENTERER=' + quickOf('ENTERER').join('/'));
+    // 所有快捷入口的 key 必须是真实存在的导航项，否则点了 404。
+    const navKeySet = new Set((navBlock.match(/\['([a-z0-9-]+)'/g) || []).map((s) => s.replace(/[^\w-]/g, '')));
+    const orphanQuick = ['ADMIN', 'PI', 'RA', 'ANALYST', 'VIEWER', 'ENTERER']
+        .reduce((a, r) => a.concat(quickOf(r)), [])
+        .filter((k) => !navKeySet.has(k));
+    ok('快捷入口的 key 都在导航项内', orphanQuick.length === 0, '孤立键：' + orphanQuick.join(','));
+
+    ok('平台运行态卡存在且默认隐藏',
+        /<section class="card" id="platformCard"[^>]*hidden>/.test(homeSrc));
+    // 角色判定必须先于请求：loadPlatform 的首条可执行语句就是非 ADMIN 直接 return。
+    // 判据不能只写「A 在 B 之前」——把 return 注释掉之后，字符串仍在那句
+    // 注释里且位置不变，indexOf 比较照样成立（变异测试实测漏报）。
+    // 故这里同时要求：① 该行不是注释；② 它出现在函数体第一个语句的位置
+    // （即紧跟在签名之后）；③ 位置在 loadEtlCell 调用之前。
+    const platBlk = (homeSrc.match(/async function loadPlatform\(role\) \{[\s\S]*?\n        \}/) || [''])[0];
+    const earlyReturn = "if (role !== 'ADMIN') return;";
+    const firstStmt = /async function loadPlatform\(role\) \{\s*\n\s*if \(role !== 'ADMIN'\) return;/.test(homeSrc);
+    ok('非 ADMIN 在发请求前就返回',
+        firstStmt
+        && platBlk.indexOf(earlyReturn) > -1
+        && platBlk.indexOf(earlyReturn) < platBlk.indexOf('loadEtlCell()')
+        // 排除「整行被注释掉」的假实现
+        && !new RegExp('//\\s*' + earlyReturn.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).test(platBlk));
+    // /api/etl/control 的调用点只允许出现在 loadEtlCell 里，
+    // 且 loadEtlCell 只能由 loadPlatform 调——文件级 includes 抓不到这种约束。
+    const etlCtrlCalls = (homeSrc.match(/'\/api\/etl\/control'/g) || []).length;
+    ok('ETL 控制接口只有一处调用点', etlCtrlCalls === 1, '实测 ' + etlCtrlCalls + ' 处');
+    ok('ETL 控制接口的调用点在 loadEtlCell 内',
+        (homeSrc.match(/async function loadEtlCell\(\) \{[\s\S]*?\n        \}/) || [''])[0]
+            .includes("'/api/etl/control'"));
+    // 单块失败只隐该块：三块各自 return null，整卡只在三块都空时才隐藏。
+    ok('平台三块各自独立吞失败',
+        (platBlk.match(/catch \(e\) \{\s*\n\s*return null;/g) || []).length === 0
+        && (homeSrc.match(/catch \(e\) \{\s*\n\s*return null;    \/\/[^\n]*\n/g) || []).length
+            + (homeSrc.match(/catch \(e\) \{\s*\n\s*return null;\n/g) || []).length >= 3);
+    ok('三块全空时整卡隐藏', /if \(!html\) \{[\s\S]*?card\.hidden = true;/.test(platBlk));
+    // 0 条规则算出的 0.0% 会被读成「全都不通过」，与实际相反
+    ok('无质量样本时显示「—」而非 0.0%',
+        /denom > 0 \? \(passed \/ denom \* 100\)\.toFixed\(1\) \+ '%' : '—'/.test(homeSrc));
+    ok('平台运行态样式已沉淀', /\.plat-grid\s*\{/.test(cssCode) && /\.plat-cell\s*\{/.test(cssCode));
+    ok('快捷入口样式已沉淀', /\.quick-row\s*\{[^}]*repeat\(4/.test(cssCode));
+
+    // CTA 由能力驱动：写死 role 或恒给「去新建课题」都必须判失败。
+    //
+    // 判据必须是 WRITE，不是 PROJECT_WRITE。这两者在后端不是一回事：
+    //   POST /api/projects → ApiController.requireWriter → RolePolicy.can(role, WRITE)
+    //   WRITE       = PI | RA | ANALYST        （RolePolicy.java:161）
+    //   PROJECT_WRITE = 仅 PI                  （RolePolicy.java:153）
+    // 前端若拿 PROJECT_WRITE 判，RA/ANALYST 会在空态里看到「当前账号是浏览权限」，
+    // 而同一屏顶部快捷入口正写着「新建课题」且他们点进去其实能建——
+    // 页面自己打自己脸，这是 v6.4 修掉的 Bug，这条断言守住它不复发。
+    ok('空态 CTA 由 WRITE 能力驱动（与 requireWriter 同源）',
+        /hasCap\(caps, 'WRITE'\)/.test(homeSrc)
+        && !/hasCap\(caps, 'PROJECT_WRITE'\)/.test(homeSrc)
+        && /浏览全院课题/.test(homeSrc));
+    // 老会话没有 capabilities 快照时按角色回落，回落范围必须覆盖
+    // requireWriter 放行的全部三个角色——只认 PI 的话，RA/ANALYST
+    // 在升级前建立的会话里又会掉回「浏览权限」。
+    ok('无能力快照时回落角色覆盖 PI/RA/ANALYST',
+        /var WRITER_ROLES = \['PI', 'RA', 'ANALYST'\]/.test(homeSrc)
+        && /WRITER_ROLES\.indexOf\(session\.role\) > -1/.test(homeSrc));
+    ok('能力判定兼容对象与数组两种形状',
+        /Array\.isArray\(caps\)/.test(homeSrc) && /caps\[name\] === true/.test(homeSrc));
+
+    // 里程碑置顶必须是两次 filter 拼接，不是 sort：
+    // sort 比较函数返回 0 的稳定性依赖引擎实现，数据量一变顺序就漂。
+    const pinBlk = (homeSrc.match(/function pinOverdueMilestones\([\s\S]*?\n        \}/) || [''])[0];
+    ok('里程碑置顶用两次 filter 拼接（不用 sort）',
+        (pinBlk.match(/\.filter\(/g) || []).length === 2
+        && !/\.sort\(/.test(pinBlk)
+        && /lead\.concat\(rest\)/.test(pinBlk));
+    ok('里程碑判据是 bizType + URGENT',
+        /m\.bizType === 'MILESTONE' && m\.level === 'URGENT'/.test(pinBlk));
+    // 置顶必须发生在裁到 8 条之前，否则逾期的第 12 条永远上不来。
+    // 判据只能盯「置顶调用点」与「唯一的 slice 调用」的相对位置，
+    // 且调用点必须带 `= ` 前缀：直接找 `pinOverdueMilestones(rows` 会先命中
+    // 函数定义那一行（定义永远在调用之前），反序实现照样过关——变异实测漏报。
+    const pinCallAt = homeSrc.indexOf('= pinOverdueMilestones(rows');
+    const sliceAt = homeSrc.indexOf('.slice(0, FEED_SIZE)');
+    ok('置顶在截断之前生效',
+        pinCallAt > -1 && sliceAt > -1 && pinCallAt < sliceAt
+        && (homeSrc.match(/\.slice\(0, FEED_SIZE\)/g) || []).length === 1);
+
+    // 偏好优先级：hiddenCards 的显式选择必须压过角色档位。
+    // 判据是「isHidden 的检查在赋值/渲染之前」——它现在就在 loadMyWork 首行。
+    const myWorkBlk = (homeSrc.match(/async function loadMyWork\(prefs, session\) \{[\s\S]*?\n        \}/) || [''])[0];
+    ok('hiddenCards 检查在角色编排之前生效',
+        /async function loadMyWork\(prefs, session\) \{\s*\n\s*if \(isHidden\(prefs, 'MY_PROJECTS'\)\) return;/
+            .test(myWorkBlk));
+
     // ---------- 6. 服务端静态资源可达（含实际渲染验证） ----------
     section('[6] 服务端渲染');
 

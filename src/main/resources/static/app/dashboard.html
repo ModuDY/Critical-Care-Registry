@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>首页 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=6.3">
+    <link rel="stylesheet" href="/css/app.css?v=6.4">
 </head>
 <body>
 
@@ -34,6 +34,24 @@
             <span class="hs-h-label">最近搜索</span>
             <span class="hs-h-tags" id="hsHistoryTags"></span>
         </div>
+    </section>
+
+    <!-- 快捷入口行（v6.4，P1-1）：按角色的默认编排给出最该走的那几个入口。
+         六种角色此前共用同一张脸——ADMIN 关心 ETL 与质量告警，RA 关心自己的
+         课题走到第几步，VIEWER 只想看看文献与主题。这一行就是角色差异的落点，
+         渲染项来自 ROLE_PROFILE[role].quick。
+         注意：这是「默认编排」，不是权限——每个入口背后仍各自鉴权。 -->
+    <div class="quick-row" id="quickRow" hidden></div>
+
+    <!-- 平台运行态卡（v6.4，仅 ADMIN）：ETL 通道、质量规则、未读通知。
+         三块各自独立请求、各自吞掉失败（单块失败只隐该块）。
+         非 ADMIN 绝不请求 /api/etl/control（那一接口是 requireAdmin，会吃 403）。 -->
+    <section class="card" id="platformCard" style="margin-bottom:24px" hidden>
+        <h2 class="card-title">
+            平台运行态
+            <span class="count" id="platformMeta"></span>
+        </h2>
+        <div class="plat-grid" id="platformGrid"></div>
     </section>
 
     <div id="noticeSlot"></div>
@@ -349,7 +367,7 @@
 </style>
 
 <script src="/js/vendor/chart.umd.js?v=4.7"></script>
-<script src="/js/app.js?v=6.3"></script>
+<script src="/js/app.js?v=6.4"></script>
 <script>
     (function () {
         'use strict';
@@ -476,6 +494,232 @@
                 delta === null ? '—' : (delta > 0 ? '+' : '') + delta.toFixed(1) + '%';
 
             document.getElementById('trendSide').hidden = false;
+        }
+
+        // ---------------- 角色档位（v6.4 / P1-1）----------------
+
+        /**
+         * 六种角色的首页默认编排。
+         *
+         * <p><b>为什么默认编排要按角色给：</b>六种角色此前共用同一张脸——
+         * ADMIN 关心 ETL 成功率与 DQ 告警，RA 关心自己的课题走到第几步，
+         * VIEWER 不产生任何资产却看到「新建课题」引导。首页偏好
+         * （hiddenCards）其实早就支持按块隐藏，说明「不同人关注点不同」
+         * 产品上是认的，但把它留给了用户手动配置——90% 的人不会去配。
+         *
+         * <p><b>字段含义：</b>
+         * <ul>
+         *   <li>{@code quick}：快捷入口，key 即 CCR.ICONS 的键名，
+         *       链接为 /app/&lt;key&gt;</li>
+         *   <li>{@code pinMilestone}：时间线是否把「里程碑逾期」提到最前。
+         *       PI/RA 有里程碑责任，逾期对他们是要立刻处理的；
+         *       分析岗与只读岗看到它只增噪音</li>
+         *   <li>{@code platform}：是否显示「平台运行态」卡（仅 ADMIN）</li>
+         * </ul>
+         *
+         * <p><b>这是默认值，不是权限，也不是硬编码的门禁：</b>每个入口背后
+         * 仍各自鉴权；hiddenCards 里用户的显式选择永远压过这里。
+         *
+         * <p>未知角色（升级前的老会话、后端新增的角色）一律回落 VIEWER 档位：
+         * 宁可少给入口，也不要给一个点进去吃 403 的入口。
+         */
+        var ROLE_PROFILE = {
+            ADMIN: {
+                quick: [
+                    { key: 'admin', label: '用户与权限', note: '账号、成员与授权' },
+                    { key: 'etl', label: 'ETL 任务', note: '通道执行与补跑' },
+                    { key: 'quality', label: '数据质量', note: 'DQ 规则执行结果' },
+                    { key: 'settings', label: '系统设置', note: '运行态与部署约束' }
+                ],
+                pinMilestone: false,
+                platform: true
+            },
+            PI: {
+                quick: [
+                    { key: 'projects', label: '新建课题', note: '立题并进入五步流程' },
+                    { key: 'cohort', label: '队列检索', note: '按条件筛 ICU 停留' },
+                    { key: 'baseline', label: '基线表 Table 1', note: '队列基线特征' },
+                    { key: 'pack', label: '研究包', note: '出包任务与历史包' }
+                ],
+                pinMilestone: true,
+                platform: false
+            },
+            RA: {
+                quick: [
+                    { key: 'projects', label: '新建课题', note: '立题并进入五步流程' },
+                    { key: 'cohort', label: '队列检索', note: '按条件筛 ICU 停留' },
+                    { key: 'datasets', label: '数据集', note: '构建并登记宽表' },
+                    { key: 'pack', label: '研究包', note: '出包任务与历史包' }
+                ],
+                pinMilestone: true,
+                platform: false
+            },
+            ANALYST: {
+                // 分析岗的入口从「数据集」起步：他要的是已构建好的宽表与图表
+                quick: [
+                    { key: 'datasets', label: '数据集', note: '分层资产与已登记宽表' },
+                    { key: 'variables', label: '变量字典', note: '变量定义与覆盖率' },
+                    { key: 'charts', label: '科研图表', note: '时长分布与结局构成' },
+                    { key: 'visualize', label: '自助绘图', note: '选字段画图' }
+                ],
+                pinMilestone: false,
+                platform: false
+            },
+            VIEWER: {
+                // 只读岗不产生任何资产：给「看什么」，不给「做什么」
+                quick: [
+                    { key: 'literature', label: '文献检索', note: '离线文献库' },
+                    { key: 'topics', label: '科研主题', note: '主题树与跨项目成果' },
+                    { key: 'cohort', label: '队列检索', note: '按条件筛 ICU 停留' },
+                    { key: 'charts', label: '科研图表', note: '时长分布与结局构成' }
+                ],
+                pinMilestone: false,
+                platform: false
+            },
+            ENTERER: {
+                // 录入员当前只有 DATA_ENTRY 一项能力，且还没有录入端点消费它，
+                // 故只给「先读后写」的浏览入口，不引导他去建课题/构建数据集。
+                quick: [
+                    { key: 'literature', label: '文献检索', note: '离线文献库' },
+                    { key: 'topics', label: '科研主题', note: '主题树与跨项目成果' },
+                    { key: 'cohort', label: '队列检索', note: '按条件筛 ICU 停留' }
+                ],
+                pinMilestone: false,
+                platform: false
+            }
+        };
+
+        /** 未知角色回落 VIEWER 档位：宁可少给入口，也不给点进去 403 的入口。 */
+        function profileOf(role) {
+            return ROLE_PROFILE[role] || ROLE_PROFILE.VIEWER;
+        }
+
+        /**
+         * 能力判定。后端下发的是 {@code Map<能力名, 布尔>}（RolePolicy.capabilities），
+         * 不是字符串数组——按对象读，同时兼容数组形态，避免后端换形状时整块失效。
+         *
+         * @param caps /api/auth/status 的 capabilities
+         * @param name 能力名，如 'PROJECT_WRITE'
+         */
+        function hasCap(caps, name) {
+            if (!caps) return false;
+            if (Array.isArray(caps)) return caps.indexOf(name) > -1;
+            return caps[name] === true;
+        }
+
+        /** 渲染快捷入口行。项来自 ROLE_PROFILE[role].quick。 */
+        function renderQuick(session) {
+            var row = document.getElementById('quickRow');
+            var profile = profileOf(session && session.role);
+            var items = profile.quick || [];
+            if (!items.length) return;
+            row.innerHTML = items.map(function (it) {
+                return '<a class="qk" href="/app/' + CCR.escape(it.key) + '">' +
+                    '<span class="qk-ico">' + CCR.icon(it.key) + '</span>' +
+                    '<span class="qk-t">' + CCR.escape(it.label) + '</span>' +
+                    (it.note ? '<span class="qk-d">' + CCR.escape(it.note) + '</span>' : '') +
+                    '</a>';
+            }).join('');
+            row.hidden = false;
+        }
+
+        // ---------------- 平台运行态（仅 ADMIN）----------------
+        // 三块各自独立请求、各自吞失败：ETL 控制表没建（036 未执行）不该
+        // 连带把质量通过率与未读数一起藏掉。
+        // 【绝不对非 ADMIN 发 /api/etl/control】：那一接口是 requireAdmin，
+        // 非管理员请求会吃 403，控制台一片红而页面上什么都不显示——
+        // 看起来像页面坏了。故整个函数只在 role==='ADMIN' 时调用。
+        async function loadPlatform(role) {
+            if (role !== 'ADMIN') return;
+            var card = document.getElementById('platformCard');
+            var grid = document.getElementById('platformGrid');
+            card.hidden = false;
+
+            // 三块并发发出，各自把结果写成 {html} 或 null（null = 该块不显示）
+            var cells = await Promise.all([
+                loadEtlCell(),
+                loadQualityCell(),
+                loadUnreadCell()
+            ]);
+            var html = cells.filter(function (h) { return !!h; }).join('');
+            if (!html) {
+                // 三块全失败/全降级：整卡不显示，避免一张只有标题的空卡
+                card.hidden = true;
+                return;
+            }
+            grid.innerHTML = html;
+            document.getElementById('platformMeta').textContent = '仅管理员可见';
+        }
+
+        /** ETL 通道：total 为值，「停用 / 暂停 / 未注册」为注。 */
+        async function loadEtlCell() {
+            var d;
+            try {
+                d = await CCR.api('/api/etl/control');
+            } catch (e) {
+                return null;    // 非管理员本不该走到这里；失败即隐该块
+            }
+            // 控制表没执行（036）时后端给 degraded=true：没有可信数据，
+            // 不显示该块胜过显示一个 0 条通道
+            if (!d || d.degraded) return null;
+            var rows = d.rows || [];
+            var off = rows.filter(function (r) { return r.enabled === '0'; }).length;
+            var paused = rows.filter(function (r) { return r.paused === '1'; }).length;
+            var unreg = rows.filter(function (r) { return r.registered === false; }).length;
+            var total = d.total != null ? d.total : rows.length;
+            return '<div class="plat-cell">' +
+                '<span class="plat-k">ETL 通道</span>' +
+                '<span class="plat-v">' + CCR.n(total) + ' 条</span>' +
+                '<span class="plat-n">停用 ' + off + ' · 暂停 ' + paused +
+                ' · 未注册 ' + unreg + '</span>' +
+                '<a class="plat-a" href="/app/etl">ETL 任务</a>' +
+                '</div>';
+        }
+
+        /**
+         * 质量规则：通过率 = Σpassed / (Σpassed + Σfailed)。
+         *
+         * <p>规则为空或全 0 时显示「—」而不是 0.0%：0 条样本算出来的
+         * 0.0% 是「没数据」，不是「全都不通过」，两者读数完全相反。
+         */
+        async function loadQualityCell() {
+            var d;
+            try {
+                d = await CCR.api('/api/quality');
+            } catch (e) {
+                return null;
+            }
+            var rules = (d && d.rules) || [];
+            var passed = 0, failed = 0;
+            rules.forEach(function (r) {
+                passed += Number(r.passed) || 0;
+                failed += Number(r.failed) || 0;
+            });
+            var denom = passed + failed;
+            var rate = denom > 0 ? (passed / denom * 100).toFixed(1) + '%' : '—';
+            return '<div class="plat-cell">' +
+                '<span class="plat-k">质量规则通过率</span>' +
+                '<span class="plat-v">' + rate + '</span>' +
+                '<span class="plat-n">' + CCR.n(rules.length) + ' 条规则</span>' +
+                '<a class="plat-a" href="/app/quality">数据质量</a>' +
+                '</div>';
+        }
+
+        /** 未读通知：走现有 /api/notify/messages?unread=1，不新增接口。 */
+        async function loadUnreadCell() {
+            var d;
+            try {
+                d = await CCR.api('/api/notify/messages?unread=1');
+            } catch (e) {
+                return null;
+            }
+            var n = d && d.unread != null ? d.unread : ((d && d.rows) || []).length;
+            return '<div class="plat-cell">' +
+                '<span class="plat-k">未读通知</span>' +
+                '<span class="plat-v">' + CCR.n(n) + ' 条</span>' +
+                '<span class="plat-n">含待回执与告警</span>' +
+                '<a class="plat-a" href="/app/notify">通知与提醒</a>' +
+                '</div>';
         }
 
         // ---------------- ① 问候带 ----------------
@@ -712,7 +956,30 @@
         };
         var FEED_SIZE = 8;
 
-        async function loadFeed() {
+        /**
+         * 里程碑逾期置顶。
+         *
+         * <p><b>为什么不用 sort：</b>Array#sort 的「返回 0 视为相等」在比较函数
+         * 里对「不该动的元素」返回 0 依赖引擎的稳定性实现细节，不同引擎/不同
+         * 数据量下顺序会漂。两次 filter 拼接是显式的稳定分区：先挑出要提的，
+         * 再拼上剩下的——两组内部各自的相对顺序原样保留。
+         *
+         * @param rows   已按时间倒序的消息行
+         * @param pin    是否置顶（只对 PI/RA 为真）
+         */
+        function pinOverdueMilestones(rows, pin) {
+            if (!pin) return rows;
+            var lead = rows.filter(function (m) {
+                return m.bizType === 'MILESTONE' && m.level === 'URGENT';
+            });
+            if (!lead.length) return rows;
+            var rest = rows.filter(function (m) {
+                return !(m.bizType === 'MILESTONE' && m.level === 'URGENT');
+            });
+            return lead.concat(rest);
+        }
+
+        async function loadFeed(session) {
             var box = document.getElementById('feedCard');
             var d;
             try {
@@ -724,7 +991,11 @@
             // 按时间倒序（后端已是倒序，这里再守一次，防两端口径漂移）
             var rows = ((d && d.rows) || []).slice().sort(function (a, b) {
                 return String(b.createTime || '').localeCompare(String(a.createTime || ''));
-            }).slice(0, FEED_SIZE);
+            });
+            // 里程碑逾期置顶是「切片前的排序」：先让该被看见的进前一屏，
+            // 再裁到 8 条。反过来的话，逾期的第 12 条永远上不来。
+            rows = pinOverdueMilestones(rows, profileOf(session && session.role).pinMilestone)
+                .slice(0, FEED_SIZE);
             box.hidden = false;
             document.getElementById('feedMeta').textContent =
                 rows.length ? '最近 ' + rows.length + ' 条' : '';
@@ -986,7 +1257,7 @@
          * <p>步骤进度取自 /api/projects（那里带 stepKeys）。首页接口只负责
          * 「哪些课题、什么顺序」，不该为了补一个进度字段把整套步骤定义搬过来。
          */
-        async function loadMyWork(prefs) {
+        async function loadMyWork(prefs, session) {
             if (isHidden(prefs, 'MY_PROJECTS')) return;
             var box = document.getElementById('myWork');
             var list = document.getElementById('myWorkList');
@@ -1006,14 +1277,36 @@
 
             if (!rows.length) {
                 meta.textContent = '从零开始';
+                // 空态 CTA 由<b>能力</b>决定，不由角色字符串决定：
+                // VIEWER / ENTERER 没有 WRITE，给他「去新建课题」等于给
+                // 一个点进去吃 403 的按钮。
+                //
+                // 判据必须与后端 ApiController.requireWriter 同源，也就是
+                // WRITE，<b>不是</b> PROJECT_WRITE：后者只给 PI，而 WRITE 是
+                // PI | RA | ANALYST（RolePolicy.can）。用错这一格的表现很难看——
+                // RA/ANALYST 顶部快捷入口写着「新建课题」（档位表给的），
+                // 下面空态却说「当前账号是浏览权限」，同一屏自相矛盾，
+                // 而他们点进课题列表其实是可以建的。
+                var caps = session && session.capabilities;
+                // 老会话可能没有 capabilities 快照，那时按角色回落，且必须
+                // 回落成 requireWriter 放行的那三个角色（不是只有 PI）。
+                var WRITER_ROLES = ['PI', 'RA', 'ANALYST'];
+                var canWrite = hasCap(caps, 'WRITE')
+                    || (!caps && !!session && WRITER_ROLES.indexOf(session.role) > -1);
                 list.innerHTML =
                     '<div class="empty">' +
                     '<div class="t">还没有在研课题</div>' +
-                    '<div class="d">新建一个课题后，工作台会带你把' +
-                    '「立题 → 定队列 → 定变量 → 出表 → 出包」走一遍，' +
-                    '每一步都有可核的判据。</div>' +
+                    '<div class="d">' + (canWrite
+                        ? '新建一个课题后，工作台会带你把' +
+                          '「立题 → 定队列 → 定变量 → 出表 → 出包」走一遍，' +
+                          '每一步都有可核的判据。'
+                        : '当前账号是浏览权限，不产生课题与数据集。' +
+                          '可以先去课题列表看看全院在做什么方向。') +
+                    '</div>' +
                     '<div class="acts">' +
-                    '<a class="link-btn" href="/app/projects">去新建课题</a>' +
+                    (canWrite
+                        ? '<a class="link-btn" href="/app/projects">去新建课题</a>'
+                        : '<a class="link-btn" href="/app/projects">浏览全院课题</a>') +
                     '</div>' +
                     '</div>';
                 return;
@@ -1117,11 +1410,20 @@
             // 问候带只依赖会话，先填上：首屏第一眼是「你是谁」
             renderGreeting(session);
 
+            // 角色化编排（v6.4）：快捷入口按角色默认档位渲染；平台运行态
+            // 卡只在 ADMIN 分支里才去请求 /api/etl/control（requireAdmin，
+            // 非管理员请求会吃 403）。两者都不受 hiddenCards 影响——
+            // hiddenCards 管的是内容块（公告/推荐/我的课题/KPI/趋势），
+            // 快捷入口与运行态是「导航性」的，没有对应的偏好键。
+            renderQuick(session);
+            loadPlatform(session && session.role)
+                .catch(function (e) { console.warn('平台运行态加载失败', e); });
+
             // 搜索交互立刻挂上（不等任何接口）；历史、进展、热门主题
             // 与偏好无关，先行并发发出。
             initSearch();
             loadHistory().catch(function (e) { console.warn('搜索历史加载失败', e); });
-            var feedP = loadFeed().catch(function (e) { console.warn('最新进展加载失败', e); });
+            var feedP = loadFeed(session).catch(function (e) { console.warn('最新进展加载失败', e); });
             loadHotTopics().catch(function (e) { console.warn('热门主题加载失败', e); });
 
             // 偏好先取：四块附加内容的"显不显示"都取决于它，
@@ -1133,7 +1435,7 @@
             // 未处理的 rejection。
             loadUrgent().catch(function (e) { console.warn('紧急通知加载失败', e); });
             loadOpContent(prefs).catch(function (e) { console.warn('运营位加载失败', e); });
-            var myWorkP = loadMyWork(prefs).catch(function (e) { console.warn('我的课题加载失败', e); });
+            var myWorkP = loadMyWork(prefs, session).catch(function (e) { console.warn('我的课题加载失败', e); });
             loadRecommendations(prefs).catch(function (e) { console.warn('推荐加载失败', e); });
 
             Promise.all([myWorkP, feedP]).then(function () {

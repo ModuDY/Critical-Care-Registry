@@ -26,11 +26,12 @@ const appjs = fs.readFileSync('src/main/resources/static/js/app.js', 'utf8');
 /**
  * @param home /api/home/projects 的返回体；传 'throw' 模拟请求失败
  * @param projects /api/projects 的返回体（只用来补 stepKeys）；传 'throw' 模拟失败
- * @param opts prefs / banner / content / recommendations 的覆盖
+ * @param opts prefs / banner / content / recommendations / session（会话与能力快照）的覆盖
  */
 function run(home, projects, opts) {
   const o = opts || {};
   const els = {};
+  const calls = [];
   const mk = (id) => (els[id] = els[id] || {
     id, innerHTML: '', textContent: '', hidden: false, value: '',
     children: [], _h: {},
@@ -65,6 +66,7 @@ function run(home, projects, opts) {
     // 按路径分派：一律返回课题对象的话，KPI 与趋势会拿到课题数组，
     // 被解析成一张空表——测出来的「正常」其实来自桩写错（ws-render-check 踩过）。
     api: async (path) => {
+      calls.push(path);
       if (path === '/api/home/projects') {
         if (home === 'throw') throw new Error('boom');
         return home || { rows: [] };
@@ -89,9 +91,26 @@ function run(home, projects, opts) {
       if (path === '/api/home/recommendations') return o.rec || { rows: [] };
       if (path === '/api/dashboard/trend') return { values: [], labels: [] };
       if (path === '/api/dashboard/kpis') return { items: [], degraded: false };
+      // v6.4 角色化编排新增的三个接口。calls 记下全部路径，
+      // 「非 ADMIN 绝不请求 /api/etl/control」这条才有判别力——
+      // 只断言「卡没显示」抓不到「请求照发、只是渲染失败」。
+      if (path === '/api/etl/control') {
+        if (o.etlThrow) throw new Error('boom');
+        return o.etl || { degraded: false, total: 0, rows: [] };
+      }
+      if (path === '/api/quality') {
+        if (o.qualityThrow) throw new Error('boom');
+        return o.quality || { placeholder: false, rules: [] };
+      }
+      if (path === '/api/notify/messages?unread=1') {
+        if (o.unreadThrow) throw new Error('boom');
+        return o.unread || { unread: 0, rows: [] };
+      }
+      if (path === '/api/notify/messages') return o.messages || { rows: [], total: 0 };
       return {};
     },
-    shell: async () => ({}),
+    icon: (key) => '<svg data-icon="' + key + '"></svg>',
+    shell: async () => (o.session || {}),
     skeleton: { band() {}, table() {} },
     renderKpiBand() {},
     caption: (h) => h,
@@ -107,8 +126,10 @@ function run(home, projects, opts) {
   mk('myWork').hidden = true;
   mk('recCard').hidden = true;
   mk('opContent').hidden = true;
+  mk('quickRow').hidden = true;
+  mk('platformCard').hidden = true;
   vm.runInContext(script, sandbox);
-  return new Promise((res) => setTimeout(() => res({ els }), 80));
+  return new Promise((res) => setTimeout(() => res({ els, calls }), 120));
 }
 
 /** /api/home/projects 的一行：后端已按「置顶顺序 + 活跃倒序」排好 */
@@ -157,14 +178,70 @@ function fullProj(x) {
   check('不出现「第 6 步」这种越界编号', !B.myWorkList.innerHTML.includes('第 6 步'));
   check('按钮改成「查看」', B.myWorkList.innerHTML.includes('>查看</a>'));
 
-  // 场景 C：只有已结题的课题
+  // 场景 C：只有已结题的课题（会话给 PI，带上 WRITE 能力）
+  // 空态 CTA 在 v6.4 由能力驱动：判据必须与后端 ApiController.requireWriter
+  // 同源，即 WRITE（PI|RA|ANALYST），而 PROJECT_WRITE 只给 PI。
+  // 故这里必须显式给一个可写的会话，否则测出来的是「VIEWER 的文案」，
+  // 与这条断言的意图（同一份数据、可写用户应被引导去建课题）不符。
   const C = (await run(
     { rows: [homeProj({ projectStatus: 'closed', projectCode: 'PRJ-OLD', projectName: '旧课题' })] },
-    { rows: [] })).els;
-  console.log('场景 C：只剩已结题课题');
+    { rows: [] },
+    { session: { role: 'PI', displayName: '张明', capabilities: { WRITE: true } } })).els;
+  console.log('场景 C：只剩已结题课题（PI，可写）');
   check('不把结题课题算进在研', !C.myWorkList.innerHTML.includes('旧课题'));
   check('给出空态', C.myWorkList.innerHTML.includes('还没有在研课题'));
-  check('空态里有「去新建课题」', C.myWorkList.innerHTML.includes('去新建课题'));
+  check('可写角色空态里有「去新建课题」', C.myWorkList.innerHTML.includes('去新建课题'));
+
+  // 场景 C2：只读角色（无 WRITE）
+  // 给他「去新建课题」等于给一个点进去吃 403 的按钮——这一条守的就是那个缺口。
+  const C2 = (await run(
+    { rows: [] }, { rows: [] },
+    { session: { role: 'VIEWER', displayName: '只读', capabilities: { WRITE: false } } })).els;
+  console.log('场景 C2：只读角色、无在研课题');
+  check('只读角色看到「浏览全院课题」而非「去新建课题」',
+    C2.myWorkList.innerHTML.includes('浏览全院课题')
+    && !C2.myWorkList.innerHTML.includes('去新建课题'));
+  check('只读角色空态说明自己是浏览权限',
+    C2.myWorkList.innerHTML.includes('浏览权限'));
+
+  // 场景 C3：RA —— 后端放行他建课题（requireWriter 走 WRITE，PI|RA|ANALYST），
+  // 但 PROJECT_WRITE 只给 PI。若前端拿 PROJECT_WRITE 判 CTA，RA 会看到
+  // 「当前账号是浏览权限」/「浏览全院课题」——而同一屏顶部快捷入口写着
+  // 「新建课题」，点进去其实能建。这正是 v6.4 修掉的那个 Bug 的形状，
+  // 故 capabilities 刻意只给 WRITE、不给 PROJECT_WRITE。
+  const C3 = (await run(
+    { rows: [] }, { rows: [] },
+    { session: { role: 'RA', displayName: '王琳',
+      capabilities: { WRITE: true, PROJECT_WRITE: false } } })).els;
+  console.log('场景 C3：RA，只有 WRITE 没有 PROJECT_WRITE');
+  check('RA 空态给「去新建课题」', C3.myWorkList.innerHTML.includes('去新建课题'));
+  check('RA 空态不写「浏览权限」', !C3.myWorkList.innerHTML.includes('浏览权限'));
+  check('RA 空态不给「浏览全院课题」', !C3.myWorkList.innerHTML.includes('浏览全院课题'));
+
+  // 场景 C4：ANALYST —— 同上，WRITE 有、PROJECT_WRITE 无
+  const C4 = (await run(
+    { rows: [] }, { rows: [] },
+    { session: { role: 'ANALYST', displayName: '陈昊',
+      capabilities: { WRITE: true, PROJECT_WRITE: false } } })).els;
+  console.log('场景 C4：ANALYST，只有 WRITE 没有 PROJECT_WRITE');
+  check('ANALYST 空态给「去新建课题」', C4.myWorkList.innerHTML.includes('去新建课题'));
+  check('ANALYST 空态不写「浏览权限」', !C4.myWorkList.innerHTML.includes('浏览权限'));
+
+  // 场景 C5：老会话（没有 capabilities 快照）—— 按角色回落，
+  // 回落范围必须覆盖 requireWriter 放行的三个角色，不能只认 PI。
+  const C5 = (await run(
+    { rows: [] }, { rows: [] },
+    { session: { role: 'RA', displayName: '王琳' } })).els;
+  console.log('场景 C5：RA，老会话无 capabilities 快照');
+  check('无能力快照时 RA 仍给「去新建课题」',
+    C5.myWorkList.innerHTML.includes('去新建课题'));
+  const C5b = (await run(
+    { rows: [] }, { rows: [] },
+    { session: { role: 'VIEWER', displayName: '只读' } })).els;
+  console.log('场景 C5b：VIEWER，老会话无 capabilities 快照');
+  check('无能力快照时 VIEWER 仍是「浏览全院课题」',
+    C5b.myWorkList.innerHTML.includes('浏览全院课题')
+    && !C5b.myWorkList.innerHTML.includes('去新建课题'));
 
   // 场景 D：五个课题，其中两个置顶
   // 后端给的顺序是 [P9(置顶), P8(置顶), P7, P6, P5]——桩不排序，实现也不许排
@@ -245,6 +322,143 @@ function fullProj(x) {
   check('推荐块出现', !H.recCard.hidden && H.recList.innerHTML.includes('相关课题'));
   check('推荐写明理由', H.recList.innerHTML.includes('同主题'));
   check('没有课题时也没有空态卡片（只留空态文案）', H.myWorkList.innerHTML.includes('还没有在研课题'));
+
+  // ============ v6.4 角色化首页编排 ============
+  // 这一组守的是「六种角色不再共用同一张脸」这件事本身：
+  // 快捷入口项要跟着角色变、平台运行态只对 ADMIN 出现（且只在
+  // ADMIN 分支才发那个 requireAdmin 的请求）、里程碑逾期对 PI/RA 置顶。
+
+  // 场景 R1：ADMIN —— 有平台运行态、快捷入口是平台运维四项
+  const R1 = await run({ rows: [] }, { rows: [] }, {
+    session: { role: 'ADMIN', displayName: '管理员',
+      capabilities: { WRITE: true, ETL_RUN: true } },
+    etl: { degraded: false, total: 12, rows: [
+      { taskCode: 'A', enabled: '1', paused: '0', registered: true },
+      { taskCode: 'B', enabled: '0', paused: '0', registered: true },
+      { taskCode: 'C', enabled: '1', paused: '1', registered: true },
+      { taskCode: 'D', enabled: '1', paused: '0', registered: false },
+    ] },
+    quality: { rules: [{ passed: 900, failed: 100 }, { passed: 90, failed: 10 }] },
+    unread: { unread: 5, rows: [] },
+  });
+  console.log('场景 R1：ADMIN');
+  check('快捷入口行显示出来', R1.els.quickRow.hidden === false);
+  check('ADMIN 快捷入口是平台运维四项',
+    R1.els.quickRow.innerHTML.includes('用户与权限')
+    && R1.els.quickRow.innerHTML.includes('ETL 任务')
+    && R1.els.quickRow.innerHTML.includes('数据质量')
+    && R1.els.quickRow.innerHTML.includes('系统设置'));
+  check('ADMIN 没有课题类快捷入口（不该看到「新建课题」）',
+    !R1.els.quickRow.innerHTML.includes('新建课题'));
+  check('平台运行态卡显示出来', R1.els.platformCard.hidden === false);
+  check('平台卡有 ETL 通道块', R1.els.platformGrid.innerHTML.includes('ETL 通道'));
+  check('ETL 块写明总条数', R1.els.platformGrid.innerHTML.includes('12 条'));
+  check('ETL 块写明停用/暂停/未注册',
+    R1.els.platformGrid.innerHTML.includes('停用 1')
+    && R1.els.platformGrid.innerHTML.includes('暂停 1')
+    && R1.els.platformGrid.innerHTML.includes('未注册 1'));
+  check('质量块算的是Σ通过/(Σ通过+Σ失败)=90.0%',
+    R1.els.platformGrid.innerHTML.includes('90.0%'));
+  check('质量块写明规则条数', R1.els.platformGrid.innerHTML.includes('2 条规则'));
+  check('未读块显示未读数', R1.els.platformGrid.innerHTML.includes('5 条'));
+  check('ADMIN 确实请求了 /api/etl/control',
+    R1.calls.indexOf('/api/etl/control') > -1);
+
+  // 场景 R2：PI —— 无平台卡、快捷入口是研究流程、里程碑逾期置顶
+  const R2 = await run({ rows: [] }, { rows: [] }, {
+    session: { role: 'PI', displayName: '张明', capabilities: { WRITE: true } },
+    messages: { rows: [
+      { id: 1, title: '普通进展', bizType: 'PACK', level: 'INFO',
+        createTime: '2026-12-04 10:00:00' },
+      { id: 2, title: '里程碑逾期：定变量', bizType: 'MILESTONE', level: 'URGENT',
+        createTime: '2026-12-03 09:00:00' },
+      { id: 3, title: '另一条普通进展', bizType: 'ETL', level: 'INFO',
+        createTime: '2026-12-02 09:00:00' },
+    ] },
+  });
+  console.log('场景 R2：PI');
+  check('PI 不显示平台运行态卡', R2.els.platformCard.hidden === true);
+  check('PI 绝不请求 /api/etl/control（那是 requireAdmin）',
+    R2.calls.indexOf('/api/etl/control') < 0);
+  check('PI 快捷入口含「新建课题」', R2.els.quickRow.innerHTML.includes('新建课题'));
+  check('PI 快捷入口含队列与出包',
+    R2.els.quickRow.innerHTML.includes('队列检索')
+    && R2.els.quickRow.innerHTML.includes('研究包'));
+  // 置顶必须真的改变第一条：桩给的时间倒序首条是「普通进展」，
+  // 置顶后首条应变成「里程碑逾期」。
+  const feed2 = R2.els.feedList.innerHTML;
+  check('PI 时间线首条是里程碑逾期',
+    feed2.indexOf('里程碑逾期') < feed2.indexOf('普通进展'));
+  check('PI 时间线不是按时间倒序的原始顺序（置顶确实生效）',
+    feed2.indexOf('里程碑逾期') < feed2.indexOf('另一条普通进展'));
+
+  // 场景 R3：ANALYST —— 「数据集入口上移」的落点；里程碑不置顶
+  const R3 = await run({ rows: [] }, { rows: [] }, {
+    session: { role: 'ANALYST', capabilities: { DATASET_BUILD: true } },
+    messages: { rows: [
+      { id: 1, title: '普通进展', bizType: 'PACK', level: 'INFO',
+        createTime: '2026-12-04 10:00:00' },
+      { id: 2, title: '里程碑逾期', bizType: 'MILESTONE', level: 'URGENT',
+        createTime: '2026-12-03 09:00:00' },
+    ] },
+  });
+  console.log('场景 R3：ANALYST');
+  check('ANALYST 快捷入口首位是数据集',
+    R3.els.quickRow.innerHTML.indexOf('数据集') > -1
+    && R3.els.quickRow.innerHTML.indexOf('数据集') < R3.els.quickRow.innerHTML.indexOf('变量字典'));
+  check('ANALYST 不显示平台运行态', R3.els.platformCard.hidden === true);
+  check('ANALYST 时间线不置顶里程碑（仍按时间倒序）',
+    R3.els.feedList.innerHTML.indexOf('普通进展')
+    < R3.els.feedList.innerHTML.indexOf('里程碑逾期'));
+
+  // 场景 R4：VIEWER —— 无写权限，快捷入口只给浏览面
+  const R4 = await run({ rows: [] }, { rows: [] }, {
+    session: { role: 'VIEWER', capabilities: { WRITE: false } },
+  });
+  console.log('场景 R4：VIEWER');
+  check('VIEWER 快捷入口含文献与主题',
+    R4.els.quickRow.innerHTML.includes('文献检索')
+    && R4.els.quickRow.innerHTML.includes('科研主题'));
+  check('VIEWER 快捷入口没有「新建课题」',
+    !R4.els.quickRow.innerHTML.includes('新建课题'));
+  check('VIEWER 不请求 /api/etl/control', R4.calls.indexOf('/api/etl/control') < 0);
+
+  // 场景 R5：未知角色回落 VIEWER 档位（宁可少给入口）
+  const R5 = await run({ rows: [] }, { rows: [] }, {
+    session: { role: 'RESEARCHER', capabilities: {} },
+  });
+  console.log('场景 R5：未知角色 RESEARCHER（升级前的老会话）');
+  check('未知角色仍渲染出快捷入口（回落 VIEWER 档位）',
+    R5.els.quickRow.hidden === false
+    && R5.els.quickRow.innerHTML.includes('文献检索'));
+  check('未知角色不显示平台运行态', R5.els.platformCard.hidden === true);
+
+  // 场景 R6：ADMIN 但 ETL 控制表未执行（degraded）——只隐该块，其余两块仍在
+  const R6 = await run({ rows: [] }, { rows: [] }, {
+    session: { role: 'ADMIN', capabilities: {} },
+    etl: { degraded: true, note: '控制表不可读（036 未执行）', rows: [], total: 0 },
+    quality: { rules: [{ passed: 50, failed: 50 }] },
+    unread: { unread: 2, rows: [] },
+  });
+  console.log('场景 R6：ADMIN，但 ETL 控制表未执行');
+  check('degraded 时不显示 ETL 通道块',
+    !R6.els.platformGrid.innerHTML.includes('ETL 通道'));
+  check('单块降级不连累其余两块',
+    R6.els.platformCard.hidden === false
+    && R6.els.platformGrid.innerHTML.includes('50.0%')
+    && R6.els.platformGrid.innerHTML.includes('未读通知'));
+
+  // 场景 R7：质量规则为空 —— 显示「—」而不是 0.0%
+  // （0 条样本算出的 0.0% 会被读成「全都不通过」，与实际相反）
+  const R7 = await run({ rows: [] }, { rows: [] }, {
+    session: { role: 'ADMIN', capabilities: {} },
+    etl: { degraded: false, total: 3, rows: [] },
+    quality: { rules: [] },
+    unread: { unread: 0, rows: [] },
+  });
+  console.log('场景 R7：ADMIN，质量规则为空');
+  check('无规则时通过率显示「—」', R7.els.platformGrid.innerHTML.includes('—'));
+  check('无规则时绝不显示 0.0%', !R7.els.platformGrid.innerHTML.includes('0.0%'));
 
   console.log('');
   if (fail) {
