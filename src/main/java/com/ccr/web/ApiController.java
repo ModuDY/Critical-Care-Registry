@@ -51,6 +51,9 @@ public class ApiController {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.ccr.web.auth.UserService access;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.ccr.web.topic.TagBindService tagBindings;
+
     /**
      * <p><b>参数已到 9 个，这里记录一次取舍。</b>继续往构造器里加服务，
      * 每加一个都要改所有测试的 {@code new ApiController(...)} 调用点
@@ -170,6 +173,13 @@ public class ApiController {
     @GetMapping("/variables")
     public Map<String, Object> variables() {
         return variables.list();
+    }
+
+    /** 按模块和名称/编码搜索完整的同步变量字典。 */
+    @GetMapping("/variables/search")
+    public Map<String, Object> searchVariables(@RequestParam String module,
+                                               @RequestParam String q) {
+        return variables.search(module, q);
     }
 
     /**
@@ -307,9 +317,12 @@ public class ApiController {
      */
     @GetMapping("/projects")
     public Map<String, Object> projects(jakarta.servlet.http.HttpServletRequest req,
-                                        @RequestParam(required = false) String due) {
-        Map<String, Object> m = projects.list(due);
+                                        @RequestParam(required = false) String due,
+                                        @RequestParam(required = false) String ethicStatus,
+                                        @RequestParam(required = false) String tag) {
+        Map<String, Object> m = projects.list(due, ethicStatus);
         filterVisibleProjects(m, session(req));
+        attachResourceTags(m, "PROJECT", "projectCode", tag);
         return m;
     }
 
@@ -372,6 +385,7 @@ public class ApiController {
     public Map<String, Object> createProject(@RequestBody Map<String, String> body,
                                              jakarta.servlet.http.HttpServletRequest req) {
         requireWriter(req);
+        requireEthicsManageIfTouched(req, body);
         AuthService.Session s = session(req);
         return projects.create(body, s == null ? null : s.user());
     }
@@ -392,14 +406,90 @@ public class ApiController {
         return projects.get(code);
     }
 
-    /** 更新课题阶段与进度。body: stage / progress / projectStatus，只改给出的字段 */
+    /**
+     * 更新课题。body: stage / progress / description / projectStatus /
+     * cohortFilter+cohortSize+snapshotBatch，只改给出的字段；
+     * 伦理 8 字段（ethicStatus / ethicNo / ethicApproveDate / ethicExpireDate /
+     * consentWaiver / protocolVersion / ethicPi / dataUseScope）另需
+     * {@code ETHICS_MANAGE}。
+     *
+     * <p><b>为什么伦理字段要单独再校验一次能力：</b>{@code requireWriter} 给的是
+     * PI / RA / ANALYST，而伦理状态是课题能否对外发数据的合规凭据。
+     * 若不额外校验，{@code ProjectService.update} 一旦认了这些字段（它现在认了），
+     * ANALYST 立刻就能把课题标成「已批准」。<b>这两件事必须同时存在</b>
+     * —— 少任何一件，越权就发生了，而且页面上完全看不出来。
+     */
     @PutMapping("/projects/{code}")
     public Map<String, Object> updateProject(@PathVariable String code,
                                              @RequestBody Map<String, String> body,
                                              jakarta.servlet.http.HttpServletRequest req) {
         requireWriter(req);
         requireProjectMember(req, code);
-        return projects.update(code, body);
+        requireEthicsManageIfTouched(req, body);
+        AuthService.Session s = session(req);
+        return projects.update(code, body, s == null ? null : s.user());
+    }
+
+    /**
+     * 请求体一旦出现伦理字段，就要求 {@code ETHICS_MANAGE}。
+     *
+     * <p><b>判据只看键在不在、不看值</b>：传 {@code ethicStatus=approved} 是改伦理，
+     * 传 {@code ethicStatus=}（清空）同样是改伦理，两者都必须被同一套权限管住。
+     * 若按「值非空」判，ANALYST 就能靠传空串把别人的伦理状态清成未提交。
+     *
+     * <p>校验放在 Service 之前：Service 的解析与校验都假定调用方已有权限，
+     * 混在一起会让「403」与「400」的先后顺序变得依赖解析顺序。
+     */
+    private void requireEthicsManageIfTouched(jakarta.servlet.http.HttpServletRequest req,
+                                              Map<String, String> body) {
+        if (!ProjectService.touchesEthics(body)) {
+            return;
+        }
+        AuthService.Session s = session(req);
+        if (!RolePolicy.can(s.role(), RolePolicy.Capability.ETHICS_MANAGE)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN,
+                    "伦理与方案信息限课题负责人（PI）或管理员维护。当前角色："
+                            + RolePolicy.label(s.role()));
+        }
+    }
+
+    /**
+     * 课题的伦理与方案修订记录（043）。
+     *
+     * <p>只读角色也能看：修订记录是「方案改过几次、每次改了什么」，
+     * 属于课题的方法学信息，不含患者级数据。拦掉只读角色会让评审人
+     * 无法核对方法学，而那正是这份记录存在的意义。
+     */
+    @GetMapping("/projects/{code}/ethics/revisions")
+    public Map<String, Object> projectEthicsRevisions(@PathVariable String code,
+                                                      jakarta.servlet.http.HttpServletRequest req) {
+        requireProjectMember(req, code);
+        return projects.revisions(code);
+    }
+
+    /**
+     * 新增一条伦理/方案修订，同事务更新课题当前值。
+     *
+     * <p>body: {@code revisionType}（protocol / ethic / both，必填）、
+     * {@code changeNote}（必填）、{@code effectiveDate}（可选，yyyy-MM-dd），
+     * 以及可选的伦理字段（新版本号 / 新状态 / 新批件号）。
+     */
+    @PostMapping("/projects/{code}/ethics/revisions")
+    public Map<String, Object> addProjectEthicsRevision(@PathVariable String code,
+                                                        @RequestBody Map<String, String> body,
+                                                        jakarta.servlet.http.HttpServletRequest req) {
+        requireWriter(req);
+        requireProjectMember(req, code);
+        // 新增修订必然要动伦理凭据（它就是伦理凭据的历史），故无条件要求 ETHICS_MANAGE，
+        // 不走 requireEthicsManageIfTouched 的「看键在不在」判据 ——
+        // 否则一个只带 revisionType + changeNote 的请求能绕过能力校验。
+        AuthService.Session s = session(req);
+        if (!RolePolicy.can(s.role(), RolePolicy.Capability.ETHICS_MANAGE)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN,
+                    "伦理与方案修订限课题负责人（PI）或管理员维护。当前角色："
+                            + RolePolicy.label(s.role()));
+        }
+        return projects.addRevision(code, body, s == null ? null : s.user());
     }
 
     /**
@@ -497,7 +587,7 @@ public class ApiController {
                     "删除课题限管理员。当前角色："
                             + com.ccr.web.auth.RolePolicy.label(s.role()));
         }
-        return projects.delete(code);
+        return projects.delete(code, s == null ? null : s.user());
     }
 
     /**
@@ -506,10 +596,43 @@ public class ApiController {
      * 与实测（dim_stay 6,623 / fact_score 1,130,878）不符。
      */
     @GetMapping("/datasets")
-    public Map<String, Object> datasets(jakarta.servlet.http.HttpServletRequest req) {
+    public Map<String, Object> datasets(jakarta.servlet.http.HttpServletRequest req,
+                                        @RequestParam(required = false) String tag) {
         Map<String, Object> m = datasets.overview();
         filterVisibleDatasets(m, session(req));
+        Object holder = m.get("datasets");
+        if (holder instanceof Map<?, ?> raw) {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> rows = (Map<String, Object>) raw;
+            attachResourceTags(rows, "DATASET", "datasetCode", tag);
+        }
         return m;
+    }
+
+    /** Attach labels to already-authorized rows, then apply an optional tag filter. */
+    private void attachResourceTags(Map<String, Object> response, String type,
+                                    String codeKey, String tagCode) {
+        if (tagBindings == null || response == null) return;
+        Object rawRows = response.get("rows");
+        if (!(rawRows instanceof java.util.List<?> rows)) return;
+        Map<String, java.util.List<Map<String, Object>>> tagsByCode = tagBindings.tagsByObj(type);
+        java.util.List<Map<String, Object>> visible = new java.util.ArrayList<>();
+        for (Object raw : rows) {
+            if (!(raw instanceof Map<?, ?> rowRaw)) continue;
+            @SuppressWarnings("unchecked")
+            Map<String, Object> row = (Map<String, Object>) rowRaw;
+            Object code = row.get(codeKey);
+            java.util.List<Map<String, Object>> tags = code == null
+                    ? java.util.List.of()
+                    : tagsByCode.getOrDefault(String.valueOf(code), java.util.List.of());
+            row.put("tags", tags);
+            if (tagCode == null || tagCode.isBlank() || tags.stream()
+                    .anyMatch(t -> tagCode.equals(String.valueOf(t.get("tagCode"))))) {
+                visible.add(row);
+            }
+        }
+        response.put("rows", visible);
+        if (tagCode != null && !tagCode.isBlank()) response.put("tagFiltered", true);
     }
 
     /**

@@ -160,7 +160,14 @@ public class AuditService {
         return List.of("USER_CREATE", "USER_UPDATE", "USER_DISABLE", "PASSWORD_RESET",
                 "MEMBER_ADD", "MEMBER_REMOVE", "ACL_GRANT", "ACL_REVOKE",
                 "PROJECT_UPDATE", "PROJECT_DELETE", "DATASET_DELETE",
-                "EXPORT", "PACK_CREATE", "LOGIN", "LOGIN_FAIL");
+                "EXPORT", "PACK_CREATE", "LOGIN", "LOGIN_FAIL",
+                // 伦理与方案（2026-12-08）。这两个码与 PROJECT_UPDATE 的分工：
+                // PROJECT_UPDATE 记「课题的日常字段变了」，
+                // ETHICS_UPDATE 记「合规凭据变了」——批件号与伦理状态是
+                // 课题能否对外发数据的依据，它们变了意味着合规状态变了，
+                // 不能只混在「改了个课题名」里，否则审计要逐条读 detail 才知道
+                // 有没有动过伦理。
+                "ETHICS_UPDATE", "ETHICS_REVISION_ADD");
     }
 
     /**

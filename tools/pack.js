@@ -1179,6 +1179,10 @@ for (const dialect of ['mysql', 'dm']) {
     '035_tags.sql', '036_etl_ctrl.sql',
     '037_pack_extra_figures.sql', '038_variable_def.sql',
     '040_literature.sql',
+    // 042/043 是课题伦理字段与修订记录（2026-12-08）。两者都自动执行：
+    // 042 缺了课题页保存会 400；043 缺了「改过两版」与「改过一版」在库里
+    // 长得一样 —— 而那正是审计要回答的问题。
+    '042_project_ethics.sql', '043_ethic_revision.sql',
   ];
   const miss = expected.filter((f) => !files.includes(f));
   if (miss.length) die(`sql/${dialect} 缺脚本: ${miss.join(', ')}`);

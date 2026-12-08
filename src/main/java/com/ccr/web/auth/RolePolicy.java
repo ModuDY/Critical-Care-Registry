@@ -100,7 +100,36 @@ public final class RolePolicy {
          * <p><b>只读文献不需要它</b>：检索与详情任何登录用户都能用 ——
          * 「能查别人写过什么」是研究的起点，给只读角色也开着。
          */
-        LITERATURE_MANAGE
+        LITERATURE_MANAGE,
+        /**
+         * 课题伦理与方案信息的维护（伦理状态 / 批件号 / 批件日期 / 有效期 /
+         * 知情同意状态 / 方案版本 / 伦理负责人 / 数据使用范围 + 修订记录）。
+         *
+         * <p><b>为什么不复用 {@link #WRITE}：</b>WRITE 给 PI / RA / ANALYST
+         * （见 {@link #can}），而伦理状态是<b>课题能否对外发数据的合规凭据</b>。
+         * 让 ANALYST 能改，等于让数据分析师能把自己的课题标成「已批准」——
+         * 而这份凭据最后会被抄进论文方法学与伦理申报材料。
+         *
+         * <p><b>为什么不复用 {@link #ACL_MANAGE}：</b>那是「管成员与授权」，
+         * 与伦理合规无关。混用会让「谁能改伦理状态」这个问题只能靠读两个
+         * 不相关能力的注释才能回答。
+         *
+         * <p><b>为什么不复用 {@link #PROJECT_WRITE}：</b>PROJECT_WRITE 已经是
+         * 「PI 能改课题」，语义上最接近，但它同时是「建课题/改课题」的总开关。
+         * 课题的日常字段（阶段、进度、描述、队列快照）本就该由 PI 改，
+         * 而伦理凭据需要更窄的授权面 —— 两者合成一项，将来想放开
+         * 「RA 可以改课题阶段」时就必须连带放开伦理，或者再加一个能力。
+         *
+         * <p>与 {@link #VARIABLE_DEF_MANAGE} / {@link #LITERATURE_MANAGE}
+         * 同一族：<b>影响范围超出「我自己的研究动作」的操作，必须独立成项。</b>
+         *
+         * <p><b>它收窄了现有权限吗？没有。</b>本轮之前 {@code ProjectService.update}
+         * 根本不认伦理字段，所以 ANALYST 通过 WRITE 走不到这里；
+         * 实际是「从不能改变成不能改」。但 <b>{@code update} 一旦扩展伦理字段，
+         * 若不同时加这项校验，ANALYST 立刻就能改伦理状态</b> ——
+         * 这两件事必须同一个任务完成，不能拆。
+         */
+        ETHICS_MANAGE
     }
 
     private RolePolicy() {
@@ -170,6 +199,10 @@ public final class RolePolicy {
             // 文献导入同理但更强：文献库全院共用，且没有版本回退路径，
             // 导错一批只能再导一次覆盖。故也只给 ADMIN（理由见能力注释）
             case LITERATURE_MANAGE -> false;
+            // 伦理凭据只给 PI：它是课题能否对外发数据的合规依据，
+            // 而 ANALYST / RA 若能改，就能把自己的课题标成「已批准」。
+            // ADMIN 已在上面全权返回 true。理由见 Capability.ETHICS_MANAGE 的注释
+            case ETHICS_MANAGE -> "PI".equals(r);
         };
     }
 

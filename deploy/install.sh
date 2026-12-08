@@ -467,9 +467,9 @@ fi
 # 而这里每项都绑定了具体脚本，将来脚本变动只需同步这份清单。
 # ⚠️ 新增脚本时必须同时改三处：这里、下面的 SQL_FILES、以及 tools/pack.js 的 expected。
 #    只改其中一处会出现「脚本执行了但复核不查」或「打包时判定缺脚本」两种不一致。
-KEY_TABLES="map_patient,job_etl_task,dim_stay,fact_observation,derived_sofa,stg_observe_module_item_record,stg_patient_info_lis_item,stg_advice_execute,stg_doc_record_score,job_etl_checkpoint,job_table_stat,fact_medication,job_sys_user,fact_observation_revision,research_project,research_dataset,research_export,job_etl_watermark,derived_fluid,research_dataset_manifest,research_pack_task,research_project_member,research_dataset_acl,job_audit_log,stg_diagnosis,fact_diagnosis,research_project_step,research_topic,research_topic_tag,research_topic_tag_rel,research_topic_project,research_topic_achievement,job_notify_message,job_notify_rule,job_notify_channel,job_datasource,job_home_pref,job_home_saved_search,job_home_content,job_notify_pref,research_tag_bind,research_topic_dataset,job_etl_task_ctrl,research_variable_def,research_literature"
-KEY_TOTAL=45
-# 35 份建表脚本，按编号顺序执行（顺序 = 依赖顺序，不要随意调整）
+KEY_TABLES="map_patient,job_etl_task,dim_stay,fact_observation,derived_sofa,stg_observe_module_item_record,stg_patient_info_lis_item,stg_advice_execute,stg_doc_record_score,job_etl_checkpoint,job_table_stat,fact_medication,job_sys_user,fact_observation_revision,research_project,research_dataset,research_export,job_etl_watermark,derived_fluid,research_dataset_manifest,research_pack_task,research_project_member,research_dataset_acl,job_audit_log,stg_diagnosis,fact_diagnosis,research_project_step,research_topic,research_topic_tag,research_topic_tag_rel,research_topic_project,research_topic_achievement,job_notify_message,job_notify_rule,job_notify_channel,job_datasource,job_home_pref,job_home_saved_search,job_home_content,job_notify_pref,research_tag_bind,research_topic_dataset,job_etl_task_ctrl,research_variable_def,research_literature,research_project_ethic_revision"
+KEY_TOTAL=46
+# 37 份建表脚本，按编号顺序执行（顺序 = 依赖顺序，不要随意调整）
 # ⚠️ 这个数字由 SqlManifestTest 断言与数组实际长度一致——新增脚本时忘了改它就会红。
 #    写死数字而不是让它只存在于 ${#SQL_FILES[@]} 里，是因为现场断电中断后运维要靠
 #    「应该跑了 20 份」和日志里「已跑 12 份」对账；文档里搜不到的数字没法对账。
@@ -619,6 +619,18 @@ SQL_FILES=(
   # 种子数据（041_literature_seed.sql）**不在本清单**：722 条 INSERT 属于
   # 内容而非结构，且各院要导入的学科范围不同，必须由管理员按需执行。
   "040_literature.sql"
+  # 042 是课题伦理字段（research_project 加 7 列 + 一条索引）。
+  # **必须自动执行**：伦理状态是课题的合规属性，缺了它课题页保存会 400
+  # （ProjectService 会因列不存在而报错），而不是「降级成没有伦理信息」。
+  # 纯 ALTER ADD COLUMN 带 DEFAULT，存量行不需要回填，跑旧库也安全；
+  # 末尾那条 UPDATE 只把「已有批件号且从未被人工改过」的课题推断为 approved，
+  # 其余保持 not_submitted 由人工核对（见脚本内注释）。
+  "042_project_ethics.sql"
+  # 043 是课题伦理与方案修订记录（research_project_ethic_revision）。
+  # **必须自动执行**：伦理变更要留痕，缺这张表则「改过两版」与「改过一版」
+  # 在库里长得一样 —— 而那正是审计要回答的问题。
+  # 纯建表 + 一条唯一键，不含 INSERT，跑空库也安全。
+  "043_ethic_revision.sql"
 )
 # 可选脚本：**刻意不放进 SQL_FILES**，部署时绝不自动执行。
 #
