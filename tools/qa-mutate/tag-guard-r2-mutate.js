@@ -24,6 +24,13 @@
 const fs = require('fs');
 const crypto = require('crypto');
 const { execSync } = require('child_process');
+// 并发检测与互斥锁统一走共用模块（见 mutate-lock.js 头注释）。
+// 本脚本原有 waitForConcurrentMaven 用 `tasklist /FI "IMAGENAME eq java.exe"`
+// 按进程名数 java.exe —— 实测它读不到命令行，任何 java 进程（含 IDE language server）
+// 都会让它空等，而真正的 maven 反而识别不出；且分不清「别人的 maven」与
+// 「脚本自己刚起的 maven 残留」。mutate-lock.js 用 Get-CimInstance 读命令行 + 差集法，
+// 两个问题一并解决。故此处删除旧实现，改为调用 lock.waitForMaven。
+const lock = require('./mutate-lock.js');
 
 const TARGET = 'src/main/java/com/ccr/web/topic/TopicService.java';
 const ORIG_MD5 = '0b8320d730ecd5a6957581e55f5b6de0';
@@ -230,25 +237,18 @@ function headSrc() {
 function restore() {
   fs.writeFileSync(TARGET, headSrc(), 'utf8');
 }
+/**
+ * 等别人的 maven 退出 —— 委托给 mutate-lock.js。
+ *
+ * <p>原实现（已删）用 {@code tasklist /FI "IMAGENAME eq java.exe"} 按进程名数 java.exe，
+ * 有两个实测确认的缺陷：① 读不到命令行，任何 java 进程（含 IDE language server）
+ * 都会让它空等，而真正的 maven 反而识别不出；② 分不清「别人的 maven」与
+ * 「脚本自己刚起的 maven 残留」，最坏空等 60×3=180 秒。
+ *
+ * @param {number} maxWaitSec 最多等几秒
+ */
 function waitForConcurrentMaven(maxWaitSec) {
-  for (let i = 0; i < maxWaitSec; i += 5) {
-    let out = '';
-    try {
-      out = execSync('tasklist /FI "IMAGENAME eq java.exe" /FO CSV /NH', {
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'ignore'],
-      });
-    } catch (e) {
-      return;
-    }
-    if ((out.match(/java\.exe/gi) || []).length === 0) return;
-    if (i === 0) console.log('  [并发] 有 java.exe 在跑，等待其退出…');
-    try {
-      execSync('powershell -NoProfile -Command "Start-Sleep -Seconds 5"', { stdio: 'ignore' });
-    } catch (e) {
-      /* ignore */
-    }
-  }
+  return lock.waitForMaven(maxWaitSec);
 }
 
 function runOnce() {
@@ -289,6 +289,13 @@ function runOnce() {
 }
 
 function runTests() {
+  // 每次跑测试前强制清 class：restore() 只写回源码、md5 校验也只查源码，
+  // 若期间有人用外部工具编译过 target/classes，maven 增量编译可能察觉不到源码已变，
+  // 于是「源码已还原、class 仍是缺陷态」—— 缺陷继续生效而 md5 校验全绿。
+  const purged = lock.purgeClasses(process.cwd());
+  if (purged.removed > 0) {
+    console.log(`  [重编] 已清 ${purged.removed} 个 class，强制全量重编`);
+  }
   let r = runOnce();
   let attempt = 1;
   while (r.total === 0 && attempt < 3) {
@@ -301,6 +308,16 @@ function runTests() {
 }
 
 console.log('================== 前置校验 ==================');
+
+// 目标文件必须没有未提交的内容改动：变异会覆盖它、还原也会覆盖它。
+// 比 git stash 安全得多 —— stash 会动到别人所有的在途文件，这里只是拒绝跑。
+const clean = lock.requireCleanTarget(TARGET, process.cwd());
+if (!clean.ok) {
+  console.log('!! ' + clean.reason);
+  process.exit(3);
+}
+if (clean.note) console.log('[前置]', clean.note);
+
 const headMd5 = md5OfStr(headSrc());
 console.log('git HEAD 版本 md5:', headMd5);
 if (headMd5 !== ORIG_MD5) {
@@ -320,6 +337,16 @@ for (const v of VARIANTS) {
   console.log('变体:', v.name);
   console.log('期望:', v.expect, v.why ? '—— ' + v.why : '');
 
+  // 每个变体独立抢锁：锁里写明「正在变异哪个文件、注入什么缺陷」，
+  // 任何人撞进窗口时 cat tools/qa-mutate/.lock 就能判断失败归因。
+  const lk = lock.acquire({ target: TARGET, mutation: v.name, script: 'tag-guard-r2-mutate.js' });
+  if (!lk.ok) {
+    console.log('!! ' + lk.reason);
+    results.push({ name: v.name, expect: v.expect, actual: 'LOCKED', ok: false, failed: [] });
+    hardFail = true;
+    break;
+  }
+
   if (md5Of(TARGET) !== ORIG_MD5) restore();
 
   const origSrc = headSrc();
@@ -332,6 +359,7 @@ for (const v of VARIANTS) {
     console.log('!! 变异未生效（替换没命中）—— 本变体作废，不能算通过');
     results.push({ name: v.name, expect: v.expect, actual: 'INVALID(替换未命中)', ok: false, failed: [] });
     hardFail = true;
+    lock.release();
     continue;
   } else {
     // 纪律 3：注入后必须确认缺陷真的进了产物
@@ -340,6 +368,7 @@ for (const v of VARIANTS) {
       console.log('!! 变异后 md5 与原始态相同 —— 注入无效，本变体作废');
       results.push({ name: v.name, expect: v.expect, actual: 'INVALID(md5 未变)', ok: false, failed: [] });
       hardFail = true;
+      lock.release();
       continue;
     }
     fs.writeFileSync(TARGET, mutated, 'utf8');
@@ -361,6 +390,7 @@ for (const v of VARIANTS) {
   results.push({ name: v.name, expect: v.expect, actual, ok, failed: r.failedNames, summary: r.summary });
 
   restore();
+  lock.release();
   if (md5Of(TARGET) !== ORIG_MD5) {
     console.log('!! 还原后 md5 不符，停止');
     hardFail = true;
@@ -384,4 +414,6 @@ fs.writeFileSync(
   JSON.stringify({ origMd5: ORIG_MD5, finalMd5, expectedTests: EXPECTED_TESTS, results }, null, 2),
   'utf8',
 );
+lock.release(); // 幂等
+lock.printAttributionNote();
 process.exit(allOk && finalMd5 === ORIG_MD5 && !hardFail ? 0 : 1);

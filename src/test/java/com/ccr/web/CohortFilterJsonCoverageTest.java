@@ -8,9 +8,13 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.RecordComponent;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -204,18 +208,64 @@ class CohortFilterJsonCoverageTest {
     @DisplayName("反射遍历：每个 record 组件都必须在登记文本里")
     class ReflectionCoverage {
 
+        /**
+         * {@link CohortFilter} 当前的组件清单（28 个）。
+         *
+         * <p><b>为什么对清单而不是数个数</b>：早先这里写死 {@code assertEquals(28, comps.length)}，
+         * 加第 29 个组件时它会红，但失败信息只能说「组件数变了」——<b>没说是哪个、
+         * 也没说是多了还是少了</b>，而「新增」与「移除」的处置完全相反：
+         * 新增要在 {@code filterJson} 里补 {@code put} 并给 {@link #full()} 一个非空值；
+         * 移除则是 {@code full()} 的实参会编译不过或整体错位。
+         *
+         * <p>故改为逐名比对，失败信息里直接列出新增与移除的具体组件。
+         * 清单与 {@code getRecordComponents()} 的顺序一致，便于对照。
+         */
+        private static final Set<String> KNOWN_COMPONENTS = new LinkedHashSet<>(List.of(
+                "keyword", "ageMin", "ageMax", "genders",
+                "sofaMin", "sofaMax", "apache2Min", "apache2Max",
+                "kdigoMin", "kdigoMax", "inDepartFrom", "inDepartTo",
+                "losDaysMin", "losDaysMax", "onlyDeceased", "sortBy", "sortDesc",
+                "drugKeyword", "diagnosisKeywords", "diagnosisMode",
+                "observations", "observationMatch", "labs", "labMatch",
+                "analysisUnit", "indexCase", "hospitalDaysMin", "hospitalDaysMax"));
+
         @Test
-        @DisplayName("组件数与断言覆盖数一致——防止「反射遍历只跑了一部分」")
+        @DisplayName("组件清单与 KNOWN 一致——新增或移除组件都必须同步本类与 filterJson")
         void componentCountMatchesCoverage() {
             RecordComponent[] comps = CohortFilter.class.getRecordComponents();
             assertNotNull(comps, "CohortFilter 应是 record");
-            // 这个数字写死是有意的：它同时钉住两件事——本类知道 record 现在有几个组件，
+            List<String> actual = Arrays.stream(comps).map(RecordComponent::getName).toList();
+
+            Set<String> added = actual.stream()
+                    .filter(n -> !KNOWN_COMPONENTS.contains(n))
+                    .collect(Collectors.toCollection(LinkedHashSet::new));
+            Set<String> removed = KNOWN_COMPONENTS.stream()
+                    .filter(n -> !actual.contains(n))
+                    .collect(Collectors.toCollection(LinkedHashSet::new));
+
+            // 这条断言同时钉住两件事：本类知道 record 现在有哪些组件，
             // 以及下面的循环确实把它们都遍历到了。若有人加了组件而循环用 continue 跳过了它，
-            // 这条会变红，而不是「测试通过但那个字段没人管」。
-            assertEquals(28, comps.length,
-                    "CohortFilter 的组件数变了。请同步确认 filterJson 是否写了这个新组件，"
-                            + "并更新 full() 让它带上一个非空值——否则本类会变成一条"
-                            + "「永远绿」的断言，那比没有守卫更坏");
+            // everyComponentNameAppears 会漏掉它，而这条会红——而不是「测试通过但那个字段没人管」。
+            assertTrue(added.isEmpty() && removed.isEmpty(), () -> {
+                StringBuilder sb = new StringBuilder();
+                sb.append("CohortFilter 的组件清单变了，本类与 filterJson 都需要同步。\n");
+                if (!added.isEmpty()) {
+                    sb.append("  新增组件（filterJson 可能漏写）：").append(added).append('\n');
+                }
+                if (!removed.isEmpty()) {
+                    sb.append("  已移除组件（full() 的实参会编译不过或整体错位）：")
+                      .append(removed).append('\n');
+                }
+                sb.append("  组件总数：期望 ").append(KNOWN_COMPONENTS.size())
+                  .append("，实际 ").append(actual.size()).append('\n');
+                sb.append("  必做三件事：① 在 filterJson 里 put 这个新组件；")
+                  .append("② 在 full() 里给它一个非空且与其它字段不重样的值（值重样会让")
+                  .append("「绑错位置」的缺陷通过 equals）；③ 确认它能通过 CohortFilterParser 往返。\n");
+                sb.append("  只改 full() 不改 filterJson → 登记文本仍漏字段，读者复现不出宽表；\n");
+                sb.append("  只改 filterJson 不改 full() → 本类变成一条永远绿的断言。\n");
+                sb.append("  同步后请更新 KNOWN_COMPONENTS。");
+                return sb.toString();
+            });
         }
 
         @Test
