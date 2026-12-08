@@ -815,8 +815,8 @@ public class ResearchQueryService {
             return new CohortFroms(
                     base + (whereClinical.hasWhere()
                             ? " AND (" + whereClinical.whereClause() + ")" : ""),
-                    base + (whereClinical.hasWhere()
-                            ? " AND (" + whereClinical.whereClause() + ")" : ""));
+                    base + (whereUnit.hasWhere()
+                            ? " AND (" + whereUnit.whereClause() + ")" : ""));
         }
     }
 
