@@ -51,6 +51,28 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * 用全空 filter 实例会让所有 {@code put} 因 null 直接返回，断言逐条全绿却一条都没验证。
  * 故本类固定使用 {@link #full()} —— 一个<b>每个可空字段都非空、每个集合都非空、
  * 每个枚举都取非默认值</b>的实例。
+ *
+ * <h3>本类的标准：每条断言都经过变异验证，删掉对应实现会红</h3>
+ *
+ * <p><b>一条在结构上不可能变红的断言，比没有断言更危险</b>——它让下一个人以为
+ * 那件事有人守着，而实际上没有任何东西在守。2026-12-08 本类与相邻工作里一共
+ * 抓到三处同一形态的问题，共同特征是「断言看起来在守某件事，但守的是一个
+ * 不可能变假的条件」：
+ * <ul>
+ *   <li>本类原有的一条 {@code serializationIsDeterministic}：比较同一个
+ *       {@code full()} 实例的两次序列化，而 {@code Set.copyOf} 与 {@code HashSet}
+ *       在<b>单进程内顺序恒定</b>（哈希表只在 rehash 时变，而那取决于插入历史，
+ *       同一构造路径可复现）。它守的「同输入同输出」在单进程内<b>没有任何现实来源</b>，
+ *       已删除——留一条恒真断言会让下一个人以为「文本稳定性」有人守。</li>
+ *   <li>本类的 {@code gendersOrderIndependent}：若用 {@code LinkedHashSet} 构造
+ *       两个 filter，{@code Set.copyOf} 会把它们重洗到同一顺序，断言<b>恒真</b>。
+ *       必须钉死 {@code Set.of(...)} 才成立（见该方法的注释）。</li>
+ *   <li>相邻的标签写权限守卫：{@code contains("return true;")} 被 ADMIN 短路分支
+ *       骗过，写侧改回缺陷形态也不红。</li>
+ * </ul>
+ *
+ * <p><b>因此新增断言的门槛是：先注入对应的缺陷形态，确认它真的变红，再还原。</b>
+ * 只跑绿灯不构成证据——变异没注入成功时跑出来的绿，是原始态的绿。
  */
 class CohortFilterJsonCoverageTest {
 
@@ -100,6 +122,81 @@ class CohortFilterJsonCoverageTest {
 
     private static String json() {
         return DatasetBuilderService.filterJson(full());
+    }
+
+    /**
+     * 换掉 {@code genders}、其余字段与 {@link #full()} 相同。
+     *
+     * <p><b>必须与 {@link #full()} 逐位对齐</b>：{@code CohortFilter} 靠位置构造，
+     * 28 个参数少传一个不会编译报错（末尾有兼容重载），只会让后面全体错位 ——
+     * 本方法第一版漏了 {@code onlyDeceased}，结果 {@code analysisUnit} 被
+     * {@code MatchMode} 顶掉，7 条断言同时红。若今后 {@code CohortFilter}
+     * 再加组件，本方法与 {@code full()} 必须一起改。
+     */
+    private static CohortFilter withGenders(java.util.Set<String> genders) {
+        return new CohortFilter(
+                "关键词A", 18, 92, genders,
+                3.5, 21.0, 7.5, 61.0, 1, 2,
+                "2024-03-01", "2026-11-30", 0.5, 41.5,
+                true,               // onlyDeceased —— 漏了它，后面全体错位
+                "sofa", false,      // sortBy / sortDesc
+                "万古霉素", List.of("脓毒症", "急性肾损伤"), CohortFilter.MatchMode.ANY,
+                List.of(new ItemFilter("oi_cvp", "CVP", 2.0, 18.5, 24)),
+                CohortFilter.MatchMode.ANY,
+                List.of(new ItemFilter("502338", "*肌酐", 40.5, 300.0, 48)),
+                CohortFilter.MatchMode.ANY,
+                CohortFilter.AnalysisUnit.PATIENT, CohortFilter.IndexCase.FIRST_ELIGIBLE,
+                3.5, 27.5);
+    }
+
+    /**
+     * 换一个 {@code keyword}、其余字段与 {@link #full()} 相同。
+     *
+     * <p><b>为什么不能用 {@code full().withKeyword(kw)}</b>：{@code withKeyword} 在
+     * {@code keyword != null} 时直接 {@code return this}（{@code CohortFilter:517}），
+     * 而 {@link #full()} 的 keyword 是 {@code "关键词A"}，所以那个写法<b>根本不换关键词</b>。
+     * 实测：{@code full().withKeyword("万古\t霉素").keyword()} 仍是 {@code "关键词A"}。
+     *
+     * <p>后果是本类原有的 {@code tabSurvives} 与 {@code allControlCharactersSurvive}
+     * <b>在什么都没测的情况下通过</b> —— 删掉 {@code esc()} 的反斜杠转义那类缺陷，
+     * 这两条断言照样绿。而守卫 javadoc 自己写着「这类守卫最常见的失效方式不是断言写错，
+     * 而是断言在什么都没测的情况下通过」，它们正是这个病。
+     *
+     * <p>故本方法用裸构造器直接指定 keyword，并要求调用方<b>必须</b>加前置断言
+     * {@code assertEquals(kw, f.keyword(), …)} —— 让「静默测不到」变成「立刻红」。
+     *
+     * <p><b>必须与 {@link #full()} 逐位对齐</b>：{@code CohortFilter} 靠位置构造，
+     * 28 个参数少传一个不会编译报错（末尾有兼容重载），只会让后面全体错位。
+     */
+    private static CohortFilter withKeywordForced(String keyword) {
+        return new CohortFilter(
+                keyword, 18, 92, java.util.Set.of("男", "女"),
+                3.5, 21.0, 7.5, 61.0, 1, 2,
+                "2024-03-01", "2026-11-30", 0.5, 41.5,
+                true,               // onlyDeceased —— 漏了它，后面全体错位
+                "sofa", false,      // sortBy / sortDesc
+                "万古霉素", List.of("脓毒症", "急性肾损伤"), CohortFilter.MatchMode.ANY,
+                List.of(new ItemFilter("oi_cvp", "CVP", 2.0, 18.5, 24)),
+                CohortFilter.MatchMode.ANY,
+                List.of(new ItemFilter("502338", "*肌酐", 40.5, 300.0, 48)),
+                CohortFilter.MatchMode.ANY,
+                CohortFilter.AnalysisUnit.PATIENT, CohortFilter.IndexCase.FIRST_ELIGIBLE,
+                3.5, 27.5);
+    }
+
+    /**
+     * 从登记文本里截出 {@code genders} 的数组段（含方括号）。
+     *
+     * <p><b>为什么只比这一段而不是整份文本：</b>整份文本里还有 27 个其它字段，
+     * 将来任何一个变动都会连带让「顺序无关」这条断言误红，而那与它要守的东西无关。
+     * 把它收窄到被测的那一段，红了就是这一段的问题。
+     */
+    private static String gendersSegment(String text) {
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("\"genders\"\\s*:\\s*(\\[[^\\]]*])")
+                .matcher(text);
+        assertTrue(m.find(), "登记文本里没有 genders 段：\n" + text);
+        return m.group(1);
     }
 
     // ================================================================
@@ -211,14 +308,65 @@ class CohortFilterJsonCoverageTest {
             }
         }
 
+        // 【serializationIsDeterministic 已删除（2026-12-08）—— 留在这里只会误导】
+        //
+        // 它原先断言「同一份条件序列化两次得到逐字节相同的文本」。实测证明这条是
+        // 恒真的：它比较的是同一个 full() 实例的两次序列化，而 Set.copyOf 与
+        // HashSet 在单进程内顺序恒定（哈希表只在 rehash 时变，而那取决于插入历史，
+        // 同一构造路径可复现）。它守的「同输入同输出」在单进程内没有任何现实来源。
+        //
+        // 留一条恒真断言比删掉更坏：它让下一个人以为「文本稳定性」有人守，
+        // 而实际上没有任何东西在守。排序缺失由下面的 gendersOrderIndependent 守，
+        // 它是唯一能跨过「单进程恒定」这道墙的写法。
+
         @Test
-        @DisplayName("重复序列化得到逐字节相同的文本（证据文本必须稳定）")
-        void serializationIsDeterministic() {
-            String a = DatasetBuilderService.filterJson(full());
-            String b = DatasetBuilderService.filterJson(full());
-            assertEquals(a, b, "同一份条件序列化两次得到不同文本："
-                    + "这份文本是证据，逐字节可比对是它作为证据的前提。\n第一次：" + a
-                    + "\n第二次：" + b);
+        @DisplayName("genders 的输出与输入顺序无关（排序不能删）")
+        void gendersOrderIndependent() {
+            // 【必须用 Set.of，不能用 LinkedHashSet —— 这不是风格选择，是本断言成立的前提】
+            //
+            // 实测（8 次独立 JVM，两种构造各跑一次）：
+            //   Set.of("男","女") / Set.of("女","男")
+            //     → 紧凑构造器的 Set.copyOf 短路返回原对象（identity=true），输入顺序保留
+            //     → ab 与 ba 迭代顺序不同 → 删掉 .sorted() 本断言变红 ✅
+            //   Set.copyOf(new LinkedHashSet<>(...)) / 对应的 ba
+            //     → copyOf 重洗成 Set12，ab 与 ba 落到同一顺序
+            //     → 删掉 .sorted() 本断言仍然绿 ❌ 恒真
+            //
+            // 生产路径（CohortFilterParser.genders :657）是 LinkedHashSet → copyOf，
+            // 也就是「恒真」那一行。所以本断言守的是**实现约束**（别把防御性冗余删掉），
+            // **不是生产行为**（生产上删掉排序输出不变）。区别见方法末尾的说明。
+            CohortFilter ab = withGenders(java.util.Set.of("男", "女"));
+            CohortFilter ba = withGenders(java.util.Set.of("女", "男"));
+
+            String segAB = gendersSegment(DatasetBuilderService.filterJson(ab));
+            String segBA = gendersSegment(DatasetBuilderService.filterJson(ba));
+
+            assertEquals(segAB, segBA,
+                    "同一组性别、输入顺序不同，产出的证据文本必须相同。\n"
+                            + "ab=" + segAB + " / ba=" + segBA + "\n"
+                            + "【可验证方向】若这里红，请先确认 filterJson 的 .sorted() 是否被删。\n"
+                            + "【但红不等于生产出了 bug】生产路径经 LinkedHashSet → Set.copyOf "
+                            + "已把顺序归一，排序在那里是防御性冗余（防将来 copyOf 行为变化"
+                            + "或有人改紧凑构造器）。本断言守的是「别把这段冗余删掉」。\n"
+                            + "【本断言必须钉死 Set.of】改用 LinkedHashSet 构造会让它变成恒真，"
+                            + "实测 8/8 次两种构造都落到同一顺序。");
+        }
+
+        @Test
+        @DisplayName("对照组：LinkedHashSet 构造下顺序已归一（本断言不能改用这种构造）")
+        void linkedHashSetPathIsAlreadyNormalized() {
+            // 对照实验，钉住上面那条注释里的事实：不是靠「我记得」，
+            // 而是让「为什么必须用 Set.of」这个判断本身可被复核。
+            CohortFilter ab = withGenders(
+                    java.util.Set.copyOf(new java.util.LinkedHashSet<>(List.of("男", "女"))));
+            CohortFilter ba = withGenders(
+                    java.util.Set.copyOf(new java.util.LinkedHashSet<>(List.of("女", "男"))));
+
+            assertEquals(gendersSegment(DatasetBuilderService.filterJson(ab)),
+                    gendersSegment(DatasetBuilderService.filterJson(ba)),
+                    "LinkedHashSet 路径经 Set.copyOf 已归一，本对照组的相等是预期行为。"
+                            + "若这里红，说明 copyOf 的行为变了 —— "
+                            + "那正好说明上面那条 gendersOrderIndependent 守的冗余有了现实价值。");
         }
 
         @Test
@@ -254,11 +402,19 @@ class CohortFilterJsonCoverageTest {
          * <b>任何</b>裸控制字符都报 {@code Illegal unquoted character (CTRL-CHAR)}——
          * 实测 TAB（9）、退格（8）、换页（12）、垂直制表（11）、响铃（7）、NUL（0）全部被拒。
          * 于是这份登记文本看上去是一份正常的 JSON，却<b>再也解析不回来</b>。
+         *
+         * <p><b>前置断言不能省</b>：本用例原先写作 {@code full().withKeyword("万古\t霉素")}，
+         * 而 {@code withKeyword} 在 keyword 非空时直接返回 this，关键词<b>根本没换</b>。
+         * 实测该写法下 {@code f.keyword()} 仍是 {@code "关键词A"}，而断言照样绿。
          */
         @Test
         @DisplayName("含 TAB 的关键词：文本可解析且往返相等")
         void tabSurvives() {
-            CohortFilter f = full().withKeyword("万古\t霉素");
+            String kw = "万古\t霉素";
+            CohortFilter f = withKeywordForced(kw);
+            // 前置断言：确认待测值真的进去了。没有它，本用例会在「什么都没测」的情况下通过
+            assertEquals(kw, f.keyword(),
+                    "前置条件不成立：关键词没换成待测值，本用例等于什么都没测");
             String text = DatasetBuilderService.filterJson(f);
             assertFalse(text.contains("\t"), "裸 TAB 仍在文本里，Jackson 会拒收：\n" + text);
             assertEquals(f, CohortFilterParser.parse(text),
@@ -281,12 +437,36 @@ class CohortFilterJsonCoverageTest {
                     "a\u001Fb",      // 0x1F（< 0x20 的最后一个）
                     "a\u007Fb"       // DEL：JSON 允许裸写，不该被误转义
             )) {
-                CohortFilter f = full().withKeyword(kw);
+                CohortFilter f = withKeywordForced(kw);
+                assertEquals(kw, f.keyword(),
+                        "前置条件不成立：关键词没换成待测值，本用例等于什么都没测");
                 String text = DatasetBuilderService.filterJson(f);
                 CohortFilter back = CohortFilterParser.parse(text);
                 assertEquals(f.keyword(), back.keyword(),
                         "关键词「" + kw.replace("\n", "\\n").replace("\t", "\\t")
                                 + "」往返后变了。文本：" + text);
+            }
+        }
+
+        @Test
+        @DisplayName("反斜杠的各种位置都往返无损")
+        void backslashSurvivesRoundTrip() {
+            // 单列反斜杠：esc 少转它时，"a\b" 会被 Jackson 当成退格符静默变成 "a"，
+            // 文本看上去完全正常、解析也成功，但关键词丢了一个字符 —— 证据失效且无迹象
+            for (String kw : List.of(
+                    "a\\b",          // 中间：漏转义会静默变成 "a"
+                    "阿司匹林\\",    // 末尾：漏转义会让文本无法解析
+                    "\\阿司匹林",    // 开头：同上
+                    "a\\\\b",        // 两个：漏转义会变成一个
+                    "a\\\"b"         // 反斜杠+引号：漏转义会提前结束字符串
+            )) {
+                CohortFilter f = withKeywordForced(kw);
+                assertEquals(kw, f.keyword(),
+                        "前置条件不成立：关键词没换成待测值，本用例等于什么都没测");
+                String text = DatasetBuilderService.filterJson(f);
+                CohortFilter back = CohortFilterParser.parse(text);
+                assertEquals(kw, back.keyword(),
+                        "关键词「" + kw + "」往返后变了。文本：" + text);
             }
         }
 
