@@ -372,23 +372,144 @@ class TopicResourceTagAccessTest {
             }
         }
 
-        private static String bodyOf(String src, String signature) {
-            int a = src.indexOf(signature);
-            assertTrue(a >= 0, "源码里找不到「" + signature + "」—— 方法改名了请同步本守卫");
-            int b = src.indexOf("\n    private ", a + signature.length());
-            if (b < 0) {
-                b = src.indexOf("\n    /**", a + signature.length());
+        /**
+         * 取某个方法的方法体。
+         *
+         * <p><b>为什么不按整串签名 indexOf</b>：格式化工具（如 google-java-format）
+         * 会把长签名折行，整串签名在源码里就不存在了 —— 上一版守卫用整串签名做
+         * {@code indexOf}，签名一折行就「源码里找不到」并让 3 条断言同时误红。
+         * 而误红的守卫会被删掉或放宽，那比没有守卫更坏。
+         *
+         * <p><b>为什么必须识别「声明」而不是「出现」</b>：javadoc 里有
+         * {@code {@link #canReadProjectTags}} 这种引用，按方法名 indexOf 会命中
+         * javadoc 而不是声明，取到错误的方法体。故这里要求方法名前紧跟返回类型
+         * {@code boolean}（声明的特征），再配平参数括号找到方法体左花括号。
+         */
+        private static String bodyOf(String src, String methodName) {
+            String decl = "boolean " + methodName + "(";
+            int a = src.indexOf(decl);
+            assertTrue(a >= 0,
+                    "源码里找不到方法声明「" + decl + "」—— 方法改名了或返回类型变了，"
+                            + "请同步本守卫。注意本守卫刻意不匹配 javadoc 里的 "
+                            + "{@link #" + methodName + "} 引用");
+            // 配平参数括号
+            int i = src.indexOf('(', a);
+            int depth = 0;
+            int closeParen = -1;
+            for (int k = i; k < src.length(); k++) {
+                char c = src.charAt(k);
+                if (c == '(') {
+                    depth++;
+                } else if (c == ')') {
+                    depth--;
+                    if (depth == 0) {
+                        closeParen = k;
+                        break;
+                    }
+                }
             }
-            assertTrue(b > a, "找不到「" + signature + "」的结束锚点");
-            return src.substring(a, b);
+            assertTrue(closeParen > 0, "「" + methodName + "」的参数括号不配平");
+            int open = src.indexOf('{', closeParen);
+            assertTrue(open > 0, "「" + methodName + "」找不到方法体左花括号");
+            // 配平花括号取方法体
+            depth = 0;
+            for (int k = open; k < src.length(); k++) {
+                char c = src.charAt(k);
+                if (c == '{') {
+                    depth++;
+                } else if (c == '}') {
+                    depth--;
+                    if (depth == 0) {
+                        return src.substring(open, k + 1);
+                    }
+                }
+            }
+            throw new AssertionError("「" + methodName + "」的花括号不配平");
+        }
+
+        /**
+         * 剥掉注释、压掉空白、转大写 —— 让判据不受格式化与大小写影响。
+         *
+         * <p>没有这一步，SQL 关键字改小写、catch 块压成一行、换行位置变化都会让
+         * 断言误红或漏红。
+         */
+        private static String norm(String s) {
+            String noBlock = s.replaceAll("(?s)/\\*.*?\\*/", " ");
+            String noLine = noBlock.replaceAll("(?m)//.*$", " ");
+            return noLine.replaceAll("\\s+", " ").toUpperCase();
+        }
+
+        /** 取方法体里所有 catch 块的内容（花括号配平）。 */
+        private static List<String> catchBlocks(String body) {
+            List<String> out = new java.util.ArrayList<>();
+            String n = norm(body);
+            int from = 0;
+            while (true) {
+                int c = n.indexOf("CATCH", from);
+                if (c < 0) {
+                    break;
+                }
+                int open = n.indexOf('{', c);
+                if (open < 0) {
+                    break;
+                }
+                int depth = 0;
+                int close = -1;
+                for (int k = open; k < n.length(); k++) {
+                    char ch = n.charAt(k);
+                    if (ch == '{') {
+                        depth++;
+                    } else if (ch == '}') {
+                        depth--;
+                        if (depth == 0) {
+                            close = k;
+                            break;
+                        }
+                    }
+                }
+                if (close < 0) {
+                    break;
+                }
+                out.add(n.substring(open + 1, close));
+                from = close + 1;
+            }
+            return out;
+        }
+
+        /**
+         * catch 块里<b>最后一个</b> return 的值。
+         *
+         * <p><b>为什么不能只断言「方法体里有 return true」</b>：上一版守卫写的是
+         * {@code readBody.contains("return true;")}，而读侧方法体里有<b>两处</b>
+         * {@code return true;} —— ADMIN 短路那处与 catch 块那处。变异把 catch
+         * 改成 {@code return false} 后，ADMIN 那处仍然满足 {@code contains}，
+         * <b>断言照样绿</b>。这条断言实际是空的，而它守的正是本轮修复的核心
+         * （读侧 fail-open）。
+         *
+         * <p>改成「catch 块内最后一个 return 是什么」之后，ADMIN 短路不再干扰判定。
+         */
+        private static String lastReturnInCatch(String body) {
+            for (String cb : catchBlocks(body)) {
+                int last = cb.lastIndexOf("RETURN");
+                if (last >= 0) {
+                    String tail = cb.substring(last);
+                    if (tail.startsWith("RETURN TRUE")) {
+                        return "TRUE";
+                    }
+                    if (tail.startsWith("RETURN FALSE")) {
+                        return "FALSE";
+                    }
+                    return tail;
+                }
+            }
+            return null;
         }
 
         @Test
         @DisplayName("读侧必须保留 NOT EXISTS 分支（未配置成员课题全员可读）")
         void readSideKeepsNotExists() {
-            String body = bodyOf(readSource(),
-                    "private boolean canReadProjectTags(String code, String username, String role)");
-            assertTrue(body.contains("NOT EXISTS"),
+            String body = bodyOf(readSource(), "canReadProjectTags");
+            assertTrue(norm(body).contains("NOT EXISTS"),
                     "读侧必须保留 NOT EXISTS(该课题任何有效成员) 分支 —— 它正是"
                             + "「未配置成员的课题全员可读」的写法。删掉它会让一个本该"
                             + "人人可读的课题，标签对非成员不可见，与 ApiController 的"
@@ -398,9 +519,8 @@ class TopicResourceTagAccessTest {
         @Test
         @DisplayName("写侧必须没有 NOT EXISTS 分支（未配置成员课题不可写）")
         void writeSideHasNoNotExists() {
-            String body = bodyOf(readSource(),
-                    "private boolean canEditProjectTags(String code, String username, String role)");
-            assertFalse(body.contains("NOT EXISTS"),
+            String body = bodyOf(readSource(), "canEditProjectTags");
+            assertFalse(norm(body).contains("NOT EXISTS"),
                     "写侧必须去掉 NOT EXISTS 分支 —— 那个分支正是读侧放行未配置成员的"
                             + "写法，写侧照抄它就是上一轮实测的 6 条违规的根因。"
                             + "写侧改用 users.configuredProjects() + visibleProjects() 判，"
@@ -408,18 +528,22 @@ class TopicResourceTagAccessTest {
         }
 
         @Test
-        @DisplayName("读侧异常放行、写侧异常拒绝（fail-open 与 fail-closed 分工）")
-        void readFailsOpenWriteFailsClosed() {
-            String src = readSource();
-            String readBody = bodyOf(src,
-                    "private boolean canReadProjectTags(String code, String username, String role)");
-            String writeBody = bodyOf(src,
-                    "private boolean canEditProjectTags(String code, String username, String role)");
-            assertTrue(readBody.contains("return true;"),
+        @DisplayName("读侧 catch 必须 return true（fail-open）")
+        void readCatchFailsOpen() {
+            String body = bodyOf(readSource(), "canReadProjectTags");
+            assertEquals("TRUE", lastReturnInCatch(body),
                     "读侧 catch 必须 return true（fail-open）：读不到是「标签区空白」，"
                             + "判错方向是「数据外泄」，代价不对等。这与 datasetAccess、"
-                            + "configuredProjects、visibleProjects 三处既有口径同向");
-            assertTrue(writeBody.contains("return false;"),
+                            + "configuredProjects、visibleProjects 三处既有口径同向。"
+                            + "实际判据取 catch 块内最后一个 return —— 不能只断言"
+                            + "「方法体里有 return true」，因为 ADMIN 短路那处会骗过它");
+        }
+
+        @Test
+        @DisplayName("写侧 catch 必须 return false（fail-closed）")
+        void writeCatchFailsClosed() {
+            String body = bodyOf(readSource(), "canEditProjectTags");
+            assertEquals("FALSE", lastReturnInCatch(body),
                     "写侧 catch 必须 return false（fail-closed）：写错标签会让别人按错的"
                             + "研究方向找到数据，而标签区暂时空白只是需要重试");
         }
@@ -428,14 +552,10 @@ class TopicResourceTagAccessTest {
         @DisplayName("读侧与写侧是两个不同的方法（读写不得共用判定）")
         void readAndWriteAreDistinctMethods() {
             String src = readSource();
-            assertTrue(src.contains("canReadProjectTags"),
-                    "读侧判定方法必须存在");
-            assertTrue(src.contains("canEditProjectTags"),
-                    "写侧判定方法必须存在");
+            assertTrue(src.contains("canReadProjectTags"), "读侧判定方法必须存在");
+            assertTrue(src.contains("canEditProjectTags"), "写侧判定方法必须存在");
             // 读写共用同一个函数正是上一轮的根因，这里钉住「两者必须分开」
-            String editBody = bodyOf(src,
-                    "boolean canEditResourceTags(String objType, String objCode, "
-                            + "String username, String role)");
+            String editBody = bodyOf(src, "canEditResourceTags");
             assertTrue(editBody.contains("canEditProjectTags"),
                     "canEditResourceTags 的 PROJECT 分支必须走 canEditProjectTags，"
                             + "不得走 canReadProjectTags —— 读写共用同一判定就是"
