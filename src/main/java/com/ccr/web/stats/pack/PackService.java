@@ -408,6 +408,23 @@ public class PackService {
                 ctx.put("datasetCode", spec.datasetCode());
                 ctx.put("packCode", built.packId());
                 ctx.put("actor", spec.user());
+                // 【为什么必须补 projectCode】RULE-PACK-DONE 的 receivers 是
+                // @owner,@members，而 NotifyEngine.resolveReceivers 只从 **ctx 顶层**
+                // 取 projectCode（NotifyEngine:451）。这里原先没有这个键，
+                // 于是 @owner/@members 一律解析为空 → 通知一条都发不出去，
+                // 与 RULE-PACK-FAILED 种子注释里自述过的坑完全相同。
+                // 出包任务行只记 datasetCode，所以回查 research_dataset.project_code。
+                String projCode = store.projectCodeOf(spec.datasetCode()).orElse(null);
+                if (projCode != null) {
+                    ctx.put("projectCode", projCode);
+                } else {
+                    // 查不到课题（数据集未挂课题 / 表未建 / 行已删）时：
+                    // 不放 projectCode，改挂 @admins 兜底 —— 宁可让管理员多收一条，
+                    // 也不要让「包已就绪」这件事静默消失。
+                    ctx.put("receiverFallback", "@admins");
+                    log.warn("出包完成通知未解析出课题，退到 @admins: datasetCode={}, packId={}",
+                            spec.datasetCode(), built.packId());
+                }
                 java.util.Map<String, Object> vars = new java.util.LinkedHashMap<>();
                 vars.put("packCode", built.packId());
                 vars.put("fileCount", built.fileCount());

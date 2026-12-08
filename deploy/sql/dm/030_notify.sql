@@ -261,7 +261,7 @@ SELECT 'RULE-ETL-FAILED', '抽取任务失败', 'ETL_FAILED', 'SITE,SMS', '@admi
 
 INSERT INTO zing_ccr_db_prod.job_notify_rule
     (rule_code, rule_name, event_type, channel_codes, receivers, level, title_template, content_template, dedup_minutes, enabled, remark, create_by, create_time, sort_no)
-SELECT 'RULE-DQ-ALERT', '数据质量告警', 'DQ_ALERT', 'SITE', '@owner', 'WARN', '质量规则告警：#ruleName#', '规则 #ruleCode# 命中 #hitCount# 行，超出阈值 #threshold#。检查时段：#time#。', 60, '1', '质量告警按小时聚合，避免同一规则整天刷屏', 'system', CURRENT_TIMESTAMP, 30
+SELECT 'RULE-DQ-ALERT', '数据质量告警', 'DQ_ALERT', 'SITE', '@admins', 'WARN', '质量规则告警：#ruleName#', '规则 #ruleCode# 命中 #hitCount# 行，超出阈值 #threshold#。检查时段：#time#。', 60, '1', '质量告警按小时聚合，避免同一规则整天刷屏。receivers 只能配 @admins：DqRunner.emitAlert 的 ctx 只有 bizType/bizCode/actor，是全局质控扫描，没有 projectCode——原先配 @owner 会永远解析为空、unroutable++、一条都发不出去（与 RULE-PACK-FAILED 同一个坑，2026-12-08 修正）', 'system', CURRENT_TIMESTAMP, 30
   FROM DUAL
  WHERE NOT EXISTS (SELECT 1 FROM zing_ccr_db_prod.job_notify_rule WHERE rule_code = 'RULE-DQ-ALERT');
 

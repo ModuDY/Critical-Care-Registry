@@ -641,6 +641,44 @@ public class PackTaskStore {
     }
 
     /**
+     * 按数据集编码反查所属课题。
+     *
+     * <p><b>为什么放在这里而不是 PackService：</b>{@code research_dataset} 是本 store
+     * 已在读的库（{@link #registry} 指向科研库），再在 PackService 里注入一个数据源
+     * 只会多一条连接路径。出包任务行的 {@link PackTaskRow} 里没有课题字段——
+     * 任务表只记 datasetCode——所以只能回查。
+     *
+     * <p><b>为什么不抛异常：</b>调用方是发通知用的「锦上添花」属性，
+     * 查不到就该降级（通知退到 {@code @admins}），不该让一次成功的出包变成失败。
+     * 表不存在（未执行 015）、行已删、project_code 为 NULL 一律返回 empty。
+     *
+     * @param datasetCode 数据集编码；空值直接返回 empty
+     * @return 所属课题编码；查不到为 empty
+     */
+    public Optional<String> projectCodeOf(String datasetCode) {
+        if (datasetCode == null || datasetCode.isBlank()) {
+            return Optional.empty();
+        }
+        DataSource ds = registry.getResearch();
+        try (Connection c = ds.getConnection();
+             PreparedStatement ps = c.prepareStatement(
+                     "SELECT project_code FROM research_dataset"
+                     + " WHERE dataset_code = ? AND del_flag = '0'")) {
+            ps.setString(1, datasetCode);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    return Optional.empty();
+                }
+                String code = rs.getString(1);
+                return (code == null || code.isBlank()) ? Optional.empty() : Optional.of(code);
+            }
+        } catch (SQLException e) {
+            log.warn("反查数据集所属课题失败（不影响出包）: datasetCode={}，{}", datasetCode, e.getMessage());
+            return Optional.empty();
+        }
+    }
+
+    /**
      * 任务列表，按创建时间倒序取最近 {@value #LIST_LIMIT} 条。
      *
      * <p><b>账号过滤是权限边界，不是便利功能：</b>{@code RESEARCHER} 只能看到
