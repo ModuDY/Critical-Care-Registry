@@ -1,0 +1,24 @@
+{
+  "baseMd5": "e1bcc4017790ec99f82db670f2bbdccc",
+  "results": [
+    {
+      "name": "M1 键名拼错 analysisUnit -> analysis_unit",
+      "expect": "RED",
+      "actual": "RED",
+      "ok": true,
+      "failed": [
+        "backslashSurvivesRoundTrip",
+        "controlCharacterInItemName",
+        "allControlCharactersSurvive",
+        "tabSurvives",
+        "defaultUnitIsWrittenExplicitly",
+        "roundTripEquals",
+        "emptyRoundTrips",
+        "eachComponentSurvives",
+        "enumsUseWireNotName",
+        "everyComponentNameAppears"
+      ],
+      "summary": "Tests run: 16, Failures: 3, Errors: 7"
+    }
+  ]
+}

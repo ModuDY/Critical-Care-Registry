@@ -117,7 +117,9 @@ const MUTATIONS = [
   {
     name: 'M6 esc 把 < 0x20 改成 <= 0x20（误转义 DEL）',
     kind: '反向边界：DEL 0x7F 若被转义成 \\u007f，往返仍应相等（等价改写）',
-    expect: 'GREEN(等价)',
+    // 裸值，不带「(等价)」后缀。判定用严格相等（见下方 ok 的注释），
+    // 带后缀会让 actual==='GREEN' 与 expect 永不相等。
+    expect: 'GREEN',
     apply: (s) => {
       const old = 'if (c < 0x20) {';
       if (!s.includes(old)) throw new Error('锚点未命中');
@@ -215,12 +217,21 @@ function main() {
       if (r.failed.length) console.log(`  失败用例: ${r.failed.join(', ')}`);
       const red = r.failures + r.errors > 0;
       const green = r.total === EXPECTED_TESTS && !red;
-      let actual = red ? 'RED' : (green ? 'GREEN' : (r.total === 0 ? 'BUILD-FAIL' : `WRONG-COUNT(${r.total})`));
-      let ok;
-      if (mu.expect === 'RED') ok = red;
-      else if (mu.expect.startsWith('GREEN')) ok = green;
-      else ok = false;
-      console.log(`  期望 ${mu.expect} / 实际 ${actual}  => ${ok ? '符合' : '不符合'}`);
+      let actual = red ? 'RED' : (green ? 'GREEN' : (r.total === 0 ? 'BUILD-FAIL' : 'WRONG-COUNT'));
+      // 【ok 必须用严格相等，不能用 red/green 布尔量】
+      // 原写法是 `if (mu.expect === 'RED') ok = red; else if (expect.startsWith('GREEN')) ok = green;`。
+      // QA 第十二轮实测 5 组组合，它全安全 —— 但安全的原因是 green 里那半句
+      // `total === EXPECTED_TESTS`，属隐式依赖而非显式设计：
+      // 谁「顺手」把 green 简化成 !red（直觉上「全绿」就是「没失败」），
+      // total=0 立刻被判成 GREEN 符合 —— 正是本轮修的缺陷 2 的形态。
+      // 严格相等把判据锁在 actual 的分档上，不依赖布尔量怎么定义。
+      const ok = actual === mu.expect;
+      // WRONG-COUNT / BUILD-FAIL 补出具体数：裸值是为了能严格相等，
+      // 但「为什么判成这一档」不能因此丢在汇总表外。
+      const detail = (actual === 'WRONG-COUNT' || actual === 'BUILD-FAIL')
+        ? `（实际 ${r.total} 例，期望 ${EXPECTED_TESTS} 例）`
+        : '';
+      console.log(`  期望 ${mu.expect} / 实际 ${actual}${detail}  => ${ok ? '符合' : '不符合'}`);
       results.push({ name: mu.name, expect: mu.expect, actual, ok, failed: r.failed, summary: `Tests run: ${r.total}, Failures: ${r.failures}, Errors: ${r.errors}` });
       // 还原
       fs.copyFileSync(BAK, ABS);
@@ -233,13 +244,43 @@ function main() {
     fs.copyFileSync(BAK, ABS);
     const final = md5(ABS);
     console.log(`\n最终 md5 = ${final}  ${final === baseMd5 ? 'OK（回到基线）' : '!!! 停在变异态'}`);
+    // 还原源码后必须同样清 class —— 与 runTests() 的注入后保持对称。
+    // 本脚本此前只在注入后 purgeClasses、还原后只校验 md5，
+    // 违反 mutate-lock.js 头注释的纪律。实测当前配置下靠 maven 的 mtime 增量兜住了
+    // （还原用 copyFileSync，mtime 必然变新，恰好对上增量编译判据），
+    // 但那个「恰好」没有任何东西在守：若还原方式换成保留 mtime 的写法，
+    // 立刻变成「源码已还原、class 仍是变异态」的假红。
+    const purgedBack = lock.purgeClasses(ROOT);
+    console.log(`[重编] 已清 ${purgedBack.removed} 个 class，让 class 回到基线`);
     lock.release(); // 幂等：已被上面释放过也无妨
   }
 
   console.log('\n=== 汇总 ===');
   for (const r of results) console.log(`${r.ok ? 'OK ' : '!! '} ${r.name}\n     期望 ${r.expect} / 实际 ${r.actual}  ${r.failed && r.failed.length ? '失败用例: ' + r.failed.join(',') : ''}`);
   fs.writeFileSync(path.join(ROOT, 'tools/qa-mutate/r5-result.json'), JSON.stringify({ baseMd5, results }, null, 2));
-  lock.printAttributionNote();
+
+  // ---------- 末尾必须按判定结果退出 ----------
+  // 【此前退出码恒为 0】process.exit 只有 2 处（参数 3 / 4），都只覆盖前置校验；
+  // 跑完变异后没有任何 exit。于是「8 个变异全部不符预期」和「还原停在变异态」
+  // 这两种最需要被发现的结局，退出码都是 0 —— CI 会当通过。
+  // 与 total=0 判绿同形：把「没通过」报成「通过了」。
+  //
+  // 期望数按「非 skip」计：M5 标记了 skip:true 且 continue，不进 results，
+  // 若按 results.length === MUTATIONS.length 比对，会因 M5 缺席而恒假。
+  const expectedCount = MUTATIONS.filter((m) => !m.skip).length;
+  const finalMd5 = md5(ABS);
+  const allOk = results.length === expectedCount && results.every((r) => r.ok);
+  const finalOk = finalMd5 === baseMd5;
+  lock.printAttributionNote({ baseMd5 });
+  if (!allOk || !finalOk) {
+    console.error(
+      `\n!!! 判定未通过（allOk=${allOk} finalMd5=${finalMd5} 基线=${baseMd5}）\n` +
+      `    allOk=false 可能是：有变体不符预期、抢锁失败中断、或变异作废（ANCHOR-MISS）\n` +
+      `    finalOk=false 表示源码停在变异态 —— 不要在此状态下继续工作，先还原。`,
+    );
+    process.exit(1);
+  }
+  process.exit(0);
 }
 
 main();

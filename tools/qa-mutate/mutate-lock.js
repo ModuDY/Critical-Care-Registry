@@ -71,7 +71,53 @@
  *   mvn -o clean compile 之后 → 16 例全绿
  * </pre>
  * 这是变异测试里<b>最隐蔽的失效方式</b>：它不会报错，只会让结论反转。
- * 故每个变异脚本在「注入后」与「还原后」都应跑一次 {@code mvn -o compile}。
+ * 故每个变异脚本在「注入后」与「还原后」都应跑一次 {@link purgeClasses}。
+ *
+ * <p><b>为什么是 {@code purgeClasses()} 而不是 {@code mvn -o compile}</b>：
+ * {@code compile} 靠<b>时间戳</b>判断是否重编，class 比源码新就不编。
+ * 而用外部工具（javac / 其他脚本）编译出来的 class 时间戳会更新，
+ * 于是「源码已还原、class 仍是缺陷态」而 {@code compile} <b>察觉不到</b>。
+ * team-lead 实测：class 12:59:58 / 源码 12:59:45 → 不重编。
+ *
+ * <h3>【所有变异脚本必读】total=0 绝不能判绿</h3>
+ *
+ * <p>这条<b>不是某个脚本独有的问题</b>，任何变异脚本都可能犯，故写在本模块。
+ *
+ * <p>强制重编后首次编译较慢，maven 可能在<b>测试发现阶段</b>就失败，此时
+ * {@code total=0} 且 {@code failures=0}。若判定只看
+ * {@code failures + errors > 0}，就会把「<b>没跑到测试</b>」报成「<b>守卫绿</b>」——
+ * 它把「没测」报成了「测过了」。team-lead 实测撞上过这个形态：
+ * <pre>
+ *   [重编] 已清 990 个 class，强制全量重编
+ *   Tests run: 0, Failures: 0, Errors: 0
+ *   判定: GREEN（!!! 守卫漏红）     ← 假的
+ * </pre>
+ *
+ * <p><b>这比漏红更危险</b>：漏红是「守卫没抓住某个缺陷」，而这个是
+ * 「守卫压根没跑，却报告它跑过且没发现问题」。后者会让人<b>采信一个不存在的证据</b>。
+ *
+ * <p>故判定必须分四档（{@code EXPECTED_TESTS} 写死，让「用例数不对」能被判出来）：
+ * <pre>
+ *   total == 0              → BUILD-FAIL（没跑到测试，不能判绿）
+ *   total != EXPECTED_TESTS → WRONG-COUNT（守卫没全跑起来）
+ *   failures + errors > 0   → RED（守卫抓住了缺陷）
+ *   全绿                    → GREEN（!!! 守卫漏红）
+ * </pre>
+ *
+ * <p><b>还有第三种形态：退出码恒为 0。</b>
+ * 即使判定分档对了，若脚本只在<b>前置校验</b>处调 {@code process.exit}
+ * 而结尾不按判定结果退出，则「全部变体都不符预期」时退出码仍是 0 ——
+ * CI 会把它当通过。QA 第十二轮核查发现 {@code r5-mutate.js} 正是如此
+ * （只有 {@code exit 3/4}，末尾无 {@code process.exit}），其余三个脚本都正确。
+ *
+ * <p><b>三档分完还不够</b>：{@code ok} 的判据也要能区分。
+ * QA 第十二轮实测过一种看似可疑实则安全的写法 —— r5 用
+ * {@code if (expect === 'RED') ok = red; else if (expect.startsWith('GREEN')) ok = green;}，
+ * 其中 {@code green} 已含 {@code total === EXPECTED_TESTS}，
+ * 故 {@code total=0} 时两种期望下 {@code ok} 均为 false（实测 5 组全安全）。
+ * <b>但这依赖 {@code green} 里的用例数判据</b>；若哪天有人把
+ * {@code green} 简化成 {@code !red}，就会立刻退化成「total=0 判绿」。
+ * 故建议统一用 {@code ok = (actual === expect)} 严格相等，并保持 {@code actual} 分四档。
  */
 const fs = require('fs');
 const path = require('path');
@@ -313,6 +359,22 @@ function requireCleanTarget(relTarget, cwd = process.cwd()) {
  * @param {{target:string, mutation:string, script:string}} info 写进锁文件，供他人排查
  * @returns {{ok:boolean, reason?:string, staleRecovered?:string}}
  */
+/**
+ * 本进程<b>首次</b>成功抢锁时写进锁文件的载荷。
+ *
+ * <p><b>为什么锁模块要自己记</b>：{@link printAttributionNote} 需要「脚本名 + 起始时间」，
+ * 而它有 4 个调用点（r5 / esc / tag-guard / tag-guard-r2）。若靠调用方传参，
+ * 漏传一个就会打印「(未知脚本)」「(未知)」—— 那比改之前信息更少，
+ * 属于「修复本身带来的回归」。新增第 5 个脚本时还会再漏一次。
+ *
+ * <p><b>为什么记「首次」而不是「最近一次」</b>：r5 与两个 tag-guard 脚本是
+ * <b>每个变异各抢一次锁</b>。若取最近一次，时间窗会只报最后一个变异的窗口，
+ * 读日志的人会把自己撞进前几个变异窗口的失败判成「窗外」——
+ * 把窗口报短，与本项目吃过的亏同形（total=0 判绿、release 静默吞异常）。
+ * 整轮变异窗口 = 首次抢锁 → 现在。
+ */
+let FIRST_ACQUIRE = null;
+
 function acquire(info) {
   const payload = {
     pid: process.pid,
@@ -322,9 +384,13 @@ function acquire(info) {
     at: new Date().toISOString(),
     owner: process.env.USERNAME || process.env.USER || '?',
   };
+  const succeed = () => {
+    if (!FIRST_ACQUIRE) FIRST_ACQUIRE = payload;
+    return { ok: true };
+  };
   try {
     fs.writeFileSync(LOCK, JSON.stringify(payload, null, 2), { flag: 'wx' });
-    return { ok: true };
+    return succeed();
   } catch (e) {
     if (e.code !== 'EEXIST') return { ok: false, reason: e.message };
   }
@@ -364,7 +430,9 @@ function acquire(info) {
   console.log(`[锁] 检测到陈旧锁（${reasons.join('；')}），已改名为 ${path.basename(stale)} 留证`);
   try {
     fs.writeFileSync(LOCK, JSON.stringify(payload, null, 2), { flag: 'wx' });
-    return { ok: true, staleRecovered: stale };
+    const ok = succeed();
+    ok.staleRecovered = stale;
+    return ok;
   } catch (e) {
     return { ok: false, reason: `改名后仍抢不到锁：${e.message}` };
   }
@@ -383,17 +451,79 @@ function release() {
   try {
     fs.unlinkSync(LOCK);
   } catch (e) {
-    /* 已不存在 */
+    // 【不能静默吞】此前这里写 `catch (e) { /* 已不存在 */ }` —— 注释说「已不存在」，
+    // 但它实际吞掉的是所有失败原因（被拒绝删除 / 被占用 / 权限不足 / 杀软拦截）。
+    // 锁删不掉 = 变异窗口没真正收尾，而没有任何迹象：
+    //   - 下一个人跑变异脚本会把它当陈旧锁回收，归因链断掉；
+    //   - 若残留锁的 pid 恰好还在（脚本被 kill 但 pid 被复用），acquire 会拒绝跑
+    //     并提示「请等它跑完」—— 那人会一直等一个已死的脚本。
+    // 实测复现：Agent 环境的 safe-delete 钩子拦截 unlinkSync 时，锁静默残留 9 次。
+    // 这与本项目反复吃过的亏同形（wmic 失效 / 陈旧 class / withKeyword 短路）：
+    // 静默失效比报错更坏。
+    if (e.code !== 'ENOENT') {
+      console.error(`[锁] !!! 释放失败：${e.code || '(无 code)'} ${e.message}`);
+      console.error(`[锁] !!! 请手动删除 ${LOCK}，否则后续变异脚本会把它当陈旧锁回收。`);
+    }
   }
 }
 
-/** 打印收尾提示 —— 让「撞进变异窗口」的失败不被误归因 */
-function printAttributionNote() {
+/**
+ * 打印收尾提示 —— 让「撞进变异窗口」的失败不被误归因。
+ *
+ * <p><b>为什么必须给出时间窗</b>：读日志的人需要判断自己那次失败是否落在窗内，
+ * 而「本轮变异窗口内」没有起止时间，他无从判断。锁里有 {@code at} 字段，这里必须用上。
+ *
+ * <p><b>为什么参数是可选的</b>：4 个调用点原先全无参调用。改为收 {@code info} 后若
+ * 不给默认值，它们会打印「(未知脚本)」「(未知)」—— 比改之前信息更少，是修复带来的回归。
+ * 故默认从 {@link LAST_ACQUIRE} 取（抢锁时的事实已在内存里），调用方传参只作覆盖。
+ *
+ * <p><b>为什么不能承诺「已还原并校验 md5」</b>：源码确实还原了，但锁释放可能失败
+ * （见 {@link release}），而那个失败此前是静默的。承诺一件可能没做到的事，
+ * 比不承诺更坏 —— 下一个人会信它。故改为陈述已验证的部分。
+ *
+ * <p><b>为什么改成脚本自查锁文件</b>：上一版让读者「收尾后请确认 tools/qa-mutate/ 下无 .lock」。
+ * 那是一条<b>把可机器判定的事推给人</b>的要求，而人会跳过它 —— 与本项目反复吃过的亏同形
+ * （total=0 判绿、withKeyword 短路、release 静默吞异常）。这里直接查，并如实报告结果。
+ *
+ * @param {{script?:string, startedAt?:string, endedAt?:string, baseMd5?:string}} info
+ */
+function printAttributionNote(info = {}) {
+  const script = info.script || (FIRST_ACQUIRE && FIRST_ACQUIRE.script) || '(未知脚本)';
+  const from = info.startedAt || (FIRST_ACQUIRE && FIRST_ACQUIRE.at) || '(未知)';
+  const to = info.endedAt || new Date().toISOString();
+  const baseMd5 = info.baseMd5 || null;
+
   console.log('\n' + '='.repeat(72));
-  console.log('【归因提示】本轮变异窗口内，若有其他构建报出失败，');
-  console.log('  那是本脚本临时注入的缺陷造成的，不是代码缺陷。');
-  console.log('  变异期间工作区曾被临时改动，脚本已还原并校验 md5。');
-  console.log('  若你在本脚本运行期间看到过异常失败，请重跑一次确认。');
+  console.log(`【归因提示】变异窗口 ${from} → ${to}（${script}）`);
+  console.log('  窗口内若有其他构建报出失败，那是临时注入的缺陷造成的，不是代码缺陷。');
+  if (baseMd5) {
+    console.log(`  源码已还原并校验 md5（基线 ${baseMd5}）。`);
+  } else {
+    console.log('  源码已还原（调用方未传基线 md5，故此处不报具体值）。');
+  }
+
+  // 锁是否真的放掉了 —— 自己查，不要求读者去查
+  let lockLeft = false;
+  let lockDetail = '';
+  try {
+    const cur = JSON.parse(fs.readFileSync(LOCK, 'utf8'));
+    if (cur.pid === process.pid) {
+      lockLeft = true;
+      lockDetail = `仍残留（pid ${cur.pid} = 本脚本），变异窗口未正常收尾`;
+    } else {
+      lockDetail = `已被 pid ${cur.pid} 持有（别人正在跑变异），不是本脚本残留`;
+    }
+  } catch (e) {
+    lockDetail = e.code === 'ENOENT' ? '已释放干净' : `读不到：${e.code || e.message}`;
+  }
+  if (lockLeft) {
+    console.error(`  !!! 锁未释放：${lockDetail}`);
+    console.error(`  !!! 请手动删除 ${LOCK}，并勿采信本轮任何失败结论 ——`);
+    console.error('      工作区可能仍是变异态、target/classes 可能仍是缺陷态。');
+  } else {
+    console.log(`  锁状态：${lockDetail}。`);
+  }
+  console.log('  若你在窗口内看到过异常失败，请重跑一次确认。');
   console.log('='.repeat(72));
 }
 

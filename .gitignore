@@ -111,6 +111,24 @@ docs/_lit_*
 # 将来若某个子项目有自己的 .workbuddy 会被静默跳过。
 /.workbuddy/
 
+# 变异测试的运行态产物（tools/qa-mutate/）。
+# 【为什么必须挡】这三类都是「跑一次生成一份」的本地状态，入库即成噪声：
+#   .bak/            变异脚本的还原源（被变异文件的副本）。脚本每次跑都重新
+#                    copyFileSync 生成，入库会与真实源码形成两份互相矛盾的副本；
+#                    而它「不会被清掉」正是设计意图（target/ 会被别人的构建清掉，
+#                    备份放那儿等于没有备份），所以只能忽略、不能删。
+#   .lock            全局互斥锁。脚本崩溃时锁会残留，若被 git add . 带进仓库，
+#                    别人 clone 下来就带着一把持锁 pid 必然已死的锁 ——
+#                    首次 acquire 就要走陈旧锁回收，归因链凭空多一环。
+#   .lock.stale-*    陈旧锁改名留证（mutate-lock.js :408）。刻意不静默删除、
+#                    留着给排查用，属临时证据。
+#   .lock-archive/   历史归档，同上。
+# 【前导路径不能省】只写 .lock 会匹配任意层级；锁只在 tools/qa-mutate/ 下。
+tools/qa-mutate/.bak/
+tools/qa-mutate/.lock
+tools/qa-mutate/.lock.stale-*
+tools/qa-mutate/.lock-archive/
+
 # IDE
 .idea/
 *.iml
