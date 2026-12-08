@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>系统设置 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=6.8">
+    <link rel="stylesheet" href="/css/app.css?v=6.9">
 </head>
 <body>
 
@@ -92,8 +92,8 @@
                 </div>
                 <div class="field w6">
                     <label for="pFocus">关注主题</label>
-                    <input id="pFocus" type="text" maxlength="500" placeholder="用逗号分隔，如 脓毒症, ARDS">
-                    <span class="hint">填写后，概览页会把同主题的在研课题排在推荐前面</span>
+                    <div id="pFocus" class="pref-checks" aria-label="选择关注的科研主题"></div>
+                    <span class="hint">按主题目录选择，相关课题会优先出现在首页推荐中</span>
                 </div>
                 <div class="field w6">
                     <label>置顶课题</label>
@@ -829,7 +829,7 @@
                         (p === HOME_PREFS.defaultPage ? ' selected' : '') + '>' +
                         CCR.escape(p) + '</option>';
                 }).join('');
-                $('pFocus').value = HOME_PREFS.focusTopics.join(', ');
+                await prefTopics();
 
                 // 隐藏卡片：清单同样来自后端
                 $('pHidden').innerHTML = (d.cardKeys || []).map(function (k) {
@@ -839,6 +839,43 @@
                 }).join('') || '<div class="pref-empty">没有可隐藏的卡片</div>';
 
                 await prefPins(d);
+            }
+
+            async function prefTopics() {
+                var box = $('pFocus');
+                try {
+                    var d = await CCR.api('/api/topics');
+                    var rows = (d && d.topics) || [];
+                    HOME_PREFS.focusTopics = HOME_PREFS.focusTopics.map(function (saved) {
+                        var match = rows.filter(function (topic) {
+                            return topic.topicCode === saved || topic.topicName === saved;
+                        })[0];
+                        return match ? match.topicCode : saved;
+                    });
+                    var known = rows.map(function (topic) { return topic.topicCode; });
+                    var missing = HOME_PREFS.focusTopics.filter(function (code) {
+                        return known.indexOf(code) < 0;
+                    }).map(function (code) {
+                        return { topicCode: code, topicName: code, unavailable: true };
+                    });
+                    rows = rows.concat(missing);
+                    box.innerHTML = rows.map(function (topic) {
+                        var code = topic.topicCode || '';
+                        var label = topic.topicName || code;
+                        return '<label title="' + CCR.escape(code) + '">' +
+                            '<input type="checkbox" data-topic="' + CCR.escape(code) + '"' +
+                            (HOME_PREFS.focusTopics.indexOf(code) > -1 ? ' checked' : '') + '>' +
+                            '<span>' + CCR.escape(label) +
+                            (topic.unavailable ? '（主题已不可用）' : '') + '</span></label>';
+                    }).join('') || '<div class="pref-empty">暂无可选主题</div>';
+                } catch (e) {
+                    box.innerHTML = HOME_PREFS.focusTopics.map(function (code) {
+                        return '<label title="' + CCR.escape(code) + '">' +
+                            '<input type="checkbox" data-topic="' + CCR.escape(code) + '" checked>' +
+                            '<span>' + CCR.escape(code) + '（目录暂不可用）</span></label>';
+                    }).join('') ||
+                        '<div class="pref-empty">主题目录读取失败，暂时无法修改关注主题</div>';
+                }
             }
 
             /** 置顶课题清单：取自首页接口，顺序即后端给出的展示顺序。 */
@@ -882,9 +919,10 @@
             }
 
             function prefFocus() {
-                return $('pFocus').value.split(/[,，;；\s]+/).filter(function (s) {
-                    return s && s.trim();
-                }).map(function (s) { return s.trim(); });
+                return Array.prototype.map.call(
+                    document.querySelectorAll('#pFocus input[data-topic]:checked'),
+                    function (input) { return input.getAttribute('data-topic'); }
+                );
             }
 
             $('prefForm').addEventListener('submit', async function (ev) {

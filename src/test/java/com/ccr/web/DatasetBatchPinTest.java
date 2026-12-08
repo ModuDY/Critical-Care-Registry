@@ -267,8 +267,16 @@ class DatasetBatchPinTest {
                 "读侧把库里的批号原样交了出去：一条脏值会让出表直接 500，"
                         + "而根因是几天前写进来的那个值");
 
-        String writeSide = slice(src, "public Map<String, Object> update(String code",
-                "\n    public ");
+        // 【锚点必须落在「update 的实现体」而不是「第一个 update 签名之后」】：
+        // ProjectService.update 有两个重载 —— 无 actor 的旧签名直接委托给带 actor 的那个，
+        // 真正的写侧校验（batchProblem）只在后者里。若 slice 从旧签名起、到下一个
+        // `public` 方法止，截到的是「委托」那一小段，里面本来就没有 batchProblem，
+        // 这条断言会在校验完好时变红 —— 一条在正确实现上变红的守卫会被改掉，
+        // 那比没有守卫更坏。故锚点直接指向带 actor 的实现签名。
+        String writeSide = slice(src,
+                "public Map<String, Object> update(String code, Map<String, String> body,"
+                        + " String actor)",
+                "\n    /**");
         assertTrue(writeSide.contains("batchProblem"),
                 "写侧不再校验批次：不存在的批号会被存进课题行，"
                         + "之后出表/出图/建库/出包四处各自读到整列 NULL 却都不报错");

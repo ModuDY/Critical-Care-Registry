@@ -813,10 +813,10 @@ public class ResearchQueryService {
                     + " LEFT JOIN " + db + ".dim_patient p ON p.id = s.patient_id"
                     + " WHERE s.del_flag = '0'";
             return new CohortFroms(
-                    base + (whereUnit.hasWhere()
-                            ? " AND (" + whereUnit.whereClause() + ")" : ""),
-                    base + (whereUnit.hasWhere()
-                            ? " AND (" + whereUnit.whereClause() + ")" : ""));
+                    base + (whereClinical.hasWhere()
+                            ? " AND (" + whereClinical.whereClause() + ")" : ""),
+                    base + (whereClinical.hasWhere()
+                            ? " AND (" + whereClinical.whereClause() + ")" : ""));
         }
     }
 

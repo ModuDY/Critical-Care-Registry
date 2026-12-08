@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>用户与权限 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=6.8">
+    <link rel="stylesheet" href="/css/app.css?v=6.9">
 </head>
 <body>
 
@@ -289,7 +289,7 @@
             <div class="card">
                 <h2 class="card-title">
                     新建 / 编辑运营内容
-                    <span class="count">公告、热点与重点课题</span>
+                    <span class="count">公告、热点文章与重点课题</span>
                 </h2>
                 <p class="page-desc" style="margin:0 0 20px">
                     内容按「生效期 + 目标角色」出现在用户的首页；正文只支持纯文本。
@@ -300,7 +300,7 @@
                         <label for="ctType">类型</label>
                         <select id="ctType">
                             <option value="ANNOUNCE">公告</option>
-                            <option value="HOT">热点</option>
+                            <option value="HOT">热点文章 / 热门入口</option>
                             <option value="KEY_PROJECT">重点课题</option>
                         </select>
                     </div>
@@ -320,6 +320,7 @@
                         <label for="ctBody">正文</label>
                         <textarea id="ctBody" rows="3" maxlength="2000"
                                   placeholder="纯文本，不要写 HTML 标签"></textarea>
+                        <span class="hint">发布热点文章时填写摘要，并可在下方设置站内跳转地址与生效时间。</span>
                     </div>
                     <div class="field w4">
                         <label for="ctStart">生效时间</label>
@@ -957,7 +958,7 @@
         var CT_ROWS = [];
         var CT_EDIT = '';
 
-        var CT_TYPE_LABEL = { ANNOUNCE: '公告', HOT: '热点', KEY_PROJECT: '重点课题' };
+        var CT_TYPE_LABEL = { ANNOUNCE: '公告', HOT: '热点文章 / 热门入口', KEY_PROJECT: '重点课题' };
         var CT_STATE_TONE = { '生效中': 'green', '未开始': 'amber', '已过期': 'gray' };
 
         function ctNotice(text, bad) {

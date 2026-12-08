@@ -178,8 +178,9 @@ public class ApiController {
     /** 按模块和名称/编码搜索完整的同步变量字典。 */
     @GetMapping("/variables/search")
     public Map<String, Object> searchVariables(@RequestParam String module,
-                                               @RequestParam String q) {
-        return variables.search(module, q);
+                                               @RequestParam String q,
+                                               @RequestParam(defaultValue = "false") boolean exactCode) {
+        return variables.search(module, q, exactCode);
     }
 
     /**

@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>科研课题 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=6.8">
+    <link rel="stylesheet" href="/css/app.css?v=6.9">
 </head>
 <body>
 
@@ -21,6 +21,9 @@
                      隐藏不是鉴权（接口自己校验），但不隐藏的代价是每个
                      研究助理点一次就吃一次 403 —— 看起来像功能坏了。 -->
                 <button class="btn" id="scanBtn" type="button" hidden>扫描里程碑</button>
+                <select id="projectTagFilter" title="按主题标签筛选课题">
+                    <option value="">全部主题标签</option>
+                </select>
                 <button class="btn btn-primary" id="newBtn" type="button">新建课题</button>
             </div>
         </div>
@@ -271,8 +274,13 @@
 
             var data;
             var due = document.getElementById('dueFilter').value;
+            var tag = document.getElementById('projectTagFilter').value;
+            var params = new URLSearchParams();
+            if (due) params.set('due', due);
+            if (tag) params.set('tag', tag);
             try {
-                data = await CCR.api('/api/projects' + (due ? '?due=' + encodeURIComponent(due) : ''));
+                data = await CCR.api('/api/projects' +
+                    (params.toString() ? '?' + params.toString() : ''));
             } catch (e) {
                 document.getElementById('noticeSlot').innerHTML = '';
                 document.getElementById('noticeSlot').appendChild(
@@ -332,7 +340,9 @@
             if (!rows.length) {
                 // 筛选为空 ≠ 一个课题都没有：文案必须分开，
                 // 否则「已逾期」筛出 0 条时会显示「还没有课题，点右上角新建」。
-                document.getElementById('tableSlot').innerHTML = due
+                document.getElementById('tableSlot').innerHTML = tag
+                    ? '<div class="empty">没有匹配当前标签和筛选条件的课题。</div>'
+                    : due
                     ? '<div class="empty">' +
                       '<div class="t">没有符合筛选条件的课题</div>' +
                       '<div class="d">' +
@@ -390,6 +400,11 @@
                     (p.description
                         ? '<div class="cell-sub">' + CCR.escape(p.description) + '</div>'
                         : '') +
+                    ((p.tags || []).length
+                        ? '<div class="cell-sub">' + p.tags.map(function (tag) {
+                            return '<span class="tag tag-' + CCR.escape(tag.tagColor || 'gray') + '">' +
+                                CCR.escape(tag.tagName) + '</span>';
+                        }).join(' ') + '</div>' : '') +
                     '<div class="cell-code">' + CCR.escape(code) + '</div></td>' +
                     '<td>' + (p.ownerName ? CCR.escape(p.ownerName) : CCR.dash) + '</td>' +
                     '<td>' + sel + '</td>' +
@@ -410,6 +425,8 @@
                         : CCR.dash) + '</td>' +
                     '<td><a class="link-btn" href="/app/workspace?code='
                         + encodeURIComponent(code) + '">工作台</a>'
+                        + ' <a class="link-btn" href="/app/topics?tagProject='
+                        + encodeURIComponent(code) + '#resourceTagCard">标签</a>'
                         + ' <button class="link-btn" data-del="' + CCR.escape(code) + '">删除</button></td>' +
                     // 里程碑列只在筛选时出现：不筛选时这一列全是空的，
                     // 白占 150px 并把「进度」挤出首屏。
@@ -510,6 +527,17 @@
 
         (async function () {
             var session = await CCR.shell('projects');
+            try {
+                var topicData = await CCR.api('/api/topics');
+                var tagSelect = document.getElementById('projectTagFilter');
+                tagSelect.innerHTML = '<option value="">全部主题标签</option>' +
+                    (topicData.tags || []).map(function (tag) {
+                        return '<option value="' + CCR.escape(tag.tagCode) + '">' +
+                            CCR.escape(tag.tagName) + '</option>';
+                    }).join('');
+            } catch (e) {
+                document.getElementById('projectTagFilter').hidden = true;
+            }
             await load();
 
             if (session && session.role === 'ADMIN') {
@@ -525,6 +553,7 @@
             // 前端筛会漏：筛选条件是"未完成且已排期的最早一步"，
             // 那一步可能不在当前这一页的行里。
             document.getElementById('dueFilter').addEventListener('change', load);
+            document.getElementById('projectTagFilter').addEventListener('change', load);
 
             document.getElementById('projectForm').addEventListener('submit', async function (e) {
                 e.preventDefault();

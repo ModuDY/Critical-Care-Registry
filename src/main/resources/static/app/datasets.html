@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>数据集 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=6.8">
+    <link rel="stylesheet" href="/css/app.css?v=6.9">
 </head>
 <body>
 
@@ -17,6 +17,9 @@
                 <p class="page-desc">数据分层与研究宽表。</p>
             </div>
             <div class="page-actions" id="pageActions">
+                <select id="datasetTagFilter" title="按主题标签筛选数据集">
+                    <option value="">全部主题标签</option>
+                </select>
                 <button class="btn btn-primary" id="buildBtn" type="button">构建数据集</button>
             </div>
         </div>
@@ -393,12 +396,14 @@
             slot.innerHTML = '';
 
             CCR.skeleton.band(document.getElementById('kpis'), 4);
-            CCR.skeleton.table(document.getElementById('tableSlot'), 7,
+            CCR.skeleton.table(document.getElementById('dsSlot'), 7,
                 [10, 22, 12, 14, 16, 10]);
 
             var data;
             try {
-                data = await CCR.api('/api/datasets');
+                var tag = document.getElementById('datasetTagFilter').value;
+                data = await CCR.api('/api/datasets' +
+                    (tag ? '?tag=' + encodeURIComponent(tag) : ''));
             } catch (e) {
                 slot.appendChild(CCR.errorNotice('数据集信息加载失败：' + (e.detail || e.message)));
                 return;
@@ -493,8 +498,10 @@
             if (!rows.length) {
                 document.getElementById('dsSlot').innerHTML =
                     '<div class="empty">' +
-                    '<div class="t">还没有构建过数据集</div>' +
-                    '<div class="d">在「队列检索」确定研究队列后，可保存为数据集供后续分析。</div></div>';
+                    (tag ? '<div class="t">没有匹配当前标签的数据集</div>' :
+                        '<div class="t">还没有构建过数据集</div>' +
+                        '<div class="d">在「队列检索」确定研究队列后，可保存为数据集供后续分析。</div>') +
+                    '</div>';
                 return;
             }
 
@@ -526,6 +533,11 @@
                     (r.description
                         ? '<div class="cell-sub">' + CCR.escape(r.description) + '</div>'
                         : '') +
+                    ((r.tags || []).length
+                        ? '<div class="cell-sub">' + r.tags.map(function (tag) {
+                            return '<span class="tag tag-' + CCR.escape(tag.tagColor || 'gray') + '">' +
+                                CCR.escape(tag.tagName) + '</span>';
+                        }).join(' ') + '</div>' : '') +
                     '<div class="cell-code">' + CCR.escape(code) + '</div></td>' +
                     '<td>' + (r.projectCode
                         ? '<span class="num" style="font-size:12px">' + CCR.escape(r.projectCode) + '</span>'
@@ -549,6 +561,8 @@
                         ? '<button class="link-btn" data-preview="' + CCR.escape(code) + '">预览</button>'
                             + ' <button class="link-btn" data-export="' + CCR.escape(code) + '">导出</button>'
                         : '<span class="muted" style="font-size:12px">—</span>') +
+                    ' <a class="link-btn" href="/app/topics?tagDataset=' +
+                        encodeURIComponent(code) + '#resourceTagCard">标签</a>' +
                     ' <button class="link-btn" data-drop="' + CCR.escape(code) + '">删除</button>' +
                     '</td></tr>';
             });
@@ -958,6 +972,18 @@
 
         (async function () {
             await CCR.shell('datasets');
+            try {
+                var topicData = await CCR.api('/api/topics');
+                var tagSelect = document.getElementById('datasetTagFilter');
+                tagSelect.innerHTML = '<option value="">全部主题标签</option>' +
+                    (topicData.tags || []).map(function (tag) {
+                        return '<option value="' + CCR.escape(tag.tagCode) + '">' +
+                            CCR.escape(tag.tagName) + '</option>';
+                    }).join('');
+            } catch (e) {
+                document.getElementById('datasetTagFilter').hidden = true;
+            }
+            document.getElementById('datasetTagFilter').addEventListener('change', loadAll);
 
             // 课题上下文先就位：页头口径条与「条件来自课题快照」那句说明
             // 都要用它，而且要在用户第一次看见表单之前填好——

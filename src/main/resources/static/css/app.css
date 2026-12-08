@@ -2588,6 +2588,35 @@ td.num, th.num { text-align: right; }
 
 .hs-tag:hover { border-color: var(--accent-line); color: var(--accent); }
 
+.hs-saved-item {
+    display: inline-flex;
+    align-items: center;
+}
+
+.hs-tag-kind {
+    margin-left: 7px;
+    color: var(--muted);
+    font-size: 10px;
+}
+
+.hs-remove {
+    margin-left: -25px;
+    width: 22px;
+    height: 22px;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--muted);
+    cursor: pointer;
+    opacity: .65;
+}
+
+.hs-remove:hover {
+    background: rgba(255, 255, 255, .1);
+    color: var(--text-2);
+    opacity: 1;
+}
+
 /* ---- 快捷入口行 ----
    四列等宽，图标 + 主文字 + 副文字横排（与效果图一致）：
    横排比竖排少占 40% 高度，首屏因此能多出半张数带。 */

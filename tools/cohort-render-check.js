@@ -169,7 +169,16 @@ function settle(rounds) {
     querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
 }
 
-function build(payloads, pageHtml, search) {
+/**
+ * @param {Object} payloads 各接口的样例响应
+ * @param {string} pageHtml 页面原文（读初始 hidden/disabled 用）
+ * @param {string} search location.search
+ * @param {string=} patch 可选：替换页面脚本里的一段源码。
+ *   用来把某一道守卫**恒等化**（如让往返校验恒返回 true），
+ *   从而单独验前面那几道守卫自己挡不挡得住 —— 否则它们永远被第三关兜底，
+ *   删掉了也不会有任何断言变红（QA 的 M6/M7 就是这样穿过两道门禁的）。
+ */
+function build(payloads, pageHtml, search, patch) {
     const els = {};
     // 静态 HTML 上写死的初始属性必须搬进桩里。否则 `<span id="obsMatchWrap" hidden>`
     // 在桩里就是「可见」的，而断言「首屏不显示『且/或』」会被桩判成失败——
@@ -273,7 +282,15 @@ function build(payloads, pageHtml, search) {
         }
     };
     vm.createContext(sandbox);
-    const done = vm.runInContext(script, sandbox);
+    let src = script;
+    if (patch) {
+        // 找不到锚点就抛：桩若悄悄没打上，断言会白过，比测不到更糟
+        if (src.indexOf(patch.from) < 0) {
+            throw new Error('补丁锚点不存在：' + patch.from.slice(0, 60));
+        }
+        src = src.replace(patch.from, patch.to);
+    }
+    const done = vm.runInContext(src, sandbox);
     return { els, get, apiCalls, done, sandbox, chartCalls };
 }
 
@@ -873,6 +890,243 @@ const COHORT = {
         ok(envSortOnly.get('noticeSlot').children.length === 1
             && envSortOnly.get('noticeSlot').children[0].innerHTML.indexOf('全库口径') >= 0,
             '只带排序字段时说清「下面是全库口径」');
+
+        // ---- 14g2. 只含空容器：语义等于全库，必须与「只带排序」同口径提示 ----
+        //
+        // 【这条守的是什么】hasRealFilter 只看「有没有非排序键」，不看值。于是
+        // 空数组/空串会判成「有条件」进入回填分支，可 collect() 对它们不产出
+        // 字段 —— 往返校验拿空对象比空对象判为通过，于是按无条件下发、出全库
+        // 6,623 条，而页首一句提示都没有。问题不在降级，在于静默：读者看到
+        // 6,623 条且无提示，只会认为「链接带来的条件就是这些」。
+        //
+        // 它们不是坏链接而是「真的没有筛人条件」：keyword:"" 本来就是空条件，
+        // genders:[] 的语义是「男女都不限」。故走与排序同一条 sortOnly 提示。
+        const noScreening2 = noScreening;
+        for (const [label, f] of [
+            ['诊断是空数组', { diagnosisKeywords: [] }],
+            ['观察项是空数组', { observations: [] }],
+            ['检验是空数组', { labs: [] }],
+            ['性别是空数组', { genders: [] }],
+            ['关键词是空串', { keyword: '' }],
+            ['用药是空串', { drugKeyword: '' }],
+            ['关键词是纯空白', { keyword: '   ' }],
+            ['只有连接方式、没有配对数组', { diagnosisMode: 'ANY' }],
+            ['只有观察项连接方式', { observationMatch: 'ANY' }],
+            ['只有检验连接方式', { labMatch: 'ANY' }],
+            ['onlyDeceased 为 false（collect 不产出）', { onlyDeceased: false }],
+            // 混合：空容器 + 排序，仍无筛人条件
+            ['空数组配排序', { diagnosisKeywords: [], sortBy: 'sofa' }]
+        ]) {
+            const envE = build({
+                variables: VARIABLES, obsStats: OBS_STATS, labStats: LAB_STATS,
+                funnel: FUNNEL, cohort: COHORT
+            }, html, '?filter=' + encodeURIComponent(JSON.stringify(f)));
+            await envE.done;
+            await settle();
+            const cE = envE.apiCalls.filter((p) => p.indexOf('/api/cohort') === 0
+                && p.indexOf('funnel') < 0);
+            // ① 绝不能静默：必须有一条提示（这是本组的唯一硬要求）
+            const slotE = envE.get('noticeSlot');
+            ok(slotE.children.length === 1,
+                '空容器必须有提示（不得静默出全库）：' + label,
+                '提示 ' + slotE.children.length + ' 条');
+            const textE = slotE.children.length ? slotE.children[0].innerHTML : '';
+            ok(textE.indexOf('全库口径') >= 0,
+                '空容器的提示必须写明「下面是全库口径」：' + label, textE.slice(0, 90));
+            // ② 提示语义是「真的没有筛人条件」，不是「链接坏了」
+            ok(textE.indexOf('无法还原') < 0 && textE.indexOf('加载失败') < 0,
+                '空容器不得说成「无法还原」或「加载失败」（它不是坏链接）：' + label,
+                textE.slice(0, 90));
+            // ③ 行为与只带排序一致：无条件下发、不白屏
+            ok(cE.length >= 1 && noScreening2(cE[0]),
+                '空容器按无条件下发：' + label, cE[0]);
+            ok(envE.get('total').textContent.indexOf('523') >= 0,
+                '空容器时结果照常渲染（不白屏）：' + label,
+                envE.get('total').textContent);
+        }
+
+        // ---- 14g3. 空容器不得被当成「有条件」而启用出口 ----
+        // 出口一旦可用，用户点过去带的是空条件 = 下一页又是全库。
+        const envE2 = build({
+            variables: VARIABLES, obsStats: OBS_STATS, labStats: LAB_STATS,
+            funnel: FUNNEL, cohort: COHORT
+        }, html, '?filter=' + encodeURIComponent(JSON.stringify({ genders: [] })));
+        await envE2.done;
+        await settle();
+        ok(envE2.get('toDatasets').disabled === true,
+            '空容器时出口禁用（没有可带走的条件）');
+        ok((envE2.get('toDatasets').getAttribute('data-href') || '') === '',
+            '空容器时出口不留地址');
+        // 表单里也不该留下任何条件行
+        ok(envE2.get('obsRows').querySelectorAll('.item-row').length === 0
+            && envE2.get('labRows').querySelectorAll('.item-row').length === 0,
+            '空容器时不建项目条件行');
+
+        // ---- 14g3b. 关键词首尾带空格：有内容，不是空容器 ----
+        // 它必须走「往返校验」降级（有提示），而不是被空容器判据当成
+        // 「没有条件」——两条路径的提示文案不同，混了就会把一类真缺陷
+        // （条件走样）误报成另一类（条件为空）。这里把两者分开钉住。
+        const envSp = build({
+            variables: VARIABLES, obsStats: OBS_STATS, labStats: LAB_STATS,
+            funnel: FUNNEL, cohort: COHORT
+        }, html, '?filter=' + encodeURIComponent(JSON.stringify({ keyword: ' P1 ' })));
+        await envSp.done;
+        await settle();
+        const spText = envSp.get('noticeSlot').children.length
+            ? envSp.get('noticeSlot').children[0].innerHTML : '';
+        ok(spText.indexOf('无法还原') >= 0,
+            '首尾带空格的关键词走「无法还原」降级（不是「没有条件」）', spText.slice(0, 100));
+        ok(envSp.get('noticeSlot').children.length === 1
+            && envSp.get('noticeSlot').children[0].className.indexOf('n-warn') >= 0,
+            '首尾带空格时同样给 warn 提示');
+
+        // ---- 14g4. 反向：真的带值时不能被这条新判据误伤 ----
+        // 新判据比 hasRealFilter 严，必须钉住它没有宽到把真条件判成空。
+        for (const [label, f] of [
+            ['只带一个数值', { ageMin: 18 }],
+            ['只带一个日期', { inDepartFrom: '2025-01-01' }],
+            ['只带一个诊断词', { diagnosisKeywords: ['脓毒症'] }],
+            ['只带一个性别', { genders: ['男'] }],
+            ['只带 onlyDeceased', { onlyDeceased: true }],
+            ['只带一项观察项', { observations: [{ itemCode: 'oi_cvp', min: 10 }] }],
+            ['只带一项检验', { labs: [{ itemCode: '502229', min: 120 }] }],
+            ['关键词有内容', { keyword: 'P1' }]
+        ]) {
+            const envT = build({
+                variables: VARIABLES, obsStats: OBS_STATS, labStats: LAB_STATS,
+                funnel: FUNNEL, cohort: COHORT
+            }, html, '?filter=' + encodeURIComponent(JSON.stringify(f)));
+            await envT.done;
+            await settle();
+            const cT = envT.apiCalls.filter((p) => p.indexOf('/api/cohort') === 0
+                && p.indexOf('funnel') < 0);
+            ok(cT.length >= 1 && !noScreening2(cT[0]),
+                '真条件不得被空容器判据误伤：' + label, cT[0]);
+            ok(envT.get('noticeSlot').children.length === 0,
+                '真条件不得弹提示：' + label,
+                String(envT.get('noticeSlot').children.length));
+        }
+
+        // ---- 14i2. 第一关的诊断词守卫：把第三关恒等化后单独验 ----
+        //
+        // 【为什么必须这么做】诊断词守卫（首尾空格 / 含分隔符 / 重复项）目前
+        // 靠往返校验兜底：守卫删掉时，回填后 collect() 读回来的词与原文不同，
+        // 第三关照样会降级 —— 行为上仍安全，但**没有任何断言守着这道守卫**。
+        // QA 实测删掉它 render-check 0 FAIL、e2e 0 FAIL。
+        //
+        // 风险是真的：守卫缺失 + 往返校验被绕过（M1+M6 组合）时，重复诊断被
+        // 去重、ANY 被改成 ALL、含分隔符的词被劈开，页面照出 523 条且无提示。
+        // 这里把往返校验恒等化，让第一关独自面对这几类输入。
+        const NO_ROUNDTRIP = {
+            from: 'if (!filterRoundTripped(entryFilterPending, collect())) {',
+            to: 'if (false) {'
+        };
+        for (const [label, f, why] of [
+            ['诊断词首尾带空格', { diagnosisKeywords: [' 脓毒症 '] },
+                'collect 会 trim，条件被悄悄收紧/放宽'],
+            ['诊断词含逗号', { diagnosisKeywords: ['脓毒症,急性肾损伤'] },
+                '回填后被 diagList 劈成两个词，ANY/ALL 语义全变'],
+            ['诊断词含顿号', { diagnosisKeywords: ['脓毒症、急性肾损伤'] },
+                '同上'],
+            ['诊断词重复', { diagnosisKeywords: ['脓毒症', '脓毒症'] },
+                'diagList 去重后少一个词']
+        ]) {
+            const envG = build({
+                variables: VARIABLES, obsStats: OBS_STATS, labStats: LAB_STATS,
+                funnel: FUNNEL, cohort: COHORT
+            }, html, '?filter=' + encodeURIComponent(JSON.stringify(f)), NO_ROUNDTRIP);
+            await envG.done;
+            await settle();
+            const cG = envG.apiCalls.filter((p) => p.indexOf('/api/cohort') === 0
+                && p.indexOf('funnel') < 0);
+            // 第一关必须自己挡住：无条件下发 + 有提示
+            ok(cG.length >= 1 && noScreening(cG[0]),
+                '第一关独立挡住诊断词走样：' + label, cG[0] || '(无请求)');
+            const gText = envG.get('noticeSlot').children.length
+                ? envG.get('noticeSlot').children[0].innerHTML : '';
+            ok(envG.get('noticeSlot').children.length === 1
+                && gText.indexOf('无法还原') >= 0 && gText.indexOf('全库口径') >= 0,
+                '第一关挡住时给「无法还原 + 全库口径」提示：' + label,
+                gText.slice(0, 90) || '(无提示)');
+            // 不得把走样的条件带出去：523 条会看起来像筛过了
+            ok(envG.get('total').textContent.indexOf('523') < 0
+                || noScreening(cG[0] || ''),
+                '走样的诊断不得被当成筛过的结果：' + label,
+                envG.get('total').textContent);
+            // 表单必须清空：留半份走样条件，提示与实际请求对不上
+            ok(envG.get('diagnosisKeywords').value === '',
+                '第一关挡住时表单不留半份条件：' + label,
+                envG.get('diagnosisKeywords').value);
+        }
+
+        // ---- 14i3. 第一关的数值类型守卫：同样单独验 ----
+        // QA 实测 M7（删数值类型校验）穿过两道门禁。字符串数值会被
+        // <input type="number"> 收下或清掉，两种都不是链接里的原意。
+        for (const [label, f] of [
+            ['年龄下限是字符串', { ageMin: '18' }],
+            ['年龄下限是 null', { ageMin: null }],
+            ['年龄下限是布尔', { ageMin: true }],
+            ['年龄下限是数组', { ageMin: [18] }],
+            ['SOFA 上限是字符串', { sofaMax: '24' }],
+            ['观察项下限是字符串', { observations: [{ itemCode: 'oi_cvp', min: '10' }] }],
+            ['检验时间窗是字符串', { labs: [{ itemCode: '502229', withinHours: '24' }] }]
+        ]) {
+            const envN = build({
+                variables: VARIABLES, obsStats: OBS_STATS, labStats: LAB_STATS,
+                funnel: FUNNEL, cohort: COHORT
+            }, html, '?filter=' + encodeURIComponent(JSON.stringify(f)), NO_ROUNDTRIP);
+            await envN.done;
+            await settle();
+            const cN2 = envN.apiCalls.filter((p) => p.indexOf('/api/cohort') === 0
+                && p.indexOf('funnel') < 0);
+            ok(cN2.length >= 1 && noScreening(cN2[0]),
+                '第一关独立挡住数值类型走样：' + label, cN2[0] || '(无请求)');
+            const nText = envN.get('noticeSlot').children.length
+                ? envN.get('noticeSlot').children[0].innerHTML : '';
+            ok(envN.get('noticeSlot').children.length === 1
+                && nText.indexOf('无法还原') >= 0,
+                '数值类型走样时给「无法还原」提示：' + label, nText.slice(0, 90) || '(无提示)');
+            ok(envN.get('ageMin').value === '' && envN.get('sofaMax').value === '',
+                '数值类型走样时表单不留半份条件：' + label,
+                envN.get('ageMin').value + '/' + envN.get('sofaMax').value);
+        }
+
+        // ---- 14i4. 反向：合法数值不得被类型守卫误伤 ----
+        // 类型守卫删掉会放行坏值，但它也可能是被写严了 —— 把 0 和小数也拦掉
+        // 就成了新缺陷。0 与小数都是 collect() 会原样产出的值。
+        for (const [label, f] of [
+            ['年龄下限是 0（不是空值）', { ageMin: 0 }],
+            ['停留下限是 0.5（小数）', { losDaysMin: 0.5 }],
+            ['SOFA 上限是 24', { sofaMax: 24 }],
+            // 两个不同的词 + ANY 是完全合法的输入（正是场景 A 的形状）。
+            // 诊断守卫拦它就是新缺陷 —— 单项化只发生在「回填后词数变了」时，
+            // 那是往返校验的事，不是第一关的事。
+            ['两个不同的诊断词配 ANY', { diagnosisKeywords: ['脓毒症', '急性肾损伤'], diagnosisMode: 'ANY' }],
+            ['两个不同的诊断词配 ALL', { diagnosisKeywords: ['脓毒症', '急性肾损伤'], diagnosisMode: 'ALL' }]
+        ]) {
+            const envOk = build({
+                variables: VARIABLES, obsStats: OBS_STATS, labStats: LAB_STATS,
+                funnel: FUNNEL, cohort: COHORT
+            }, html, '?filter=' + encodeURIComponent(JSON.stringify(f)), NO_ROUNDTRIP);
+            await envOk.done;
+            await settle();
+            const cOk = envOk.apiCalls.filter((p) => p.indexOf('/api/cohort') === 0
+                && p.indexOf('funnel') < 0);
+            ok(cOk.length >= 1 && !noScreening(cOk[0]),
+                '合法数值不得被类型守卫误伤：' + label, cOk[0] || '(无请求)');
+            ok(envOk.get('noticeSlot').children.length === 0,
+                '合法数值不得弹提示：' + label,
+                String(envOk.get('noticeSlot').children.length));
+            // 诊断连接方式必须原样带回：ANY 被悄悄改成 ALL 会换掉整个人群
+            if (f.diagnosisMode) {
+                const sent = JSON.parse(decodeURIComponent(
+                    (/filter=([^&]+)/.exec(cOk[0]) || [])[1] || '{}'));
+                ok(sent.diagnosisMode === f.diagnosisMode
+                    && (sent.diagnosisKeywords || []).length === 2,
+                    '诊断连接方式与词数原样带回：' + label,
+                    JSON.stringify(sent.diagnosisKeywords) + '/' + sent.diagnosisMode);
+            }
+        }
 
         // ---- 14h. 无 filter 参数：行为与现在完全一致 ----
         // 这一页仍要支持「不建课题先看看数据长什么样」的正当用途。

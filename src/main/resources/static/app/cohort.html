@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>队列检索 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=6.8">
+    <link rel="stylesheet" href="/css/app.css?v=6.9">
 </head>
 <body>
 
@@ -18,6 +18,8 @@
         </div>
         <div class="page-actions">
             <button class="btn" id="bindCohort" type="button" hidden>存为本课题队列</button>
+            <button class="btn" id="saveSearchBtn" type="button" disabled
+                    title="完成一次有效查询后可保存常用条件">保存常用条件</button>
             <!-- 「生成 Table 1」是描边按钮、「保存为数据集」是实心按钮：
                  两者都是结果的下游，但前者是「看一眼」、后者是「落一件东西」。
                  实心留给会产出资产的那个，页头因此只突出一个主动作。 -->
@@ -227,6 +229,10 @@
                     -->
                     <div class="field w12" id="obsBlock" hidden>
                         <label for="obsAdd">观察项</label>
+                        <div class="range">
+                            <input id="obsSearch" type="search" placeholder="搜索观察项名称或编码" maxlength="64">
+                            <button id="obsSearchBtn" class="btn btn-sm" type="button">搜索字典</button>
+                        </div>
                         <div id="obsRows" class="item-rows"></div>
                         <div class="item-foot flex-hint-row">
                             <button type="button" id="obsAdd" class="btn btn-sm">＋ 添加观察项</button>
@@ -255,6 +261,10 @@
                     -->
                     <div class="field w12" id="labBlock" hidden>
                         <label for="labAdd">检验</label>
+                        <div class="range">
+                            <input id="labSearch" type="search" placeholder="搜索检验名称或编码" maxlength="64">
+                            <button id="labSearchBtn" class="btn btn-sm" type="button">搜索字典</button>
+                        </div>
                         <div id="labRows" class="item-rows"></div>
                         <div class="item-foot flex-hint-row">
                             <button type="button" id="labAdd" class="btn btn-sm">＋ 添加检验项目</button>
@@ -1106,7 +1116,7 @@
             document.getElementById('projOpen').hidden = obs > 0 && lab > 0;
         }
 
-        function addItemRow(kind) {
+        function addItemRow(kind, preferredCode) {
             var list = ITEMS[kind];
             var box = itemBox(kind);
             if (!list.length) {
@@ -1127,7 +1137,8 @@
             row.innerHTML =
                 '<select class="item-code">'
                     + list.map(function (it) {
-                        return '<option value="' + CCR.escape(it.code) + '">'
+                        return '<option value="' + CCR.escape(it.code) + '"' +
+                            (it.code === preferredCode ? ' selected' : '') + '>'
                             + CCR.escape(itemOptionLabel(it, kind)) + '</option>';
                     }).join('')
                 + '</select>'
@@ -1150,6 +1161,41 @@
             });
             syncRow(row);
             refreshItemFoot(kind);
+        }
+
+        async function searchItems(kind) {
+            var prefix = kind === 'lab' ? 'lab' : 'obs';
+            var input = document.getElementById(prefix + 'Search');
+            var query = input.value.trim();
+            if (query.length < 2) {
+                input.setCustomValidity('请输入至少两个字符');
+                input.reportValidity();
+                return;
+            }
+            input.setCustomValidity('');
+            var btn = document.getElementById(prefix + 'SearchBtn');
+            btn.disabled = true;
+            try {
+                var d = await CCR.api('/api/variables/search?module=' + encodeURIComponent(kind)
+                    + '&q=' + encodeURIComponent(query));
+                if (d.error) throw new Error(d.error);
+                var matches = d.items || [];
+                if (!matches.length) {
+                    input.setCustomValidity('未找到匹配的项目');
+                    input.reportValidity();
+                    return;
+                }
+                matches.forEach(function (item) {
+                    if (!findItem(kind, item.code)) ITEMS[kind].push(item);
+                });
+                addItemRow(kind, matches[0].code, matches);
+                input.value = '';
+            } catch (e) {
+                input.setCustomValidity(e.detail || e.message);
+                input.reportValidity();
+            } finally {
+                btn.disabled = false;
+            }
         }
 
         /** 清空某一块的全部条件行（表单 reset 不会动动态添加的行） */
@@ -2078,6 +2124,74 @@
             return false;
         }
 
+        /**
+         * 这组条件按 {@code collect()} 的口径，会不会真的产出筛人字段。
+         *
+         * <p><b>为什么 hasRealFilter 不够：</b>那个函数只看「有没有非排序键」，
+         * 不看值。于是 {@code {"genders":[]}} / {@code {"keyword":""}} /
+         * {@code {"diagnosisKeywords":[]}} 都会判成「有条件」而进入回填分支，
+         * 可 {@code collect()} 对空数组与空串一律不产出字段 —— 往返校验拿一个
+         * 空对象去比空对象，判为通过，于是按无条件下发、出全库 6,623 条，
+         * <b>而页首一句提示都没有</b>。
+         *
+         * <p>问题不在降级，在于静默：只带排序字段的链接（S14）语义同样等于全库，
+         * 但它明确写了「下面是全库口径」。空容器与它语义等价却漏了提示，
+         * 读者看到 6,623 条且无提示，只会认为「链接带来的条件就是这些」。
+         *
+         * <p>它们不是「坏链接」而是「真的没有筛人条件」：
+         * {@code {"keyword":""}} 本来就是空条件，{@code {"genders":[]}} 的语义是
+         * 「男女都不限」。故不走「无法还原」，而走与排序同一条 sortOnly 提示，
+         * 说法更诚实。
+         *
+         * <p><b>不改动 hasRealFilter 本身</b>：它还守着两个出口的禁用态，而
+         * lastFilter 永远来自 collect()、本就不含空容器，两种判据在真实数据上
+         * 等价；只让入口参数这一处用更严的判据，不去动已有断言钉住的出口逻辑。
+         *
+         * @param {?Object} f 已过第一关的条件对象
+         * @returns {boolean} true = 至少有一个 collect() 会产出的筛人字段
+         */
+        function hasScreeningValue(f) {
+            if (!f) {
+                return false;
+            }
+            var i;
+            var textKeys = Object.keys(FILTER_TEXT_IDS);
+            for (i = 0; i < textKeys.length; i++) {
+                // collect() 会 trim，空白串与空串一样不产出字段
+                var tv = f[textKeys[i]];
+                if (typeof tv === 'string' && tv.trim() !== '') {
+                    return true;
+                }
+            }
+            var scalars = FILTER_NUM_IDS.concat(FILTER_DATE_IDS);
+            for (i = 0; i < scalars.length; i++) {
+                // 数值与日期只要出现就一定会进 collect()（空串/非法值已在第一关拦掉）
+                if (f[scalars[i]] !== undefined) {
+                    return true;
+                }
+            }
+            // 数组型：空数组不产出字段
+            if (Array.isArray(f.diagnosisKeywords) && f.diagnosisKeywords.length) {
+                return true;
+            }
+            if (Array.isArray(f.genders) && f.genders.length) {
+                return true;
+            }
+            if (Array.isArray(f.observations) && f.observations.length) {
+                return true;
+            }
+            if (Array.isArray(f.labs) && f.labs.length) {
+                return true;
+            }
+            // onlyDeceased 只有 true 会被 collect() 写进去
+            if (f.onlyDeceased === true) {
+                return true;
+            }
+            // 剩下的 diagnosisMode / observationMatch / labMatch 是连接方式，
+            // 不是条件本身：没有配对的数组时 collect() 不会产出它们。
+            return false;
+        }
+
         /* ====================================================================
          * 入口参数 ?filter= —— 从下游页（数据集 / Table 1）回到本页复核时，
          * 把当时带走的条件原样接回来。
@@ -2100,7 +2214,14 @@
             'apache2Min', 'apache2Max', 'kdigoMin', 'kdigoMax',
             'losDaysMin', 'losDaysMax'];
         var FILTER_DATE_IDS = ['inDepartFrom', 'inDepartTo'];
-        /** 必须与结果区的 <select id="sortBy"> 的 option 逐个一致（e2e 有断言钉住） */
+        /**
+         * 必须与结果区的 {@code <select id="sortBy">} 的 option 逐个一致。
+         *
+         * <p><b>不一致会怎样：</b>白名单比 select 多 → 链接里的值能被接受、
+         * 但控件会静默清成空串，而排序不参与往返比对，故不会被拦；
+         * 白名单比 select 少 → 链接整条降级为全库（有提示，偏保守）。
+         * 两个方向都靠 e2e 里那条断言守住，而不是靠这条注释。
+         */
         var SORT_BY_KEYS = ['inDepart', 'losDays', 'age', 'sofa', 'apache2', 'kdigo'];
         var MATCH_MODES = ['ALL', 'ANY'];
         var GENDER_VALUES = ['男', '女'];
@@ -2278,6 +2399,24 @@
          * @param {!Object} f 已过第一关的条件对象
          * @returns {string} 空串 = 可还原；非空 = 不可还原的原因
          */
+        async function loadMissingFilterItems(f) {
+            await Promise.all(Object.keys(ITEM_KINDS).map(async function (key) {
+                var kind = ITEM_KINDS[key];
+                var codes = new Set((f[key] || []).map(function (item) { return item.itemCode; }));
+                for (var code of codes) {
+                    if (findItem(kind, code)) continue;
+                    try {
+                        var d = await CCR.api('/api/variables/search?module=' + encodeURIComponent(kind)
+                            + '&exactCode=true&q=' + encodeURIComponent(code));
+                        var item = (d.items || []).find(function (row) { return row.code === code; });
+                        if (item) ITEMS[kind].push(item);
+                    } catch (e) {
+                        // 后续回填校验会提示无法还原的项目。
+                    }
+                }
+            }));
+        }
+
         function filterUnrepresentable(f) {
             var keys = Object.keys(ITEM_KINDS);
             for (var i = 0; i < keys.length; i++) {
@@ -2502,7 +2641,8 @@
          * 提示在表单下面等于把「这页是全库口径」这句话藏在了最不容易看到的地方。
          *
          * @param {string} reason 条件不可用的原因；空串表示条件可用
-         * @param {boolean=} sortOnly 条件里只有排序字段（等于全库口径）
+         * @param {boolean=} sortOnly 条件里没有任何 collect() 会产出的筛人字段
+         *   （只有排序方式，或只有空数组/空串）—— 语义等于全库口径
          */
         function showEntryFilterNotice(reason, sortOnly) {
             var slot = document.getElementById('noticeSlot');
@@ -2588,6 +2728,13 @@
                 // 条件变了而没重画时会出现「按钮上是旧条件」的地址
                 btn.setAttribute('data-href', ready ? exportHref(it.path) : '');
             });
+            var saveSearch = document.getElementById('saveSearchBtn');
+            if (saveSearch) {
+                saveSearch.disabled = !ready;
+                saveSearch.title = ready
+                    ? '保存本次查询的完整条件，供之后快速套用'
+                    : why;
+            }
         }
 
         /** 绑一次即可：地址从 data-href 读，故每次刷新不需要重绑。 */
@@ -2683,6 +2830,62 @@
                 slot.appendChild(CCR.errorNotice('保存失败：' + (e.detail || e.message)));
                 btn.disabled = false;
                 btn.textContent = old;
+            }
+        }
+
+        async function saveCurrentSearch() {
+            if (!lastFilter || !hasRealFilter(lastFilter)) return;
+            var name = window.prompt('给这组常用队列条件起个名字');
+            if (!name || !name.trim()) return;
+            var btn = document.getElementById('saveSearchBtn');
+            btn.disabled = true;
+            try {
+                var params = new URLSearchParams();
+                params.set('filter', JSON.stringify(lastFilter));
+                var result = await CCR.api('/api/home/searches', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        searchName: name.trim(),
+                        searchType: 'cohort',
+                        paramsJson: params.toString()
+                    })
+                });
+                var slot = document.getElementById('noticeSlot');
+                slot.innerHTML = '';
+                if (!result || !result.ok) {
+                    if (result && /已存在同名/.test(result.message || '')) {
+                        var saved = await CCR.api('/api/home/searches?type=cohort');
+                        var existing = ((saved && saved.rows) || []).filter(function (row) {
+                            return row.searchName === name.trim();
+                        })[0];
+                        if (existing) {
+                            result = await CCR.api('/api/home/searches/' +
+                                encodeURIComponent(existing.searchCode), {
+                                    method: 'PUT',
+                                    headers: { 'Content-Type': 'application/json' },
+                                    body: JSON.stringify({
+                                        searchName: name.trim(), paramsJson: params.toString()
+                                    })
+                                });
+                        }
+                    }
+                    if (!result || !result.ok) {
+                        slot.appendChild(CCR.errorNotice(
+                            (result && result.message) || '保存常用条件失败'));
+                        return;
+                    }
+                }
+                slot.appendChild(CCR.notice('info', '常用条件已保存',
+                    '回到首页的「最近搜索与常用条件」即可再次套用。'));
+            } catch (e) {
+                var slot = document.getElementById('noticeSlot');
+                slot.innerHTML = '';
+                slot.appendChild(CCR.errorNotice('保存常用条件失败：' +
+                    (e.detail || e.message || '网络异常')));
+            } finally {
+                btn.disabled = !lastFilter || !hasRealFilter(lastFilter)
+                    || lastTotal === null || lastTotal < 1;
             }
         }
 
@@ -3338,6 +3541,12 @@
                 btn.addEventListener('click', function () {
                     addItemRow(kind);
                 });
+                var prefix = kind === 'lab' ? 'lab' : 'obs';
+                var search = document.getElementById(prefix + 'Search');
+                search.addEventListener('input', function () { search.setCustomValidity(''); });
+                document.getElementById(prefix + 'SearchBtn').addEventListener('click', function () {
+                    searchItems(kind);
+                });
             });
 
             // 排序移到了结果区，改一次要重排一次。它不进 form.reset()，
@@ -3390,6 +3599,7 @@
                     + CCR.escape(boundCode) + '</b> 框队列</div>';
                 document.getElementById('bindCohort').addEventListener('click', bindCohort);
             }
+            document.getElementById('saveSearchBtn').addEventListener('click', saveCurrentSearch);
 
             // 入口 ?filter=：从数据集 / Table 1 页回本页复核时把条件接回来。
             //
@@ -3409,9 +3619,10 @@
                 var parsed = parseFilterParam(entryFilterRaw);
                 if (!parsed.ok) {
                     showEntryFilterNotice(parsed.reason);
-                } else if (!hasRealFilter(parsed.filter)) {
-                    // 只带排序字段 = 没有筛人条件。照回填不误，但要说清它
-                    // 等于全库，否则读者会把「6,623 条」当成筛过的人数。
+                } else if (!hasScreeningValue(parsed.filter)) {
+                    // 只有排序字段，或只带空数组/空串（collect() 不会产出任何
+                    // 筛人字段）——两者语义都等于全库。照回填不误，但必须说清，
+                    // 否则读者会把「6,623 条」当成筛过的人数。
                     applyFilterToForm(parsed.filter);
                     showEntryFilterNotice('', true);
                 } else {
@@ -3478,6 +3689,7 @@
             // 没有 filter 参数时保持原顺序：首屏结果与字典并行，互不等待。
             if (entryFilterPending) {
                 await itemsReady;
+                await loadMissingFilterItems(entryFilterPending);
                 var why = filterUnrepresentable(entryFilterPending);
                 if (why) {
                     // 字典读失败或该模块为空时，条件里的项目建不出行。

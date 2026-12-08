@@ -731,6 +731,60 @@ function inlineScripts(html) {
         /await render\(\);/.test(elseBranch) && /await itemsReady;/.test(elseBranch),
         '未找到「有 filter / 无 filter」两条并列路径，else 分支: ' + elseBranch.slice(0, 120));
 
+    // 两张白名单必须逐项一致：SORT_BY_KEYS（入口白名单）与 <select id="sortBy">
+    // 的 option 列表。
+    //
+    // 【为什么这条断言必须真的存在】入口代码的注释原本写着「e2e 有断言钉住」，
+    // 但 grep SORT_BY_KEYS 在任何测试文件里 0 命中 —— 注释给了虚假的安全感。
+    // 两张表今天恰好一致所以没出事，但不一致时两个方向都很糟：
+    //   白名单多一项 → 链接里的值被接受、<select> 静默清成空串，而排序不参与
+    //                  往返比对，故不会被拦，用户看到的是「条件丢了」；
+    //   白名单少一项 → 链接整条降级为全库（有提示，偏保守）。
+    // 将来给 <select> 加 option 时，这条断言会红 —— 那正是它该红的时候。
+    const sortByOptions = (entryCohort.match(/<select id="sortBy">([\s\S]*?)<\/select>/) || [])[1] || '';
+    const optionValues = (sortByOptions.match(/<option value="([^"]+)"/g) || [])
+        .map(t => t.replace(/<option value="/, '').replace(/"/, ''));
+    const sortByWhitelist = (entryCohort.match(/var SORT_BY_KEYS = \[([^\]]*)\];/) || [])[1] || '';
+    const whitelistValues = (sortByWhitelist.match(/'([^']+)'/g) || []).map(t => t.replace(/'/g, ''));
+    ok('SORT_BY_KEYS 与 sortBy 下拉的 option 逐项一致',
+        optionValues.length > 0 && whitelistValues.length > 0
+        && optionValues.slice().sort().join('|') === whitelistValues.slice().sort().join('|'),
+        'select: [' + optionValues.join(',') + '] vs 白名单: [' + whitelistValues.join(',') + ']');
+    // 顺序也必须一致：白名单虽不依赖顺序，但顺序漂移通常意味着有人只改了一处
+    ok('SORT_BY_KEYS 与 sortBy 下拉的 option 顺序一致',
+        optionValues.join('|') === whitelistValues.join('|'),
+        'select: [' + optionValues.join(',') + '] vs 白名单: [' + whitelistValues.join(',') + ']');
+    // 白名单里的每一项都必须在页面里真有对应控件，否则回填会静默清值
+    const missingOpts = whitelistValues.filter(v => optionValues.indexOf(v) < 0);
+    ok('SORT_BY_KEYS 每一项在 sortBy 下拉里都存在', missingOpts.length === 0,
+        '下拉里没有: ' + missingOpts.join(','));
+
+    // hasScreeningValue 的判据必须与 collect() 的产出规则同源：
+    // 空容器与只带排序一样等于全库，必须走 sortOnly 提示而不是静默。
+    ok('入口用 hasScreeningValue 判「有没有筛人条件」',
+        /function hasScreeningValue\(f\)/.test(entryCohort)
+        && /else if \(!hasScreeningValue\(parsed\.filter\)\)/.test(entryCohort),
+        '入口仍用 hasRealFilter（空容器会被判成有条件而静默出全库）');
+    // 空容器必须被列进该函数的判据里：逐个字段名钉住，漏一个就是一类静默
+    const hsBody = (entryCohort.match(/function hasScreeningValue\(f\)[\s\S]*?\n        \}/) || [''])[0];
+    const hsRequired = ['diagnosisKeywords', 'genders', 'observations', 'labs', 'onlyDeceased'];
+    const hsMissing = hsRequired.filter(k => !new RegExp('f\\.' + k).test(hsBody));
+    ok('hasScreeningValue 覆盖全部数组型与布尔型字段', hsMissing.length === 0,
+        '判据漏了: ' + hsMissing.join(',') + ' / 函数体长度 ' + hsBody.length);
+    // 空数组判据必须真的在比较 length：只判 Array.isArray 会把 [] 判成有条件
+    ok('空数组按 length 判空（不是只看 Array.isArray）',
+        /Array\.isArray\(f\.diagnosisKeywords\) && f\.diagnosisKeywords\.length/.test(hsBody)
+        && /Array\.isArray\(f\.genders\) && f\.genders\.length/.test(hsBody)
+        && /Array\.isArray\(f\.observations\) && f\.observations\.length/.test(hsBody)
+        && /Array\.isArray\(f\.labs\) && f\.labs\.length/.test(hsBody),
+        '存在「只判类型不判长度」的数组判据');
+    // 文本型必须 trim 后判空：纯空白串 collect() 一样不产出字段
+    ok('文本型条件按 trim 后判空',
+        /tv\.trim\(\) !== ''/.test(hsBody), '未按 trim 判空');
+    // onlyDeceased 只有 true 会进 collect()
+    ok('onlyDeceased 只认 true（false 不算筛人条件）',
+        /f\.onlyDeceased === true/.test(hsBody));
+
     const uxProjects = fs.readFileSync(path.join(STATIC, 'app/projects.html'), 'utf8');
     ok('课题表有横向滚动容器', /table-wrap.*project-table/.test(uxProjects));
     ok('课题表窄屏收起次要列', /@media \(max-width: 1100px\)/.test(uxProjects)
