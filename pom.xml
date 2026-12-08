@@ -296,13 +296,36 @@
          合计全套 2031 项 0 失败，门禁 9/9。v1.5.0 的包已在 12-04 10:07 出过
          （git d97832c），按 §1.5 不得同号覆盖重打。 -->
     <!--
-         v1.7.0（MINOR，开发中）：Table 1 新增合并症、感染部位、入科 24h 乳酸、
-         血管活性药使用与机械通气标志。取数来自既有 fact_diagnosis / fact_bloodgas /
-         fact_medication / fact_observation，零 DDL、零接口破坏；新增变量与脚注
-         属「新增功能、向后兼容」，按规范 §1.2 升 MINOR。v1.6.0 的包已出过，
-         按 §1.5 不得同号覆盖。
-    -->
-    <version>1.7.0-SNAPSHOT</version>
+         v1.7.0（MINOR）：自 v1.6.0（e5d09e1）以来 24 个提交。
+
+         ① Table 1 新增合并症、感染部位、入科 24h 乳酸、血管活性药使用与机械通气
+            标志（f69c81d）。取数来自既有 fact_diagnosis / fact_bloodgas /
+            fact_medication / fact_observation，零 DDL、零接口破坏。
+
+         ② 队列新增分析单位与索引病例（914a13c / fb08454）：让研究者决定分析单位
+            是患者、住院次还是 ICU 停留，索引病例是首次 ICU 暴露还是首次发病事件。
+            这是脓毒症 / AKI / 机械通气类研究的基本选择，此前只有「停留数」与
+            「去重患者数」两个只读数字。
+
+         ③ 住院天数筛选（0becb20）：cohort 页新增「住院天数（已出院）」上下限。
+            DM8 侧用 DATEDIFF(SECOND, ...)/86400.0 —— 该单位此前仓库零先例、
+            文档只覆盖 HOUR/MINUTE，已在达梦 8.1.4.80 真库实测可用。
+
+         ④ 课题伦理与方案合规字段（9e00162 / 8606180，042 加列 + 043 修订记录表）。
+
+         ⑤ 变量字典补全量搜索（7be3017）、队列页 filter 回填（17834ca，修「从
+            数据集页返回复核时筛选条件丢失、页面按全库口径下发」的高危缺陷）。
+
+         ⑥ 标签读写权限分开判（a0abbc8 / 4a8802c）：堵住「未配置成员的课题」
+            被写入标签的洞，写侧改 fail-closed。
+
+         ⑦ filterJson 补齐 11 个漏字段 + esc() 修控制字符转义（87d554e）。
+
+         全套 2183 项 0 失败 0 错误 9 跳过；门禁 9/9。
+         9 项 skip 为 AnalysisUnitDenominatorTest 真库项，已在达梦真库单独验过
+         （8 例 7 绿 1 skip，恒等式 unitTotal==patientTotal 在 75 名患者上成立）。
+         v1.6.0 的包已出过，按 §1.5 不得同号覆盖。 -->
+    <version>1.7.0</version>
     <name>zing-ccr-platform</name>
     <description>重症医学临床科研数据平台（CCR）· 单容器应用（配置驱动多库）</description>
 
