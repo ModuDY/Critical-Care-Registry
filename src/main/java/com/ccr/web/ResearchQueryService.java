@@ -385,19 +385,38 @@ public class ResearchQueryService {
             // 批号必须在这里定下来并一路传进编译，不能等聚合时再说。
             String b = batch != null ? batch : DerivedSnapshot.resolve(c, db);
 
-            com.ccr.web.cohort.CohortFilterSql.Compiled where =
+            // 【三个分母必须来自两份 WHERE，缺一不可 —— 这是本轮最容易做错的一处】
+            //
+            // whereClinical 只含临床条件：total / patientTotal / 三条覆盖率用它，
+            // 语义与改动前逐字节相同。
+            // whereUnit = 临床条件 + 分析单位/索引：只有 unitTotal 用它。
+            //
+            // 【为什么不能图省事让三者共用 whereUnit】
+            // 那样 patientTotal 也会被索引谓词过滤，于是
+            // 「命中条件的患者数」与「命中条件且留下首次的患者数」永远是同一个集合：
+            //   · first_eligible 要求的 unitTotal == patientTotal 恒真；
+            //   · first_stay     要求的 unitTotal <= patientTotal 也恒真（两边相等）。
+            // 两条验收判据同时失去验证能力，而「两种索引被实现成了同一个」
+            // 这种最该被发现的错误一条断言都不会红。
+            //
+            // 【两份条件不会分叉】它们出自 compileSteps 的同一个私有重载，
+            // 差别只在 withUnit 这一个显式开关上（见 compileClinicalOnly 的注释）。
+            com.ccr.web.cohort.CohortFilterSql.Compiled whereClinical =
+                    com.ccr.web.cohort.CohortFilterSql.compileClinicalOnly(filter, db, mysql, b);
+            com.ccr.web.cohort.CohortFilterSql.Compiled whereUnit =
                     com.ccr.web.cohort.CohortFilterSql.compile(filter, db, mysql, b);
 
             // 计数与取数共用同一份 FROM + WHERE，避免「算总数」和「查明细」
             // 用了不同条件——那种不一致会让「共 N 条」与列表条数永远对不上，
             // 而两边各自都跑得通，最难查。
             //
-            // 基础过滤 s.del_flag='0' 必须单独写：dim_stay 里的已删停留若混进来，
-            // 队列总数会偏大，且偏大的部分无从解释。
-            String from = " FROM " + db + ".dim_stay s"
-                    + " LEFT JOIN " + db + ".dim_patient p ON p.id = s.patient_id"
-                    + " WHERE s.del_flag = '0'"
-                    + (where.hasWhere() ? " AND (" + where.whereClause() + ")" : "");
+            // 【两份 FROM 抽成了 CohortFroms.of()，不要在方法体里各拼一遍】
+            // 拼接逻辑一旦在两处各写一份，将来有人「顺手」把某一份的 WHERE 换成
+            // whereUnit，两条验收恒等式就会重新变成恒真、彻底失去验证能力，
+            // 而那个改动不会让任何一条单测变红。抽成方法后由
+            // CohortFromsBindingTest 直接断言绑定关系（不连库，CI 必跑）。
+            CohortFroms froms = CohortFroms.of(db, whereClinical, whereUnit);
+            String from = froms.clinical();
 
             // 【停留数与患者数必须出自同一条 SQL】
             // total 是停留数（dim_stay 行数），patientTotal 是去重患者数。
@@ -412,12 +431,41 @@ public class ResearchQueryService {
             Map<String, Number> cohortCounts = countCohortMany(c,
                     "SELECT COUNT(*) AS stays,"
                             + " COUNT(DISTINCT s.patient_id) AS patients" + from,
-                    where.params(), "stays", "patients");
+                    whereClinical.params(), "stays", "patients");
             long total = ScalarQuery.longValue(cohortCounts, "stays");
             // patient_id 为空的停留会被 COUNT(DISTINCT) 跳过（SQL 里 DISTINCT 不数 NULL），
             // 故 patientTotal 是「能归属到病人的停留覆盖了多少人」，可能略小于真实人数。
             // 不拿 COALESCE 补一个假 id：那会把所有无主停留并成「一个病人」。
             long patientTotal = ScalarQuery.longValue(cohortCounts, "patients");
+
+            // 【unitTotal：按用户选定的分析单位与索引算出的分母】
+            //
+            // 【为什么它必须单独一条 SQL —— 这与 T02 原写的「同一条 SQL」相反，
+            //  而原写法的目的（避免自相矛盾）在这里由另一种方式达成】
+            // 若 unitTotal 与 total / patientTotal 共用 whereUnit，
+            // patientTotal 也会被索引谓词过滤，「命中条件的患者数」与
+            // 「命中条件且留下首次的患者数」就成了同一个集合：
+            //   · first_eligible 要求的 unitTotal == patientTotal 恒真；
+            //   · first_stay     要求的 unitTotal <= patientTotal 也恒真（两边相等）。
+            // 两条验收判据同时失去验证能力，「两种索引被实现成同一个」这种最该被发现的
+            // 错误一条断言都不会红。故 unitTotal 只能走 whereUnit，
+            // 而 total / patientTotal 必须留在 whereClinical（改动前语义逐字节不变）。
+            //
+            // 【那「自相矛盾」怎么办】total 与 patientTotal 仍然同一条 SQL（既有纪律未动），
+            // 两者之间不存在往返窗口。unitTotal 与它们隔着一次往返，理论上装载进程可能在
+            // 两者之间提交新行 —— 但这个窗口与本接口既有的「计数与明细之间」的窗口同性质，
+            // 而 unitTotal 只用于与 patientTotal 做数量级核对（恒等/不等式），
+            // 不参与任何分母计算，量级一致即可，不引入新的矛盾面。
+            String fromUnit = froms.unit();
+            // 去重列由 AnalysisUnit.column() 给（s.id / s.encounter_id / s.patient_id），
+            // 是枚举里的常量、不接受外部输入，可安全内联。
+            // 用 COUNT(DISTINCT 列) 而不是 COUNT(*)：索引谓词已把每个键收敛到至多一行，
+            // 两者本应相等；用 DISTINCT 是为了让「谓词没生效」这种缺陷表现为
+            // 「unitTotal 仍等于 total」而不是「unitTotal 莫名变小」——
+            // 前者一眼可辨，后者会被误读成去重生效了。
+            long unitTotal = countCohort(c,
+                    "SELECT COUNT(DISTINCT " + filter.analysisUnit().column() + ")" + fromUnit,
+                    whereUnit.params());
 
             // 【诊断覆盖率：为什么必须连着人数一起给，而不是等用户自己发现「怎么一半是 —」】
             // 源系统 2025 年才上线诊断：2020–2023 年入 ICU 的病人在源库一条诊断都没有，
@@ -437,6 +485,13 @@ public class ResearchQueryService {
             // 出现「覆盖 90%」但列表里仍有一片「—」的自相矛盾。
             // 两者之差 = 「窗内只有其它诊断、没有主要诊断」的停留，那正是该显示「—」的。
             //
+            // 【为什么三条覆盖率继续用 from（临床条件）而不是 whereUnit】
+            // 它们的分母写死是「本队列的停留数 total」，分子也是停留数，
+            // 两者必须与 total 同源；换成 whereUnit 会让分子分母一起变成
+            // 「去重后的行」，而文案（见 cohortNote）说的是「条停留」——
+            // 那正是本轮要消灭的量纲错配。
+            // 覆盖率文案的量纲同步归 T04（前端按 unitLabel 动态渲染）。
+            //
             // from 里已经带了 WHERE s.del_flag = '0'，故这里用 AND 直接拼，
             // 不能写第二个 WHERE（那会变成语法错误，且只在含筛选条件时才出现）。
             long diagCovered = countCohort(c,
@@ -444,7 +499,7 @@ public class ResearchQueryService {
                             + " AND EXISTS (SELECT 1 FROM " + db + ".fact_diagnosis dg"
                             + "  WHERE dg.encounter_id = s.encounter_id AND dg.del_flag = '0'"
                             + "    AND dg.is_primary_final = '1')",
-                    where.params());
+                    whereClinical.params());
 
             // 诊断覆盖率与下面两项覆盖率共用 coverage()，保证百分比口径同源
             m.put("diagnosisCoverage", coverage(diagCovered, total));
@@ -467,12 +522,12 @@ public class ResearchQueryService {
                     "SELECT COUNT(*)" + from
                             + " AND EXISTS (SELECT 1 FROM " + db + ".fact_observation o"
                             + "  WHERE o.stay_id = s.id AND o.del_flag = '0')",
-                    where.params());
+                    whereClinical.params());
             long labCovered = countCohort(c,
                     "SELECT COUNT(*)" + from
                             + " AND EXISTS (SELECT 1 FROM " + db + ".fact_lab l"
                             + "  WHERE l.encounter_id = s.encounter_id AND l.del_flag = '0')",
-                    where.params());
+                    whereClinical.params());
 
             Map<String, Object> itemCov = new LinkedHashMap<>();
             itemCov.put("observations", coverage(obsCovered, total));
@@ -507,7 +562,13 @@ public class ResearchQueryService {
                             // 且两种方言各写一套等于两份口径。
                             + ", (SELECT MAX(dg.diag_name) FROM " + db + ".fact_diagnosis dg"
                             + " WHERE dg.encounter_id = s.encounter_id AND dg.del_flag = '0'"
-                            + "    AND dg.is_primary_final = '1') AS diagnosis" + from
+                            + "    AND dg.is_primary_final = '1') AS diagnosis"
+                            // 【明细走 whereUnit 而不是 whereClinical】
+                            // 用户选「每位患者仅保留最早一次」时，列表里就该是那些被保留的停留。
+                            // 若明细仍用临床条件，页面上会出现「分母 812 例患者」而列表里躺着
+                            // 同一个人的三条停留——两个数字各说各话，而用户无从发现。
+                            // 明细与 unitTotal 同源，列表条数（returned）与 unitTotal 也对得上。
+                            + fromUnit
                             // 排序同样要钉批次：按 SOFA 降序时用的是同一个相关子查询，
                             // 批次不一致会出现「筛选按 A 批、排序按跨批 MAX」，
                             // 于是列表显示的值与排出来的顺序对不上，而两边都不报错。
@@ -515,7 +576,7 @@ public class ResearchQueryService {
                     safeLimit, mysql);
 
             try (PreparedStatement ps = c.prepareStatement(sql)) {
-                bindAll(ps, where.params());
+                bindAll(ps, whereUnit.params());
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) {
                         rows.add(cohortRow(rs));
@@ -529,6 +590,14 @@ public class ResearchQueryService {
             // 而不是靠一句话去解释。
             m.put("total", total);
             m.put("patientTotal", patientTotal);
+            // 【三个字段名是冻结契约，不得改名】
+            // T04 前端按这三个名字读：unitTotal 是分母数字，unitLabel 是短单位名
+            // （「例患者」），unitNote 是完整口径说明。unitLabel 必须是短名而不是
+            // CohortFilter.unitNote() 那句长文——长句放这里，页面上的单位小字
+            // 会被排成一整段。
+            m.put("unitTotal", unitTotal);
+            m.put("unitLabel", filter.analysisUnit().label());
+            m.put("unitNote", filter.unitNote());
             m.put("returned", rows.size());
             m.put("limit", safeLimit);
             m.put("filter", filter.describe());
@@ -545,6 +614,13 @@ public class ResearchQueryService {
             // 出错时两个计数一起归零：只归零一个会让前端显示
             // 「共 0 条停留 · 1,183 例患者」这种不可能的组合。
             m.put("patientTotal", 0);
+            // 出错时 unitTotal 也必须一起归零，且三个冻结字段都要给：
+            // 缺字段会让前端走进「字段缺失」的兜底分支，而那条分支是为
+            // 「旧后端配新前端」准备的，出错时走它会让页面显示「—」而不是「0」，
+            // 用户会以为口径是未知的，而真相是查询失败了。
+            m.put("unitTotal", 0);
+            m.put("unitLabel", filter.analysisUnit().label());
+            m.put("unitNote", filter.unitNote());
             m.put("returned", 0);
         }
         return m;
@@ -695,6 +771,53 @@ public class ResearchQueryService {
         }
         return "共 " + base + " 例可用停留，按 " + steps.size() + " 步纳排后剩 "
                 + finalCount + " 例。各步排除量已逐级累加，可直接核对。";
+    }
+
+    /**
+     * 队列查询的两份 {@code FROM + WHERE} 片段，以及它们的绑定关系。
+     *
+     * <p><b>为什么值得单独抽一个 record：</b>这两段字符串各自只有五行，
+     * 看上去不值得抽象 —— 但它们承载的是「三个分母分别按哪份条件算」这个语义，
+     * 而这个语义一旦被改错（把 {@code clinical} 的 WHERE 换成带索引谓词的那份，
+     * 或把 {@code unit} 的换成纯临床条件），后果是
+     * <b>两条验收恒等式同时变成恒真、彻底失去验证能力</b>：
+     * {@code patientTotal} 被索引过滤后，「命中条件的患者数」与
+     * 「命中条件且留下首次的患者数」永远是同一个集合。
+     *
+     * <p>这个后果在编译层与逻辑层都<b>没有任何现象</b> —— SQL 照常执行、
+     * 数字看起来完全正常、{@code AnalysisUnitFilterTest} 的断言一条都不会红。
+     * 只有把「哪份条件绑到哪个分母」单独拿出来断言才拦得住，
+     * {@code CohortFromsBindingTest} 做的就是这件事，且不需要数据库。
+     *
+     * @param clinical 只含临床条件。供 {@code total} / {@code patientTotal} /
+     *                 三条覆盖率使用 —— 语义与本轮改动前逐字节相同
+     * @param unit     临床条件 + 分析单位/索引谓词。只有 {@code unitTotal} 与明细用它
+     */
+    record CohortFroms(String clinical, String unit) {
+
+        /**
+         * 拼出两份 FROM。
+         *
+         * <p><b>基础过滤 {@code s.del_flag='0'} 必须单独写</b>：{@code dim_stay} 里的
+         * 已删停留若混进来，队列总数会偏大，且偏大的部分无从解释。
+         * 它对两份都生效，故不进 {@code Compiled}。
+         *
+         * @param db            库名（来自配置，不接受外部输入）
+         * @param whereClinical 只含临床条件的编译结果
+         * @param whereUnit     含单位/索引的编译结果
+         */
+        static CohortFroms of(String db,
+                              com.ccr.web.cohort.CohortFilterSql.Compiled whereClinical,
+                              com.ccr.web.cohort.CohortFilterSql.Compiled whereUnit) {
+            String base = " FROM " + db + ".dim_stay s"
+                    + " LEFT JOIN " + db + ".dim_patient p ON p.id = s.patient_id"
+                    + " WHERE s.del_flag = '0'";
+            return new CohortFroms(
+                    base + (whereUnit.hasWhere()
+                            ? " AND (" + whereUnit.whereClause() + ")" : ""),
+                    base + (whereUnit.hasWhere()
+                            ? " AND (" + whereUnit.whereClause() + ")" : ""));
+        }
     }
 
     private long countCohort(Connection c, String sql, List<Object> params) throws SQLException {

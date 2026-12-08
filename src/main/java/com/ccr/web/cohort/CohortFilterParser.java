@@ -249,12 +249,19 @@ public final class CohortFilterParser {
                 textField(root, "indexCase"));
         if (root.hasNonNull("indexCase") && index == null) {
             throw new InvalidFilterException("字段「indexCase」只能是 none（不限）/ "
-                    + "first_stay（最早一次停留）/ first_eligible（最早一次符合条件）/ "
-                    + "first_per_admission（每次住院首次），实际「"
-                    + textField(root, "indexCase") + "」");
+                    + "first_stay（最早一次停留）/ first_eligible（最早一次符合条件），"
+                    + "实际「" + textField(root, "indexCase") + "」");
         }
-        // 组合非法必须 400，不能静默接受（见 combinationProblem 的注释）
-        String combo = CohortFilter.combinationProblem(unit, index);
+        // 【必须先归一默认值、再校验组合 —— 顺序反了会漏拦一种真实输入】
+        // combinationProblem(unit, index) 对 unit == null 一律返回 null（它假定
+        // 「没传单位」等于「不校验组合」）。若只传 indexCase 而漏传 analysisUnit，
+        // 构造器会把 unit 归一成 STAY，于是 STAY + first_stay 这个非法组合
+        // 在解析期畅通无阻，直到编译期 addUnitStep 才抛 IllegalStateException ——
+        // 用户看到的是 500 而不是一句「停留单位不能再指定索引病例」。
+        // 先归一再校验，让漏传与显式传 STAY 得到同一个结论。
+        CohortFilter.AnalysisUnit unitEff = unit == null ? CohortFilter.AnalysisUnit.STAY : unit;
+        CohortFilter.IndexCase indexEff = index == null ? CohortFilter.IndexCase.NONE : index;
+        String combo = CohortFilter.combinationProblem(unitEff, indexEff);
         if (combo != null) {
             throw new InvalidFilterException(combo);
         }
@@ -266,7 +273,7 @@ public final class CohortFilterParser {
                 diagnosisKeywords, diagnosisMode,
                 observations, matchMode(root, "observationMatch"),
                 labs, matchMode(root, "labMatch"),
-                unit, index);
+                unitEff, indexEff);
     }
 
     /**

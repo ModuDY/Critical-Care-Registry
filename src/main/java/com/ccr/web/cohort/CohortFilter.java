@@ -220,20 +220,23 @@ public record CohortFilter(
      */
     public enum AnalysisUnit {
         /** ICU 停留：不去重，分母 = dim_stay 行数 */
-        STAY("stay", "条停留", "s.id"),
+        STAY("stay", "条停留", "ICU 停留", "s.id"),
         /** 住院次：按 encounter_id 去重，分母 = 住院次数 */
-        ADMISSION("admission", "次住院", "s.encounter_id"),
+        ADMISSION("admission", "次住院", "住院次", "s.encounter_id"),
         /** 患者：按 patient_id 去重，分母 = 人数 */
-        PATIENT("patient", "例患者", "s.patient_id");
+        PATIENT("patient", "例患者", "患者", "s.patient_id");
 
         private final String wire;
         private final String label;
+        /** 单位名（不带量词），用于「分析单位：患者」这类句子里 */
+        private final String name;
         /** 该单位对应的去重列（只用于编译，不接受外部输入） */
         private final String column;
 
-        AnalysisUnit(String wire, String label, String column) {
+        AnalysisUnit(String wire, String label, String name, String column) {
             this.wire = wire;
             this.label = label;
+            this.name = name;
             this.column = column;
         }
 
@@ -242,9 +245,27 @@ public record CohortFilter(
             return wire;
         }
 
-        /** 计数单位的中文名，用于前端「N 例患者」与覆盖率文案 */
+        /**
+         * 计数单位的中文名（<b>带量词</b>），用于前端「N 例患者」与覆盖率文案。
+         *
+         * <p><b>它不能用来拼「分析单位：X」这样的句子</b>：
+         * 拼出来是「分析单位：例患者」，而「例」是量词不是单位名。
+         * 句子里要用 {@link #unitName()}（「分析单位：患者」）。
+         * 这正是本类同时提供两个取值的原因——只有一个时，两者必然有一个用错。
+         */
         public String label() {
             return label;
+        }
+
+        /**
+         * 单位名（<b>不带量词</b>），用于「分析单位：患者」「每次住院」这类句子。
+         *
+         * <p><b>为什么不能叫 {@code name()}：</b>{@link Enum#name()} 是 final，
+         * 同名会编译失败。这个撞名本身是个好提醒——{@code name()} 在枚举里
+         * 已经被占用给「枚举常量名」了，再要一个中文单位名就该换名字。
+         */
+        public String unitName() {
+            return name;
         }
 
         /** 去重列的 SQL 表达式；常量，故可安全内联 */
@@ -291,7 +312,26 @@ public record CohortFilter(
         FIRST_STAY("first_stay"),
         /** 该单位下符合条件者中最早的停留（先筛条件，再取索引） */
         FIRST_ELIGIBLE("first_eligible"),
-        /** 每次住院内最早的一条，再在患者层面合并（仅 PATIENT 单位可用） */
+        /**
+         * 每次住院内最早的一条，再在患者层面合并。
+         *
+         * <p><b>【本轮不提供，parser 一律 400 —— 这不是「暂未实现」，是拒绝给错分母】</b>
+         *
+         * <p>它的定义在两处互相矛盾：产出是<b>住院粒度</b>（每住院留一行），
+         * 而 {@link AnalysisUnit#PATIENT} 声明的分母是<b>人数</b>。
+         * 「再在患者层面合并」若真合并成一人，取「最早住院的最早停留」就与
+         * {@link #FIRST_STAY} 完全等价——这个选项就失去存在意义；
+         * 若不合并（保留每住院一行），分母就是住院数，与所选单位不符。
+         *
+         * <p>而 {@link #combinationProblem} 拦 {@code admission + first_per_admission}
+         * 的理由是「住院次单位本身就是一次住院算一行，再声明每次住院取首次没有额外含义」
+         * ——<b>这句理由本身就证明了它的产出是住院粒度</b>。
+         *
+         * <p>实现它必然产出「单位写患者、分母是住院数」的队列，而那正是本轮要消灭的
+         * 那类错分母，且页面上没有任何迹象能让人发现。故：拒绝，而不是给一个错的。
+         * 保留枚举常量只为 {@code filter_json} 向前兼容（老条件重建时能给出
+         * 一句可读的拒绝原因，而不是「未知的筛选字段」）。
+         */
         FIRST_PER_ADMISSION("first_per_admission");
 
         private final String wire;
@@ -332,14 +372,18 @@ public record CohortFilter(
         if (unit == null || index == null) {
             return null;
         }
+        // 【first_per_admission 一律拒绝，理由见该枚举常量的注释】
+        // 它的产出是住院粒度，与任何单位都对不上；给不出正确分母的选项
+        // 必须当场拒绝，不能「实现了再说」。
+        if (index == IndexCase.FIRST_PER_ADMISSION) {
+            return "索引病例「每次住院首次」暂不提供：它的产出是住院粒度"
+                    + "（每次住院留一行），与「患者」单位声明的人数分母对不上，"
+                    + "而真正按患者合并后与「最早一次停留」完全等价，没有独立含义。"
+                    + "请改用「最早一次停留」或「最早一次符合条件」";
+        }
         if (unit == AnalysisUnit.STAY && index != IndexCase.NONE) {
             return "分析单位选「ICU 停留」时不能再指定索引病例：停留已是最细粒度，"
                     + "每条记录各自成行，无需去重。请把索引病例改回「不限」";
-        }
-        if (unit == AnalysisUnit.ADMISSION && index == IndexCase.FIRST_PER_ADMISSION) {
-            return "分析单位选「住院次」时不能用「每次住院首次」：住院次单位本身就是"
-                    + "「一次住院算一行」，再声明「每次住院取首次」没有额外含义。"
-                    + "请改用「最早一次停留」或「最早一次符合条件」";
         }
         if (unit == AnalysisUnit.PATIENT && index == IndexCase.NONE) {
             return "分析单位选「患者」时必须指定索引病例：分母是人数，就必须声明"
@@ -625,32 +669,54 @@ public record CohortFilter(
         // 更无法判断是「先取索引再筛」还是「先筛再取索引」——
         // 而这两者人数不同，正是研究者最需要当场核对的地方。
         if (analysisUnit != AnalysisUnit.STAY || indexCase != IndexCase.NONE) {
-            out.add(unitLabel());
+            out.add(unitNote());
         }
         return out;
     }
 
     /**
-     * 分析单位与索引病例的回显文本。
+     * 分析单位与索引病例的完整说明（长句）。
+     *
+     * <p><b>为什么方法名是 {@code unitNote} 而不是 {@code unitLabel}：</b>
+     * 响应契约（冻结）里 {@code unitLabel} 是<b>短单位名</b>（「例患者」/「次住院」/「条停留」），
+     * 由 {@link AnalysisUnit#label()} 提供；本方法返回的是<b>完整口径说明</b>，
+     * 对应契约里的 {@code unitNote}。两者同名会让后来者把长句塞进 {@code unitLabel}，
+     * 页面上的单位小字就会变成一整段话——而那是 T04 按短标签排版的地方。
      *
      * <p><b>为什么每个组合各写一句，而不是「单位 X；索引 Y」两段拼起来：</b>
      * 拼起来读不出「先取索引再筛」与「先筛再取索引」的差别，而那正是
      * {@link IndexCase#FIRST_STAY} 与 {@link IndexCase#FIRST_ELIGIBLE} 的全部区别。
      * 这段文字会被原样抄进标书与 STROBE 流程图，必须自带完整语义。
      */
-    public String unitLabel() {
+    public String unitNote() {
         return switch (indexCase) {
-            case NONE -> "分析单位：每次住院保留一条（按住院次去重）";
-            case FIRST_STAY -> "分析单位：" + analysisUnit.label() + "；"
+            // 【NONE 必须按单位分两种说法，不能只写一句】
+            // STAY + NONE 不产生任何步骤（addUnitStep 直接返回），describe() 也不会
+            // 走到这里；而 ADMISSION + NONE **会去重**——它保留每次住院最早的一条，
+            // 并不是「每条记录各算一行」。若这里统一写「不取索引，每条记录各算一行」，
+            // 用户选「住院次 + 不限」时会被告知分母是停留数，而实际拿到的是住院数。
+            // 这正是本轮要消灭的那类错分母，且它出现在最容易被信任的回显文字里。
+            //
+            // 【ADMISSION + NONE 与 ADMISSION + FIRST_STAY 目前结果相同】
+            // 因为「按住院次去重」必须挑一行，挑法只有「最早」这一种确定性选择。
+            // 两者并存是一个冗余选项（详见 IndexCase.FIRST_PER_ADMISSION 的注释
+            // 与交付说明），本轮按已批准的设计保留，但回显必须如实写出它做了什么。
+            case NONE -> analysisUnit == AnalysisUnit.ADMISSION
+                    ? "分析单位：住院次；每次住院保留一条（取该次住院最早的一次 ICU 停留）"
+                    : "分析单位：" + analysisUnit.unitName() + "；不取索引，每条符合条件的记录各算一行";
+            case FIRST_STAY -> "分析单位：" + analysisUnit.unitName() + "；"
                     + (analysisUnit == AnalysisUnit.PATIENT
                     ? "每位患者仅保留最早一次 ICU 停留（先取最早停留，再判纳排条件）"
                     : "每次住院仅保留最早一次 ICU 停留（先取最早停留，再判纳排条件）");
-            case FIRST_ELIGIBLE -> "分析单位：" + analysisUnit.label() + "；"
+            case FIRST_ELIGIBLE -> "分析单位：" + analysisUnit.unitName() + "；"
                     + (analysisUnit == AnalysisUnit.PATIENT
                     ? "每位患者仅保留最早一次符合纳排条件的 ICU 停留（先筛条件，再取最早）"
                     : "每次住院仅保留最早一次符合纳排条件的 ICU 停留（先筛条件，再取最早）");
-            case FIRST_PER_ADMISSION -> "分析单位：" + analysisUnit.label()
-                    + "；每位患者每次住院各取最早一次 ICU 停留，再在患者层面合并";
+            // first_per_admission 已在 parser 拦下，走不到这里。
+            // 仍给一句可读文本而不是抛异常：describe() 的调用方（研究包回显、
+            // 漏斗标签）不该因为一个非法组合而整页失败。
+            case FIRST_PER_ADMISSION -> "分析单位：" + analysisUnit.unitName()
+                    + "；每次住院取最早一次 ICU 停留（该组合已被拒绝，不应出现在此处）";
         };
     }
 

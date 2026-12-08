@@ -83,6 +83,47 @@ public final class CohortFilterSql {
     }
 
     /**
+     * <b>只编译临床条件，不含「分析单位与索引病例」这一步。</b>
+     *
+     * <p><b>为什么必须单独提供一个入口，而不是让调用方自己滤掉单位步骤：</b>
+     * {@code ResearchQueryService.cohort} 要同时给出三个数：
+     * {@code total}（停留数）、{@code patientTotal}（去重患者数）与
+     * {@code unitTotal}（按用户选定的单位与索引算出的分母）。
+     *
+     * <p><b>这三个数不能共用同一份 WHERE，否则两条验收恒等式会变成恒真、彻底失去验证能力：</b>
+     * 若 {@code patientTotal} 也带上索引谓词，则「命中条件的患者数」与
+     * 「命中条件且留下首次的患者数」永远是同一个集合——
+     * <ul>
+     *   <li>{@code first_eligible} 要求的 {@code unitTotal == patientTotal} 恒真；</li>
+     *   <li>{@code first_stay} 要求的 {@code unitTotal ≤ patientTotal} 也恒真（两边相等）。</li>
+     * </ul>
+     * 于是「{@code first_stay} 与 {@code first_eligible} 被实现成了同一个」
+     * 这种最该被发现的错误，<b>两条断言一条都不会红</b>。
+     *
+     * <p>因此口径必须分成两份：
+     * <ul>
+     *   <li>{@code total} / {@code patientTotal} → 只含临床条件（本方法），
+     *       保持改动前的语义逐字节不变，存量数字零影响；</li>
+     *   <li>{@code unitTotal} → 临床条件 + 单位/索引（{@link #compile}）。</li>
+     * </ul>
+     * 两份条件出自同一套实现（{@link #compileSteps} 的同一个私有重载），
+     * 临床部分不可能分叉；差别只在「是否附加单位步骤」这一个显式开关上。
+     *
+     * @param batch 派生批次；与 {@link #compile} 必须传同一个，否则两个分母
+     *              建立在不同的派生数据上
+     */
+    public static Compiled compileClinicalOnly(CohortFilter f, String db, boolean mysql,
+                                               String batch) {
+        List<String> parts = new ArrayList<>();
+        List<Object> params = new ArrayList<>();
+        for (Condition cond : compileSteps(f, db, mysql, batch, false)) {
+            parts.addAll(cond.fragments());
+            params.addAll(cond.params());
+        }
+        return new Compiled(String.join(" AND ", parts), params);
+    }
+
+    /**
      * 带「是否附加单位步骤」开关的内部版本。
      *
      * <p><b>为什么需要这个开关：</b>{@code FIRST_ELIGIBLE} 的子查询要重放同一组临床条件，
@@ -307,13 +348,26 @@ public final class CohortFilterSql {
             throw new IllegalStateException("分析单位与索引组合非法（本应由 parser 拦截）：" + bad);
         }
 
-        // 索引按哪个键分组。FIRST_PER_ADMISSION 特殊：它先在**住院内**取最早，
-        // 再在患者层面合并，故子查询的分组键是 encounter_id，
-        // 而外层仍按 patient_id 去重（外层去重由 unit.column() 决定，见 §1.2.5）。
-        String groupKey = switch (index) {
-            case FIRST_PER_ADMISSION -> "s2.encounter_id = s.encounter_id";
-            default -> unit.column() + " = " + unit.column().replaceFirst("^s\\.", "s2.");
-        };
+        // 索引按哪个键分组：与外层去重键同一个列。
+        //
+        // 【为什么必须显式分开写两边的列，而不能用 replaceFirst 一次性生成】
+        // 2026-12-08 写的是 `unit.column() + " = " + unit.column().replaceFirst("^s\\.", "s2.")`。
+        // `String.replaceFirst` **只替换第一处匹配**，而 column() 在这个表达式里出现两次
+        // 是两次独立求值 —— 结果是 `s.patient_id = s2.patient_id`，看起来像关联谓词，
+        // 实际两边都是「列」的引用，没有任何一行与外层行绑定：
+        // 子查询变成「该库里是否存在任何 patient_id 非空的停留」，几乎恒真，
+        // **索引去重整体失效**，而 SQL 不报错、人数看起来完全正常。
+        //
+        // 【这类缺陷为什么必须由单测的 SQL 文本断言抓住】
+        // 行为上它表现为 unitTotal ≈ total，而「unitTotal ≤ total」这条不等式
+        // 恰好仍然成立（只是变得毫无区分度），恒等式也仍然成立 ——
+        // 只有「分组键里必须同时出现 s. 与 s2. 两个前缀」这种文本断言能直接拦下。
+        //
+        // 【为什么不必担心注入】unit.column() 的取值是枚举里的三个常量
+        // （s.id / s.encounter_id / s.patient_id），不来自外部输入；本类只拼列名不拼值。
+        String outerCol = unit.column();
+        String innerCol = "s2." + outerCol.substring(outerCol.indexOf('.') + 1);
+        String groupKey = innerCol + " = " + outerCol;
 
         List<String> frags = new ArrayList<>();
         List<Object> params = new ArrayList<>();
@@ -348,11 +402,19 @@ public final class CohortFilterSql {
             frags.add(indexExists(db, groupKey,
                     inner.isEmpty() ? null : String.join(" AND ", inner)));
         } else {
-            // FIRST_STAY / FIRST_PER_ADMISSION / NONE：子查询不带临床条件
+            // FIRST_STAY / NONE：子查询不带临床条件。
+            //
+            // 【NONE 为什么也会走到这里】NONE 只在 STAY / ADMISSION 单位下合法
+            // （combinationProblem 拦掉了 patient+none 与 stay+非 none）。
+            // ADMISSION + NONE 的语义是「按住院次去重，但每次住院内不挑代表行」——
+            // 那就是「每个 encounter_id 只算一行」，而子查询里没有临床条件时
+            // 「不存在更早的停留」恰好把每次住院收敛到最早那一条。
+            // 两者结果相同，但本分支不声称自己在做「取索引」，
+            // 只是恰好用同一个谓词实现「按 encounter_id 去重」。
             frags.add(indexExists(db, groupKey, null));
         }
 
-        steps.add(new Condition(f.unitLabel(), frags, params));
+        steps.add(new Condition(f.unitNote(), frags, params));
     }
 
     /**

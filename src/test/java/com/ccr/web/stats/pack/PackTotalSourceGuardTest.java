@@ -296,7 +296,8 @@ class PackTotalSourceGuardTest {
             com.ccr.web.cohort.CohortFilter los3 =
                     new com.ccr.web.cohort.CohortFilter(null, null, null, java.util.Set.of(),
                             null, null, null, null, null, null, null, null, 3.0, null, false,
-                            com.ccr.web.cohort.CohortFilter.DEFAULT_SORT, true, null, null, null, null, null, null, null);
+                            com.ccr.web.cohort.CohortFilter.DEFAULT_SORT, true, null, null, null, null, null, null, null,
+                            null, null);
 
             // 【本条只断言「等价」，不断言「等于某个数」】
             // 6,623 / 3,849 是 A 院某一份快照的事实，不是任何环境都该成立的常量。

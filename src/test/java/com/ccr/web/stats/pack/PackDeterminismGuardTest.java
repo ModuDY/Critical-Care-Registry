@@ -2357,7 +2357,7 @@ class PackDeterminismGuardTest {
 
     /** 与 snapshot 里 funnel/table1 的 WHERE 一致的条件对象 */
     private static CohortFilter filter() {
-        // 用真实 CohortFilter（17 位构造器）而不是空条件：describe() 的输出会进包内回显，
+        // 用真实 CohortFilter（位置构造）而不是空条件：describe() 的输出会进包内回显，
         // 空条件会让「口径回显」这条产物内容永远是「未加任何筛选条件」，
         // 于是「回显是否如实」这件事没被测试覆盖
         return new CohortFilter(null, null, null, java.util.Set.of(),
@@ -2365,7 +2365,10 @@ class PackDeterminismGuardTest {
                 null, null,
                 null, null,
                 3.0, null,
-                false, CohortFilter.DEFAULT_SORT, true, null, null, null, null, null, null, null);
+                false, CohortFilter.DEFAULT_SORT, true, null, null, null, null, null, null, null,
+                // 末尾两个是 analysisUnit / indexCase：null 归一成 STAY + NONE，
+                // 与改动前逐字节相同。显式写出来是因为位置构造漏参数不报错。
+                null, null);
     }
 
     private static ChartExportService.Built chart(String key, String title, String csvName,

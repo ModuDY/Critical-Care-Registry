@@ -298,7 +298,9 @@ class PackWhereCheckTest {
     private static CohortFilter filter(String keyword) {
         return new CohortFilter(keyword, null, null, java.util.Set.of(),
                 null, null, null, null, null, null, null, null, null, null, false,
-                CohortFilter.DEFAULT_SORT, true, null, null, null, null, null, null, null);
+                CohortFilter.DEFAULT_SORT, true, null, null, null, null, null, null, null,
+                // analysisUnit / indexCase：null 归一成 STAY + NONE
+                null, null);
     }
 
     /** 造一个含 null 元素的参数列表（{@code List.of} 与 {@code List.copyOf} 都不接受 null） */

@@ -113,6 +113,15 @@ public record WhereCheck(String compiledWhere, String manifestWhere,
         String cp = ManifestService.paramsJson(compiled == null ? List.of() : compiled.params());
 
         // ---------- 空条件分支（PRD §6.2.1 末段的三行判据） ----------
+        //
+        // 【判据是 f.isEmpty()，而它已把「分析单位与索引病例」算进去】
+        // （CohortFilter.isEmpty()：unit=stay && index=none 之外一律 false）。
+        // 于是「按患者去重但没有任何临床条件」不会走进这个分支，会继续走下面
+        // 与 manifest 的逐字比对 —— 那正是必须的：
+        // 它编得出 WHERE（NOT EXISTS 子查询），而 manifest 若记着同一个谓词就是一致、
+        // 若记着「(无附加条件)」就会在下面的「数据集是按空条件物化的」分支判 FAIL。
+        // 若这里不跟着 isEmpty() 走、仍按「临床条件全空」判空，
+        // 「全库包」与「按患者去重的包」会被判成一致，而两者对应不同的人群。
         if (f.isEmpty()) {
             boolean whereOk = manifestWhere == null || NO_CONDITION.equals(manifestWhere.trim());
             boolean paramsOk = manifestParams == null || EMPTY_PARAMS.equals(manifestParams.trim());
