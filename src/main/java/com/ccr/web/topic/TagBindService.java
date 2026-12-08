@@ -118,6 +118,17 @@ public class TagBindService {
         Timestamp now = Timestamp.valueOf(LocalDateTime.now());
         try {
             JdbcTemplate j = jdbc();
+            String target = switch (type) {
+                case "TOPIC" -> "research_topic WHERE topic_code = ?";
+                case "PROJECT" -> "research_project WHERE project_code = ?";
+                case "DATASET" -> "research_dataset WHERE dataset_code = ?";
+                default -> throw new IllegalStateException("未知标签对象类型：" + type);
+            };
+            Integer targetCount = j.queryForObject("SELECT COUNT(*) FROM " + db + "." + target
+                    + " AND del_flag = '0'", Integer.class, obj);
+            if (targetCount == null || targetCount == 0) {
+                return fail("标签对象不存在：" + obj);
+            }
             Integer tagExists = j.queryForObject("SELECT COUNT(*) FROM " + db
                     + ".research_topic_tag WHERE del_flag = '0' AND tag_code = ?", Integer.class, tag);
             if (tagExists == null || tagExists == 0) {

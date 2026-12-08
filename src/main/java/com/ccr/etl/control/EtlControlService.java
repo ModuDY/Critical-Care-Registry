@@ -5,8 +5,11 @@ import com.ccr.db.DataSourceRegistry;
 import com.ccr.etl.EtlTaskHandler;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.sql.Timestamp;
 import java.time.LocalDateTime;
@@ -19,6 +22,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.IntSupplier;
 
 /**
  * ETL 运行控制：任务级启停 + 批次级暂停。
@@ -36,7 +40,7 @@ import java.util.Set;
  * <p><b>真相源在库，不用内存标志</b>：内存标志在重启或双实例后会与库不一致，
  * 而「暂停了却还在跑」是运维最不能接受的错——它比「没暂停成功」更糟，
  * 因为人会据此以为数据已经停住，然后去做别的操作（比如在源库上做 DDL）。
- * 故 {@link #pausedCodes()} / {@link #disabledCodes()} 每次 tick 都查库。
+ * 调度器每轮读取停用设置，并在领取任务前读取暂停设置。
  *
  * <p><b>表无行 = 默认启用未暂停</b>：任务清单来自代码里的
  * {@link EtlTaskHandler} 注册表，不是数据库。给每个任务预先插一行反而制造
@@ -45,6 +49,7 @@ import java.util.Set;
 @Service
 public class EtlControlService {
 
+    public static final String GLOBAL_CODE = "__GLOBAL__";
     private static final Logger log = LoggerFactory.getLogger(EtlControlService.class);
 
     private static final DateTimeFormatter STAMP = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
@@ -84,12 +89,7 @@ public class EtlControlService {
     // ================================================================
 
     /**
-     * 已暂停的通道编码。
-     *
-     * <p>表不可读时返回空集（= 没有暂停任何东西）而不是抛异常：
-     * 调度器的 tick 抛异常会让 {@code scheduleWithFixedDelay} 永久停止后续执行，
-     * 一次「控制表没建」就足以让夜间 ETL 静默停摆到下次重启。
-     * 代价是「控制表坏了 → 暂停失效」，这个方向比「ETL 全停」可接受。
+     * 已暂停的通道编码。读取失败时由调度器结束本轮，下次轮询重新读取。
      */
     public Set<String> pausedCodes() {
         return codesWhere("paused");
@@ -106,16 +106,11 @@ public class EtlControlService {
                 + " WHERE del_flag = '0' AND " + column + " = ?";
         // column 只取常量 'paused'/'enabled'，不来自外部输入，故可直接拼接；
         // 值仍然走 ? 位置参数
-        try {
-            for (Map<String, Object> r : jdbc().queryForList(sql, "paused".equals(column) ? "1" : "0")) {
-                Object v = r.get("task_code");
-                if (v != null) {
-                    out.add(String.valueOf(v));
-                }
+        for (Map<String, Object> r : jdbc().queryForList(sql, "paused".equals(column) ? "1" : "0")) {
+            Object v = r.get("task_code");
+            if (v != null) {
+                out.add(String.valueOf(v));
             }
-        } catch (Exception e) {
-            log.warn("ETL 控制表不可读（请确认 036_etl_ctrl.sql 已执行），按「无暂停/无停用」处理：{}",
-                    e.getMessage());
         }
         return out;
     }
@@ -143,6 +138,8 @@ public class EtlControlService {
             out.put("degraded", true);
             out.put("note", "ETL 控制表不可读（请确认 036_etl_ctrl.sql 已执行）：" + e.getMessage());
         }
+        Map<String, Object> global = byCode.remove(GLOBAL_CODE);
+        out.put("globalPaused", global != null && "1".equals(String.valueOf(global.get("paused"))));
         // 先按代码注册顺序列出，再把库里多出来的（历史通道）追加在后面
         Set<String> codes = new LinkedHashSet<>(handlers.keySet());
         codes.addAll(byCode.keySet());
@@ -197,36 +194,28 @@ public class EtlControlService {
     // 写：暂停 / 恢复 / 启停
     // ================================================================
 
-    /**
-     * 暂停一个通道。
-     *
-     * <p>两步都做：① 控制行置 {@code paused='1'}（重启后仍然暂停）；
-     * ② 把当前 ready/running 的任务行置 {@code paused}（本批立刻停住）。
-     * 只做 ① 的话，本批已经登记好的任务会继续被领走；
-     * 只做 ② 的话，下一轮 tick 又会登记新批次——两个都要。
-     *
-     * @param reason 显示在任务表 {@code last_error} 里的原因
-     * @return {@code {ok,message,pausedRows}}
-     */
+    /** 暂停通道的待执行任务。已领取并执行中的任务保留租约，正常结束。 */
     public Map<String, Object> pause(String taskCode, String reason, String actor) {
         String code = trim(taskCode);
-        if (code == null) {
-            return fail("任务编码不能为空");
+        if (code == null || GLOBAL_CODE.equalsIgnoreCase(code)) {
+            return fail("请指定通道编码");
         }
         Timestamp now = Timestamp.valueOf(LocalDateTime.now());
         String note = "暂停于 " + LocalDateTime.now().format(STAMP) + "，操作人 " + actor
                 + (reason == null || reason.isBlank() ? "" : "；原因：" + reason.trim());
         try {
             ensureCtrlRow(code, actor, now);
-            jdbc().update("UPDATE " + db + ".job_etl_task_ctrl SET paused = '1', pause_by = ?,"
-                    + " pause_time = ?, remark = ?, update_by = ?, update_time = ?"
-                    + " WHERE task_code = ?", actor, now,
-                    reason == null || reason.isBlank() ? null : reason.trim(), actor, now, code);
-            int n = jdbc().update("UPDATE " + db + ".job_etl_task SET run_status = 'paused',"
-                    + " last_error = ?, update_by = ?, update_time = ?"
-                    + " WHERE task_code = ? AND del_flag = '0' AND run_status IN ('ready','running')",
-                    note, actor, now, code);
-            Map<String, Object> ok = ok("已暂停任务 " + code + "（本批 " + n + " 条置为 paused）");
+            int n = inTransaction(() -> {
+                jdbc().update("UPDATE " + db + ".job_etl_task_ctrl SET paused = '1', pause_by = ?,"
+                                + " pause_time = ?, remark = ?, update_by = ?, update_time = ?"
+                                + " WHERE task_code = ?", actor, now,
+                        reason == null || reason.isBlank() ? null : reason.trim(), actor, now, code);
+                return jdbc().update("UPDATE " + db + ".job_etl_task SET run_status = 'paused',"
+                                + " last_error = ?, update_by = ?, update_time = ?"
+                                + " WHERE task_code = ? AND del_flag = '0' AND run_status = 'ready'",
+                        note, actor, now, code);
+            });
+            Map<String, Object> ok = ok("通道已暂停：" + code + "（" + n + " 条待执行任务已暂停，执行中的任务会继续完成）");
             ok.put("pausedRows", n);
             ok.put("taskCode", code);
             return ok;
@@ -251,20 +240,22 @@ public class EtlControlService {
      */
     public Map<String, Object> resume(String taskCode, String actor) {
         String code = trim(taskCode);
-        if (code == null) {
-            return fail("任务编码不能为空");
+        if (code == null || GLOBAL_CODE.equalsIgnoreCase(code)) {
+            return fail("请指定通道编码");
         }
         Timestamp now = Timestamp.valueOf(LocalDateTime.now());
         try {
             ensureCtrlRow(code, actor, now);
-            jdbc().update("UPDATE " + db + ".job_etl_task_ctrl SET paused = '0', pause_by = NULL,"
-                    + " pause_time = NULL, update_by = ?, update_time = ? WHERE task_code = ?",
-                    actor, now, code);
-            int n = jdbc().update("UPDATE " + db + ".job_etl_task SET run_status = 'ready',"
-                    + " lease_owner = NULL, lease_expire_time = NULL, last_error = NULL,"
-                    + " update_by = ?, update_time = ?"
-                    + " WHERE task_code = ? AND del_flag = '0' AND run_status = 'paused'",
-                    actor, now, code);
+            int n = inTransaction(() -> {
+                jdbc().update("UPDATE " + db + ".job_etl_task_ctrl SET paused = '0', pause_by = NULL,"
+                                + " pause_time = NULL, update_by = ?, update_time = ? WHERE task_code = ?",
+                        actor, now, code);
+                return jdbc().update("UPDATE " + db + ".job_etl_task SET run_status = 'ready',"
+                                + " lease_owner = NULL, lease_expire_time = NULL, last_error = NULL,"
+                                + " update_by = ?, update_time = ?"
+                                + " WHERE task_code = ? AND del_flag = '0' AND run_status = 'paused'",
+                        actor, now, code);
+            });
             Map<String, Object> ok = ok("已恢复任务 " + code + "（" + n + " 条回到 ready）");
             ok.put("resumedRows", n);
             ok.put("taskCode", code);
@@ -278,6 +269,26 @@ public class EtlControlService {
         }
     }
 
+    /** 全局暂停独立于通道开关，且不改写已领取任务的状态或租约。 */
+    public Map<String, Object> setGlobalPaused(boolean paused, String actor) {
+        Timestamp now = Timestamp.valueOf(LocalDateTime.now());
+        try {
+            ensureCtrlRow(GLOBAL_CODE, actor, now);
+            jdbc().update("UPDATE " + db + ".job_etl_task_ctrl SET paused = ?, pause_by = ?,"
+                            + " pause_time = ?, update_by = ?, update_time = ? WHERE task_code = ?",
+                    paused ? "1" : "0", paused ? actor : null, paused ? now : null, actor, now, GLOBAL_CODE);
+            return ok(paused ? "已暂停领取新任务，已领取的任务会继续完成" : "已恢复 ETL 调度，各通道按原有设置运行");
+        } catch (Exception e) {
+            log.error("更新 ETL 全局暂停状态失败", e);
+            return fail("更新全局暂停状态失败，请查看服务日志");
+        }
+    }
+
+    private int inTransaction(IntSupplier update) {
+        return new TransactionTemplate(new DataSourceTransactionManager(registry.getResearch()))
+                .execute(status -> update.getAsInt());
+    }
+
     /**
      * 任务级启停。
      *
@@ -287,8 +298,8 @@ public class EtlControlService {
      */
     public Map<String, Object> toggle(String taskCode, String enabled, String actor) {
         String code = trim(taskCode);
-        if (code == null) {
-            return fail("任务编码不能为空");
+        if (code == null || GLOBAL_CODE.equalsIgnoreCase(code)) {
+            return fail("请指定通道编码");
         }
         String flag = "0".equals(trim(enabled)) ? "0" : "1";
         Timestamp now = Timestamp.valueOf(LocalDateTime.now());
@@ -318,23 +329,17 @@ public class EtlControlService {
      * 加一个「排除某些 taskCode」的参数要改实现与全部测试；而「领到后立刻退回」
      * 的副作用只是多一次 UPDATE。且这条路只在「暂停」这个非常态下走到。
      *
-     * <p><b>不会死循环</b>：这里置 {@code paused}，而领取的 CAS 只认 {@code ready}，
-     * 所以下一轮不会再领到它；即使本方法失败（返回 false），最多空转
-     * {@code MAX_TASKS_PER_TICK} 次后本轮退出。
-     *
-     * @return true 表示确实改了行（任务仍在 running 状态且是本人的租约）
+     * @return true 表示通道仍暂停，而且已释放本次领取的租约
      */
-    public boolean markPaused(long taskId, String reason) {
-        try {
-            int n = jdbc().update("UPDATE " + db + ".job_etl_task SET run_status = 'paused',"
-                    + " last_error = ?, update_time = ?"
-                    + " WHERE id = ? AND del_flag = '0' AND run_status = 'running'",
-                    reason, Timestamp.valueOf(LocalDateTime.now()), taskId);
-            return n > 0;
-        } catch (Exception e) {
-            log.warn("任务 {} 置 paused 失败（本轮继续）：{}", taskId, e.getMessage());
-            return false;
-        }
+    public boolean markPaused(long taskId, String taskCode, String workerId, String reason) {
+        int n = jdbc().update("UPDATE " + db + ".job_etl_task SET run_status = 'paused',"
+                        + " last_error = ?, update_time = ?, lease_owner = NULL, lease_expire_time = NULL,"
+                        + " start_time = NULL, attempt_count = attempt_count - 1"
+                        + " WHERE id = ? AND del_flag = '0' AND run_status = 'running' AND lease_owner = ?"
+                        + " AND EXISTS (SELECT 1 FROM " + db + ".job_etl_task_ctrl"
+                        + " WHERE task_code = ? AND paused = '1' AND del_flag = '0')",
+                reason, Timestamp.valueOf(LocalDateTime.now()), taskId, workerId, taskCode);
+        return n > 0;
     }
 
     /**
@@ -356,10 +361,14 @@ public class EtlControlService {
             return;
         }
         EtlTaskHandler h = handlers.get(taskCode);
-        jdbc().update("INSERT INTO " + db + ".job_etl_task_ctrl"
+        try {
+            jdbc().update("INSERT INTO " + db + ".job_etl_task_ctrl"
                 + " (task_code, task_name, enabled, paused, batch_strategy, create_by, create_time)"
                 + " VALUES (?,?, '1', '0', 'DAILY', ?, ?)",
                 taskCode, h == null ? taskCode : h.taskCode(), actor, now);
+        } catch (DuplicateKeyException e) {
+            // 另一请求已创建控制行，调用方仍会更新状态。
+        }
     }
 
     // ================================================================

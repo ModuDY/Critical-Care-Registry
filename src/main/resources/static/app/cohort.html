@@ -180,12 +180,23 @@
                     </div>
 
                     <div class="field w3">
-                        <label>停留天数</label>
+                        <label>ICU 停留天数</label>
                         <div class="range">
                             <input id="losDaysMin" type="number" min="0" step="0.5" placeholder="下限">
                             <span>–</span>
                             <input id="losDaysMax" type="number" min="0" step="0.5" placeholder="上限">
                         </div>
+                    </div>
+
+                    <div class="field w3">
+                        <label for="hospitalDaysMin">住院天数（已出院）</label>
+                        <div class="range">
+                            <input id="hospitalDaysMin" type="number" min="0" step="any" placeholder="下限">
+                            <span>–</span>
+                            <input id="hospitalDaysMax" type="number" min="0" step="any" placeholder="上限"
+                                   aria-label="住院天数上限">
+                        </div>
+                        <span class="hint">按本次入院至出院的时长计算。</span>
                     </div>
 
                     <div class="field w2">
@@ -233,6 +244,8 @@
                             <input id="obsSearch" type="search" placeholder="搜索观察项名称或编码" maxlength="64">
                             <button id="obsSearchBtn" class="btn btn-sm" type="button">搜索字典</button>
                         </div>
+                        <select id="obsSearchResults" aria-label="添加匹配的观察项" hidden></select>
+                        <span id="obsSearchStatus" class="hint" role="status"></span>
                         <div id="obsRows" class="item-rows"></div>
                         <div class="item-foot flex-hint-row">
                             <button type="button" id="obsAdd" class="btn btn-sm">＋ 添加观察项</button>
@@ -265,6 +278,8 @@
                             <input id="labSearch" type="search" placeholder="搜索检验名称或编码" maxlength="64">
                             <button id="labSearchBtn" class="btn btn-sm" type="button">搜索字典</button>
                         </div>
+                        <select id="labSearchResults" aria-label="添加匹配的检验项目" hidden></select>
+                        <span id="labSearchStatus" class="hint" role="status"></span>
                         <div id="labRows" class="item-rows"></div>
                         <div class="item-foot flex-hint-row">
                             <button type="button" id="labAdd" class="btn btn-sm">＋ 添加检验项目</button>
@@ -1166,33 +1181,41 @@
         async function searchItems(kind) {
             var prefix = kind === 'lab' ? 'lab' : 'obs';
             var input = document.getElementById(prefix + 'Search');
+            var results = document.getElementById(prefix + 'SearchResults');
+            var status = document.getElementById(prefix + 'SearchStatus');
             var query = input.value.trim();
             if (query.length < 2) {
-                input.setCustomValidity('请输入至少两个字符');
-                input.reportValidity();
+                status.textContent = '请输入至少两个字符';
                 return;
             }
-            input.setCustomValidity('');
             var btn = document.getElementById(prefix + 'SearchBtn');
+            if (btn.disabled) return;
             btn.disabled = true;
+            results.hidden = true;
+            status.textContent = '正在搜索字典…';
             try {
                 var d = await CCR.api('/api/variables/search?module=' + encodeURIComponent(kind)
                     + '&q=' + encodeURIComponent(query));
+                if (input.value.trim() !== query) return;
                 if (d.error) throw new Error(d.error);
                 var matches = d.items || [];
                 if (!matches.length) {
-                    input.setCustomValidity('未找到匹配的项目');
-                    input.reportValidity();
+                    status.textContent = '未找到匹配的项目';
                     return;
                 }
                 matches.forEach(function (item) {
                     if (!findItem(kind, item.code)) ITEMS[kind].push(item);
                 });
-                addItemRow(kind, matches[0].code, matches);
-                input.value = '';
+                results.innerHTML = '<option value="">选择匹配项并添加' +
+                    (d.truncated ? '（结果过多，可缩小搜索范围）' : '') + '</option>' +
+                    matches.map(function (item) {
+                        return '<option value="' + CCR.escape(item.code) + '">' +
+                            CCR.escape(itemOptionLabel(item, kind) + ' · ' + item.code) + '</option>';
+                    }).join('');
+                results.hidden = false;
+                status.textContent = '';
             } catch (e) {
-                input.setCustomValidity(e.detail || e.message);
-                input.reportValidity();
+                if (input.value.trim() === query) status.textContent = e.detail || e.message;
             } finally {
                 btn.disabled = false;
             }
@@ -1292,7 +1315,8 @@
              ['sofaMin', num('sofaMin')], ['sofaMax', num('sofaMax')],
              ['apache2Min', num('apache2Min')], ['apache2Max', num('apache2Max')],
              ['kdigoMin', num('kdigoMin')], ['kdigoMax', num('kdigoMax')],
-             ['losDaysMin', num('losDaysMin')], ['losDaysMax', num('losDaysMax')]
+             ['losDaysMin', num('losDaysMin')], ['losDaysMax', num('losDaysMax')],
+             ['hospitalDaysMin', num('hospitalDaysMin')], ['hospitalDaysMax', num('hospitalDaysMax')]
             ].forEach(function (p) {
                 if (p[1] !== null && !isNaN(p[1])) f[p[0]] = p[1];
             });
@@ -1420,7 +1444,8 @@
             range('SOFA', 'sofaMin', 'sofaMax');
             range('APACHE II', 'apache2Min', 'apache2Max');
             range('KDIGO', 'kdigoMin', 'kdigoMax');
-            range('停留', 'losDaysMin', 'losDaysMax', ' 天');
+            range('ICU 停留', 'losDaysMin', 'losDaysMax', ' 天');
+            range('住院（已出院）', 'hospitalDaysMin', 'hospitalDaysMax', ' 天');
 
             var f = v('inDepartFrom'), t = v('inDepartTo');
             if (f || t) {
@@ -2212,7 +2237,7 @@
         var FILTER_TEXT_IDS = { keyword: 'q', drugKeyword: 'drugKeyword' };
         var FILTER_NUM_IDS = ['ageMin', 'ageMax', 'sofaMin', 'sofaMax',
             'apache2Min', 'apache2Max', 'kdigoMin', 'kdigoMax',
-            'losDaysMin', 'losDaysMax'];
+            'losDaysMin', 'losDaysMax', 'hospitalDaysMin', 'hospitalDaysMax'];
         var FILTER_DATE_IDS = ['inDepartFrom', 'inDepartTo'];
         /**
          * 必须与结果区的 {@code <select id="sortBy">} 的 option 逐个一致。
@@ -3543,7 +3568,22 @@
                 });
                 var prefix = kind === 'lab' ? 'lab' : 'obs';
                 var search = document.getElementById(prefix + 'Search');
-                search.addEventListener('input', function () { search.setCustomValidity(''); });
+                var results = document.getElementById(prefix + 'SearchResults');
+                var status = document.getElementById(prefix + 'SearchStatus');
+                search.addEventListener('input', function () {
+                    results.hidden = true;
+                    status.textContent = '';
+                });
+                search.addEventListener('keydown', function (event) {
+                    if (event.key === 'Enter' && !event.isComposing) {
+                        event.preventDefault();
+                        searchItems(kind);
+                    }
+                });
+                results.addEventListener('change', function () {
+                    if (results.value) addItemRow(kind, results.value);
+                    results.value = '';
+                });
                 document.getElementById(prefix + 'SearchBtn').addEventListener('click', function () {
                     searchItems(kind);
                 });

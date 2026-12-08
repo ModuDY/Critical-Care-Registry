@@ -2,6 +2,7 @@ package com.ccr.etl;
 
 import com.ccr.config.DeploymentProperties;
 import com.ccr.config.EtlProperties;
+import com.ccr.etl.control.EtlControlService;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -9,8 +10,12 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * 调度器单轮逻辑。
@@ -91,6 +96,37 @@ class EtlSchedulerTest {
         assertEquals(0, r.failed());
         assertEquals(EtlTaskStatus.SUCCESS, store.statusOf("stg_observation"));
         assertEquals("20261030", store.batchOf("stg_observation"));
+    }
+
+    @Test
+    void globalPauseBlocksScheduledAndManualRounds() {
+        EtlScheduler scheduler = scheduler(new EtlProperties(), new DeploymentProperties(),
+                handler("stg_observation", () -> fail("全局暂停期间不应执行")));
+        EtlControlService control = mock(EtlControlService.class);
+        when(control.pausedCodes()).thenReturn(Set.of(EtlControlService.GLOBAL_CODE));
+        scheduler.setControl(control);
+
+        assertTrue(scheduler.runOnce(IN_WINDOW).skipped());
+        assertTrue(scheduler.runNow(OUT_WINDOW).skipped());
+        assertEquals(0, store.rowCount());
+    }
+
+    @Test
+    void pauseBetweenClaimsLetsInFlightTaskFinishAndResumeClaimsNextTask() {
+        AtomicBoolean paused = new AtomicBoolean();
+        EtlControlService control = mock(EtlControlService.class);
+        when(control.pausedCodes()).thenAnswer(call -> paused.get() ? Set.of(EtlControlService.GLOBAL_CODE) : Set.of());
+        EtlScheduler scheduler = scheduler(new EtlProperties(), new DeploymentProperties(),
+                handler("stg_first", () -> paused.set(true)), handler("stg_next", () -> { }));
+        scheduler.setControl(control);
+
+        assertEquals(1, scheduler.runOnce(IN_WINDOW).succeeded());
+        assertEquals(EtlTaskStatus.SUCCESS, store.statusOf("stg_first"));
+        assertEquals(EtlTaskStatus.READY, store.statusOf("stg_next"));
+
+        paused.set(false);
+        assertEquals(1, scheduler.runOnce(IN_WINDOW).succeeded());
+        assertEquals(EtlTaskStatus.SUCCESS, store.statusOf("stg_next"));
     }
 
     @Test

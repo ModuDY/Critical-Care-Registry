@@ -685,9 +685,10 @@ function inlineScripts(html) {
     const entryRequiredKeys = ['keyword', 'drugKeyword', 'diagnosisKeywords', 'diagnosisMode',
         'genders', 'onlyDeceased', 'observations', 'observationMatch', 'labs', 'labMatch',
         'ageMin', 'ageMax', 'sofaMin', 'sofaMax', 'apache2Min', 'apache2Max',
-        'kdigoMin', 'kdigoMax', 'losDaysMin', 'losDaysMax', 'inDepartFrom', 'inDepartTo'];
+        'kdigoMin', 'kdigoMax', 'losDaysMin', 'losDaysMax', 'hospitalDaysMin', 'hospitalDaysMax',
+        'inDepartFrom', 'inDepartTo'];
     // 数值/日期键在白名单函数里是通过 FILTER_NUM_IDS / FILTER_DATE_IDS 两张表
-    // 间接覆盖的（各 10 / 2 个），所以要把这两张表的定义一起读进来判，
+    // 间接覆盖的，所以要把这两张表的定义一起读进来判，
     // 只截 filterKeyKnown 那个函数体会把它们全判成「漏了」。
     const keyScope = (entryCohort.match(
         /var FILTER_NUM_IDS = \[[\s\S]{0,400}?var FILTER_DATE_IDS = \[[^\]]*\];/) || [''])[0]

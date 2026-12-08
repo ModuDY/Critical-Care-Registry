@@ -23,9 +23,9 @@
         </div>
 
         <div id="noticeSlot"></div>
+        <div id="taskNotice"></div>
         <!-- 手动执行是一条要跑几十秒到数分钟的同步请求，进度条不能挂在
-             noticeSlot 里：load() 每次刷新都会把它清空，用户正在看的
-             「请勿关闭页面」会在自动刷新后凭空消失。 -->
+             任务状态提示里，避免自动刷新时和请求结果互相覆盖。 -->
         <div id="runProgress"></div>
 
         <div class="kpis" id="kpis"></div>
@@ -58,16 +58,17 @@
              「暂停」与「停用」是两件事，说明必须写在页面上：
              运维在源库维护时想的是「先停一会儿」，若只有「停用」可点，
              他会去停用一个长期配置项，然后忘了打开。 -->
-        <section class="card">
+        <section class="card" id="controlCard">
             <h2 class="card-title">
                 运行控制
-                <span class="count">暂停＝本批不执行；停用＝不再登记新批次</span>
             </h2>
             <p class="caption">
-                「暂停」是临时刹车：当前批次的任务置为已暂停（不算失败），恢复后回到待执行，水位线不变。
-                「停用」是配置层面的长期关闭：不再登记新批次，历史与统计全留。
-                两者都写库，重启后保持。
+                暂停后，已经领取的任务可继续完成。停用通道只阻止登记新批次。控制状态在重启后保留。
             </p>
+            <div id="globalControl" class="caption" hidden>
+                <span id="globalStatus"></span>
+                <button class="btn btn-sm" id="globalToggle" type="button" disabled>暂停调度</button>
+            </div>
             <div id="controlSlot"></div>
         </section>
 
@@ -206,8 +207,7 @@
         /**
          * 常驻执行提示。
          *
-         * <p>刻意不放进 noticeSlot：load() 每次刷新都会清空那一格，
-         * 用户正读着的「请勿关闭页面」会在自动刷新后凭空消失。
+         * 状态刷新与手动请求进度各自更新。
          */
         function setRunProgress(text, kind) {
             var slot = document.getElementById('runProgress');
@@ -485,24 +485,47 @@
                 + '<span class="li"><span class="dot" style="background:var(--line-strong)"></span>本批未登记 / 已跳过</span>';
         }
 
-        async function load() {
-            var slot = document.getElementById('noticeSlot');
-            slot.innerHTML = '';
+        var taskRequest = 0;
+        var globalPaused = false;
+        var globalAvailable = false;
+        var canRun = false;
+        var runningRequest = false;
+        var globalChanging = false;
 
-            CCR.skeleton.band(document.getElementById('kpis'), 4);
-            CCR.skeleton.table(document.getElementById('tableSlot'), 7,
-                [8, 20, 11, 6, 9, 13, 20]);
+        function renderGlobalControl(paused, available) {
+            globalPaused = paused;
+            globalAvailable = available;
+            document.getElementById('globalControl').hidden = !canRun;
+            document.getElementById('globalStatus').textContent = available
+                ? (paused ? '全局已暂停领取' : '全局调度已启用') : '全局控制状态不可用';
+            var toggle = document.getElementById('globalToggle');
+            toggle.textContent = paused ? '恢复调度' : '暂停调度';
+            toggle.disabled = !available || globalChanging;
+            document.getElementById('runBtn').disabled = !canRun || !available || paused || runningRequest;
+        }
+
+        async function load() {
+            var request = ++taskRequest;
+            var slot = document.getElementById('taskNotice');
 
             var data;
             try {
                 data = await CCR.api('/api/etl/tasks');
             } catch (e) {
-                slot.appendChild(CCR.errorNotice('ETL 任务加载失败：' + (e.detail || e.message)));
+                if (request !== taskRequest) return;
+                slot.replaceChildren(CCR.errorNotice('任务状态刷新失败，列表保留上次结果：' + (e.detail || e.message)));
+                renderGlobalControl(globalPaused, false);
                 return;
             }
+            if (request !== taskRequest) return;
+            slot.replaceChildren();
+            renderGlobalControl(!!data.globalPaused, !data.degraded && !data.error && !data.controlDegraded);
 
             if (data.degraded && data.note) {
                 slot.appendChild(CCR.warnNotice(data.note));
+            }
+            if (data.controlDegraded && data.controlNote) {
+                slot.appendChild(CCR.warnNotice(data.controlNote));
             }
             if (data.error) {
                 slot.appendChild(CCR.errorNotice('ETL 任务加载失败：' + data.error));
@@ -519,7 +542,7 @@
                 {
                     label: '调度线程',
                     value: alive ? '存活' : '已停止',
-                    note: alive ? '按 60 秒轮询领取任务' : '数据将停止更新，需重启服务',
+                    note: data.globalPaused ? '全局已暂停领取' : (alive ? '按调度窗口领取任务' : '定时任务已停止'),
                     tone: alive ? '' : 'down'
                 },
                 { label: '待执行', value: CCR.n(bs.ready || 0),
@@ -690,7 +713,7 @@
             slot.querySelectorAll('[data-pause]').forEach(function (el) {
                 el.addEventListener('click', function () {
                     var code = el.getAttribute('data-pause');
-                    var reason = prompt('暂停通道 ' + code + '\n\n原因（可留空，会写进任务表让其他人看到）：', '');
+                    var reason = prompt('暂停通道 ' + code + '\n已领取的任务可继续完成。\n\n请输入暂停原因（选填）：', '');
                     if (reason === null) {
                         return;
                     }
@@ -746,11 +769,40 @@
         }
 
         (async function () {
-            await CCR.shell('etl');
+            var session = await CCR.shell('etl');
+            var caps = session && session.capabilities;
+            canRun = Array.isArray(caps) ? caps.indexOf('ETL_RUN') >= 0
+                : caps ? !!caps.ETL_RUN : !!(session && session.role === 'ADMIN');
+            document.getElementById('runBtn').hidden = !canRun;
+            document.getElementById('controlCard').hidden = !canRun;
             await load();
-            await loadControl();
+            if (canRun) await loadControl();
 
-            document.getElementById('refreshBtn').addEventListener('click', load);
+            document.getElementById('refreshBtn').addEventListener('click', async function () {
+                await load();
+                if (canRun) await loadControl();
+            });
+            document.getElementById('globalToggle').addEventListener('click', async function () {
+                var pause = !globalPaused;
+                if (!confirm(pause ? '暂停全局 ETL 调度？已领取的任务可继续完成。'
+                    : '恢复全局 ETL 调度？各通道按当前启停和暂停设置运行。')) return;
+                globalChanging = true;
+                this.disabled = true;
+                try {
+                    await doControl('/api/etl/control/global?paused=' + pause, null);
+                } finally {
+                    globalChanging = false;
+                    renderGlobalControl(globalPaused, globalAvailable);
+                }
+            });
+            async function refreshVisibleTasks() {
+                try {
+                    if (!document.hidden) await load();
+                } finally {
+                    setTimeout(refreshVisibleTasks, 15000);
+                }
+            }
+            setTimeout(refreshVisibleTasks, 15000);
 
             document.getElementById('runBtn').addEventListener('click', async function () {
                 if (!confirm('立即执行一轮 ETL？\n\n这会立即读取生产源库，可能对业务系统造成压力。\n'
@@ -759,8 +811,10 @@
                 }
                 var btn = document.getElementById('runBtn');
                 var slot = document.getElementById('noticeSlot');
+                slot.replaceChildren();
                 var label = '立即执行一轮';
                 var count = LAST_TOTAL > 0 ? LAST_TOTAL : 0;
+                runningRequest = true;
                 btn.disabled = true;
                 btn.textContent = count > 0
                     ? '执行中…（' + count + ' 个任务，可能需数分钟）'
@@ -813,7 +867,8 @@
                     }
                     await load();
                 } finally {
-                    btn.disabled = false;
+                    runningRequest = false;
+                    btn.disabled = !globalAvailable || globalPaused;
                     btn.textContent = label;
                 }
             });

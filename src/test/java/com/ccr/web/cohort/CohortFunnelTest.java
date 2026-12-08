@@ -11,6 +11,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -27,6 +28,25 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 @DisplayName("纳排漏斗")
 class CohortFunnelTest {
+
+    @Test
+    void hospitalDaysUsesEncounterTimesAndSurvivesKeywordOverride() {
+        CohortFilter filter = CohortFilterParser.parse(
+                "{\"hospitalDaysMin\":3.5,\"hospitalDaysMax\":7}").withKeyword("test");
+        assertFalse(filter.isEmpty());
+        for (boolean mysql : List.of(true, false)) {
+            var step = CohortFilterSql.compileSteps(filter, "research", mysql).stream()
+                    .filter(condition -> condition.label().startsWith("住院天数"))
+                    .findFirst().orElseThrow();
+            assertEquals(List.of(3.5, 7.0), step.params());
+            String sql = step.fragments().getFirst();
+            assertTrue(sql.contains("e.id = s.encounter_id"));
+            assertTrue(sql.contains((mysql ? "TIMESTAMPDIFF" : "DATEDIFF")
+                    + "(SECOND, e.admit_time, e.discharge_time) / 86400.0"));
+        }
+        assertThrows(CohortFilterParser.InvalidFilterException.class,
+                () -> CohortFilterParser.parse("{\"hospitalDaysMin\":7,\"hospitalDaysMax\":3}"));
+    }
 
     private static CohortFunnel funnel(long base, long... remainings) {
         // remainings 交替表示「每步之后剩余」，排除量由相邻差值得出

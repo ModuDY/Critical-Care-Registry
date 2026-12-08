@@ -1097,6 +1097,7 @@ const COHORT = {
         for (const [label, f] of [
             ['年龄下限是 0（不是空值）', { ageMin: 0 }],
             ['停留下限是 0.5（小数）', { losDaysMin: 0.5 }],
+            ['住院天数上下限', { hospitalDaysMin: 3.5, hospitalDaysMax: 7 }],
             ['SOFA 上限是 24', { sofaMax: 24 }],
             // 两个不同的词 + ANY 是完全合法的输入（正是场景 A 的形状）。
             // 诊断守卫拦它就是新缺陷 —— 单项化只发生在「回填后词数变了」时，

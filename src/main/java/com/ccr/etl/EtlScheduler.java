@@ -2,6 +2,7 @@ package com.ccr.etl;
 
 import com.ccr.config.DeploymentProperties;
 import com.ccr.config.EtlProperties;
+import com.ccr.etl.control.EtlControlService;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -70,10 +71,10 @@ public class EtlScheduler {
      * 而是「控制服务在场时，调度器要多尊重一件事（暂停）」。缺省为 null 时
      * 调度行为与批次 1 完全一致，这一条是可验证的向后兼容。
      */
-    private com.ccr.etl.control.EtlControlService control;
+    private EtlControlService control;
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
-    public void setControl(com.ccr.etl.control.EtlControlService control) {
+    public void setControl(EtlControlService control) {
         this.control = control;
     }
 
@@ -299,6 +300,9 @@ public class EtlScheduler {
 
     /** 实际的一轮：回收租约 → 登记本批 → 逐条领取执行。窗口判定不在这里 */
     private RunResult executeRound(Instant now) {
+        if (control != null && control.pausedCodes().contains(EtlControlService.GLOBAL_CODE)) {
+            return skip("ETL 调度已全局暂停");
+        }
         int reclaimed = store.reclaimExpired(now);
         int enqueued = enqueueBatch(now);
 
@@ -318,14 +322,12 @@ public class EtlScheduler {
         int failed = 0;
         int pausedSkipped = 0;
 
-        // 【每轮查一次暂停集合，而不是每个任务查一次】
-        // 本轮最多处理 50 个任务，逐条查库就是 50 次往返；而暂停状态的粒度
-        // 是「通道」不是「任务」，同一轮内它不会变（变了下一轮生效）。
-        // 真相源仍在库（见 EtlControlService 类注释），这里只是把读取频率
-        // 从「每任务」降到「每轮」。
-        java.util.Set<String> paused = control == null ? java.util.Set.of() : control.pausedCodes();
-
         while (claimed < MAX_TASKS_PER_TICK) {
+            // 一轮可能持续数分钟。任务边界重读控制状态，让暂停对当前轮也生效。
+            java.util.Set<String> paused = control == null ? java.util.Set.of() : control.pausedCodes();
+            if (paused.contains(EtlControlService.GLOBAL_CODE)) {
+                break;
+            }
             // 【每个任务各自取时刻，不能整轮共用一个 now】
             // 早先整轮只取一次 now 并传给 claim/markFailed/markSuccess，
             // 于是同一轮里 29 个任务的 start_time 与 end_time 完全相同、
@@ -352,10 +354,11 @@ public class EtlScheduler {
             if (control != null && paused.contains(task.taskCode())) {
                 String reason = "通道已暂停（" + task.taskCode() + "），本批不执行；"
                         + "恢复后该任务回到 ready";
-                control.markPaused(task.id(), reason);
-                pausedSkipped++;
-                log.info("任务 {}（{}）因通道暂停跳过执行", task.id(), task.taskCode());
-                continue;
+                if (control.markPaused(task.id(), task.taskCode(), workerId, reason)) {
+                    pausedSkipped++;
+                    log.info("任务 {}（{}）因通道暂停跳过执行", task.id(), task.taskCode());
+                    continue;
+                }
             }
 
             EtlTaskHandler handler = handlers.get(task.taskCode());

@@ -30,6 +30,33 @@ import java.util.Set;
  *
  * <p>报错信息必须点名<b>哪个字段、什么值、允许范围</b>，
  * 因为使用者是研究者而不是开发者，只说「参数错误」等于没说。
+ *
+ * <h3>JSON 重复键：刻意取后者，不报错（2026-12-08 明确决定）</h3>
+ *
+ * <p>{@code {"sofaMin":2,"sofaMin":8}} 这种写法，本类<b>不检测</b>，
+ * Jackson 默认取<b>后者</b>。这是一条明确的选择，不是遗漏。
+ *
+ * <p><b>为什么不像 {@code diagnosisKeyword}/{@code diagnosisKeywords} 那样报错：</b>
+ * 那两个是<b>两个不同的键名</b>（旧写法与新写法），能同时出现正是「调用方自己
+ * 不知道该用哪个」的信号，报错才拦得住一个真实的歧义。
+ * 而重复键是<b>同一个键出现两次</b>——JSON 的 RFC 8259 只说「行为不可预测」，
+ * 没有规定它错，JavaScript 的 {@code JSON.parse} 也取后者。
+ *
+ * <p><b>更关键的是这个判据无法在两条入口上一致地实现。</b>
+ * 本类有两个入口：{@link #parse(String)}（{@code ?filter=} 查询参数）与
+ * {@link #fromBody(Object)}（{@code @RequestBody} 里嵌套的 filter）。
+ * 后者拿到的是 Spring 已经反序列化完的 {@code Map}，
+ * <b>重复键在那个阶段就已经被合并掉了</b> —— 除非给 ObjectMapper 配
+ * {@code FAIL_ON_READING_DUP_TREE_KEY}，而那会影响整个应用的 JSON 读取，
+ * 代价与收益完全不成比例。
+ * 于是只能给 {@code parse(String)} 单加判据，结果是
+ * 「同一个重复键，走查询参数报错、走请求体不报错」——
+ * 那比两边都取后者更糟：报错与否取决于调用方选了哪个入口。
+ *
+ * <p><b>现实风险为零：</b>前端由 {@code collect()} 组装对象后序列化，
+ * 不可能发出重复键；能发出重复键的只有手写 curl 的人，而他看到的是「取后者」
+ * 这个 JSON 标准行为，不会误判成「两个条件都生效了」。
+ * 真正需要防守的歧义（同义不同名的两个字段）已经有 {@code diagnosisKeyword} 那条判据了。
  */
 public final class CohortFilterParser {
 
@@ -40,7 +67,7 @@ public final class CohortFilterParser {
             "keyword", "ageMin", "ageMax", "genders",
             "sofaMin", "sofaMax", "apache2Min", "apache2Max",
             "kdigoMin", "kdigoMax",
-            "inDepartFrom", "inDepartTo", "losDaysMin", "losDaysMax",
+            "inDepartFrom", "inDepartTo", "losDaysMin", "losDaysMax", "hospitalDaysMin", "hospitalDaysMax",
             "onlyDeceased", "sortBy", "sortDesc", "drugKeyword",
             // 【diagnosisKeyword 是旧写法，必须继续认】
             // filter_json 会被原样存进 research_dataset（DatasetBuilderService:109），
@@ -187,6 +214,9 @@ public final class CohortFilterParser {
         Double losMin = doubleField(root, "losDaysMin");
         Double losMax = doubleField(root, "losDaysMax");
         requireRange(losMin, losMax, "停留天数", 0);
+        Double hospitalMin = doubleField(root, "hospitalDaysMin");
+        Double hospitalMax = doubleField(root, "hospitalDaysMax");
+        requireRange(hospitalMin, hospitalMax, "住院天数", 0);
 
         Set<String> genders = genders(root);
         String from = dateField(root, "inDepartFrom");
@@ -241,16 +271,19 @@ public final class CohortFilterParser {
         CohortFilter.AnalysisUnit unit = CohortFilter.AnalysisUnit.ofWire(
                 textField(root, "analysisUnit"));
         if (root.hasNonNull("analysisUnit") && unit == null) {
+            // 文案里用**原始文本**而不是 textField 的归一结果：textField 把空串
+            // 归一成 null，拼出来是「实际「null」」—— 用户传的是空串不是 null，
+            // 看到 null 会以为是后端读丢了字段，转而去查网络请求。
             throw new InvalidFilterException("字段「analysisUnit」只能是 stay（ICU 停留）/ "
                     + "admission（住院次）/ patient（患者），实际「"
-                    + textField(root, "analysisUnit") + "」");
+                    + rawText(root, "analysisUnit") + "」");
         }
         CohortFilter.IndexCase index = CohortFilter.IndexCase.ofWire(
                 textField(root, "indexCase"));
         if (root.hasNonNull("indexCase") && index == null) {
             throw new InvalidFilterException("字段「indexCase」只能是 none（不限）/ "
                     + "first_stay（最早一次停留）/ first_eligible（最早一次符合条件），"
-                    + "实际「" + textField(root, "indexCase") + "」");
+                    + "实际「" + rawText(root, "indexCase") + "」");
         }
         // 【必须先归一默认值、再校验组合 —— 顺序反了会漏拦一种真实输入】
         // combinationProblem(unit, index) 对 unit == null 一律返回 null（它假定
@@ -273,7 +306,7 @@ public final class CohortFilterParser {
                 diagnosisKeywords, diagnosisMode,
                 observations, matchMode(root, "observationMatch"),
                 labs, matchMode(root, "labMatch"),
-                unitEff, indexEff);
+                unitEff, indexEff, hospitalMin, hospitalMax);
     }
 
     /**
@@ -491,6 +524,28 @@ public final class CohortFilterParser {
         }
         String v = n.asText().trim();
         return v.isEmpty() ? null : v;
+    }
+
+    /**
+     * 取字段的<b>原始文本</b>，专供报错文案。
+     *
+     * <p><b>与 {@link #textField} 的区别就是本方法存在的全部理由：</b>
+     * {@code textField} 把空串归一成 {@code null}（那是「空 = 不筛选」的语义需要），
+     * 但报错文案里写「实际「null」」会误导 —— 用户传的是空串，
+     * 看到 null 会以为是后端把字段读丢了，转而去查网络请求与后端日志，
+     * 而真正的原因是他自己传了个空值。
+     *
+     * <p>只用于「已经确定要报错」的分支：类型检查与归一都由 {@code textField} 做过了，
+     * 这里只负责把用户实际写了什么如实拼进文案。
+     */
+    private static String rawText(JsonNode root, String name) {
+        JsonNode n = root.get(name);
+        if (n == null || n.isNull()) {
+            return "null";
+        }
+        String v = n.isTextual() ? n.asText() : n.toString();
+        // 全空白也要如实显示出来，但用引号包住让「看起来是空的」这件事可见
+        return v.isBlank() ? "（空字符串）" : v;
     }
 
     private static Integer intField(JsonNode root, String name) {

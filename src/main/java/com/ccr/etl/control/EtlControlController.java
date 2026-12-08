@@ -95,6 +95,16 @@ public class EtlControlController {
         return r;
     }
 
+    @PostMapping("/control/global")
+    public Map<String, Object> global(@RequestParam boolean paused, HttpServletRequest req) {
+        AuthService.Session s = requireAdmin(req);
+        Map<String, Object> result = control.setGlobalPaused(paused, s.user());
+        audit.write(s.user(), s.role(), paused ? "ETL_PAUSE" : "ETL_RESUME", "etl-task",
+                EtlControlService.GLOBAL_CODE, null, clientIp(req),
+                Boolean.TRUE.equals(result.get("ok")) ? "SUCCESS" : "FAILED");
+        return result;
+    }
+
     /**
      * 任务级启停。
      *

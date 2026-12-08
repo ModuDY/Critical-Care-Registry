@@ -164,8 +164,23 @@ public record CohortFilter(
          * 人数不同。必须做成两个显式选项，不许合成一个、也不许由单位推断：
          * 系统替用户猜，猜错的表现是「分母少了 30%」，而页面上没有任何迹象能让人发现。
          */
-        IndexCase indexCase
+        IndexCase indexCase,
+        Double hospitalDaysMin,
+        Double hospitalDaysMax
 ) {
+
+    public CohortFilter(String keyword, Integer ageMin, Integer ageMax, Set<String> genders,
+                        Double sofaMin, Double sofaMax, Double apache2Min, Double apache2Max,
+                        Integer kdigoMin, Integer kdigoMax, String inDepartFrom, String inDepartTo,
+                        Double losDaysMin, Double losDaysMax, boolean onlyDeceased, String sortBy,
+                        boolean sortDesc, String drugKeyword, List<String> diagnosisKeywords,
+                        MatchMode diagnosisMode, List<ItemFilter> observations, MatchMode observationMatch,
+                        List<ItemFilter> labs, MatchMode labMatch, AnalysisUnit analysisUnit, IndexCase indexCase) {
+        this(keyword, ageMin, ageMax, genders, sofaMin, sofaMax, apache2Min, apache2Max,
+                kdigoMin, kdigoMax, inDepartFrom, inDepartTo, losDaysMin, losDaysMax, onlyDeceased,
+                sortBy, sortDesc, drugKeyword, diagnosisKeywords, diagnosisMode, observations,
+                observationMatch, labs, labMatch, analysisUnit, indexCase, null, null);
+    }
 
     /**
      * 年龄合理区间。
@@ -516,7 +531,7 @@ public record CohortFilter(
                 // withKeyword 是重排整个参数表的地方，漏一个字段不会报错
                 // （编译器只查 arity），只会让「按患者去重」的口径在带 URL 关键词时
                 // 静默消失——而那正是分母错，且页面上看不出来。
-                analysisUnit, indexCase);
+                analysisUnit, indexCase, hospitalDaysMin, hospitalDaysMax);
     }
 
     /** 条件是否全部为空——用于区分「没筛选」与「筛出 0 条」 */
@@ -525,7 +540,8 @@ public record CohortFilter(
                 && sofaMin == null && sofaMax == null && apache2Min == null && apache2Max == null
                 && kdigoMin == null && kdigoMax == null
                 && inDepartFrom == null && inDepartTo == null
-                && losDaysMin == null && losDaysMax == null && !onlyDeceased
+                && losDaysMin == null && losDaysMax == null
+                && hospitalDaysMin == null && hospitalDaysMax == null && !onlyDeceased
                 // drugKeyword 也要算进来：漏了它，只按药筛的查询会被 isEmpty()
                 // 判成「没筛选」，某些按空条件短路取全量的路径就会绕开这个条件
                 && drugKeyword == null
@@ -660,6 +676,9 @@ public record CohortFilter(
         }
         if (losDaysMin != null || losDaysMax != null) {
             out.add("停留天数：" + range(losDaysMin, losDaysMax));
+        }
+        if (hospitalDaysMin != null || hospitalDaysMax != null) {
+            out.add("住院天数（已出院）：" + range(hospitalDaysMin, hospitalDaysMax));
         }
         if (onlyDeceased) {
             out.add("仅已故患者");

@@ -144,6 +144,7 @@ public class TopicController {
         String objType = String.valueOf(body.get("objType"));
         String objCode = String.valueOf(body.get("objCode"));
         String tagCode = String.valueOf(body.get("tagCode"));
+        requireResourceTagAccess(s, objType, objCode);
         Map<String, Object> r = topics.addTag(objType, objCode, tagCode, s.user());
         audit.write(s.user(), s.role(), "TAG_BIND", "tag-bind",
                 objType + ":" + objCode, tagCode, clientIp(req),
@@ -157,6 +158,7 @@ public class TopicController {
         String objType = String.valueOf(body.get("objType"));
         String objCode = String.valueOf(body.get("objCode"));
         String tagCode = String.valueOf(body.get("tagCode"));
+        requireResourceTagAccess(s, objType, objCode);
         Map<String, Object> r = topics.removeTag(objType, objCode, tagCode);
         audit.write(s.user(), s.role(), "TAG_UNBIND", "tag-bind",
                 objType + ":" + objCode, tagCode, clientIp(req),
@@ -193,6 +195,8 @@ public class TopicController {
         AuthService.Session s = session(req);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("rows", topics.tagsOfVisible(objType, objCode, s.user(), s.role()));
+        out.put("editable", RolePolicy.can(s.role(), RolePolicy.Capability.WRITE)
+                && topics.canEditResourceTags(objType, objCode, s.user(), s.role()));
         out.put("objType", objType);
         out.put("objCode", objCode);
         return out;
@@ -409,6 +413,12 @@ public class TopicController {
                             + RolePolicy.label(s.role()));
         }
         return s;
+    }
+
+    private void requireResourceTagAccess(AuthService.Session session, String objType, String objCode) {
+        if (!topics.canEditResourceTags(objType, objCode, session.user(), session.role())) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "无权修改该资源的主题标签");
+        }
     }
 
     private AuthService.Session requireUnionReader(HttpServletRequest req) {

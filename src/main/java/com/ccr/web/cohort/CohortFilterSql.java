@@ -294,6 +294,27 @@ public final class CohortFilterSql {
                     losFrag, losParams));
         }
 
+        if (f.hospitalDaysMin() != null || f.hospitalDaysMax() != null) {
+            String duration = (mysql ? "TIMESTAMPDIFF" : "DATEDIFF")
+                    + "(SECOND, e.admit_time, e.discharge_time) / 86400.0";
+            List<String> bounds = new ArrayList<>();
+            List<Object> params = new ArrayList<>();
+            if (f.hospitalDaysMin() != null) {
+                bounds.add(duration + " >= ?");
+                params.add(f.hospitalDaysMin());
+            }
+            if (f.hospitalDaysMax() != null) {
+                bounds.add(duration + " <= ?");
+                params.add(f.hospitalDaysMax());
+            }
+            steps.add(new Condition("住院天数（已出院） "
+                    + rangeText(f.hospitalDaysMin(), f.hospitalDaysMax(), "天"),
+                    List.of("EXISTS (SELECT 1 FROM " + db + ".dim_encounter e"
+                            + " WHERE e.id = s.encounter_id AND e.del_flag = '0'"
+                            + " AND e.discharge_time >= e.admit_time AND "
+                            + String.join(" AND ", bounds) + ")"), params));
+        }
+
         if (f.onlyDeceased()) {
             steps.add(new Condition("仅已故", List.of("p.is_deceased = '1'"), List.of()));
         }

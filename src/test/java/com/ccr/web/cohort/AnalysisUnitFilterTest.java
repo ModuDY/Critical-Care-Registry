@@ -271,18 +271,40 @@ class AnalysisUnitFilterTest {
             // 行为上它表现为 unitTotal ≈ total，而 `unitTotal <= total` 这条不等式
             // 恰好仍然成立（只是失去了区分度），两条按档位分开的恒等式也照样成立 ——
             // 换句话说，**主理人要求的三条验收判据一条都不会红**。
-            for (String unit : List.of("patient", "admission")) {
+            // 【遍历 values() 而不是写死 patient/admission】
+            // 写死两个名字时，将来新增第三个单位（例如「每次住院首次停留」若改成合法组合）
+            // 会脱离本守卫 —— 而缺陷 11 的错法（分组键绑错别名）在 SQL 上完全看不出来，
+            // 它正是靠这条文本断言拦住的。
+            // 跳过的是「不产生单位步骤」的组合（stay 单位，以及 unit=NONE）：
+            // 它们本来就没有 NOT EXISTS 子查询，断言它们反而会误红。
+            int guarded = 0;
+            for (CohortFilter.AnalysisUnit unit : CohortFilter.AnalysisUnit.values()) {
+                if (unit == CohortFilter.AnalysisUnit.STAY) {
+                    continue;
+                }
                 String sql = CohortFilterSql.compile(
-                        filter(unit, "first_stay", null), DB, true, null).whereClause();
-                String col = "patient".equals(unit) ? "patient_id" : "encounter_id";
+                        filter(unit.wire(), "first_stay", null), DB, true, null).whereClause();
+                String col = unit.column().substring(unit.column().indexOf('.') + 1);
                 assertTrue(sql.contains("s2." + col + " = s." + col),
-                        unit + " 的分组键必须把子查询别名绑到外层别名上：\n" + sql);
+                        unit.wire() + " 的分组键必须把子查询别名绑到外层别名上：\n" + sql);
                 // 反向：两侧同别名是退化形态，NOT EXISTS 会恒真
                 assertFalse(sql.contains("s." + col + " = s." + col),
                         "两侧都用外层别名会让 NOT EXISTS 恒真、去重整体失效：\n" + sql);
                 assertFalse(sql.contains("s2." + col + " = s2." + col),
                         "两侧都用子查询别名同理：\n" + sql);
+                guarded++;
             }
+            // 【新增单位必须被本守卫覆盖】
+            // 这条守的是「守卫本身被漏改」。若有人在 AnalysisUnit 里加了第三个单位
+            // 却忘了回来确认它走不走本循环，下面的数字对不上，立刻变红。
+            // 数字写成「除 STAY 外的全部单位数」而不是字面量 2：
+            // 写死 2 的话，加了单位而本循环恰好也覆盖到它时仍然绿，
+            // 而那种情况下这条断言本来就该绿 —— 它要抓的是「加了单位但循环跳过了它」。
+            assertEquals(CohortFilter.AnalysisUnit.values().length - 1, guarded,
+                    "本守卫实际覆盖了 " + guarded + " 个单位，但除 STAY 外应有 "
+                            + (CohortFilter.AnalysisUnit.values().length - 1) + " 个。"
+                            + "若新增了单位却没被这条循环覆盖，它就脱离了缺陷 11 的守卫 ——"
+                            + "请确认新单位是否产生单位步骤，产生就必须纳入本断言");
         }
 
         @Test

@@ -3,6 +3,7 @@ package com.ccr.web;
 import com.ccr.config.DataSourceProperties;
 import com.ccr.db.DataSourceRegistry;
 import com.ccr.etl.EtlScheduler;
+import com.ccr.etl.control.EtlControlService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -76,45 +77,46 @@ public class EtlService {
                     + "last_error, start_time, end_time, lease_owner, lease_expire_time "
                     + "FROM " + db + ".job_etl_task WHERE del_flag = '0' "
                     + "ORDER BY load_batch DESC, id ASC";
-            try (Statement st = c.createStatement();
-                 ResultSet rs = st.executeQuery(sql)) {
-                int max = 400;
-                while (rs.next() && rows.size() < max) {
-                    Map<String, Object> r = new LinkedHashMap<>();
-                    r.put("id", rs.getLong("id"));
-                    r.put("taskCode", rs.getString("task_code"));
-                    r.put("loadBatch", rs.getString("load_batch"));
-                    String status = rs.getString("run_status");
-                    r.put("runStatus", status);
-                    r.put("attemptCount", rs.getInt("attempt_count"));
-                    r.put("lastError", rs.getString("last_error"));
-                    java.sql.Timestamp st1 = rs.getTimestamp("start_time");
-                    java.sql.Timestamp et = rs.getTimestamp("end_time");
-                    r.put("startTime", st1 == null ? null : st1.toLocalDateTime().toString());
-                    r.put("endTime", et == null ? null : et.toLocalDateTime().toString());
-                    r.put("leaseOwner", rs.getString("lease_owner"));
-                    java.sql.Timestamp lex = rs.getTimestamp("lease_expire_time");
-                    r.put("leaseExpireTime", lex == null ? null : lex.toLocalDateTime().toString());
+            try (Statement st = c.createStatement()) {
+                st.setMaxRows(400);
+                try (ResultSet rs = st.executeQuery(sql)) {
+                    while (rs.next() && rows.size() < 400) {
+                        Map<String, Object> r = new LinkedHashMap<>();
+                        r.put("id", rs.getLong("id"));
+                        r.put("taskCode", rs.getString("task_code"));
+                        r.put("loadBatch", rs.getString("load_batch"));
+                        String status = rs.getString("run_status");
+                        r.put("runStatus", status);
+                        r.put("attemptCount", rs.getInt("attempt_count"));
+                        r.put("lastError", rs.getString("last_error"));
+                        java.sql.Timestamp st1 = rs.getTimestamp("start_time");
+                        java.sql.Timestamp et = rs.getTimestamp("end_time");
+                        r.put("startTime", st1 == null ? null : st1.toLocalDateTime().toString());
+                        r.put("endTime", et == null ? null : et.toLocalDateTime().toString());
+                        r.put("leaseOwner", rs.getString("lease_owner"));
+                        java.sql.Timestamp lex = rs.getTimestamp("lease_expire_time");
+                        r.put("leaseExpireTime", lex == null ? null : lex.toLocalDateTime().toString());
 
-                    // 计耗时：成功/失败任务有 end_time 才有意义，running 显示已跑多久
-                    long costSec = -1;
-                    if (st1 != null && et != null) {
-                        costSec = (et.getTime() - st1.getTime()) / 1000;
-                    } else if (st1 != null && "running".equals(status)) {
-                        costSec = (System.currentTimeMillis() - st1.getTime()) / 1000;
-                    }
-                    r.put("costSeconds", costSec);
+                        // 计耗时：成功/失败任务有 end_time 才有意义，running 显示已跑多久
+                        long costSec = -1;
+                        if (st1 != null && et != null) {
+                            costSec = (et.getTime() - st1.getTime()) / 1000;
+                        } else if (st1 != null && "running".equals(status)) {
+                            costSec = (System.currentTimeMillis() - st1.getTime()) / 1000;
+                        }
+                        r.put("costSeconds", costSec);
 
-                    rows.add(r);
-                    if (status != null) {
-                        byStatus.merge(status, 1, Integer::sum);
+                        rows.add(r);
+                        if (status != null) {
+                            byStatus.merge(status, 1, Integer::sum);
+                        }
                     }
                 }
             }
             // 【批次 2】把控制状态并到每一行上。
             // 不 JOIN：控制表是新表（036），漏执行时 JOIN 会让整个任务列表查不出来 ——
             // 页面会从「队列正常但少了暂停标记」退化成「队列打不开」。
-            // 故独立读一次、读不到就按默认值（启用、未暂停）处理。
+            // 独立读取；控制表异常时，队列仍可查，调度停止领取新任务。
             Map<String, Map<String, String>> ctrl = new LinkedHashMap<>();
             try (Statement cst = c.createStatement();
                  ResultSet crs = cst.executeQuery("SELECT task_code, enabled, paused, pause_by,"
@@ -129,11 +131,12 @@ public class EtlService {
                     ctrl.put(crs.getString("task_code"), cell);
                 }
             } catch (SQLException e) {
-                // 036 未执行：降级为「全部启用、未暂停」，不影响任务列表本身
                 log.warn("ETL 控制表不可读（请确认 036_etl_ctrl.sql 已执行）：{}", e.getMessage());
                 m.put("controlDegraded", true);
-                m.put("controlNote", "ETL 控制表不可读，暂停/停用状态不可见（请确认 036_etl_ctrl.sql 已执行）");
+                m.put("controlNote", "ETL 控制表不可读，调度器无法确认暂停状态（请确认 036_etl_ctrl.sql 已执行）");
             }
+            Map<String, String> global = ctrl.get(EtlControlService.GLOBAL_CODE);
+            m.put("globalPaused", global != null && "1".equals(global.get("paused")));
             for (Map<String, Object> r : rows) {
                 Map<String, String> cell = ctrl.get(String.valueOf(r.get("taskCode")));
                 r.put("enabled", cell == null || cell.get("enabled") == null ? "1" : cell.get("enabled"));

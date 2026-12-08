@@ -194,7 +194,7 @@
                     <section class="card">
                         <h2 class="card-title">
                             数据集
-                            <span class="count">主题下可用的已构建数据；无权限的不显示行数</span>
+                            <span class="count">汇集关联课题的数据集，也可单独关联</span>
                         </h2>
                         <form id="dsLinkForm" class="tp-inline-form">
                             <select id="dsPick"></select>
@@ -276,6 +276,10 @@
                             <div class="field w6">
                                 <label for="aIf">影响因子</label>
                                 <input id="aIf" type="number" step="0.001" min="0" placeholder="留空，不要填 0">
+                            </div>
+                            <div class="field w12">
+                                <label for="aNote">主要发现或进展</label>
+                                <textarea id="aNote" maxlength="1000" rows="2"></textarea>
                             </div>
                             <div class="acts">
                                 <button class="btn btn-sm" type="submit">登记成果</button>
@@ -469,6 +473,7 @@
                 renderKpi(d.stats || {});
                 renderTree();
                 renderTagDict();
+                if ($('rtObject').value) await loadResourceTags();
                 fillParentSelect();
                 if (CUR) select(CUR, true);
             } catch (e) {
@@ -529,6 +534,7 @@
             var type = $('rtType').value;
             var code = $('rtObject').value;
             $('rtAddTag').disabled = true;
+            $('rtTag').disabled = true;
             $('rtCurrentTags').textContent = '正在读取标签…';
             if (!code) {
                 $('rtCurrentTags').innerHTML = '<span class="hint">先选择一个资源</span>';
@@ -540,16 +546,19 @@
                     '&objCode=' + encodeURIComponent(code));
                 if ($('rtType').value !== type || $('rtObject').value !== code) return;
                 var rows = d.rows || [];
+                var editable = CAN_TAG && d.editable;
                 var used = rows.map(function (tag) { return tag.tagCode; });
                 $('rtCurrentTags').innerHTML = rows.length ? rows.map(function (tag) {
                     return '<span class="tag tag-' + CCR.escape(tag.tagColor || 'gray') + '">' +
-                        CCR.escape(tag.tagName) + (CAN_TAG
+                        CCR.escape(tag.tagName) + (editable
                             ? ' <button class="link-btn" data-rt-remove="' +
-                                CCR.escape(tag.tagCode) + '" type="button" title="移除标签">×</button>'
+                                CCR.escape(tag.tagCode) + '" type="button" aria-label="移除标签 ' +
+                                CCR.escape(tag.tagName) + '">×</button>'
                             : '') + '</span>';
                 }).join(' ') : '<span class="hint">这个资源还没有标签</span>';
                 renderResourceTagPicker(used);
-                $('rtAddTag').disabled = !CAN_TAG;
+                $('rtAddTag').disabled = !editable;
+                $('rtTag').disabled = !editable;
             } catch (e) {
                 if ($('rtType').value !== type || $('rtObject').value !== code) return;
                 $('rtCurrentTags').innerHTML = '<span class="hint">资源标签读取失败</span>';
@@ -568,18 +577,20 @@
             var code = $('rtObject').value;
             var tag = $('rtTag').value;
             if (!code || !tag) { notice('先选择资源和标签', true); return; }
+            $('rtAddTag').disabled = true;
             try {
                 var r = await CCR.api('/api/tags/bind', {
                     method: 'POST', headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ objType: $('rtType').value, objCode: code, tagCode: tag })
                 });
                 notice(r.message, !r.ok);
-                if (r.ok) await loadResourceTags();
             } catch (e) { notice(e.detail || e.message, true); }
+            finally { await loadResourceTags(); }
         });
         $('rtCurrentTags').addEventListener('click', async function (ev) {
             var btn = ev.target.closest('[data-rt-remove]');
             if (!btn) return;
+            btn.disabled = true;
             try {
                 var r = await CCR.api('/api/tags/bind', {
                     method: 'DELETE', headers: { 'Content-Type': 'application/json' },
@@ -587,8 +598,8 @@
                         tagCode: btn.getAttribute('data-rt-remove') })
                 });
                 notice(r.message, !r.ok);
-                if (r.ok) await loadResourceTags();
             } catch (e) { notice(e.detail || e.message, true); }
+            finally { await loadResourceTags(); }
         });
 
         // ---------------- 数据集（批次 2） ----------------
@@ -615,8 +626,7 @@
 
         function renderDsTable() {
             if (!DATASETS.length) {
-                $('dsTable').innerHTML = '<div class="empty-line">尚未关联数据集。' +
-                    '关联后的数据集会出现在跨课题联合分析的候选项里。</div>';
+                $('dsTable').innerHTML = '<div class="empty-line">当前主题暂无可展示的数据集。</div>';
                 return;
             }
             var h = '<table><thead><tr><th>数据集编码</th><th>名称</th><th>关系</th>' +
@@ -630,14 +640,15 @@
                     '<td class="num">' + (d.accessible ? CCR.n(d.columnCount) : '—') + '</td>' +
                     '<td>' + CCR.escape(d.buildStatus || '—') + '</td>' +
                     '<td>' + CCR.escape(d.accessible ? (d.lastBuildTime || '—') : '—') + '</td>' +
-                    (CAN_WRITE ? '<td><button class="btn" data-unlinkds="' + CCR.escape(d.datasetCode) +
-                        '" type="button">解除</button></td>' : '') + '</tr>';
+                    (CAN_WRITE ? '<td>' + (d.relationType === 'PROJECT' ? '' :
+                        '<button class="btn" data-unlinkds="' + CCR.escape(d.datasetCode) +
+                        '" type="button">解除</button>') + '</td>' : '') + '</tr>';
             });
             $('dsTable').innerHTML = h + '</tbody></table>';
         }
 
         function dsRelLabel(r) {
-            return { CORE: '主要数据', RELATED: '相关', REFERENCE: '仅引用' }[r] || r;
+            return { CORE: '主要数据', RELATED: '相关', REFERENCE: '仅引用', PROJECT: '来自关联课题' }[r] || r;
         }
 
         /** 可选数据集清单：只能关联自己有 READ 的数据集（无权限的关联上去也打不开） */
@@ -991,7 +1002,8 @@
                     '</tr></thead><tbody>';
                 DETAIL.achievements.forEach(function (a) {
                     h += '<tr><td>' + CCR.escape(achLabel(a.achieveType)) + '</td>' +
-                        '<td>' + CCR.escape(a.title) + '</td>' +
+                        '<td>' + CCR.escape(a.title) +
+                        (a.note ? '<div class="cell-sub">' + CCR.escape(a.note) + '</div>' : '') + '</td>' +
                         '<td>' + CCR.escape(a.authors || '—') + '</td>' +
                         '<td>' + CCR.escape(a.journal || '—') + '</td>' +
                         '<td>' + CCR.escape(a.publishDate || '—') + '</td>' +
@@ -1218,7 +1230,8 @@
                         journal: $('aJournal').value.trim(),
                         publishDate: $('aDate').value,
                         doi: $('aDoi').value.trim(),
-                        impactFactor: $('aIf').value || null
+                        impactFactor: $('aIf').value || null,
+                        note: $('aNote').value.trim()
                     })
                 });
                 notice(r.message, !r.ok);
@@ -1226,6 +1239,7 @@
                     $('aTitle').value = ''; $('aAuthors').value = '';
                     $('aJournal').value = ''; $('aDate').value = '';
                     $('aDoi').value = ''; $('aIf').value = '';
+                    $('aNote').value = '';
                     await load();
                 }
             } catch (e) {

@@ -385,6 +385,28 @@ class CohortFilterJsonCoverageTest {
             // 生产路径（CohortFilterParser.genders :657）是 LinkedHashSet → copyOf，
             // 也就是「恒真」那一行。所以本断言守的是**实现约束**（别把防御性冗余删掉），
             // **不是生产行为**（生产上删掉排序输出不变）。区别见方法末尾的说明。
+            //
+            // 【本断言覆盖不到的：排序仍在但方向反了 —— 而那不是缺陷，不必补】
+            //
+            // 若把 .sorted() 改成 .sorted(Comparator.reverseOrder())，本断言仍会绿：
+            // 它只断言「ab 与 ba 产出相同」，而反向排序下 ab 与 ba 都得到同一个反向序列，
+            // 相等依然成立（QA 实测：方案 C 绿）。
+            //
+            // 这**不是**守卫缺口，理由三条：
+            //   ① 文本仍然稳定 —— 同一组条件在两次构建里仍给出逐字节相同的文本，
+            //      而「逐字节可比对」正是这份登记文本作为证据的前提；
+            //   ② 仍是合法 JSON、仍能往返解析回同一个 filter；
+            //   ③ 全仓库无人依赖 genders 的字典序 —— 它是集合语义
+            //      （CohortFilterParser.genders 用 LinkedHashSet 收，
+            //       CohortFilterSql:237 只遍历不依赖顺序）。
+            //
+            // 反过来说：**不要为了让本断言「更严」而去加一条字典序断言**。
+            // QA 实测过那条路（断言写出的是字典序）：缺陷态下跨 JVM 20 次里只有 8 次变红，
+            // 12 次漏 —— 因为 Set.copyOf 恰好给出字典序时断言就绿了。它仍在赌
+            // 「顺序是否碰巧不稳定」，而那不归我们控制。同理也不要加「源码里必须有
+            // .stream().sorted()」的形状守卫：QA 实测它对
+            // sorted(Comparator.naturalOrder()) 与 toList()+Collections.sort 两种
+            // 语义等价改写都会误红，而误红的守卫会被删掉或放宽。
             CohortFilter ab = withGenders(java.util.Set.of("男", "女"));
             CohortFilter ba = withGenders(java.util.Set.of("女", "男"));
 
