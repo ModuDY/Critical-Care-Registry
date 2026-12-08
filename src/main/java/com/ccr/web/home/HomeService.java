@@ -725,13 +725,19 @@ public class HomeService {
 
             // 主题关联：一张小表，全量取
             Map<String, List<String>> topicsByProject = new HashMap<>();
-            Set<String> myTopics = new LinkedHashSet<>(focus);
+            Set<String> myTopics = new LinkedHashSet<>();
             for (Map<String, Object> r : j.queryForList(
-                    "SELECT project_code, topic_code FROM " + db + ".research_topic_project"
-                            + " WHERE del_flag = '0'")) {
+                    "SELECT tp.project_code, tp.topic_code, t.topic_name FROM "
+                            + db + ".research_topic_project tp LEFT JOIN " + db
+                            + ".research_topic t ON t.topic_code = tp.topic_code AND t.del_flag = '0'"
+                            + " WHERE tp.del_flag = '0'")) {
                 String code = str(r.get("project_code"));
                 String topic = str(r.get("topic_code"));
+                String topicName = str(r.get("topic_name"));
                 topicsByProject.computeIfAbsent(code, k -> new ArrayList<>()).add(topic);
+                if (focus.contains(topic) || (topicName != null && focus.contains(topicName))) {
+                    myTopics.add(topic);
+                }
                 if (myCodes.contains(code)) {
                     myTopics.add(topic);
                 }
@@ -783,7 +789,7 @@ public class HomeService {
         List<Map<String, Object>> rows = new ArrayList<>();
         try {
             StringBuilder sql = new StringBuilder("SELECT search_code, search_name, search_type,"
-                    + " params_json, is_default, sort_no, create_time FROM " + db
+                    + " params_json, is_default, sort_no, create_time, update_time FROM " + db
                     + ".job_home_saved_search WHERE del_flag = '0' AND username = ?");
             List<Object> args = new ArrayList<>();
             args.add(username);
@@ -791,7 +797,7 @@ public class HomeService {
                 sql.append(" AND search_type = ?");
                 args.add(type.trim().toLowerCase());
             }
-            sql.append(" ORDER BY search_type, sort_no, id");
+            sql.append(" ORDER BY COALESCE(update_time, create_time) DESC, id DESC");
             for (Map<String, Object> r : jdbc().queryForList(sql.toString(), args.toArray())) {
                 Map<String, Object> m = new LinkedHashMap<>();
                 m.put("searchCode", r.get("search_code"));
@@ -801,6 +807,7 @@ public class HomeService {
                 m.put("isDefault", r.get("is_default"));
                 m.put("sortNo", r.get("sort_no"));
                 m.put("createTime", ts(r.get("create_time")));
+                m.put("updateTime", ts(r.get("update_time")));
                 rows.add(m);
             }
             out.put("degraded", false);

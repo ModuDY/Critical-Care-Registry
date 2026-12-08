@@ -43,6 +43,7 @@ public class VariableService {
 
     /** 单模块一次最多返回的变量数。dim_item 单模块最大约 750 项，这里取全量 */
     static final int MAX_ITEMS_PER_MODULE = 1000;
+    static final int MAX_SEARCH_ITEMS = 100;
 
     /** 覆盖率查询超时（秒）。事实表可能是千万行，超时就降级而不是让页面一直转 */
     static final int STATS_TIMEOUT_SECONDS = 20;
@@ -165,6 +166,64 @@ public class VariableService {
             m.put("defSource", "DB");
         }
         return m;
+    }
+
+    /** Search the complete synchronized dictionary, including items beyond the page-list cap. */
+    public Map<String, Object> search(String module, String query, boolean exactCode) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        String mod = module == null ? "" : module.trim().toLowerCase(java.util.Locale.ROOT);
+        String term = query == null ? "" : query.trim();
+        Set<String> allowed = new LinkedHashSet<>(VariableDefService.modules());
+        if (!allowed.contains(mod)) {
+            out.put("error", "未知的数据类型模块：" + mod);
+            out.put("items", List.of());
+            return out;
+        }
+        if (term.isEmpty() || (!exactCode && term.length() < 2)) {
+            out.put("items", List.of());
+            out.put("note", "请输入至少两个字符搜索变量名称或编码");
+            return out;
+        }
+
+        String sql = "SELECT source_module, item_code, item_name, item_unit, is_number,"
+                + " val_min, val_max, risk_min, risk_max, io_type FROM " + db
+                + ".dim_item WHERE del_flag = '0' AND source_module = ?"
+                + (exactCode ? " AND item_code = ?"
+                        : " AND (LOWER(item_code) LIKE ? ESCAPE '!' OR LOWER(item_name) LIKE ? ESCAPE '!')")
+                + " ORDER BY item_name, item_code";
+        List<Map<String, Object>> items = new ArrayList<>();
+        Map<String, VariableDefService.Def> definitions = defs == null
+                ? Map.of() : defs.loadDefsSafe();
+        String pattern = "%" + term.toLowerCase(java.util.Locale.ROOT)
+                .replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%";
+        try (Connection c = registry.getResearch().getConnection();
+             PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, mod);
+            ps.setString(2, exactCode ? term : pattern);
+            if (!exactCode) ps.setString(3, pattern);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    String code = rs.getString("item_code");
+                    VariableDefService.Def def = definitions.get(mod + "|" + code);
+                    if (!exactCode && def != null && !def.enabled()) continue;
+                    if (items.size() == MAX_SEARCH_ITEMS) {
+                        out.put("truncated", true);
+                        break;
+                    }
+                    Map<String, Object> row = variableRow(rs);
+                    row.put("module", mod);
+                    if (def != null) VariableDefService.applyDef(row, def);
+                    items.add(row);
+                }
+            }
+            out.put("items", items);
+            out.putIfAbsent("truncated", false);
+        } catch (SQLException e) {
+            log.warn("变量字典搜索失败 module={}：{}", mod, e.getMessage());
+            out.put("error", "变量字典搜索失败：" + e.getMessage());
+            out.put("items", List.of());
+        }
+        return out;
     }
 
     /**
