@@ -244,8 +244,20 @@ function build(payloads, pageHtml, search) {
         dash: '—',
         caption: (t) => '<div class="caption">' + t + '</div>',
         tag: (t) => '<span class="tag">' + t + '</span>',
-        notice: (tone, title, body) => '<div class="notice ' + tone + '">' + title + (body || '') + '</div>',
-        errorNotice: (msg) => '<div class="error">' + msg + '</div>',
+        // notice / warnNotice / errorNotice 必须返回**真元素**而不是 HTML 串：
+        // 页面拿到它们之后是 slot.appendChild(n)，挂 HTML 串的桩会让
+        // 「页首有一条提示」这类断言读不到节点。三者的形态按 app.js 原样
+        // 复刻（.notice + n-{kind} + .k/.b），且 warnNotice 的标题是「说明」
+        // 而不是「加载失败」—— 断言正是靠这个区分两者的语义。
+        notice: (kind, label, text) => {
+            const d = new El('div');
+            d.className = 'notice n-' + kind;
+            d.innerHTML = '<span class="k">' + String(label == null ? '' : label)
+                + '</span><span class="b">' + String(text == null ? '' : text) + '</span>';
+            return d;
+        },
+        errorNotice: (msg) => sandbox.CCR.notice('bad', '加载失败', sandbox.CCR.escape(msg)),
+        warnNotice: (msg) => sandbox.CCR.notice('warn', '说明', sandbox.CCR.escape(msg)),
         skeleton: { table() { }, lines() { } },
         icon: () => '',
         NAV: [],
@@ -569,6 +581,340 @@ const COHORT = {
     ok(/[?&]code=D10(&|$)/.test(baseHref2), '「去出 Table 1」地址里带课题编码', baseHref2);
     const f13 = JSON.parse(decodeURIComponent((/filter=([^&]+)/.exec(dsHref2) || [])[1] || 'null'));
     ok(f13 && f13.keyword === 'P1', '编码与条件并存时两者都在（不互相顶掉）', dsHref2);
+
+    // ====================================================================
+    // 14. 入口 ?filter=：从数据集 / Table 1 页回到本页复核，条件必须接回来。
+    //
+    // 【为什么这一组断言是本页最要紧的一组】出口 exportHref() 一直会带
+    // filter=，而入口只读 ?code=。于是「构建数据集后回队列复核」这一跳
+    // 回来时表单是空的、页面按无条件下发 /api/cohort?limit=200 ——
+    // 出来的是全库口径。科研场景里这张表会被当成「我筛过的那批人」
+    // 写进论文，而它只是分母从 523 换成了 6,623。
+    // ====================================================================
+    await checkEntryFilter();
+
+    async function checkEntryFilter() {
+        // ---- 14a. 带真条件 + code 进来：表单、请求、出口三处同源 ----
+        const entryFilter = {
+            keyword: 'P100231',
+            diagnosisKeywords: ['脓毒症', '急性肾损伤'],
+            diagnosisMode: 'ANY',
+            drugKeyword: '万古霉素',
+            ageMin: 18, ageMax: 80,
+            sofaMin: 8,
+            kdigoMax: 2,
+            inDepartFrom: '2025-01-01', inDepartTo: '2025-12-31',
+            genders: ['男'],
+            onlyDeceased: true,
+            observations: [{ itemCode: 'oi_cvp', itemName: '中心静脉压', min: 10, withinHours: 24 }],
+            labs: [{ itemCode: '502229', itemName: '肌酐', min: 120 }],
+            sortBy: 'sofa', sortDesc: false
+        };
+        const envF = build({
+            variables: VARIABLES, obsStats: OBS_STATS, labStats: LAB_STATS,
+            funnel: FUNNEL, cohort: COHORT
+        }, html, '?code=D10&filter=' + encodeURIComponent(JSON.stringify(entryFilter)));
+        await envF.done;
+        await settle();
+
+        // 表单控件必须真的显示这组条件：用户回这一页是要复核自己筛了什么，
+        // 一个空表单等于什么都没接回来。
+        ok(envF.get('q').value === 'P100231', '入口回填：关键词写回表单', envF.get('q').value);
+        ok(envF.get('drugKeyword').value === '万古霉素', '入口回填：用药写回表单', envF.get('drugKeyword').value);
+        ok(envF.get('ageMin').value === '18' && envF.get('ageMax').value === '80',
+            '入口回填：年龄区间两端都写回', envF.get('ageMin').value + '/' + envF.get('ageMax').value);
+        ok(envF.get('sofaMin').value === '8' && envF.get('sofaMax').value === '',
+            '入口回填：只填一端时另一端保持空（不凭空补 0）', envF.get('sofaMin').value + '/' + envF.get('sofaMax').value);
+        ok(envF.get('kdigoMax').value === '2', '入口回填：KDIGO 上限写回', envF.get('kdigoMax').value);
+        ok(envF.get('inDepartFrom').value === '2025-01-01' && envF.get('inDepartTo').value === '2025-12-31',
+            '入口回填：时间窗写回', envF.get('inDepartFrom').value + '~' + envF.get('inDepartTo').value);
+        ok(envF.get('sexM').checked === true && envF.get('sexF').checked === false,
+            '入口回填：性别只勾选带过来的那一个');
+        ok(envF.get('onlyDeceased').checked === true, '入口回填：仅已故勾上');
+        // 诊断两个词 → 提示块与「且/或」必须出现，且拆回来还是两个词
+        ok(envF.get('diagHint').hidden === false, '入口回填：多诊断时提示块出现');
+        ok(envF.get('diagParsed').textContent.indexOf('已识别 2 个诊断') >= 0,
+            '入口回填：诊断仍被拆成 2 个词（没被回填自己劈开或并掉）', envF.get('diagParsed').textContent);
+        ok(envF.get('diagnosisMode').value === 'ANY', '入口回填：诊断连接方式写回', envF.get('diagnosisMode').value);
+        // 项目条件行必须真的建出来（字典已到位）
+        const obsRowsF = envF.get('obsRows').querySelectorAll('.item-row');
+        ok(obsRowsF.length === 1, '入口回填：观察项条件行建出来了', String(obsRowsF.length));
+        ok(obsRowsF.length === 1 && obsRowsF[0].querySelector('.item-code').value === 'oi_cvp',
+            '入口回填：观察项选中的就是带过来的编码');
+        ok(obsRowsF.length === 1 && obsRowsF[0].querySelector('.item-min').value === '10'
+            && obsRowsF[0].querySelector('.item-max').value === ''
+            && obsRowsF[0].querySelector('.item-hours').value === '24',
+            '入口回填：观察项的下限/上限/时间窗逐项写回',
+            obsRowsF.length ? obsRowsF[0].querySelector('.item-min').value + '|'
+                + obsRowsF[0].querySelector('.item-max').value + '|'
+                + obsRowsF[0].querySelector('.item-hours').value : '');
+        const labRowsF = envF.get('labRows').querySelectorAll('.item-row');
+        ok(labRowsF.length === 1 && labRowsF[0].querySelector('.item-code').value === '502229'
+            && labRowsF[0].querySelector('.item-min').value === '120',
+            '入口回填：检验条件行与下限写回');
+        ok(envF.get('sortBy').value === 'sofa' && envF.get('sortDesc').value === 'false',
+            '入口回填：排序方式写回（复核的表要与当初同一顺序）',
+            envF.get('sortBy').value + '/' + envF.get('sortDesc').value);
+        // 表单必须展开：收起态 + 条件区 = 用户看不见自己筛了什么
+        ok(envF.get('filterForm').hidden === false, '入口回填：带条件进来时表单展开');
+        ok(envF.get('filterForm').hidden === false
+            && envF.sandbox.sessionStorage.getItem('ccr.cohort.filterOpen') !== '1',
+            '入口回填：展开但不写 sessionStorage（那是用户自己的偏好）',
+            String(envF.sandbox.sessionStorage.getItem('ccr.cohort.filterOpen')));
+        // 带 code 时 boundBar 照旧
+        ok(envF.get('boundBar').hidden === false, '带 filter 时 code 的 boundBar 逻辑不变');
+
+        // 请求必须带条件 —— 这是本次修复的核心判据：不能下发全库口径。
+        const cohortCallF = envF.apiCalls.filter((p) => p.indexOf('/api/cohort') === 0
+            && p.indexOf('funnel') < 0);
+        ok(cohortCallF.length === 1, '带条件进来时只发一次队列查询（不先白跑一趟全库）',
+            String(cohortCallF.length) + ' 次: ' + cohortCallF.join(' | '));
+        const fmF = /filter=([^&]+)/.exec(cohortCallF[0] || '');
+        ok(!!fmF, '入口回填后队列请求带 filter（不是 /api/cohort?limit=200）', cohortCallF[0]);
+        const sentF = fmF ? JSON.parse(decodeURIComponent(fmF[1])) : {};
+        ok(sentF.keyword === 'P100231' && sentF.drugKeyword === '万古霉素'
+            && sentF.ageMin === 18 && sentF.sofaMin === 8 && sentF.kdigoMax === 2
+            && sentF.onlyDeceased === true,
+            '请求带的是带过来的那组条件', JSON.stringify(sentF));
+        ok(Array.isArray(sentF.diagnosisKeywords) && sentF.diagnosisKeywords.length === 2
+            && sentF.diagnosisMode === 'ANY',
+            '请求里诊断仍是 2 个词 + 且/或连接方式', JSON.stringify(sentF.diagnosisKeywords));
+        ok(Array.isArray(sentF.observations) && sentF.observations.length === 1
+            && sentF.observations[0].itemCode === 'oi_cvp' && sentF.observations[0].min === 10
+            && sentF.observations[0].withinHours === 24,
+            '请求里观察项条件逐项一致', JSON.stringify(sentF.observations));
+        ok(Array.isArray(sentF.labs) && sentF.labs.length === 1
+            && sentF.labs[0].itemCode === '502229' && sentF.labs[0].min === 120,
+            '请求里检验条件逐项一致', JSON.stringify(sentF.labs));
+
+        // 出口必须继续带条件：否则回填了也带不走，下一跳又丢一遍。
+        const hrefF = envF.get('toDatasets').getAttribute('data-href') || '';
+        ok(envF.get('toDatasets').disabled === false, '入口回填后出口可用（有条件、有结果）');
+        ok(hrefF.indexOf('/app/datasets?filter=') === 0, '入口回填后出口仍带 filter', hrefF);
+        const outF = JSON.parse(decodeURIComponent((/filter=([^&]+)/.exec(hrefF) || [])[1] || 'null'));
+        ok(outF && outF.keyword === 'P100231' && outF.sofaMin === 8
+            && outF.observations && outF.observations[0].itemCode === 'oi_cvp'
+            && outF.labs && outF.labs[0].min === 120,
+            '出口带走的是同一份条件（回填后 lastFilter 已同步）', hrefF);
+        ok(/[?&]code=D10(&|$)/.test(hrefF), '出口仍带课题编码（filter 不把 code 顶掉）', hrefF);
+
+        // ---- 14b. JSON.parse 失败：静默降级 + 温和提示，绝不白屏 ----
+        const envBad = build({
+            variables: VARIABLES, obsStats: OBS_STATS, labStats: LAB_STATS,
+            funnel: FUNNEL, cohort: COHORT
+        }, html, '?filter=' + encodeURIComponent('这不是JSON'));
+        await envBad.done;
+        await settle();
+        const badCall = envBad.apiCalls.filter((p) => p.indexOf('/api/cohort') === 0
+            && p.indexOf('funnel') < 0);
+        ok(badCall.length >= 1, 'filter 损坏时仍然发出队列查询（不白屏、不停在骨架）',
+            badCall.join(' | '));
+        // 桩里 <select id="sortBy"> 没有 options，value 是空串，collect() 会
+        // 写进 sortBy:''——那是排序字段、不是筛人条件（hasRealFilter 判 false）。
+        // 故「无条件下发」的判据是「请求里没有任何筛人字段」，而不是「没有 filter=」。
+        const noScreening = (call) => {
+            const m = /filter=([^&]+)/.exec(call || '');
+            if (!m) return true;
+            let o;
+            try { o = JSON.parse(decodeURIComponent(m[1])); } catch (e) { return false; }
+            return Object.keys(o).every((k) => k === 'sortBy' || k === 'sortDesc');
+        };
+        ok(badCall.length >= 1 && noScreening(badCall[0]),
+            'filter 损坏时按无条件下发（不带半份坏条件）', badCall[0]);
+        const badSlot = envBad.get('noticeSlot');
+        ok(badSlot.children.length === 1, 'filter 损坏时页首有一条提示', String(badSlot.children.length));
+        ok(badSlot.children.length === 1 && badSlot.children[0].className.indexOf('n-warn') >= 0,
+            '提示用 warn 语义（口径需要说明，不是「加载失败」）',
+            badSlot.children.length ? badSlot.children[0].className : '');
+        const badText = badSlot.children.length ? badSlot.children[0].innerHTML : '';
+        ok(badText.indexOf('全库口径') >= 0, '提示写明「下面是全库口径」', badText);
+        ok(badText.indexOf('不是筛过的队列') >= 0, '提示写明「不是筛过的队列」', badText);
+        // 不得把「加载失败」当结论：接口是通的、数据是真数据
+        ok(badText.indexOf('加载失败') < 0, '提示不得自称「加载失败」（接口是通的）', badText);
+        // 降级后表单必须是空的：留半份条件，提示说无条件而请求带条件，两处对不上
+        ok(envBad.get('q').value === '' && envBad.get('ageMin').value === ''
+            && envBad.get('obsRows').querySelectorAll('.item-row').length === 0,
+            'filter 损坏时表单保持空态（不留半份条件）');
+        ok(envBad.get('total').textContent.indexOf('523') >= 0,
+            'filter 损坏时结果照常渲染（不白屏）', envBad.get('total').textContent);
+
+        // ---- 14c. 结构不符（合法 JSON 但不是条件对象）：同样降级 ----
+        // 数组、字符串、数字都是「解析成功但不可用」，走的是另一条分支，
+        // 只验 14b 会漏掉它 —— 而 URL 被手改时最常见的正是这一类。
+        for (const bad of ['[1,2,3]', '"只是字符串"', '42', 'null']) {
+            const envBad2 = build({
+                variables: VARIABLES, obsStats: OBS_STATS, labStats: LAB_STATS,
+                funnel: FUNNEL, cohort: COHORT
+            }, html, '?filter=' + encodeURIComponent(bad));
+            await envBad2.done;
+            await settle();
+            const c2 = envBad2.apiCalls.filter((p) => p.indexOf('/api/cohort') === 0
+                && p.indexOf('funnel') < 0);
+            ok(c2.length >= 1 && noScreening(c2[0])
+                && envBad2.get('noticeSlot').children.length === 1,
+                'filter=' + bad + ' 时降级为无条件并给提示',
+                (c2[0] || '(无请求)') + ' / 提示 ' + envBad2.get('noticeSlot').children.length + ' 条');
+        }
+
+        // ---- 14d. 未知字段：宁可整条判不可用，也不悄悄放宽 ----
+        // 跳过一个不认识字段 = 悄悄放宽条件，页面照出一张「看起来筛过」的表。
+        const envUnknown = build({
+            variables: VARIABLES, obsStats: OBS_STATS, labStats: LAB_STATS,
+            funnel: FUNNEL, cohort: COHORT
+        }, html, '?filter=' + encodeURIComponent(JSON.stringify({ ageMin: 18, hospitalId: 7 })));
+        await envUnknown.done;
+        await settle();
+        const cU = envUnknown.apiCalls.filter((p) => p.indexOf('/api/cohort') === 0
+            && p.indexOf('funnel') < 0);
+        ok(cU.length >= 1 && noScreening(cU[0]),
+            '含未知字段时整条判不可用（不得只回填认得的那部分）', cU[0]);
+        ok(envUnknown.get('ageMin').value === '', '含未知字段时已回填的部分被清掉',
+            envUnknown.get('ageMin').value);
+        ok(envUnknown.get('noticeSlot').children.length === 1
+            && envUnknown.get('noticeSlot').children[0].innerHTML.indexOf('hospitalId') >= 0,
+            '提示里点名是哪个字段不认识');
+
+        // ---- 14e. 项目编码不在字典里：同样判不可用，不静默丢掉那一行 ----
+        const envNoItem = build({
+            variables: VARIABLES, obsStats: OBS_STATS, labStats: LAB_STATS,
+            funnel: FUNNEL, cohort: COHORT
+        }, html, '?filter=' + encodeURIComponent(JSON.stringify({
+            ageMin: 18,
+            observations: [{ itemCode: 'oi_不存在的项目', min: 1 }]
+        })));
+        await envNoItem.done;
+        await settle();
+        const cN = envNoItem.apiCalls.filter((p) => p.indexOf('/api/cohort') === 0
+            && p.indexOf('funnel') < 0);
+        ok(cN.length >= 1 && noScreening(cN[0]),
+            '项目编码不在字典时判不可用（不得少筛一项照出表）', cN[0]);
+        ok(envNoItem.get('obsRows').querySelectorAll('.item-row').length === 0,
+            '项目编码不在字典时不留半行条件');
+        ok(envNoItem.get('noticeSlot').children.length === 1
+            && envNoItem.get('noticeSlot').children[0].innerHTML.indexOf('oi_不存在的项目') >= 0,
+            '提示里点名是哪个项目不在字典');
+
+        // ---- 14f. 日期被控件静默清掉：第三关必须拦住 ----
+        // <input type="date"> 收到 2025-02-31 会静默清成空串。若只验前两关，
+        // 这里会带着「少了时间窗」的条件去查 —— 表看着对、人却换了。
+        // 桩的 input 不做日期清洗，故直接验 round-trip 判据本身。
+        const envDate = build({
+            variables: VARIABLES, obsStats: OBS_STATS, labStats: LAB_STATS,
+            funnel: FUNNEL, cohort: COHORT
+        }, html, '?filter=' + encodeURIComponent(JSON.stringify({
+            ageMin: 18, inDepartFrom: '2025-02-31'
+        })));
+        await envDate.done;
+        await settle();
+        const cD = envDate.apiCalls.filter((p) => p.indexOf('/api/cohort') === 0
+            && p.indexOf('funnel') < 0);
+        ok(cD.length >= 1 && noScreening(cD[0]),
+            '日期不是存在的日历日期时判不可用（控件会静默清掉它）', cD[0]);
+        // 形状对但日子不存在的日期必须被拦住：只验 \d{4}-\d{2}-\d{2} 会漏
+        ok(envDate.get('inDepartFrom').value === '',
+            '2025-02-31 不得写进日期框（形状对、日子不存在）',
+            envDate.get('inDepartFrom').value);
+        // 反过来，真正存在的日期必须照常回填，否则上面那条拦得太宽
+        const envDate2 = build({
+            variables: VARIABLES, obsStats: OBS_STATS, labStats: LAB_STATS,
+            funnel: FUNNEL, cohort: COHORT
+        }, html, '?filter=' + encodeURIComponent(JSON.stringify({
+            ageMin: 18, inDepartFrom: '2024-02-29', inDepartTo: '2025-12-31'
+        })));
+        await envDate2.done;
+        await settle();
+        ok(envDate2.get('inDepartFrom').value === '2024-02-29',
+            '闰年 2 月 29 日照常回填（不是把整条日期规则拦死）',
+            envDate2.get('inDepartFrom').value);
+        const cD2 = envDate2.apiCalls.filter((p) => p.indexOf('/api/cohort') === 0
+            && p.indexOf('funnel') < 0);
+        ok(cD2.length >= 1 && cD2[0].indexOf('filter=') >= 0
+            && cD2[0].indexOf('2024-02-29') >= 0,
+            '合法日期照常进请求', cD2[0]);
+
+        // ---- 14f2. 回填后从表单读回来走样：第三关必须拦住 ----
+        // 前两关只验「参数长什么样」，验不了「表单收不收」。collect() 会 trim
+        // 文本、会把勾选框折叠成去重后的性别数组 —— 这两处都会让回填后的
+        // 条件与链接里那份不再逐项相同。少了这一关，页面就带着一份「少了
+        // 或松了一点」的条件去查，而表看起来完全正常。
+        for (const [label, broken] of [
+            ['首尾带空格的关键词（collect 会 trim）', { keyword: ' P100231 ', ageMin: 18 }],
+            ['重复的性别（勾选框只能表达勾没勾）', { genders: ['男', '男'], ageMin: 18 }]
+        ]) {
+            const envRt = build({
+                variables: VARIABLES, obsStats: OBS_STATS, labStats: LAB_STATS,
+                funnel: FUNNEL, cohort: COHORT
+            }, html, '?filter=' + encodeURIComponent(JSON.stringify(broken)));
+            await envRt.done;
+            await settle();
+            const cRt = envRt.apiCalls.filter((p) => p.indexOf('/api/cohort') === 0
+                && p.indexOf('funnel') < 0);
+            ok(cRt.length >= 1 && noScreening(cRt[0]),
+                '回填走样时判不可用：' + label, cRt[0]);
+            ok(envRt.get('noticeSlot').children.length === 1,
+                '回填走样时给提示：' + label,
+                String(envRt.get('noticeSlot').children.length));
+            // 走样降级后表单必须被清空：留半份条件，提示说无条件而请求带条件
+            ok(envRt.get('q').value === '' && envRt.get('ageMin').value === ''
+                && envRt.get('sexM').checked === false,
+                '回填走样时已写进表单的半份条件被清掉：' + label,
+                envRt.get('q').value + '/' + envRt.get('ageMin').value);
+        }
+
+        // ---- 14g. 只带排序字段：回填但必须说清等于全库 ----
+        const envSortOnly = build({
+            variables: VARIABLES, obsStats: OBS_STATS, labStats: LAB_STATS,
+            funnel: FUNNEL, cohort: COHORT
+        }, html, '?filter=' + encodeURIComponent(JSON.stringify({ sortBy: 'sofa' })));
+        await envSortOnly.done;
+        await settle();
+        ok(envSortOnly.get('sortBy').value === 'sofa', '只带排序字段时排序照回填',
+            envSortOnly.get('sortBy').value);
+        ok(envSortOnly.get('noticeSlot').children.length === 1
+            && envSortOnly.get('noticeSlot').children[0].innerHTML.indexOf('全库口径') >= 0,
+            '只带排序字段时说清「下面是全库口径」');
+
+        // ---- 14h. 无 filter 参数：行为与现在完全一致 ----
+        // 这一页仍要支持「不建课题先看看数据长什么样」的正当用途。
+        const envNone = build({
+            variables: VARIABLES, obsStats: OBS_STATS, labStats: LAB_STATS,
+            funnel: FUNNEL, cohort: COHORT
+        }, html, '');
+        await envNone.done;
+        await settle();
+        const cNone = envNone.apiCalls.filter((p) => p.indexOf('/api/cohort') === 0
+            && p.indexOf('funnel') < 0);
+        ok(cNone.length === 1 && noScreening(cNone[0]),
+            '无 filter 参数时行为不变：无条件查询一次', cNone.join(' | '));
+        ok(envNone.get('noticeSlot').children.length === 0,
+            '无 filter 参数时不弹任何提示', String(envNone.get('noticeSlot').children.length));
+        ok(envNone.get('filterForm').hidden === true, '无 filter 参数时表单保持收起（不替用户展开）');
+        ok(envNone.get('q').value === '' && envNone.get('ageMin').value === ''
+            && envNone.get('obsRows').querySelectorAll('.item-row').length === 0,
+            '无 filter 参数时表单是空的');
+        ok(envNone.get('toDatasets').disabled === true,
+            '无 filter 参数时出口仍禁用（没有可带走的条件）');
+
+        // ---- 14i. 空 filter 参数（?filter=）：按无 filter 处理 ----
+        const envEmpty = build({
+            variables: VARIABLES, obsStats: OBS_STATS, labStats: LAB_STATS,
+            funnel: FUNNEL, cohort: COHORT
+        }, html, '?filter=');
+        await envEmpty.done;
+        await settle();
+        ok(envEmpty.get('noticeSlot').children.length === 0
+            && envEmpty.apiCalls.filter((p) => p.indexOf('/api/cohort') === 0
+                && p.indexOf('funnel') < 0).every(noScreening),
+            '空 filter 参数按无 filter 处理（不报错、不提示）');
+
+        // ---- 14j. 不改写 history：URL 必须原样留着 ----
+        // replaceState 会把可分享链接变味 —— 桩里 location 只有 search，
+        // 没有 replaceState 可调用；页面若调它会直接抛错，故这一条由
+        // 「页面从不碰 history」保证，桩在此确认 sandbox 里确实没有该入口。
+        ok(envF.sandbox.history === undefined,
+            '页面不调用 history.replaceState（URL 保持原样）',
+            String(typeof envF.sandbox.history));
+    }
 
     if (fails.length) {
         console.log('队列页渲染断言：' + fails.length + ' 项失败，' + pass + ' 项通过');

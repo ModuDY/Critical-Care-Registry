@@ -50,7 +50,13 @@ public final class CohortFilterParser {
             // 观察项与检验：结构与诊断不同——它们不是「一串词」，而是
             // 「若干个 {项目编码, 数值区间, 时间窗}」。名称、单位、参考区间
             // 都在 dim_item 里，条件本身只带编码与显示名。
-            "observations", "observationMatch", "labs", "labMatch");
+            "observations", "observationMatch", "labs", "labMatch",
+            // 【分析单位与索引病例（2026-12-08）】
+            // 不加这两个字段，旧前端/旧数据集的 filter_json 不会受影响
+            //（它们本来就不带这两个键），但新前端一旦传了就会撞
+            // 「未知的筛选字段」400 —— 那正是本类要的硬报错行为：
+            // 拼错的字段名必须当场拒绝，而不是被静默跳过。
+            "analysisUnit", "indexCase");
 
     /**
      * 单个列表的条数上限（诊断 / 观察项 / 检验各自独立计）。
@@ -228,13 +234,39 @@ public final class CohortFilterParser {
         List<ItemFilter> observations = itemFilters(root, "observations", "观察项");
         List<ItemFilter> labs = itemFilters(root, "labs", "检验");
 
+        // 【分析单位与索引病例】
+        // 缺省 = STAY + NONE，与改动前逐字节相同（存量 filter_json 零影响）。
+        // 取值不认识一律报错并列出全部合法值——静默回退到默认会让
+        // 「我明明选了患者」与「实际按停留算」混为一谈，而分母不同。
+        CohortFilter.AnalysisUnit unit = CohortFilter.AnalysisUnit.ofWire(
+                textField(root, "analysisUnit"));
+        if (root.hasNonNull("analysisUnit") && unit == null) {
+            throw new InvalidFilterException("字段「analysisUnit」只能是 stay（ICU 停留）/ "
+                    + "admission（住院次）/ patient（患者），实际「"
+                    + textField(root, "analysisUnit") + "」");
+        }
+        CohortFilter.IndexCase index = CohortFilter.IndexCase.ofWire(
+                textField(root, "indexCase"));
+        if (root.hasNonNull("indexCase") && index == null) {
+            throw new InvalidFilterException("字段「indexCase」只能是 none（不限）/ "
+                    + "first_stay（最早一次停留）/ first_eligible（最早一次符合条件）/ "
+                    + "first_per_admission（每次住院首次），实际「"
+                    + textField(root, "indexCase") + "」");
+        }
+        // 组合非法必须 400，不能静默接受（见 combinationProblem 的注释）
+        String combo = CohortFilter.combinationProblem(unit, index);
+        if (combo != null) {
+            throw new InvalidFilterException(combo);
+        }
+
         return new CohortFilter(textField(root, "keyword"), ageMin, ageMax, genders,
                 sofaMin, sofaMax, apacheMin, apacheMax, kdigoMin, kdigoMax,
                 from, to, losMin, losMax, onlyDeceased,
                 sortBy, Boolean.TRUE.equals(sortDesc), drugKeyword,
                 diagnosisKeywords, diagnosisMode,
                 observations, matchMode(root, "observationMatch"),
-                labs, matchMode(root, "labMatch"));
+                labs, matchMode(root, "labMatch"),
+                unit, index);
     }
 
     /**

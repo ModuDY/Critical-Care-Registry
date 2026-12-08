@@ -139,7 +139,32 @@ public record CohortFilter(
          */
         List<ItemFilter> labs,
         /** 多个检验之间的连接方式，缺省「且」。理由同 {@code diagnosisMode} */
-        MatchMode labMatch
+        MatchMode labMatch,
+        /**
+         * 分析单位（2026-12-08 新增）：决定分母是「例患者」「次住院」还是「条停留」。
+         *
+         * <p><b>为什么它是筛选条件的一部分，而不是另一套口径：</b>
+         * 它编译成 WHERE 谓词（见 {@code CohortFilterSql}），与临床条件在同一条 SQL 里，
+         * 因此 {@code compile} 的 9 个调用点（数据集 / Table 1 / 图表 / 变量 / 研究包 /
+         * 队列 / 漏斗）自动贯通——不需要给 {@code research_project} 或
+         * {@code research_dataset} 各加一列。
+         * 加列会制造「条件一处、口径另一处」的分叉，而那正是 032 注释里
+         * 记下的教训（批号无法靠 cohort_filter 自带，就是因为它不是 WHERE 的一部分）。
+         *
+         * <p><b>追加在末尾，且必须是末尾。</b>本 record 靠位置构造，
+         * 插在中间会让之后每个参数整体错一位，而编译器只在类型不匹配时才报错——
+         * 两个同为枚举的字段换位是静默的。
+         */
+        AnalysisUnit analysisUnit,
+        /**
+         * 索引病例（2026-12-08 新增）：同一分析单位下如何取代表行。
+         *
+         * <p><b>「先取索引再筛条件」与「先筛条件再取索引」是两个不同的研究设计</b>
+         * （见 {@link IndexCase#FIRST_STAY} 与 {@link IndexCase#FIRST_ELIGIBLE}），
+         * 人数不同。必须做成两个显式选项，不许合成一个、也不许由单位推断：
+         * 系统替用户猜，猜错的表现是「分母少了 30%」，而页面上没有任何迹象能让人发现。
+         */
+        IndexCase indexCase
 ) {
 
     /**
@@ -185,6 +210,145 @@ public record CohortFilter(
         }
     }
 
+    /**
+     * 分析单位：决定队列的<b>分母</b>是什么。
+     *
+     * <p><b>为什么默认是 {@link #STAY} 而不是 {@link #PATIENT}：</b>
+     * 现有 {@code total} 就是停留数、漏斗分母也是停留数、三条覆盖率的分母还是停留数。
+     * 默认值若改成 patient，所有存量课题、已出包、历史数字会在升级当天集体变样，
+     * 而它们各自都「看起来正常」。本轮是补缺口，不是改口径。
+     */
+    public enum AnalysisUnit {
+        /** ICU 停留：不去重，分母 = dim_stay 行数 */
+        STAY("stay", "条停留", "s.id"),
+        /** 住院次：按 encounter_id 去重，分母 = 住院次数 */
+        ADMISSION("admission", "次住院", "s.encounter_id"),
+        /** 患者：按 patient_id 去重，分母 = 人数 */
+        PATIENT("patient", "例患者", "s.patient_id");
+
+        private final String wire;
+        private final String label;
+        /** 该单位对应的去重列（只用于编译，不接受外部输入） */
+        private final String column;
+
+        AnalysisUnit(String wire, String label, String column) {
+            this.wire = wire;
+            this.label = label;
+            this.column = column;
+        }
+
+        /** filter_json 里用的字面量（小写） */
+        public String wire() {
+            return wire;
+        }
+
+        /** 计数单位的中文名，用于前端「N 例患者」与覆盖率文案 */
+        public String label() {
+            return label;
+        }
+
+        /** 去重列的 SQL 表达式；常量，故可安全内联 */
+        public String column() {
+            return column;
+        }
+
+        /** 按字面量反查；未知值返回 null，由调用方报错（不静默回退默认值） */
+        public static AnalysisUnit ofWire(String v) {
+            if (v == null) {
+                return null;
+            }
+            for (AnalysisUnit u : values()) {
+                if (u.wire.equalsIgnoreCase(v.trim())) {
+                    return u;
+                }
+            }
+            return null;
+        }
+    }
+
+    /**
+     * 索引病例：同一分析单位下如何取代表行。
+     *
+     * <p><b>本枚举最要紧的一句：{@link #FIRST_STAY} 与 {@link #FIRST_ELIGIBLE}
+     * 是两个不同的研究设计，不是同一个开关的两种说法。</b>
+     *
+     * <p>设某患者 3 次 ICU 停留，条件为 SOFA ≥ 8：
+     * <pre>
+     *   S1 2024-01  SOFA=4   不命中
+     *   S2 2024-06  SOFA=11  命中
+     *   S3 2025-03  SOFA=9   命中
+     * </pre>
+     * <ul>
+     *   <li>{@link #FIRST_STAY}（先取索引再筛）：索引 = S1，SOFA=4 不命中 → <b>该患者不入组</b></li>
+     *   <li>{@link #FIRST_ELIGIBLE}（先筛条件再取索引）：命中者中最早 = S2 → <b>该患者入组</b></li>
+     * </ul>
+     * 两者相差一个人。这不是 bug，是「首次 ICU 暴露」与「首次发病事件」两个研究问题。
+     */
+    public enum IndexCase {
+        /** 不取索引：每条符合条件的记录各算一行（仅 STAY / ADMISSION 单位可用） */
+        NONE("none"),
+        /** 该单位下按入科时间最早的停留（先取索引，再判条件） */
+        FIRST_STAY("first_stay"),
+        /** 该单位下符合条件者中最早的停留（先筛条件，再取索引） */
+        FIRST_ELIGIBLE("first_eligible"),
+        /** 每次住院内最早的一条，再在患者层面合并（仅 PATIENT 单位可用） */
+        FIRST_PER_ADMISSION("first_per_admission");
+
+        private final String wire;
+
+        IndexCase(String wire) {
+            this.wire = wire;
+        }
+
+        public String wire() {
+            return wire;
+        }
+
+        /** 按字面量反查；未知值返回 null，由调用方报错 */
+        public static IndexCase ofWire(String v) {
+            if (v == null) {
+                return null;
+            }
+            for (IndexCase c : values()) {
+                if (c.wire.equalsIgnoreCase(v.trim())) {
+                    return c;
+                }
+            }
+            return null;
+        }
+    }
+
+    /**
+     * 校验单位与索引的组合是否成立。
+     *
+     * <p><b>为什么非法组合必须 400 而不是静默忽略：</b>
+     * 静默忽略会让用户以为「每住院只算一次」生效了，而实际是「每个住院都算了」；
+     * 或让用户以为「每位患者只保留一次」生效了，而实际保留了全部。
+     * 两种都是分母错，而分母错在页面上没有任何迹象。
+     *
+     * @return 组合非法时的中文原因；合法返回 null
+     */
+    public static String combinationProblem(AnalysisUnit unit, IndexCase index) {
+        if (unit == null || index == null) {
+            return null;
+        }
+        if (unit == AnalysisUnit.STAY && index != IndexCase.NONE) {
+            return "分析单位选「ICU 停留」时不能再指定索引病例：停留已是最细粒度，"
+                    + "每条记录各自成行，无需去重。请把索引病例改回「不限」";
+        }
+        if (unit == AnalysisUnit.ADMISSION && index == IndexCase.FIRST_PER_ADMISSION) {
+            return "分析单位选「住院次」时不能用「每次住院首次」：住院次单位本身就是"
+                    + "「一次住院算一行」，再声明「每次住院取首次」没有额外含义。"
+                    + "请改用「最早一次停留」或「最早一次符合条件」";
+        }
+        if (unit == AnalysisUnit.PATIENT && index == IndexCase.NONE) {
+            return "分析单位选「患者」时必须指定索引病例：分母是人数，就必须声明"
+                    + "「同一患者有多次停留时保留哪一条」。不指定的话分母实际是停留数，"
+                    + "与所选的分析单位不符。请选择「最早一次停留」或「最早一次符合条件」";
+        }
+        return null;
+    }
+
     public CohortFilter {
         genders = genders == null ? Set.of() : Set.copyOf(genders);
         sortBy = sortBy == null || sortBy.isBlank() ? DEFAULT_SORT : sortBy.trim();
@@ -205,6 +369,10 @@ public record CohortFilter(
         observationMatch = observationMatch == null ? MatchMode.ALL : observationMatch;
         labs = normalizeItemFilters(labs);
         labMatch = labMatch == null ? MatchMode.ALL : labMatch;
+        // 单位与索引：null 一律落到默认值，使「没有指定」只有一种表示。
+        // 默认 STAY + NONE 与改动前的行为逐字节相同，存量 filter_json 零影响。
+        analysisUnit = analysisUnit == null ? AnalysisUnit.STAY : analysisUnit;
+        indexCase = indexCase == null ? IndexCase.NONE : indexCase;
     }
 
     /**
@@ -267,9 +435,12 @@ public record CohortFilter(
         // observations / observationMatch / labs / labMatch。
         // 构造器把它们归一成「空列表 + ALL」，即「没有这些条件」——
         // 于是「没有任何条件」只有一种表示，而不是「null」与「空列表」两种。
+        //
+        // 【末尾两个 null 是 analysisUnit / indexCase】
+        // 构造器把它们归一成 STAY + NONE，即「不改口径」——与改动前逐字节相同。
         return new CohortFilter(null, null, null, Set.of(), null, null, null, null,
                 null, null, null, null, null, null, false, DEFAULT_SORT, true, null,
-                null, null, null, null, null, null);
+                null, null, null, null, null, null, null, null);
     }
 
     /**
@@ -296,7 +467,12 @@ public record CohortFilter(
                 // 的条件在带 URL 关键词时静默消失——而那正是本方法注释里
                 // 说过的、把它从控制器里提出来要防的事。
                 diagnosisKeywords, diagnosisMode,
-                observations, observationMatch, labs, labMatch);
+                observations, observationMatch, labs, labMatch,
+                // 【单位与索引也必须原样带上】理由与上面几个字段同源：
+                // withKeyword 是重排整个参数表的地方，漏一个字段不会报错
+                // （编译器只查 arity），只会让「按患者去重」的口径在带 URL 关键词时
+                // 静默消失——而那正是分母错，且页面上看不出来。
+                analysisUnit, indexCase);
     }
 
     /** 条件是否全部为空——用于区分「没筛选」与「筛出 0 条」 */
@@ -316,7 +492,22 @@ public record CohortFilter(
                 // 某些按空条件短路取全量的路径会直接返回 6,623 条，
                 // 而用户以为自己筛过了——人数还很大，正好「看起来合理」。
                 && observations.isEmpty()
-                && labs.isEmpty();
+                && labs.isEmpty()
+                // 【分析单位与索引必须算进来，这是 2026-12-08 补的一个真实缺陷】
+                // 单位/索引是「有没有附加口径」的判据，而不只是描述信息。
+                // 若漏掉这一条，`unit=patient, index=first_stay` 且无任何临床条件时
+                // isEmpty() 仍为 true，于是：
+                //   · VariableService.Scope.of()（:600）直接返回 Compiled("", List.of())，
+                //     即**空 WHERE = 全库**——「每位患者取首次」被整条丢掉，
+                //     分母退回全部停留，而页面显示「全库口径」；
+                //   · WhereCheck（:116）走空条件分支，会把「按患者去重的包」
+                //     与「全库包」判成一致。
+                // 两个接口都返回 200、都自洽，只有并排看才矛盾——
+                // 这正是本类注释里反复警告的「返回的会是全部停留，而用户以为自己筛过了」，
+                // 而且「人数还很大，正好看起来合理」。
+                // 任何一项非默认即视为「有口径」，必须让 isEmpty() 返回 false。
+                && analysisUnit == AnalysisUnit.STAY
+                && indexCase == IndexCase.NONE;
     }
 
     /**
@@ -429,7 +620,38 @@ public record CohortFilter(
         if (onlyDeceased) {
             out.add("仅已故患者");
         }
+        // 【单位与索引的回显必须自解释：它们会原样进 STROBE 流程图与研究包】
+        // 漏斗标签若只写「去重」，读者无法判断是「按患者」还是「按住院」、
+        // 更无法判断是「先取索引再筛」还是「先筛再取索引」——
+        // 而这两者人数不同，正是研究者最需要当场核对的地方。
+        if (analysisUnit != AnalysisUnit.STAY || indexCase != IndexCase.NONE) {
+            out.add(unitLabel());
+        }
         return out;
+    }
+
+    /**
+     * 分析单位与索引病例的回显文本。
+     *
+     * <p><b>为什么每个组合各写一句，而不是「单位 X；索引 Y」两段拼起来：</b>
+     * 拼起来读不出「先取索引再筛」与「先筛再取索引」的差别，而那正是
+     * {@link IndexCase#FIRST_STAY} 与 {@link IndexCase#FIRST_ELIGIBLE} 的全部区别。
+     * 这段文字会被原样抄进标书与 STROBE 流程图，必须自带完整语义。
+     */
+    public String unitLabel() {
+        return switch (indexCase) {
+            case NONE -> "分析单位：每次住院保留一条（按住院次去重）";
+            case FIRST_STAY -> "分析单位：" + analysisUnit.label() + "；"
+                    + (analysisUnit == AnalysisUnit.PATIENT
+                    ? "每位患者仅保留最早一次 ICU 停留（先取最早停留，再判纳排条件）"
+                    : "每次住院仅保留最早一次 ICU 停留（先取最早停留，再判纳排条件）");
+            case FIRST_ELIGIBLE -> "分析单位：" + analysisUnit.label() + "；"
+                    + (analysisUnit == AnalysisUnit.PATIENT
+                    ? "每位患者仅保留最早一次符合纳排条件的 ICU 停留（先筛条件，再取最早）"
+                    : "每次住院仅保留最早一次符合纳排条件的 ICU 停留（先筛条件，再取最早）");
+            case FIRST_PER_ADMISSION -> "分析单位：" + analysisUnit.label()
+                    + "；每位患者每次住院各取最早一次 ICU 停留，再在患者层面合并";
+        };
     }
 
     /**

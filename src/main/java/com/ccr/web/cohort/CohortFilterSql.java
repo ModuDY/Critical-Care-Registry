@@ -79,6 +79,22 @@ public final class CohortFilterSql {
      */
     public static List<Condition> compileSteps(CohortFilter f, String db, boolean mysql,
                                                String batch) {
+        return compileSteps(f, db, mysql, batch, true);
+    }
+
+    /**
+     * 带「是否附加单位步骤」开关的内部版本。
+     *
+     * <p><b>为什么需要这个开关：</b>{@code FIRST_ELIGIBLE} 的子查询要重放同一组临床条件，
+     * 而条件定义的唯一来源是本方法（见上方注释）。若靠「编译完再按 label 剔除单位步骤」
+     * 来实现重放，会形成<b>无限递归</b>：本方法 → addUnitStep → 重放 → 本方法 → ……
+     * 用一个显式参数切断递归，条件仍然只有一份实现（{@code withUnit=false}
+     * 时产出的就是纯临床条件），而递归在结构上不可能发生。
+     *
+     * @param withUnit false 时只产出临床条件（供 FIRST_ELIGIBLE 子查询重放）
+     */
+    private static List<Condition> compileSteps(CohortFilter f, String db, boolean mysql,
+                                                String batch, boolean withUnit) {
         List<Condition> steps = new ArrayList<>();
 
         // 【用药维度】此前 17 个条件里没有任何一项碰得到用药——
@@ -241,7 +257,152 @@ public final class CohortFilterSql {
             steps.add(new Condition("仅已故", List.of("p.is_deceased = '1'"), List.of()));
         }
 
+        // 【分析单位与索引病例：作为漏斗的最后一个独立步骤】
+        // 必须是独立一步，不能混进某条临床条件：漏斗的语义是「这一步排掉多少人」，
+        // 而索引去重排掉的人与任何一条纳排标准都无关——它排掉的是
+        // 「同一患者的第 2、3 次停留」。混进第一条临床条件会让用户看到
+        // 「年龄 18 岁以上排除 30 人」，而真相是那 30 人里 25 个是重复停留，
+        // 只有 5 个是年龄不符——「哪条标准砍得最狠」这个漏斗唯一的用途就失效了。
+        //
+        // withUnit=false 是 FIRST_ELIGIBLE 子查询重放条件时的入口，
+        // 此时不能再加单位步骤（否则子查询里会嵌一层自己，条件自我递归且参数翻倍）。
+        if (withUnit) {
+            addUnitStep(steps, f, db, mysql, batch);
+        }
+
         return steps;
+    }
+
+    /**
+     * 编译「分析单位与索引病例」这一步。
+     *
+     * <p><b>为什么用 {@code NOT EXISTS(…更早…)} 而不是 {@code ROW_NUMBER()}：</b>
+     * 仓库把 MySQL 5.7 兼容当硬约束，而窗口函数在 5.7 里不存在
+     * （见 {@code TopicUnionService} 类注释）。相关子查询 + 排除更早者
+     * 在 MySQL 5.7 / MariaDB / DM8 三端语义一致。
+     *
+     * <p><b>为什么不用 {@code s.in_depart_time = (SELECT MIN(...))}：</b>
+     * 入科时间并列时 MIN 写法会让该患者出现多行 → 队列人数凭空变大且不报错。
+     * {@code NOT EXISTS} 同样会在并列时留多条，故<b>必须带 {@code s.id} tie-breaker</b>
+     * —— 与 {@link #orderBy} 已有的 {@code , s.id ASC} 是同一套纪律。
+     *
+     * <p><b>为什么本方法没有方言分支：</b>谓词只用到 {@code = / < / AND / NOT EXISTS /
+     * IS NOT NULL}，不碰 {@code TIMESTAMPDIFF} / {@code DATE_ADD} 这类函数。
+     * 不用函数就没有分支，也就没有「DM 侧静默丢条件」的风险
+     * （deploy/sql/dm/015_research_project.sql 记的正是那个教训）。
+     *
+     * @param batch 派生批次；{@code FIRST_ELIGIBLE} 要在子查询里重放条件，故必须同源
+     */
+    private static void addUnitStep(List<Condition> steps, CohortFilter f, String db,
+                                    boolean mysql, String batch) {
+        CohortFilter.AnalysisUnit unit = f.analysisUnit();
+        CohortFilter.IndexCase index = f.indexCase();
+        // STAY + NONE = 不改口径：不产生步骤，与改动前逐字节相同
+        if (unit == CohortFilter.AnalysisUnit.STAY && index == CohortFilter.IndexCase.NONE) {
+            return;
+        }
+        // 组合非法已在 parser 拦下；这里是最后一道防线，绝不静默跳过
+        String bad = CohortFilter.combinationProblem(unit, index);
+        if (bad != null) {
+            throw new IllegalStateException("分析单位与索引组合非法（本应由 parser 拦截）：" + bad);
+        }
+
+        // 索引按哪个键分组。FIRST_PER_ADMISSION 特殊：它先在**住院内**取最早，
+        // 再在患者层面合并，故子查询的分组键是 encounter_id，
+        // 而外层仍按 patient_id 去重（外层去重由 unit.column() 决定，见 §1.2.5）。
+        String groupKey = switch (index) {
+            case FIRST_PER_ADMISSION -> "s2.encounter_id = s.encounter_id";
+            default -> unit.column() + " = " + unit.column().replaceFirst("^s\\.", "s2.");
+        };
+
+        List<String> frags = new ArrayList<>();
+        List<Object> params = new ArrayList<>();
+
+        // 【FIRST_ELIGIBLE：先筛条件再取索引 —— 子查询里必须重放同一组条件】
+        //
+        // 【这是本方法最要紧的一句，也是最容易写错的一句】
+        // 子查询若不带条件，得到的仍是「该键下所有停留里最早的那条」，
+        // 那与 FIRST_STAY 完全等价——两个选项就变成了同一个，
+        // 而用户会以为自己在用两种不同的口径，分母却一模一样。
+        // 「先筛条件再取索引」的定义就是「在该键下、满足条件的那些停留里取最早」。
+        //
+        // 【参数顺序纪律】子查询片段带 ? 占位符，params 必须按 SQL 文本顺序
+        // 追加。错位不会报错，只会把条件绑到另一个值上（见 itemPredicate 的注释），
+        // 查出来的人数不对而无从追查。
+        //
+        // 【为什么子查询里的条件片段必须改写别名 s → s2】
+        // 临床条件编译出来的片段一律引用外层别名 s（如 o.stay_id = s.id、
+        // p.gender、s.in_depart_time）。直接搬进子查询会变成「子查询自己的行
+        // 与外层行比较」的关联子查询——而我们要在子查询内部判定的是
+        // **子查询那一行（s2）**是否满足条件，不是外层行（s）。
+        // 不改写的话，「先筛条件」实际筛的是外层行，与「先取索引再筛」无差别。
+        if (index == CohortFilter.IndexCase.FIRST_ELIGIBLE) {
+            List<Condition> clinical = compileSteps(f, db, mysql, batch, false);
+            List<String> inner = new ArrayList<>();
+            for (Condition c : clinical) {
+                for (String frag : c.fragments()) {
+                    inner.add(retargetToInner(frag));
+                }
+                params.addAll(c.params());
+            }
+            frags.add(indexExists(db, groupKey,
+                    inner.isEmpty() ? null : String.join(" AND ", inner)));
+        } else {
+            // FIRST_STAY / FIRST_PER_ADMISSION / NONE：子查询不带临床条件
+            frags.add(indexExists(db, groupKey, null));
+        }
+
+        steps.add(new Condition(f.unitLabel(), frags, params));
+    }
+
+    /**
+     * 把临床条件片段里的外层别名 {@code s} 改写成子查询别名 {@code s2}。
+     *
+     * <p><b>为什么必须改写而不是直接搬：</b>片段形如
+     * {@code EXISTS (SELECT 1 FROM ...fact_observation o WHERE o.stay_id = s.id ...)}。
+     * 直接搬进 {@code FROM dim_stay s2} 的子查询后，{@code s.id} 仍然指向
+     * <b>外层</b>那一行，于是条件判的是外层行是否满足，而不是子查询的 s2 是否满足。
+     * 那样的结果与 FIRST_STAY 完全一样——「先筛条件再取索引」就白做了。
+     *
+     * <p><b>为什么用词边界正则而不是 replace("s.", "s2.")：</b>
+     * 后者会误伤列名与表名里恰好含 {@code s.} 的片段（如 {@code dg.is_primary_final}
+     * 里没有 s.，但 {@code fact_diagnosis dg} 的别名或库名里可能出现），
+     * 而误伤不会报错、只会让条件绑错列。词边界 {@code \bs\.} 只匹配
+     * 「独立的 s 后跟点」，即别名引用。
+     *
+     * <p><b>别名 p（dim_patient）不需要改写：</b>子查询没有 JOIN dim_patient，
+     * 而 {@code p.gender} / {@code p.is_deceased} 引用的是 LEFT JOIN 出来的外层行。
+     * 对「该患者」的属性来说这是正确的——性别与是否已故是患者级属性，
+     * 同一患者的所有停留共享同一个值，故在子查询里引用外层的 p 不会改变语义。
+     */
+    private static String retargetToInner(String fragment) {
+        return fragment.replaceAll("\\bs\\.", "s2.");
+    }
+
+    /**
+     * 「该键下不存在更早的停留」的谓词。
+     *
+     * @param groupKey   子查询与外层的分组关联谓词（如 {@code s2.patient_id = s.patient_id}）
+     * @param innerWhere 子查询里额外重放的临床条件（FIRST_ELIGIBLE）；null 表示不带
+     */
+    private static String indexExists(String db, String groupKey, String innerWhere) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("NOT EXISTS (SELECT 1 FROM ").append(db).append(".dim_stay s2")
+                .append("  WHERE ").append(groupKey)
+                .append("    AND s2.del_flag = '0'")
+                // 入科时间非空：与漏斗分母同口径（ResearchQueryService.funnel 的 from）。
+                // 若不排除 NULL 入科，NULL 比较恒为 UNKNOWN 会让「更早」判定
+                // 在某些行上恒不成立，去重失效而不报错。
+                .append("    AND s2.in_depart_time IS NOT NULL")
+                // tie-breaker：入科时间并列时用主键收敛到恰好一条。
+                // 不加这一句，并列的两次停留会同时满足「不存在更早者」，该患者算两人。
+                .append("    AND ( s2.in_depart_time < s.in_depart_time")
+                .append("          OR ( s2.in_depart_time = s.in_depart_time AND s2.id < s.id ) )");
+        if (innerWhere != null && !innerWhere.isBlank()) {
+            sb.append("    AND (").append(innerWhere).append(')');
+        }
+        sb.append(')');
+        return sb.toString();
     }
 
     /**
