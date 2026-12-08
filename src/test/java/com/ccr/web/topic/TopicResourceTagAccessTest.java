@@ -428,6 +428,51 @@ class TopicResourceTagAccessTest {
         }
 
         /**
+         * 方法体 + 它引用的本类 {@code static final String} 常量。
+         *
+         * <p><b>为什么需要这一层</b>：{@link #bodyOf} 只取方法体范围，而「把一段长 SQL
+         * 提成 {@code static final String} 常量」是很常见的重构 —— 本例读侧那段 SQL 有
+         * 9 个字面量片段、占 8 行，提成常量完全自然。提成后方法体里只剩
+         * {@code jdbc().queryForObject(PROJECT_TAG_READ_SQL, ...)}，
+         * {@code NOT EXISTS} 就不在断言范围内了，<b>读侧那条唯一守 SQL 结构的断言会误红</b>。
+         *
+         * <p>这与 F1（签名折行误红）是同一类问题：<b>断言范围绑定了代码位置，而不是语义</b>。
+         * 误红的守卫会被删掉或放宽，而这条断言是唯一守读侧「未配置成员课题全员可读」的，
+         * 放宽它等于让那条口径彻底没有守卫。
+         *
+         * <p><b>为什么只并 String 常量而不并全部内容</b>：方法体里的大写标识符还包括
+         * SQL 关键字（{@code NOT} / {@code EXISTS} / {@code SELECT} 等）与枚举常量
+         * （{@code ADMIN}）。它们没有 {@code static final String} 声明，{@code indexOf}
+         * 找不到就跳过，不会把无关内容拉进来。
+         *
+         * <p><b>它同时加固了写侧</b>：若有人把含 {@code NOT EXISTS} 的 SQL 提成常量
+         * 再让写侧引用，本方法照样能看见那个常量、断言照样红 —— 不会因为放宽读侧
+         * 而漏掉写侧。
+         */
+        private static String bodyWithStringConsts(String src, String methodName) {
+            String body = bodyOf(src, methodName);
+            StringBuilder sb = new StringBuilder(body);
+            java.util.regex.Matcher m = java.util.regex.Pattern
+                    .compile("\\b([A-Z][A-Z0-9_]{2,})\\b").matcher(body);
+            Set<String> seen = new java.util.LinkedHashSet<>();
+            while (m.find()) {
+                seen.add(m.group(1));
+            }
+            for (String id : seen) {
+                int at = src.indexOf("static final String " + id);
+                if (at < 0) {
+                    continue;
+                }
+                int semi = src.indexOf(';', at);
+                if (semi < 0) {
+                    continue;
+                }
+                sb.append('\n').append(src, at, semi + 1);
+            }
+            return sb.toString();
+        }
+
+        /**
          * 剥掉注释、压掉空白、转大写 —— 让判据不受格式化与大小写影响。
          *
          * <p>没有这一步，SQL 关键字改小写、catch 块压成一行、换行位置变化都会让
@@ -508,23 +553,30 @@ class TopicResourceTagAccessTest {
         @Test
         @DisplayName("读侧必须保留 NOT EXISTS 分支（未配置成员课题全员可读）")
         void readSideKeepsNotExists() {
-            String body = bodyOf(readSource(), "canReadProjectTags");
+            // 用 bodyWithStringConsts 而非 bodyOf：SQL 提成 static final String 常量是
+            // 很自然的重构，而这条是唯一守读侧「未配置成员课题全员可读」的断言，
+            // 它的范围不能绑死在「SQL 必须写在方法体内」。
+            String body = bodyWithStringConsts(readSource(), "canReadProjectTags");
             assertTrue(norm(body).contains("NOT EXISTS"),
                     "读侧必须保留 NOT EXISTS(该课题任何有效成员) 分支 —— 它正是"
                             + "「未配置成员的课题全员可读」的写法。删掉它会让一个本该"
                             + "人人可读的课题，标签对非成员不可见，与 ApiController 的"
-                            + "课题总览/访问校验两处既有口径矛盾");
+                            + "课题总览/访问校验两处既有口径矛盾。"
+                            + "本断言已并入方法体引用的 static final String 常量，"
+                            + "故把 SQL 提成常量不会让它误红");
         }
 
         @Test
         @DisplayName("写侧必须没有 NOT EXISTS 分支（未配置成员课题不可写）")
         void writeSideHasNoNotExists() {
-            String body = bodyOf(readSource(), "canEditProjectTags");
+            String body = bodyWithStringConsts(readSource(), "canEditProjectTags");
             assertFalse(norm(body).contains("NOT EXISTS"),
                     "写侧必须去掉 NOT EXISTS 分支 —— 那个分支正是读侧放行未配置成员的"
                             + "写法，写侧照抄它就是上一轮实测的 6 条违规的根因。"
                             + "写侧改用 users.configuredProjects() + visibleProjects() 判，"
-                            + "故这条守卫守的是「写侧不得回到内联 SQL」");
+                            + "故这条守卫守的是「写侧不得回到内联 SQL」。"
+                            + "本断言已并入方法体引用的 static final String 常量，"
+                            + "故有人把含 NOT EXISTS 的 SQL 提成常量再让写侧引用时照样红");
         }
 
         @Test
