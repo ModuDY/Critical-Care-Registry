@@ -325,7 +325,33 @@
          9 项 skip 为 AnalysisUnitDenominatorTest 真库项，已在达梦真库单独验过
          （8 例 7 绿 1 skip，恒等式 unitTotal==patientTotal 在 75 名患者上成立）。
          v1.6.0 的包已出过，按 §1.5 不得同号覆盖。 -->
-    <version>1.7.0</version>
+    <!--
+         v1.8.0（MINOR）：抽取通道接入 —— 观察项映射网关（f9f3cec）。
+
+         ① 网关本体（新增 868 行）：ObservationGateway（325 行，映射匹配与取值）
+            / GatewaySource（181 行，源侧读取）/ GatewayController（99 行）
+            + gateway.html（配置与查看入口）/ ObservationMapping（55 行）
+            / GatewayProperties（20 行）。把院方观察项按映射规则接入抽取通道。
+
+         ② 044_etl_gateway.sql 双方言成对（dm 7.1 KB / mysql 4.1 KB）。
+
+         ③ ETL 侧配套：EtlScheduler / EtlTaskStore / JdbcEtlTaskStore /
+            StgEtlConfig / StgTableHandler / EtlService / SourceReadOnlyGuard
+            调整，InMemoryEtlTaskStore 同步。
+
+         ④ 全站页面纳入资源版本门禁：19 个 app/*.html + app.js 统一升 ?v=6.9，
+            静态资源引用由 48 处增至 50 处（gateway.html 计入）。
+
+         ⑤ pom 新增 h2 2.3.232（test scope）—— 网关测试用内存库，不依赖真库。
+
+         全套 2188 例 0 失败 0 错误 9 跳过；出包门禁 9/9。
+
+         【为什么是 1.8.0 而不是继续用 1.7.0】v1.7.0 的包已在 12-08 15:00 出过
+         （git 2097b40，不含网关），按 §1.5「同号同内容」不得覆盖重打；而
+         tools/pack.js:1338 是 rmSync(zipPath, {force:true})，**不会拦同名包**，
+         直接用 1.7.0 出包会把那个包静默覆盖成内容不同的另一份 ——
+         同号两套行为，排障时无法区分。故升 MINOR。 -->
+    <version>1.8.0</version>
     <name>zing-ccr-platform</name>
     <description>重症医学临床科研数据平台（CCR）· 单容器应用（配置驱动多库）</description>
 
