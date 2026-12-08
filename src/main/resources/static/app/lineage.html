@@ -203,7 +203,7 @@
     .lg-io a { cursor: pointer; }
 </style>
 
-<script src="/js/app.js?v=6.8"></script>
+<script src="/js/app.js?v=6.9"></script>
 <script>
     (function () {
         'use strict';
@@ -222,6 +222,7 @@
         };
         var EDGE_STYLE = {
             extract: { color: '#7CAFF1', label: '抽取（含逐列映射）' },
+            configured: { color: '#9FB3C6', label: '已发布待启用', dashed: true },
             dict: { color: '#A6A4FF', label: '字典同步' },
             load: { color: '#5ED8A8', label: '事实装载' },
             derive: { color: '#FFC782', label: '派生计算' },
@@ -380,6 +381,7 @@
                         + '\n' + (e.note || '')) + '</title>'
                     + '<path d="' + d + '" fill="none"'
                     + ' style="stroke:' + st.color + '" stroke-width="1.4"'
+                    + (st.dashed ? ' stroke-dasharray="5 4"' : '')
                     + ' marker-end="url(#lgArrow-' + (EDGE_STYLE[e.kind] ? e.kind : 'grain') + ')"/></g>';
             });
 
@@ -539,6 +541,10 @@
                 html += '<div class="lg-d-sec"><div class="lg-d-sec-t">说明</div>'
                     + '<div class="lg-note">' + CCR.escape(d.note) + '</div></div>';
             }
+            if (n.gatewayChannel) {
+                html += '<p><a href="/app/gateway?channel=' + encodeURIComponent(n.gatewayChannel)
+                    + '">查看通道配置和批次记录</a></p>';
+            }
 
             html += ioSection('上游（数据来源）', t.up, id, ADJ_IN, 'from');
             html += ioSection('下游（数据去向）', t.down, id, ADJ_OUT, 'to');
@@ -609,7 +615,8 @@
 
         function kvLabel(k) {
             var m = { channel: '通道', cursor: '游标', chunkSize: '批量', scope: '取数范围',
-                shards: '分片数', tables: '包含表' };
+                shards: '分片数', tables: '包含表', revision: '当前映射版本', schedule: '调度',
+                batch: '最近批次', runRevision: '运行使用版本', runStatus: '运行结果', rowCount: '落地行数' };
             return m[k] || k;
         }
 
@@ -651,6 +658,7 @@
             await CCR.shell('lineage');
             try {
                 var g = await CCR.api('/api/lineage');
+                if (g.gatewayWarning) document.getElementById('noticeSlot').appendChild(CCR.warnNotice(g.gatewayWarning));
                 render(g);
                 // 深链恢复：/app/lineage#<节点id> 打开即选中——
                 // 与 selectNode 写入 hash 是一对，链接即上下文

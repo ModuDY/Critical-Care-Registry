@@ -24,7 +24,7 @@ import java.sql.Statement;
  * 而写入照样成功，这个标志只反映客户端属性。可执行证据只能用服务端状态：
  * DM 查 {@code V$SESSIONS.RDONLY}，MariaDB 查 {@code @@tx_read_only}。
  */
-final class SourceReadOnlyGuard {
+public final class SourceReadOnlyGuard {
 
     /** MariaDB 会话级只读语句；实测 autocommit=true 下同样拦截写入 */
     static final String MYSQL_SESSION_READ_ONLY = "SET SESSION TRANSACTION READ ONLY";
@@ -53,7 +53,7 @@ final class SourceReadOnlyGuard {
      * @param url JDBC URL
      * @return 需要执行的初始化 SQL，或 null
      */
-    static String initSqlFor(String url) {
+    public static String initSqlFor(String url) {
         return isMysqlUrl(url) ? MYSQL_SESSION_READ_ONLY : null;
     }
 
@@ -79,7 +79,7 @@ final class SourceReadOnlyGuard {
      * @return 服务端是否处于只读状态
      * @throws SQLException 查询失败（无法证明只读，按不通过处理）
      */
-    static boolean verify(Connection conn, boolean isMysql) throws SQLException {
+    public static boolean verify(Connection conn, boolean isMysql) throws SQLException {
         String sql = isMysql ? MYSQL_TX_READ_ONLY_QUERY : DM_RDONLY_QUERY;
         try (Statement st = conn.createStatement();
              ResultSet rs = st.executeQuery(sql)) {

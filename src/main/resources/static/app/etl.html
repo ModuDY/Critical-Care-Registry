@@ -17,6 +17,8 @@
                 <p class="page-desc">抽取通道的执行状态与手动触发。</p>
             </div>
             <div class="page-actions">
+                <a class="btn" href="/app/gateway">抽取通道</a>
+                <a class="btn" href="/app/lineage">血缘视图</a>
                 <button class="btn" id="refreshBtn" type="button">刷 新</button>
                 <button class="btn btn-primary" id="runBtn" type="button">立即执行一轮</button>
             </div>
@@ -182,7 +184,7 @@
     .etl-table tbody tr.row-flash td { background: var(--a1-tint-2); }
 </style>
 
-<script src="/js/app.js?v=6.8"></script>
+<script src="/js/app.js?v=6.9"></script>
 <script>
     (function () {
         'use strict';
@@ -563,7 +565,7 @@
                 ['任务租约', '<span class="num">600</span> 秒；进程被 kill 后由回收器重置'],
                 ['单轮上限', '最多 <span class="num">50</span> 个任务'],
                 ['手动执行', '限管理员；会读生产源库，仅用于验证与排障'],
-                ['补跑', '「重跑」把任务重置为待执行，不删除已写入数据']
+                ['重跑', '将允许重置的任务改为待执行。重新执行时可能清理并重建该批数据。']
             ];
             document.getElementById('configSlot').innerHTML =
                 '<div class="cfg-list">' + cfg.map(function (c) {
@@ -609,10 +611,9 @@
                 '</tr></thead><tbody>';
 
             rows.forEach(function (r) {
-                // skipped 也要能重跑：旧批被系统主动放弃后，
-                // 「补跑某批」唯一的出口就是把它重置为 ready
-                var canReset = r.runStatus === 'success' || r.runStatus === 'failed'
-                    || r.runStatus === 'skipped';
+                var protectedStg = r.runStatus === 'success' && r.taskCode.indexOf('etl_stg_') === 0;
+                var canReset = canRun && !protectedStg && (r.runStatus === 'success'
+                    || r.runStatus === 'failed' || r.runStatus === 'skipped');
                 html += '<tr data-code="' + CCR.escape(r.taskCode) + '">' +
                     '<td><span class="num" style="font-size:12px">' + CCR.escape(r.loadBatch) + '</span></td>' +
                     '<td>' + codeCell(r.taskCode) + '</td>' +
@@ -634,7 +635,7 @@
             document.querySelectorAll('[data-reset]').forEach(function (el) {
                 el.addEventListener('click', async function () {
                     var id = el.getAttribute('data-reset');
-                    if (!confirm('确认把该任务重置为待执行？\n重置后可再次被领取执行，已写入的数据不会被删除。')) {
+                    if (!confirm('确认把该任务重置为待执行？\n重新执行时可能清理并重建该批数据。定时调度会跳过旧批次。')) {
                         return;
                     }
                     try {
@@ -830,14 +831,16 @@
                         slot.appendChild(CCR.errorNotice('执行失败：' + r.error));
                     } else if (r.skipped) {
                         slot.appendChild(CCR.warnNotice('本轮已跳过：' + (r.skipReason || '')));
+                    } else if (r.claimed === 0) {
+                        var noWork = r.note || '本轮没有执行抽取。请刷新查看当天批次状态。';
+                        if (r.skippedStale > 0) noWork += ' 已跳过 ' + r.skippedStale + ' 条旧批任务。';
+                        slot.appendChild(CCR.warnNotice(noWork));
                     } else {
                         var line = '本轮完成：领取 ' + r.claimed + '，成功 ' + r.succeeded
                             + '，失败 ' + r.failed + '，登记 ' + r.enqueued
                             + '，回收 ' + r.reclaimed + '。';
                         if (r.failed > 0) {
                             slot.appendChild(CCR.errorNotice(line + ' 有失败任务，请看下方「失败原因」。'));
-                        } else if (r.claimed === 0) {
-                            slot.appendChild(CCR.warnNotice(line + ' ' + (r.note || '')));
                         } else {
                             slot.appendChild(CCR.warnNotice(line + ' ' + (r.warning || '')));
                         }

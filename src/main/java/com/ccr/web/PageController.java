@@ -115,6 +115,11 @@ public class PageController {
         return "forward:/app/etl.html";
     }
 
+    @GetMapping("/app/gateway")
+    public String gateway() {
+        return "forward:/app/gateway.html";
+    }
+
     /**
      * 血缘视图：数据从源系统到研究变量的全链路。
      * <p>与 ETL 页的依赖视图互补——依赖讲「执行顺序与失败传播」，

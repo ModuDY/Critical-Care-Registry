@@ -194,16 +194,16 @@ public class EtlService {
             m.put("skipped", r.skipped());
             m.put("skipReason", r.skipReason());
             m.put("reclaimed", r.reclaimed());
+            m.put("skippedStale", r.skippedStale());
             m.put("enqueued", r.enqueued());
             m.put("claimed", r.claimed());
             m.put("succeeded", r.succeeded());
             m.put("failed", r.failed());
             m.put("warning", "手动执行会立即读取生产源库，可能对业务系统造成压力。"
                     + "仅在验证与排障时使用，日常数据更新仍由夜间窗口完成。");
-            if (r.claimed() == 0 && r.enqueued() == 0 && r.skipped() == false) {
-                // 「没跑到任何东西」必须说清原因，否则会被当成执行成功
-                m.put("note", "本轮没有可执行的任务：本期批次的任务可能全部已完成。"
-                        + "若要重跑，需先把目标任务重置为 ready（该操作尚未提供界面入口）。");
+            if (r.claimed() == 0 && !r.skipped()) {
+                m.put("note", "本轮没有执行抽取。当天批次已成功时不会再次领取；"
+                        + "如需更新最新数据，请在下一批次启动抽取。旧批次需单独核对后补跑。");
             }
         } catch (RuntimeException e) {
             log.error("手动执行 ETL 失败", e);
@@ -219,7 +219,7 @@ public class EtlService {
      * 不会被 claim 到。没有重置入口，唯一办法是登服务器 UPDATE 表 ——
      * 那是最容易改错的运维动作之一（漏掉 lease_owner 清空会让 CAS 永远不生效）。
      *
-     * <p>只允许重置 success / failed，不允许把 running 改回 ready：
+     * <p>只允许重置 failed、skipped 或成功的非 STG 任务。不允许把 running 改回 ready：
      * 后者会让正在跑的进程与重置后的领取者同时写同一批数据。
      * 卡住的 running 由租约回收处理，不由人工绕过。
      */
@@ -231,19 +231,18 @@ public class EtlService {
                      + "SET run_status = 'ready', lease_owner = NULL, lease_expire_time = NULL, "
                      + "    last_error = NULL, start_time = NULL, end_time = NULL, "
                      + "    attempt_count = 0, update_by = ?, update_time = ? "
-                     // 必须含 'skipped'：旧批被系统主动放弃后，
-                     // 「补跑某一批」的唯一出口就是把这个任务重置为 ready。
-                    // 若不允许重置 skipped，那条补跑路径就被代码堵死，
-                     // 运维只能直接改库 —— 反而更容易出错。
                     + "WHERE id = ? AND run_status IN ('success', 'failed', 'skipped')"
-                    + " AND del_flag = '0'")) {
+                     + " AND del_flag = '0'"
+                     // 成功的 STG 已推进通道水位线；从新水位线重抽同批会先清掉原 STG 行。
+                     + " AND NOT (run_status = 'success' AND task_code LIKE ? ESCAPE '!')")) {
             ps.setString(1, "web");
             ps.setTimestamp(2, java.sql.Timestamp.from(Instant.now()));
             ps.setLong(3, id);
+            ps.setString(4, "etl!_stg!_%");
             int n = ps.executeUpdate();
             if (n == 0) {
-                m.put("error", "任务 " + id + " 未能重置：可能不存在，或状态为 running/ready。"
-                        + "running 状态需等租约到期由回收器处理，不可人工绕过。");
+                m.put("error", "任务 " + id + " 未能重置。请刷新确认当前状态。"
+                        + "已成功的 STG 抽取、执行中和待执行的任务不支持直接重置。");
                 return m;
             }
             m.put("id", id);

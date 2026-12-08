@@ -5,6 +5,7 @@ import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * 测试替身：按 {@link EtlTaskStore} 的契约在内存里实现同样的语义。
@@ -109,27 +110,15 @@ class InMemoryEtlTaskStore implements EtlTaskStore {
         return finish(id, worker, EtlTaskStatus.FAILED, error);
     }
 
-    /**
-     * 等价于 {@code SELECT COUNT(*) ... WHERE load_batch=? AND run_status=? AND task_code IN (...)}。
-     * <p>
-     * 与真实现的语义保持一致：只统计该批次内、状态相符、且限定通道内的行。
-     * 这里刻意不做「简化成只看有没有失败」——替身与真实现语义不同，
-     * 测试就会给出与生产相反的结果，那比没有测试更糟。
-     */
     @Override
-    public synchronized int countByStatus(String loadBatch, EtlTaskStatus status,
-                                          java.util.Collection<String> taskCodes) {
-        int n = 0;
-        for (Row r : rows.values()) {
-            if (!r.loadBatch.equals(loadBatch) || r.status != status) {
-                continue;
+    public synchronized Map<String, String> statusesForBatch(String loadBatch, Set<String> taskCodes) {
+        Map<String, String> statuses = new LinkedHashMap<>();
+        for (Row row : rows.values()) {
+            if (row.loadBatch.equals(loadBatch) && taskCodes.contains(row.taskCode)) {
+                statuses.put(row.taskCode, row.status.code());
             }
-            if (taskCodes != null && !taskCodes.isEmpty() && !taskCodes.contains(r.taskCode)) {
-                continue;
-            }
-            n++;
         }
-        return n;
+        return statuses;
     }
 
     /**

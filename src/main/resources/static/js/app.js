@@ -111,6 +111,8 @@
         notify: '<path d="M6 21V3.5"/><path d="M6 4.5h12l-3 4 3 4H6"/>'
     };
 
+    CCR.ICONS.gateway = CCR.ICONS.etl;
+
     /** 取图标片段。页面 key 即图标 key。 */
     CCR.icon = function (key) {
         const body = CCR.ICONS[key];
@@ -199,6 +201,7 @@
                 // 血缘紧跟 ETL：排障的人看完「任务为什么没跑」，
                 // 下一问就是「这条链路的数据从哪来」。
                 ['etl', 'ETL 任务', '抽取通道执行与补跑', 'etl'],
+                ['gateway', '抽取通道', '配置跨库观测映射与试抽', 'gateway'],
                 ['lineage', '血缘视图', '数据从源系统到变量的全链路', 'lineage'],
                 ['quality', '数据质量', 'DQ 规则执行结果', 'quality'],
                 ['admin', '用户与权限', '账号、成员、授权与审计', 'admin'],
@@ -316,6 +319,7 @@
             if (adminLink) {
                 adminLink.remove();
             }
+            side.querySelector('a[href="/app/gateway"]')?.remove();
         }
 
         return session;

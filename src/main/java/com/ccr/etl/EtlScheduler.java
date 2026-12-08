@@ -314,7 +314,7 @@ public class EtlScheduler {
         String currentBatch = LocalDate.ofInstant(now, zone).format(BATCH_FORMAT);
         int skippedStale = store.skipStaleBatch(currentBatch,
                 "批号早于当前批 " + currentBatch + "，按「只领当前批」策略不执行；"
-                        + "如需补跑该批，请手工把对应任务 reset 为 ready",
+                        + "如需补跑，请单独核对该批数据范围与水位线",
                 now);
 
         int claimed = 0;
@@ -377,9 +377,10 @@ public class EtlScheduler {
                 // 前置闸门：依赖的通道没全部成功就不执行。
                 // 这里必须在 execute 之前判断——如果等跑完再检查，
                 // 下游已经用不完整的数据写进去了，回滚也回不到「没写过」的状态。
-                java.util.Set<String> missing = unmetPredecessors(handler, task);
+                List<String> missing = unmetPredecessors(handler, task);
                 if (!missing.isEmpty()) {
-                    String reason = "前置通道未成功，跳过执行: " + missing;
+                    String reason = "前置通道未成功，跳过执行（批次 " + task.loadBatch() + "）："
+                            + String.join("、", missing);
                     store.markFailed(task.id(), workerId, reason, Instant.now());
                     emitFailed(task, reason);
                     failed++;
@@ -496,26 +497,28 @@ public class EtlScheduler {
         }
     }
 
-    /**
-     * 找出本通道声称依赖、但本批次尚未成功的通道。
-     *
-     * <p><b>判据是「已成功的数量」而不是「有没有失败的」：</b>
-     * 未执行的通道在库里可能还是 ready，既不是成功也不是失败。
-     * 只看 failed 会把它当成没问题，而「还没跑」和「跑成功了」
-     * 对下游是完全不同的两件事。
-     *
-     * @return 未满足的前置通道标识；空集表示可以执行
-     */
-    private java.util.Set<String> unmetPredecessors(EtlTaskHandler handler, EtlTask task) {
+    /** 同批次每个前置都成功后才能执行。记录实际阻塞的通道和状态。 */
+    private List<String> unmetPredecessors(EtlTaskHandler handler, EtlTask task) {
         java.util.Set<String> required = handler.requiredPredecessors();
         if (required.isEmpty()) {
-            return java.util.Set.of();
+            return List.of();
         }
-        int ok = store.countByStatus(task.loadBatch(), EtlTaskStatus.SUCCESS, required);
-        if (ok >= required.size()) {
-            return java.util.Set.of();
-        }
-        return required;
+        Map<String, String> statuses = store.statusesForBatch(task.loadBatch(), required);
+        return required.stream().sorted()
+                .filter(code -> !EtlTaskStatus.SUCCESS.code().equals(statuses.get(code)))
+                .map(code -> {
+                    String state = switch (statuses.get(code)) {
+                        case null -> "无同批次任务";
+                        case "failed" -> "失败";
+                        case "ready" -> "待执行";
+                        case "running" -> "执行中";
+                        case "paused" -> "已暂停";
+                        case "skipped" -> "已跳过";
+                        default -> "状态未知";
+                    };
+                    return code + "（" + state + "）";
+                })
+                .toList();
     }
 
     /** 为每个已注册通道登记本批次任务；已存在的不重复登记 */

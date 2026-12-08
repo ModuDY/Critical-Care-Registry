@@ -200,6 +200,30 @@ class EtlSchedulerTest {
                 store.lastErrorOf("etl_core_dims"));
     }
 
+    @Test
+    void dependencyErrorIdentifiesOnlyUnsuccessfulPrerequisitesInSameBatch() {
+        EtlTaskHandler good = handler("stg_good", () -> { });
+        EtlTaskHandler broken = handler("stg_broken", () -> {
+            throw new IllegalStateException("源表不存在");
+        });
+        EtlTaskHandler missing = handler("stg_disabled", () -> fail("停用的通道不应执行"));
+        EtlTaskHandler core = handlerDependingOn("etl_core_dims", () -> fail("下游不能在前置未就绪时执行"),
+                "stg_good", "stg_broken", "stg_disabled");
+        EtlScheduler scheduler = scheduler(new EtlProperties(), new DeploymentProperties(), good, broken, missing, core);
+        EtlControlService control = mock(EtlControlService.class);
+        when(control.disabledCodes()).thenReturn(Set.of("stg_disabled"));
+        scheduler.setControl(control);
+
+        scheduler.runOnce(IN_WINDOW);
+
+        String error = store.lastErrorOf("etl_core_dims");
+        assertTrue(error.contains("20261030"), error);
+        assertTrue(error.contains("stg_broken（失败）"), error);
+        assertTrue(error.contains("stg_disabled（无同批次任务）"), error);
+        assertFalse(error.contains("stg_good"), error);
+        assertEquals(EtlTaskStatus.FAILED, store.statusOf("etl_core_dims"));
+    }
+
     /** 记录 execute 是否真被调用，用来断言「闸门拦住时没有写入动作」 */
     private int executed = 0;
 

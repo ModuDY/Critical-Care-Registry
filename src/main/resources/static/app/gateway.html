@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>抽取通道 · 重症科研数据平台</title>
+    <link rel="stylesheet" href="/css/app.css?v=6.9">
+    <style>
+        .gateway-grid:not([hidden]) { display:grid; grid-template-columns: minmax(220px, 1fr) minmax(340px, 2.4fr); gap:16px; }
+        .gateway-fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; margin:12px 0; }
+        .gateway-fields label { display:flex; flex-direction:column; gap:6px; min-width:0; }
+        .gateway-list { display:flex; flex-direction:column; gap:8px; align-items:stretch; margin-bottom:12px; }
+        .gateway-list button { text-align:left; white-space:normal; }
+        #gatewayForm { margin-top:12px; }
+        #gatewayHistory { overflow-x:auto; }
+        @media(max-width:850px) { .gateway-grid:not([hidden]),.gateway-fields { grid-template-columns:1fr; } }
+    </style>
+</head>
+<body>
+<div class="shell">
+    <main class="main">
+        <header class="page-head">
+            <div><h1 class="page-title">抽取通道</h1><p class="page-desc">配置观测记录的来源、字段映射与增量游标。</p></div>
+            <div class="page-actions"><a class="btn" href="/app/settings">数据源</a><a class="btn" href="/app/lineage">血缘视图</a></div>
+        </header>
+        <div id="gatewayNotice" aria-live="polite"></div>
+        <div class="gateway-grid" id="gatewayContent" hidden>
+            <section class="card">
+                <h2 class="card-title">观测通道</h2>
+                <div id="gatewayChannels" class="gateway-list"></div>
+                <button class="btn" id="gatewayNew" type="button">新建通道</button>
+            </section>
+            <section class="card">
+                <h2 class="card-title">抽取配置</h2>
+                <p class="caption" id="gatewayState"></p>
+                <form id="gatewayForm">
+                    <div class="gateway-fields">
+                        <label>通道编码<input name="channelCode" required maxlength="40" pattern="[a-z][a-z0-9\-]{0,39}"></label>
+                        <label>只读数据源<select name="sourceCode" required></select></label>
+                        <label>来源表或视图<select name="sourceTable" required></select></label>
+                        <label>增量起点（源库时间）<input name="startTime" type="datetime-local" required step="1"></label>
+                        <label>记录唯一键列<input name="recordId" required maxlength="63"></label>
+                        <label>已映射的 ICU 患者键列<input name="patientId" required maxlength="63"></label>
+                        <label>已映射的观测项目编码列<input name="itemCode" required maxlength="63"></label>
+                        <label>观测值列<input name="itemValue" required maxlength="63"></label>
+                        <label>单位列<input name="itemUnit" required maxlength="63"></label>
+                        <label>观测时间列<input name="itemTime" required maxlength="63"></label>
+                        <label>来源列（0 手工／1 设备）<input name="isAuto" required maxlength="63"></label>
+                        <label>增量时间列<input name="cursorTime" required maxlength="63"></label>
+                    </div>
+                    <p class="caption">患者、项目编码和单位需在来源视图对齐。试抽读取最多 20 条并返回字段及计数。发布后，由部署配置指定参与调度的通道。</p>
+                    <div class="page-actions">
+                        <button class="btn" type="button" id="gatewayPreview">试抽</button>
+                        <button class="btn btn-primary" type="submit">保存草稿</button>
+                        <button class="btn" type="button" id="gatewayPublish" disabled>发布当前草稿</button>
+                        <a class="btn" id="gatewayLineage" href="/app/lineage" hidden>查看该通道血缘</a>
+                    </div>
+                </form>
+            </section>
+        </div>
+        <section class="card" id="gatewayHistoryCard" hidden>
+            <h2 class="card-title">运行批次</h2><div id="gatewayHistory"></div><div id="gatewayRunMapping"></div>
+        </section>
+    </main>
+</div>
+<script src="/js/app.js?v=6.9"></script>
+<script>
+    (function () {
+        'use strict';
+        var root = '/api/etl/gateway';
+        var byId = function (id) { return document.getElementById(id); };
+        var form = byId('gatewayForm');
+        var publish = byId('gatewayPublish');
+        var current = null;
+        var data = {};
+        var busy = false;
+
+        function notice(message, failed) {
+            byId('gatewayNotice').replaceChildren(failed ? CCR.errorNotice(message) : CCR.warnNotice(message));
+        }
+
+        function request(path, body) {
+            var opt = {method:'POST'};
+            if (body) {
+                opt.headers = {'Content-Type':'application/json'};
+                opt.body = JSON.stringify(body);
+            }
+            return CCR.api(root + path, opt);
+        }
+
+        function formValue() {
+            return Object.fromEntries(Array.from(new FormData(form), function (entry) { return [entry[0], entry[1].trim()]; }));
+        }
+
+        async function perform(action) {
+            if (busy) return;
+            busy = true;
+            try { await action(); }
+            catch (e) { notice(e.detail || e.message, true); }
+            finally { busy = false; }
+        }
+
+        function showHistory(code) {
+            var card = byId('gatewayHistoryCard');
+            var slot = byId('gatewayHistory');
+            byId('gatewayRunMapping').replaceChildren();
+            card.hidden = !code;
+            if (!code) return;
+            slot.textContent = '加载中…';
+            CCR.api(root + '/' + encodeURIComponent(code) + '/runs').then(function (result) {
+                if (!current || current.mapping.channelCode !== code) return;
+                if (!result.rows.length) { slot.textContent = '还没有运行批次。'; return; }
+                slot.innerHTML = '<table><thead><tr><th>批次</th><th>映射版本</th><th>状态</th>'
+                    + '<th>入仓行数</th><th>开始时间</th><th>说明</th></tr></thead><tbody>'
+                    + result.rows.map(function (row) {
+                        return '<tr><td>' + CCR.escape(row.batch) + '</td><td><button class="btn btn-sm" type="button" data-version="'
+                            + Number(row.revision) + '">v' + Number(row.revision) + '</button></td>'
+                            + [row.status === 'SUCCESS' ? '成功' : '失败', row.count ?? '—',
+                            row.started, row.error || (row.more ? '有剩余，下一批继续' : '')].map(function (value) {
+                            return '<td>' + CCR.escape(String(value)) + '</td>';
+                        }).join('') + '</tr>';
+                    }).join('') + '</tbody></table>';
+                slot.querySelectorAll('[data-version]').forEach(function (button) {
+                    button.addEventListener('click', function () {
+                        perform(async function () {
+                            var version = await CCR.api(root + '/' + encodeURIComponent(code) + '/versions/' + button.dataset.version);
+                            if (!current || current.mapping.channelCode !== code) return;
+                            var m = version.mapping;
+                            var fields = ['recordId', 'patientId', 'itemCode', 'itemValue', 'itemUnit', 'itemTime', 'isAuto', 'cursorTime'];
+                            var details = '<p class="caption">运行使用的 v' + Number(version.revision) + ' 映射 · '
+                                + CCR.escape(m.sourceCode) + ' / ' + CCR.escape(m.sourceTable) + '</p><dl>';
+                            fields.forEach(function (key) {
+                                var label = form.elements.namedItem(key).labels[0].textContent.trim();
+                                details += '<dt>' + CCR.escape(label) + '</dt><dd>' + CCR.escape(m[key]) + '</dd>';
+                            });
+                            byId('gatewayRunMapping').innerHTML = details + '</dl>';
+                        });
+                    });
+                });
+            }).catch(function (e) {
+                if (current && current.mapping.channelCode === code) slot.textContent = e.detail || e.message;
+            });
+        }
+
+        function select(code) {
+            current = data.mappings.find(function (row) { return row.mapping.channelCode === code; }) || null;
+            var active = data.published.find(function (row) { return row.mapping.channelCode === code; });
+            form.reset();
+            var sourceSelect = form.elements.namedItem('sourceCode');
+            sourceSelect.replaceChildren(new Option('选择数据源', ''));
+            data.sources.forEach(function (source) {
+                var option = new Option(source.name + ' · ' + source.type + (source.available ? '' : ' · 未部署'), source.code);
+                option.disabled = !source.available;
+                sourceSelect.add(option);
+            });
+            if (current) sourceSelect.value = current.mapping.sourceCode;
+            setSourceTables(current && current.mapping.sourceTable);
+            if (current) Object.entries(current.mapping).forEach(function (entry) {
+                var field = form.elements.namedItem(entry[0]);
+                if (field) field.value = entry[1];
+            });
+            byId('gatewayState').textContent = current
+                ? ('版本 ' + current.revision + (current.status === 'DRAFT' ? ' · 草稿' : ' · 已发布')
+                    + (active ? ' · 当前发布版本 ' + active.revision + (active.scheduled ? ' · 调度已选用' : ' · 待部署选用') : ''))
+                : '新建观测通道';
+            publish.disabled = !current || current.status !== 'DRAFT';
+            var link = byId('gatewayLineage');
+            link.hidden = !active;
+            if (active) link.href = '/app/lineage#' + encodeURIComponent('gateway:' + code);
+            showHistory(current && code);
+        }
+
+        function setSourceTables(keep) {
+            var code = form.elements.namedItem('sourceCode').value;
+            var source = data.sources.find(function (row) { return row.code === code && row.available; });
+            var tables = form.elements.namedItem('sourceTable');
+            tables.replaceChildren(new Option('选择已授权的表或视图', ''));
+            (source ? source.tables : []).forEach(function (table) { tables.add(new Option(table, table)); });
+            if (keep) tables.value = keep;
+        }
+
+        async function load(code) {
+            data = await CCR.api(root);
+            var list = byId('gatewayChannels');
+            list.replaceChildren();
+            data.mappings.forEach(function (row) {
+                var button = document.createElement('button');
+                button.type = 'button';
+                button.className = 'btn';
+                button.textContent = row.mapping.channelCode + ' · v' + row.revision + (row.status === 'DRAFT' ? ' · 草稿' : '');
+                button.addEventListener('click', function () { if (!busy) select(row.mapping.channelCode); });
+                list.appendChild(button);
+            });
+            byId('gatewayContent').hidden = false;
+            select(code || (data.mappings[0] && data.mappings[0].mapping.channelCode));
+        }
+
+        byId('gatewayNew').addEventListener('click', function () { if (!busy) select(null); });
+        form.addEventListener('input', function () { publish.disabled = true; });
+        form.elements.namedItem('sourceCode').addEventListener('change', function () { setSourceTables(null); });
+        byId('gatewayPreview').addEventListener('click', function () {
+            if (!form.reportValidity()) return;
+            perform(async function () {
+                var result = await request('/preview', formValue());
+                notice('试抽读取 ' + result.sampleRows + ' 条，字段校验通过。' + (result.more ? '源端还有数据。' : ''), false);
+            });
+        });
+        form.addEventListener('submit', function (event) {
+            event.preventDefault();
+            perform(async function () {
+                var saved = await request('/draft', formValue());
+                await load(saved.mapping.channelCode);
+                notice('已保存草稿 v' + saved.revision, false);
+            });
+        });
+        publish.addEventListener('click', function () {
+            if (!current || !window.confirm('发布当前草稿？部署已选用此通道时，新批次将使用该版本。')) return;
+            perform(async function () {
+                var saved = await request('/' + encodeURIComponent(current.mapping.channelCode) + '/versions/' + current.revision + '/publish');
+                await load(saved.mapping.channelCode);
+                notice('已发布 v' + saved.revision + '，血缘视图已更新。', false);
+            });
+        });
+        (async function () {
+            await CCR.shell('gateway');
+            await perform(function () { return load(new URLSearchParams(location.search).get('channel')); });
+        })();
+    })();
+</script>
+</body>
+</html>

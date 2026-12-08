@@ -2,7 +2,11 @@ package com.ccr.etl.stg;
 
 import com.ccr.config.DataSourceProperties;
 import com.ccr.db.DataSourceRegistry;
+import com.ccr.etl.EtlTask;
 import com.ccr.etl.EtlTaskHandler;
+import com.ccr.etl.Reconciliation;
+import com.ccr.etl.gateway.ObservationGateway;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
@@ -44,8 +48,14 @@ public class StgEtlConfig {
     // 以下十三个通道各一个 Bean。taskCode 形如 etl_stg_observe_module_item_record，
     // 与表名一致，便于从任务表反查。
     @Bean
-    public EtlTaskHandler etlStgObserve(StgExtractor ex) {
-        return StgTableHandler.forTable(StgMappings.observe(), ex);
+    public EtlTaskHandler etlStgObserve(StgExtractor ex, ObjectProvider<ObservationGateway> gateway) {
+        return new StgTableHandler(StgMappings.observe(), ex) {
+            @Override
+            protected Reconciliation extract(EtlTask task) throws Exception {
+                ObservationGateway configured = gateway.getIfAvailable();
+                return configured != null && configured.enabled() ? configured.execute(task) : super.extract(task);
+            }
+        };
     }
 
     @Bean

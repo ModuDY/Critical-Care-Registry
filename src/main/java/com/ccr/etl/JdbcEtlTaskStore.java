@@ -14,7 +14,11 @@ import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * 基于 {@code ICU_STG.job_etl_task} 的任务队列实现。
@@ -148,16 +152,9 @@ public class JdbcEtlTaskStore implements EtlTaskStore {
                     + " attempt_count, del_flag, create_time, update_time) "
                     + "VALUES (?, ?, ?, ?, 'ready', 0, '0', ?, ?)";
 
-    /**
-     * 按批次统计通道状态数。
-     * <p>
-     * 用 {@code IN (?)} 逐次拼占位符而不是把值拼进 SQL：
-     * taskCode 来自配置与代码常量，理论上安全，但拼接是坏习惯——
-     * 一旦哪天接了外部输入，这个习惯就成了注入点。
-     */
-    static final String SQL_COUNT_BY_STATUS =
-            "SELECT COUNT(*) FROM " + SCHEMA_PLACEHOLDER + ".job_etl_task "
-                    + "WHERE load_batch = ? AND run_status = ? AND del_flag = '0'";
+    static final String SQL_BATCH_STATUSES =
+            "SELECT task_code, run_status FROM " + SCHEMA_PLACEHOLDER + ".job_etl_task "
+                    + "WHERE load_batch = ? AND del_flag = '0' AND task_code IN (";
 
     private final DataSourceRegistry registry;
 
@@ -169,7 +166,7 @@ public class JdbcEtlTaskStore implements EtlTaskStore {
     private final String sqlMarkSuccess;
     private final String sqlMarkFailed;
     private final String sqlEnqueue;
-    private final String sqlCountByStatus;
+    private final String sqlBatchStatuses;
     private final String sqlSkipStale;
 
     public JdbcEtlTaskStore(DataSourceRegistry registry, DataSourceProperties props) {
@@ -188,7 +185,7 @@ public class JdbcEtlTaskStore implements EtlTaskStore {
         this.sqlMarkSuccess = bind(schema, SQL_MARK_SUCCESS);
         this.sqlMarkFailed = bind(schema, SQL_MARK_FAILED);
         this.sqlEnqueue = bind(schema, SQL_ENQUEUE);
-        this.sqlCountByStatus = bind(schema, SQL_COUNT_BY_STATUS);
+        this.sqlBatchStatuses = bind(schema, SQL_BATCH_STATUSES);
         this.sqlSkipStale = bind(schema, SQL_SKIP_STALE);
     }
 
@@ -374,32 +371,28 @@ public class JdbcEtlTaskStore implements EtlTaskStore {
     }
 
     @Override
-    public int countByStatus(String loadBatch, EtlTaskStatus status,
-                             java.util.Collection<String> taskCodes) {
-        boolean filterCodes = taskCodes != null && !taskCodes.isEmpty();
-        StringBuilder sql = new StringBuilder(sqlCountByStatus);
-        if (filterCodes) {
-            sql.append(" AND task_code IN (")
-                    .append(String.join(",", java.util.Collections.nCopies(taskCodes.size(), "?")))
-                    .append(')');
+    public Map<String, String> statusesForBatch(String loadBatch, Set<String> taskCodes) {
+        if (taskCodes.isEmpty()) {
+            return Map.of();
         }
-
+        String sql = sqlBatchStatuses + String.join(",", Collections.nCopies(taskCodes.size(), "?")) + ")";
         DataSource ds = registry.getResearch();
         try (Connection c = ds.getConnection();
-             PreparedStatement ps = c.prepareStatement(sql.toString())) {
-            int i = 1;
-            ps.setString(i++, loadBatch);
-            ps.setString(i++, status.code());
-            if (filterCodes) {
-                for (String code : taskCodes) {
-                    ps.setString(i++, code);
-                }
+             PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, loadBatch);
+            int i = 2;
+            for (String code : taskCodes) {
+                ps.setString(i++, code);
             }
             try (ResultSet rs = ps.executeQuery()) {
-                return rs.next() ? rs.getInt(1) : 0;
+                Map<String, String> statuses = new HashMap<>();
+                while (rs.next()) {
+                    statuses.put(rs.getString("task_code"), rs.getString("run_status"));
+                }
+                return statuses;
             }
         } catch (SQLException e) {
-            throw new IllegalStateException("统计批次 " + loadBatch + " 的任务状态失败: "
+            throw new IllegalStateException("读取批次 " + loadBatch + " 的前置任务状态失败: "
                     + e.getMessage(), e);
         }
     }

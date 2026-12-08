@@ -32,8 +32,7 @@ public class LineageController {
     /**
      * 完整血缘图：节点 + 边 + 图层。
      *
-     * <p>全部来自代码元数据（StgMappings 直出 + LineageCatalog 注解），
-     * 不查库——库不可读时血缘仍能渲染。
+     * <p>组合静态目录、已发布的网关映射与批次记录。
      */
     @GetMapping
     public Map<String, Object> graph(HttpServletRequest req) {

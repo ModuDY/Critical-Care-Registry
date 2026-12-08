@@ -65,7 +65,7 @@ public class StgTableHandler implements EtlTaskHandler {
 
     @Override
     public void execute(EtlTask task) throws Exception {
-        Reconciliation rec = extractor.extract(task, mapping);
+        Reconciliation rec = extract(task);
         lastResults.put(key(task), rec);
 
         if (!rec.balanced()) {
@@ -73,6 +73,10 @@ public class StgTableHandler implements EtlTaskHandler {
             // 这样失败原因能写进 last_error，而不是被包成一句 SQLException。
             log.error("{} 对账未通过: {}", mapping.stgTable(), rec.describeImbalance());
         }
+    }
+
+    protected Reconciliation extract(EtlTask task) throws Exception {
+        return extractor.extract(task, mapping);
     }
 
     @Override

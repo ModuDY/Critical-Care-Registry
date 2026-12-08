@@ -2,7 +2,11 @@ package com.ccr.web.lineage;
 
 import com.ccr.etl.stg.StgMapping;
 import com.ccr.etl.stg.StgMappings;
+import com.ccr.etl.gateway.ObservationGateway;
+import com.ccr.etl.gateway.ObservationMapping;
 import com.ccr.web.VariableCatalog;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
@@ -28,11 +32,15 @@ import java.util.Set;
  * {@link VariableCatalog} 的粒度声明——变量字典页与血缘页看到
  「这个模块的数据在哪张事实表」是同一份事实。
  *
- * <p>全部来自代码元数据，不查库——与依赖视图同一个理由：
- * 库不可读（控制表未执行）时血缘仍能渲染。
+ * <p>静态目录在科研库不可读时仍可显示，已发布的网关配置和运行情况由科研库补充。
  */
 @Service
 public class LineageService {
+
+    private ObservationGateway gateway;
+
+    @Autowired
+    void setGateway(ObservationGateway gateway) { this.gateway = gateway; }
 
     /** 图层顺序即渲染顺序（从左到右）。 */
     public List<Map<String, String>> layers() {
@@ -55,12 +63,20 @@ public class LineageService {
         Set<String> nodeIds = new LinkedHashSet<>();
 
         // ---------------- 源 → STG：直出，列级 ----------------
+        List<ObservationGateway.Channel> channels = List.of();
+        boolean gatewayUnavailable = false;
+        if (gateway != null) {
+            try { channels = gateway.lineage(); }
+            catch (DataAccessException | IllegalStateException e) { gatewayUnavailable = true; }
+        }
+        boolean replacement = gateway != null && gateway.enabled();
         List<StgMapping> mappings = StgMappings.all();
         // 同一源表可能被多个映射引用（理论上），节点去重但边各画各的
         Set<String> srcSeen = new LinkedHashSet<>();
         for (StgMapping m : mappings) {
             String srcId = "src:" + m.srcTable();
-            if (srcSeen.add(m.srcTable())) {
+            boolean switched = replacement && ObservationMapping.TARGET.equals(m.stgTable());
+            if (!switched && srcSeen.add(m.srcTable())) {
                 Map<String, Object> n = node(srcId, "source",
                         m.srcTable(),
                         LineageCatalog.SOURCE_SYSTEM.getOrDefault(m.srcTable(), "源系统"));
@@ -72,9 +88,11 @@ public class LineageService {
                 Map<String, Object> n = node(stgId, "stg", m.stgTable(),
                         "通道 etl_" + m.stgTable());
                 // STG 节点的详情放在节点上：游标、批量、范围
-                n.put("detail", stgDetail(m));
+                n.put("detail", switched ? Map.of("channel", ObservationMapping.TASK_CODE,
+                        "note", "抽取入口由已发布的网关通道配置提供") : stgDetail(m));
                 nodes.add(n);
             }
+            if (switched) continue;
             Map<String, Object> e = edge(srcId, stgId, "extract",
                     extractNote(m));
             List<Map<String, String>> cols = new ArrayList<>();
@@ -83,6 +101,32 @@ public class LineageService {
             }
             e.put("columns", cols);
             edges.add(e);
+        }
+        for (var channel : channels) {
+            var m = channel.mapping();
+            String sourceId = "gateway:" + m.channelCode();
+            var source = node(sourceId, "source", m.sourceTable(), channel.sourceName());
+            Map<String, Object> detail = new LinkedHashMap<>();
+            detail.put("channel", m.channelCode());
+            detail.put("revision", channel.revision());
+            detail.put("cursor", m.cursorTime() + " + " + m.recordId());
+            detail.put("schedule", channel.scheduled() ? "当前调度入口" : "已发布，待部署选用");
+            var last = channel.latestRun();
+            if (last != null) {
+                detail.put("batch", last.batch());
+                detail.put("runRevision", last.revision());
+                detail.put("runStatus", "SUCCESS".equals(last.status()) ? "成功" : "失败");
+                if (last.count() != null) detail.put("rowCount", last.count());
+            }
+            source.put("detail", detail);
+            source.put("gatewayChannel", m.channelCode());
+            nodes.add(source);
+            nodeIds.add(sourceId);
+            var configured = edge(sourceId, "stg:" + ObservationMapping.TARGET,
+                    channel.scheduled() ? "extract" : "configured",
+                    channel.scheduled() ? "当前抽取通道" : "已发布的映射，尚未选为调度入口");
+            configured.put("columns", m.fields());
+            edges.add(configured);
         }
 
         // ---------------- 字典通道：源 config 表 → dim_item ----------------
@@ -172,6 +216,10 @@ public class LineageService {
         out.put("nodes", nodes);
         out.put("edges", edges);
         out.put("total", nodes.size());
+        if (gatewayUnavailable && replacement) out.put("gatewayWarning", "网关映射暂不可读，观测通道血缘可能不完整");
+        else if (replacement && channels.stream().noneMatch(ObservationGateway.Channel::scheduled)) {
+            out.put("gatewayWarning", "部署指定的观测通道尚未发布");
+        }
         return out;
     }
 
