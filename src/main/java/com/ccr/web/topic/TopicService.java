@@ -2,8 +2,11 @@ package com.ccr.web.topic;
 
 import com.ccr.config.DataSourceProperties;
 import com.ccr.db.DataSourceRegistry;
+import com.ccr.web.auth.RolePolicy;
+import com.ccr.web.auth.UserService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
@@ -97,7 +100,7 @@ public class TopicService {
     // ================================================================
 
     /**
-     * 按调用者的可见范围读取单个对象的标签。
+     * 按调用者的可见范围<b>读取</b>单个对象的标签。
      *
      * <p><b>为什么权限判定放在 Service 而不是 Controller</b>：「标签该按谁的可见范围给」
      * 是业务规则，不是表现层的参数校验。Controller 只管取 session；判定收在这里，
@@ -109,20 +112,17 @@ public class TopicService {
      *       主题标签挂在主题上，与主题同口径。若这里反而过滤，会出现「看得见主题、
      *       看不见它的标签」的自相矛盾。</li>
      *   <li>{@code DATASET} —— 走 {@link com.ccr.web.auth.UserService#datasetAccess}。
-     *       无 READ 权限时返回空列表。</li>
-     *   <li>{@code PROJECT} —— 走 {@link com.ccr.web.auth.UserService#visibleProjects}。</li>
+     *       返回 null（无任何权限）时给空列表。</li>
+     *   <li>{@code PROJECT} —— 走 {@link #canReadProjectTags}：课题已配置成员则必须是成员，
+     *       未配置成员则全员可读（对齐 {@code ApiController} 课题总览与访问校验的既有口径）。</li>
      * </ul>
-     *
-     * <p><b>{@code visibleProjects} 的 null 必须用 {@code != null} 判，不能用 isEmpty()}</b>：
-     * 该方法返回 null 有两个来源（ADMIN 不限制、查询异常），而正常路径返回的可能是
-     * <b>空集</b> —— 空集是「你确实一个课题都看不到」，null 是「不限制或判不了」。
-     * 三者语义完全不同，写成 isEmpty() 会把「无权限」与「ADMIN」判成同一件事。
      *
      * <p><b>无权限返回空列表而不是抛 403</b>：403 会让前端显示「读取失败」，
      * 而正确表现是「这个资源你没有标签可看」—— 两者对用户的含义完全不同。
      *
-     * <p><b>沿用 datasetAccess 的降级原则</b>（见 {@code UserService} 该方法注释）：
-     * ACL 表读不到时放行，而不是把所有标签清空。这不是漏洞，别「修」它。
+     * <p><b>读侧判定失败时放行（fail-open），与 {@code datasetAccess} 同向</b>：
+     * 读不到是「标签区空白」，判错方向是「数据外泄」，两者的代价不对等。
+     * <b>但写侧相反，见 {@link #canEditProjectTags}。</b>
      *
      * @return 该对象的标签；无权限或类型非法时为空列表
      */
@@ -131,22 +131,138 @@ public class TopicService {
         if (objType == null || objCode == null || objCode.isBlank()) {
             return List.of();
         }
-        String type = objType.trim().toUpperCase();
-        if (!TagBindService.OBJ_TYPES.contains(type)) {
+        String type = TagBindService.normalizeType(objType);
+        if (type == null) {
             return List.of();
         }
+        String code = objCode.trim();
         if ("DATASET".equals(type)) {
-            if (users.datasetAccess(objCode, username, role) == null) {
+            if (users.datasetAccess(code, username, role) == null) {
                 return List.of();
             }
-        } else if ("PROJECT".equals(type)) {
-            Set<String> vis = users.visibleProjects(username, role);
-            if (vis != null && !vis.contains(objCode)) {
-                return List.of();
-            }
+        } else if ("PROJECT".equals(type) && !canReadProjectTags(code, username, role)) {
+            return List.of();
         }
         // TOPIC 不过滤：主题树全院可见，主题标签与主题同口径。
-        return tagBind.tagsOf(type, objCode);
+        return tagBind.tagsOf(type, code);
+    }
+
+    /**
+     * 能否<b>改</b>某个对象的标签。
+     *
+     * <p><b>读写必须分开判，这是本方法存在的唯一理由</b>：读侧「未配置成员的课题全员可读」
+     * 若原样当成写权限，任何 WRITE 角色（PI/RA/ANALYST）都能改这类课题的标签 ——
+     * 标签会被前端当分类筛选器用，写错标签会让别人按错的研究方向找到数据。
+     *
+     * <p>既有口径只说「未配置成员的课题开放<b>只读</b>」（{@code datasetAccess} 那边
+     * 未配置成员只有 {@code "READ"}，写操作过不了 {@code atLeast(level, "EXPORT")}），
+     * 故 PROJECT 写侧要求高于 READ，未配置成员按只读处理。
+     */
+    boolean canEditResourceTags(String objType, String objCode, String username, String role) {
+        String type = TagBindService.normalizeType(objType);
+        if (type == null || objCode == null || objCode.isBlank()) return false;
+        String code = objCode.trim();
+        return switch (type) {
+            case "TOPIC" -> RolePolicy.can(role, RolePolicy.Capability.PROJECT_WRITE);
+            case "PROJECT" -> canEditProjectTags(code, username, role);
+            case "DATASET" -> canEditDatasetTags(code, username, role);
+            default -> false;
+        };
+    }
+
+    /**
+     * 课题标签的<b>读</b>权限：已配置成员则必须是成员，未配置成员则全员可读。
+     *
+     * <p>口径对齐两处既有实现：课题总览过滤（{@code ApiController} 里
+     * {@code memberOf.contains(code) || !configured.contains(code)}）与课题访问校验
+     * （未配置成员直接放行）。
+     *
+     * <p><b>判定失败时放行（fail-open）</b>：与 {@code datasetAccess} 同向 ——
+     * 读不到是「标签区空白」，判错方向是「数据外泄」，代价不对等。
+     * <b>写侧必须 fail-closed，见 {@link #canEditProjectTags}。</b>
+     */
+    private boolean canReadProjectTags(String code, String username, String role) {
+        if ("ADMIN".equals(RolePolicy.normalize(role))) return true;
+        String members = db + ".research_project_member";
+        try {
+            Integer matched = jdbc().queryForObject("SELECT COUNT(*) FROM " + db + ".research_project p"
+                    + " WHERE p.project_code = ? AND p.del_flag = '0'"
+                    + " AND (NOT EXISTS (SELECT 1 FROM " + members + " m"
+                    + " WHERE m.project_code = p.project_code AND m.del_flag = '0')"
+                    + " OR EXISTS (SELECT 1 FROM " + members + " m"
+                    + " WHERE m.project_code = p.project_code AND m.del_flag = '0' AND m.username = ?))",
+                    Integer.class, code, username);
+            return matched != null && matched > 0;
+        } catch (DataAccessException | IllegalStateException e) {
+            log.warn("无法判定课题标签读权限 code={}：{}", code, e.getMessage());
+            return true;
+        }
+    }
+
+    /**
+     * 课题标签的<b>写</b>权限：必须是成员，未配置成员的课题<b>不可写</b>。
+     *
+     * <p><b>为什么与读侧不用同一条 SQL</b>：读侧那条 SQL 里的
+     * {@code NOT EXISTS(该课题任何有效成员)} 分支正是「未配置成员 → 全员可读」的写法，
+     * 写侧若照抄，洞就还在。两者必须是<b>结构性的差别</b>，不是 catch 方向的差别。
+     *
+     * <p><b>为什么写侧走 Java 侧判定而不走内联 SQL</b>：内联 SQL 在无库环境
+     * 无法用替身测试（{@link #jdbc()} 直连连接池，无库时抛
+     * {@code IllegalStateException}），守卫只能退化成「grep SQL 文本里有/没有
+     * NOT EXISTS」这类脆断言 —— SQL 换个换行、拆成变量、改大小写就误红或漏红。
+     * 而「新接口零测试就上线」是本项目的验收红线，守卫必须测得到行为。
+     *
+     * <p><b>与读侧的三处差别，缺一不可</b>：
+     * <ol>
+     *   <li>未配置成员 → {@code false}（读侧是 true）。既有口径只给只读，
+     *       写要求高于 READ。</li>
+     *   <li>本人行已软删 → {@code false}（收权立即生效）。</li>
+     *   <li><b>判定失败时拒绝（fail-closed）</b>：与读侧相反。写错标签会让别人按错的
+     *       研究方向找到数据，而标签区暂时空白只是需要重试，两者代价不对等。</li>
+     * </ol>
+     *
+     * <p><b>{@code configuredProjects()} 返回空集时写侧一律 false</b>：空集有两个来源
+     * （真未配置、查询异常），写侧<b>不区分</b>这两者 —— 方向天然 fail-closed，
+     * 不会有洞。而读侧对同一份空集是放行的（全员可读），因为读错了只是标签区空白。
+     *
+     * <p><b>{@code visibleProjects()} 的 null 必须用 {@code != null} 判，不能用 isEmpty()</b>：
+     * 该方法返回 null 有两个来源（ADMIN 不限制、查询异常），而正常路径返回的可能是一个
+     * <b>空集</b> —— 空集是「你确实一个课题都看不到」，null 是「不限制或判不了」。
+     * 三者语义完全不同，写成 {@code isEmpty()} 会把「无权限」与「ADMIN」判成同一件事。
+     * <b>而写侧对 null 一律拒绝</b>（不限制的是读，写不该跟着放行）。
+     *
+     * <p><b>{@code username} 为空时拒绝</b>：读侧 SQL 在 {@code username=null} 时
+     * 会因 {@code NOT EXISTS} 分支返回 true（未配置成员的课题谁都读得到），
+     * 写侧不能如此 —— 空用户名不可能是任何课题的成员。
+     */
+    private boolean canEditProjectTags(String code, String username, String role) {
+        if ("ADMIN".equals(RolePolicy.normalize(role))) return true;
+        if (username == null || username.isBlank()) return false;
+        try {
+            // 未配置成员的课题：全员只读，写要求高于 READ
+            if (!users.configuredProjects().contains(code)) {
+                return false;
+            }
+            // 已配置成员：必须是本人且成员行未软删（visibleProjects 只返回有效成员）
+            Set<String> visible = users.visibleProjects(username, role);
+            return visible != null && visible.contains(code);
+        } catch (RuntimeException e) {
+            log.warn("无法判定课题标签写权限 code={}：{}", code, e.getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * 数据集标签的<b>写</b>权限：要求 {@code EXPORT} 级。
+     *
+     * <p><b>为什么不再有「本人是创建者」兜底</b>：那条兜底把「READ 级 + 本人是创建者」
+     * 变成可写，而按 {@code datasetAccess} 口径 READ 不该能写标签 —— 那是未经裁决的
+     * 口径变更，且在无库环境无法验证。删掉它比保留一个未验证的口径变更更安全：
+     * 创建者若需要改标签，走正常的授权路径拿到 EXPORT 级。
+     */
+    private boolean canEditDatasetTags(String code, String username, String role) {
+        String level = users.datasetAccess(code, username, role);
+        return UserService.atLeast(level, "EXPORT");
     }
 
     /**
@@ -583,23 +699,35 @@ public class TopicService {
         List<Map<String, Object>> rows = new ArrayList<>();
         try {
             JdbcTemplate j = jdbc();
-            List<Map<String, Object>> links = j.queryForList("SELECT td.dataset_code,"
-                    + " td.relation_type, d.dataset_name, d.row_count, d.column_count,"
+            String linksSql = "SELECT td.dataset_code, td.relation_type FROM " + db
+                    + ".research_topic_dataset td WHERE td.del_flag = '0' AND td.topic_code = ?"
+                    + " UNION ALL SELECT d.dataset_code, 'PROJECT' AS relation_type"
+                    + " FROM " + db + ".research_dataset d"
+                    + " WHERE d.del_flag = '0' AND EXISTS (SELECT 1 FROM " + db + ".research_topic_project tp"
+                    + " JOIN " + db + ".research_project p ON p.project_code = tp.project_code"
+                    + " AND p.del_flag = '0' WHERE tp.del_flag = '0' AND tp.topic_code = ?"
+                    + " AND tp.project_code = d.project_code)"
+                    // A removed explicit link stays withdrawn even if the project still belongs to the topic.
+                    + " AND NOT EXISTS (SELECT 1 FROM " + db + ".research_topic_dataset explicit_link"
+                    + " WHERE explicit_link.topic_code = ? AND explicit_link.dataset_code = d.dataset_code)";
+            List<Map<String, Object>> links = j.queryForList("SELECT linked.dataset_code,"
+                    + " linked.relation_type, d.dataset_name, d.row_count, d.column_count,"
                     + " d.build_status, d.last_build_time, d.del_flag AS ds_del_flag"
-                    + " FROM " + db + ".research_topic_dataset td"
-                    + " LEFT JOIN " + db + ".research_dataset d"
-                    + "   ON d.dataset_code = td.dataset_code"
-                    + " WHERE td.del_flag = '0' AND td.topic_code = ?"
-                    + " ORDER BY CASE td.relation_type WHEN 'CORE' THEN 0 WHEN 'RELATED' THEN 1 ELSE 2 END,"
-                    + " td.dataset_code", topicCode);
+                    + " FROM (" + linksSql + ") linked LEFT JOIN " + db + ".research_dataset d"
+                    + " ON d.dataset_code = linked.dataset_code"
+                    + " ORDER BY CASE linked.relation_type WHEN 'CORE' THEN 0 WHEN 'RELATED' THEN 1"
+                    + " WHEN 'REFERENCE' THEN 2 ELSE 3 END, linked.dataset_code",
+                    topicCode, topicCode, topicCode);
             for (Map<String, Object> r : links) {
                 String datasetCode = str(r.get("dataset_code"));
+                String relation = str(r.get("relation_type"));
                 Map<String, Object> m = new LinkedHashMap<>();
                 m.put("datasetCode", datasetCode);
-                m.put("relationType", r.get("relation_type"));
+                m.put("relationType", relation);
                 boolean deleted = "1".equals(str(r.get("ds_del_flag"))) || r.get("dataset_name") == null;
                 String level = deleted ? null : users.datasetAccess(datasetCode, username, role);
                 boolean accessible = level != null;
+                if ("PROJECT".equals(relation) && !accessible) continue;
                 m.put("datasetName", deleted ? "（数据集已删除）" : r.get("dataset_name"));
                 m.put("buildStatus", deleted ? "deleted" : r.get("build_status"));
                 m.put("rowCount", accessible ? r.get("row_count") : null);
@@ -702,18 +830,25 @@ public class TopicService {
         if (prj == null || prj == 0) {
             return fail("课题不存在：" + projectCode);
         }
+        Timestamp now = Timestamp.valueOf(LocalDateTime.now());
+        String relation = coalesce(str(body, "relationType"), "CORE");
+        int restored = j.update("UPDATE " + db + ".research_topic_project"
+                        + " SET del_flag = '0', del_time = NULL, relation_type = ?"
+                        + " WHERE topic_code = ? AND project_code = ? AND del_flag = '1'",
+                relation, topicCode, projectCode);
+        if (restored > 0) {
+            return ok("已恢复关联：" + projectCode);
+        }
         Integer dup = j.queryForObject("SELECT COUNT(*) FROM " + db + ".research_topic_project"
                         + " WHERE topic_code = ? AND project_code = ? AND del_flag = '0'",
                 Integer.class, topicCode, projectCode);
         if (dup != null && dup > 0) {
             return fail("该课题已关联到此主题");
         }
-        Timestamp now = Timestamp.valueOf(LocalDateTime.now());
         j.update("INSERT INTO " + db + ".research_topic_project"
                         + " (topic_code, project_code, relation_type, create_time, del_flag)"
                         + " VALUES (?,?,?,?,'0')",
-                topicCode, projectCode,
-                coalesce(str(body, "relationType"), "CORE"), now);
+                topicCode, projectCode, relation, now);
         return ok("已关联课题：" + projectCode);
     }
 
