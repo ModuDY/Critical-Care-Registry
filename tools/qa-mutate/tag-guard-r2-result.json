@@ -1,0 +1,115 @@
+{
+  "origMd5": "0b8320d730ecd5a6957581e55f5b6de0",
+  "finalMd5": "0b8320d730ecd5a6957581e55f5b6de0",
+  "expectedTests": 24,
+  "results": [
+    {
+      "name": "BASE 正确实现",
+      "expect": "GREEN",
+      "actual": "GREEN",
+      "ok": true,
+      "failed": [],
+      "summary": "Tests run: 24, Failures: 0, Errors: 0, Skipped: 0"
+    },
+    {
+      "name": "V4a 读侧 SQL 提成方法外 static final String",
+      "expect": "GREEN",
+      "actual": "GREEN",
+      "ok": true,
+      "failed": [],
+      "summary": "Tests run: 24, Failures: 0, Errors: 0, Skipped: 0"
+    },
+    {
+      "name": "L2 声明跨行 static final\\n String",
+      "expect": "GREEN",
+      "actual": "GREEN",
+      "ok": true,
+      "failed": [],
+      "summary": "Tests run: 24, Failures: 0, Errors: 0, Skipped: 0"
+    },
+    {
+      "name": "L5 常量名小写 projectTagReadSql",
+      "expect": "GREEN",
+      "actual": "GREEN",
+      "ok": true,
+      "failed": [],
+      "summary": "Tests run: 24, Failures: 0, Errors: 0, Skipped: 0"
+    },
+    {
+      "name": "L6 常量用 String[]",
+      "expect": "GREEN",
+      "actual": "GREEN",
+      "ok": true,
+      "failed": [],
+      "summary": "Tests run: 24, Failures: 0, Errors: 0, Skipped: 0"
+    },
+    {
+      "name": "L7 常量值含分号",
+      "expect": "GREEN",
+      "actual": "GREEN",
+      "ok": true,
+      "failed": [],
+      "summary": "Tests run: 24, Failures: 0, Errors: 0, Skipped: 0"
+    },
+    {
+      "name": "W1 写侧引用无关审计常量（含 NOT EXISTS）",
+      "expect": "GREEN",
+      "actual": "GREEN",
+      "ok": true,
+      "failed": [],
+      "summary": "Tests run: 24, Failures: 0, Errors: 0, Skipped: 0"
+    },
+    {
+      "name": "F1 读侧签名折行",
+      "expect": "GREEN",
+      "actual": "GREEN",
+      "ok": true,
+      "failed": [],
+      "summary": "Tests run: 24, Failures: 0, Errors: 0, Skipped: 0"
+    },
+    {
+      "name": "D1 真缺陷：读侧删掉 NOT EXISTS 分支",
+      "expect": "RED",
+      "actual": "RED",
+      "ok": true,
+      "failed": [
+        "com.ccr.web.topic.TopicResourceTagAccessTest$ReadSideSqlShape.readSideKeepsNotExists"
+      ],
+      "summary": "Tests run: 24, Failures: 1, Errors: 0, Skipped: 0"
+    },
+    {
+      "name": "D2 真缺陷：写侧回到内联 SQL",
+      "expect": "RED",
+      "actual": "RED",
+      "ok": true,
+      "failed": [
+        "com.ccr.web.topic.TopicResourceTagAccessTest$MutationSelfProof.memberAndNonMemberDiffer",
+        "com.ccr.web.topic.TopicResourceTagAccessTest$ReadSideSqlShape.writeSideHasNoNotExists",
+        "com.ccr.web.topic.TopicResourceTagAccessTest$ConfiguredProjectNeedsMembership.effectiveMemberCanEdit"
+      ],
+      "summary": "Tests run: 24, Failures: 3, Errors: 0, Skipped: 0"
+    },
+    {
+      "name": "D3 真缺陷：写侧引用含 NOT EXISTS 的方法外常量",
+      "expect": "RED",
+      "actual": "RED",
+      "ok": true,
+      "failed": [
+        "com.ccr.web.topic.TopicResourceTagAccessTest$MutationSelfProof.memberAndNonMemberDiffer",
+        "com.ccr.web.topic.TopicResourceTagAccessTest$ReadSideSqlShape.writeSideHasNoNotExists",
+        "com.ccr.web.topic.TopicResourceTagAccessTest$ConfiguredProjectNeedsMembership.effectiveMemberCanEdit"
+      ],
+      "summary": "Tests run: 24, Failures: 3, Errors: 0, Skipped: 0"
+    },
+    {
+      "name": "D4 真缺陷：读侧 catch 改 return false（破坏 fail-open）",
+      "expect": "RED",
+      "actual": "RED",
+      "ok": true,
+      "failed": [
+        "com.ccr.web.topic.TopicResourceTagAccessTest$ReadSideSqlShape.readCatchFailsOpen"
+      ],
+      "summary": "Tests run: 24, Failures: 1, Errors: 0, Skipped: 0"
+    }
+  ]
+}

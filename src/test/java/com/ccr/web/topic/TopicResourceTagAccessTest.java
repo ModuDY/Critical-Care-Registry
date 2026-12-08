@@ -442,34 +442,140 @@ class TopicResourceTagAccessTest {
          *
          * <p><b>为什么只并 String 常量而不并全部内容</b>：方法体里的大写标识符还包括
          * SQL 关键字（{@code NOT} / {@code EXISTS} / {@code SELECT} 等）与枚举常量
-         * （{@code ADMIN}）。它们没有 {@code static final String} 声明，{@code indexOf}
-         * 找不到就跳过，不会把无关内容拉进来。
+         * （{@code ADMIN}）。它们没有 {@code static final String} 声明，找不到就跳过，
+         * 不会把无关内容拉进来。
          *
          * <p><b>它同时加固了写侧</b>：若有人把含 {@code NOT EXISTS} 的 SQL 提成常量
          * 再让写侧引用，本方法照样能看见那个常量、断言照样红 —— 不会因为放宽读侧
          * 而漏掉写侧。
+         *
+         * <p><b>只给读侧用，写侧刻意不用本方法</b>（见 {@link #writeSideHasNoNotExists}
+         * 的注释）：写侧若也并常量，一个无关的审计 SQL 常量只要含 {@code NOT EXISTS}
+         * 就会让写侧误红，而 {@code NOT EXISTS} 在 SQL 里是极常见的写法。
+         * 写侧真正要守的是「不得回到内联 SQL」，那只需方法体本身。
+         *
+         * <p><b>四处边界已按实测修掉</b>（QA 第四轮，6 个变体全部 javac 编译通过）：
+         * <ul>
+         *   <li>声明跨行 {@code static final\n String X} → 匹配改用 {@code \s+} 允许任意空白；</li>
+         *   <li>常量名小写 {@code projectTagReadSql} → 标识符正则放开为 {@code [A-Za-z]} 开头；</li>
+         *   <li>{@code static final String[]} → 也并数组，取到配平的右花括号为止；</li>
+         *   <li>常量值含分号 → 找结尾分号时跳过字符串字面量与字符字面量内的分号。</li>
+         * </ul>
+         * <b>仍不覆盖的一种</b>：SQL 移到<b>另一个类</b>的常量里（如 {@code TopicSql.X}）。
+         * 单文件读不到跨类常量，硬要支持得读整个源码树 —— 那是过度工程。
+         * 故读侧断言的失败信息里写明了这一条，让误红时工程师知道原因而不是直接删断言。
          */
         private static String bodyWithStringConsts(String src, String methodName) {
             String body = bodyOf(src, methodName);
             StringBuilder sb = new StringBuilder(body);
+            // 标识符：大小写开头都认（修 L5）。方法体里的 SQL 关键字仍会被识别为候选，
+            // 但它们没有 static final 声明，下面找不到就跳过，不会拉进无关内容。
             java.util.regex.Matcher m = java.util.regex.Pattern
-                    .compile("\\b([A-Z][A-Z0-9_]{2,})\\b").matcher(body);
+                    .compile("\\b([A-Za-z][A-Za-z0-9_]{2,})\\b").matcher(body);
             Set<String> seen = new java.util.LinkedHashSet<>();
             while (m.find()) {
                 seen.add(m.group(1));
             }
             for (String id : seen) {
-                int at = src.indexOf("static final String " + id);
-                if (at < 0) {
+                // 声明模式用 \s+ 允许跨行与多余空白（修 L2）；同时认 String 与 String[]（修 L6）
+                java.util.regex.Matcher decl = java.util.regex.Pattern
+                        .compile("static\\s+final\\s+String(\\[\\])?\\s+" + java.util.regex.Pattern.quote(id) + "\\b")
+                        .matcher(src);
+                if (!decl.find()) {
                     continue;
                 }
-                int semi = src.indexOf(';', at);
-                if (semi < 0) {
+                int from = decl.end();
+                int end = decl.group(1) != null
+                        ? endOfBracedInitializer(src, from)
+                        : endOfStatement(src, from);
+                if (end < 0) {
                     continue;
                 }
-                sb.append('\n').append(src, at, semi + 1);
+                sb.append('\n').append(src, decl.start(), end + 1);
             }
             return sb.toString();
+        }
+
+        /**
+         * 找 {@code = ...;} 的结尾分号，<b>跳过字符串与字符字面量内的分号</b>（修 L7）。
+         *
+         * <p>没有这一步，SQL 常量值里只要出现分号（如 {@code "… WHERE x; AND NOT EXISTS"}）
+         * 就会把声明截断在 {@code NOT EXISTS} 之前，断言范围随之丢失。
+         */
+        private static int endOfStatement(String src, int from) {
+            int i = src.indexOf('=', from);
+            if (i < 0) {
+                return -1;
+            }
+            for (int k = i + 1; k < src.length(); k++) {
+                char c = src.charAt(k);
+                if (c == '"' || c == '\'') {
+                    int close = skipLiteral(src, k);
+                    if (close < 0) {
+                        return -1;
+                    }
+                    k = close;
+                    continue;
+                }
+                if (c == ';') {
+                    return k;
+                }
+            }
+            return -1;
+        }
+
+        /** 数组初始化器：配平花括号取到 {@code }} 为止（修 L6）。 */
+        private static int endOfBracedInitializer(String src, int from) {
+            int open = src.indexOf('{', from);
+            if (open < 0) {
+                return -1;
+            }
+            int depth = 0;
+            for (int k = open; k < src.length(); k++) {
+                char c = src.charAt(k);
+                if (c == '"' || c == '\'') {
+                    int close = skipLiteral(src, k);
+                    if (close < 0) {
+                        return -1;
+                    }
+                    k = close;
+                    continue;
+                }
+                if (c == '{') {
+                    depth++;
+                } else if (c == '}') {
+                    depth--;
+                    if (depth == 0) {
+                        int semi = src.indexOf(';', k);
+                        return semi < 0 ? k : semi;
+                    }
+                }
+            }
+            return -1;
+        }
+
+        /**
+         * 从引号处开始跳过整个字面量，返回闭合引号的下标；未闭合返回 -1。
+         *
+         * <p>Java 与 SQL 字面量里反斜杠是转义符（{@code \"} 不结束字符串），
+         * 故必须识别转义，否则 {@code "a\"b"} 会被当成在第二个引号处结束。
+         */
+        private static int skipLiteral(String src, int openQuote) {
+            char q = src.charAt(openQuote);
+            for (int k = openQuote + 1; k < src.length(); k++) {
+                char c = src.charAt(k);
+                if (c == '\\') {
+                    k++;
+                    continue;
+                }
+                if (c == q) {
+                    return k;
+                }
+                if (c == '\n' && q == '\'') {
+                    return -1;
+                }
+            }
+            return -1;
         }
 
         /**
@@ -561,22 +667,39 @@ class TopicResourceTagAccessTest {
                     "读侧必须保留 NOT EXISTS(该课题任何有效成员) 分支 —— 它正是"
                             + "「未配置成员的课题全员可读」的写法。删掉它会让一个本该"
                             + "人人可读的课题，标签对非成员不可见，与 ApiController 的"
-                            + "课题总览/访问校验两处既有口径矛盾。"
-                            + "本断言已并入方法体引用的 static final String 常量，"
-                            + "故把 SQL 提成常量不会让它误红");
+                            + "课题总览/访问校验两处既有口径矛盾。\n"
+                            + "本断言已并入方法体引用的 static final String/String[] 常量，"
+                            + "故把 SQL 提成常量不会让它误红。\n"
+                            + "【若你确认 NOT EXISTS 确实还在、而本断言红了】唯一覆盖不到的情形是"
+                            + "「SQL 已移到另一个类的常量里」（如 TopicSql.PROJECT_TAG_READ_SQL）——"
+                            + "单文件读不到跨类常量，硬要支持得读整个源码树。"
+                            + "此时请把那个常量搬回本类，或同步扩展本守卫；"
+                            + "不要直接放宽或删掉这条断言，它是唯一守读侧口径的。");
         }
 
         @Test
-        @DisplayName("写侧必须没有 NOT EXISTS 分支（未配置成员课题不可写）")
+        @DisplayName("写侧方法体不得出现 SQL（不得回到内联 SQL）")
         void writeSideHasNoNotExists() {
-            String body = bodyWithStringConsts(readSource(), "canEditProjectTags");
-            assertFalse(norm(body).contains("NOT EXISTS"),
+            // 刻意用 bodyOf 而不是 bodyWithStringConsts：写侧要守的是「方法体不得回到内联 SQL」，
+            // 那只需方法体本身。若也并常量，一个无关的审计 SQL 常量只要含 NOT EXISTS 就会
+            // 让这里误红（QA 第四轮 W1 实测：写侧引用 UNRELATED_AUDIT_SQL 即变红），
+            // 而 NOT EXISTS 在 SQL 里是极常见的写法 —— 那种误红会让人直接放宽这条守卫。
+            String body = norm(bodyOf(readSource(), "canEditProjectTags"));
+            assertFalse(body.contains("NOT EXISTS"),
                     "写侧必须去掉 NOT EXISTS 分支 —— 那个分支正是读侧放行未配置成员的"
-                            + "写法，写侧照抄它就是上一轮实测的 6 条违规的根因。"
+                            + "写法，写侧照抄它就是上一轮实测的 6 条违规的根因。\n"
                             + "写侧改用 users.configuredProjects() + visibleProjects() 判，"
-                            + "故这条守卫守的是「写侧不得回到内联 SQL」。"
-                            + "本断言已并入方法体引用的 static final String 常量，"
-                            + "故有人把含 NOT EXISTS 的 SQL 提成常量再让写侧引用时照样红");
+                            + "故这条守卫守的是「写侧不得回到内联 SQL」。\n"
+                            + "本断言只取方法体、不并常量：写侧若把含 NOT EXISTS 的 SQL 提成常量"
+                            + "再引用，D3 实测仍会红（那条 SQL 会随方法体一并进入断言范围）。");
+            assertFalse(body.contains("QUERYFOROBJECT") || body.contains("JDBCTEMPLATE")
+                            || body.contains("SELECT ") || body.contains(" FROM "),
+                    "写侧方法体不得出现任何 SQL —— 它必须走 Java 侧判定"
+                            + "（users.configuredProjects() + visibleProjects()），"
+                            + "这是与读侧的结构性差别，不是 catch 方向的差别。\n"
+                            + "写侧一旦内联 SQL，判定就无法用替身测试（jdbc() 直连连接池，"
+                            + "无库环境抛 IllegalStateException），守卫只能退化成 grep SQL 文本。\n"
+                            + "当前方法体内容：\n" + body);
         }
 
         @Test
