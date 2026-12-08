@@ -23,6 +23,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
@@ -172,6 +173,29 @@ public class TopicController {
     @GetMapping("/tags/usage")
     public Map<String, Object> tagUsage(@RequestParam(required = false) String tagCode) {
         return topics.tagUsage(tagCode);
+    }
+
+    /**
+     * 对象标签读取（主题、课题、数据集）。
+     *
+     * <p>资源页需要用同一份标签字典显示项目和数据集的标签。{@code objCode} 必填：
+     * 不带 objCode 的全量形态会返回「全院所有对象的标签清单」，任何登录用户都能
+     * 拿到，无需对任何一个对象有访问权 —— 那等于把科室的研究方向布局泄露出去，
+     * 与 {@code TopicService.datasets()}「无 READ 不给行数」的既有口径直接矛盾。
+     * 全院清单这种能力要用就该单独设计并明确决策，不该作为批量接口的副产品上线。
+     *
+     * <p>权限判定在 {@link TopicService#tagsOfVisible} 里做，本方法只管取 session。
+     */
+    @GetMapping("/tags/objects")
+    public Map<String, Object> objectTags(@RequestParam String objType,
+                                           @RequestParam String objCode,
+                                           HttpServletRequest req) {
+        AuthService.Session s = session(req);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("rows", topics.tagsOfVisible(objType, objCode, s.user(), s.role()));
+        out.put("objType", objType);
+        out.put("objCode", objCode);
+        return out;
     }
 
     /** 兼容批次 1 的主题打标路径（等价于 {@code objType=TOPIC} 的 {@code /tags/bind}） */

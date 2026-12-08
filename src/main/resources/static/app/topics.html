@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>科研主题 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=6.8">
+    <link rel="stylesheet" href="/css/app.css?v=6.9">
 </head>
 <body>
 
@@ -56,6 +56,37 @@
                         </select>
                         <button class="btn btn-sm" type="submit">添加</button>
                     </form>
+                </section>
+
+                <section class="card" id="resourceTagCard">
+                    <h2 class="card-title">
+                        项目 / 数据集标签
+                        <span class="count">同一字典，多标签</span>
+                    </h2>
+                    <p class="page-desc" style="margin:0 0 14px">
+                        给课题或数据集添加多个主题标签，便于按研究方向定位资源。
+                    </p>
+                    <div class="fgrid">
+                        <div class="field w4">
+                            <label for="rtType">资源类型</label>
+                            <select id="rtType">
+                                <option value="PROJECT">科研课题</option>
+                                <option value="DATASET">数据集</option>
+                            </select>
+                        </div>
+                        <div class="field w8">
+                            <label for="rtObject">资源</label>
+                            <select id="rtObject"></select>
+                        </div>
+                        <div class="field w8">
+                            <label for="rtTag">添加标签</label>
+                            <select id="rtTag"></select>
+                        </div>
+                        <div class="field w4" style="align-self:end">
+                            <button class="btn btn-sm" id="rtAddTag" type="button">添加标签</button>
+                        </div>
+                    </div>
+                    <div id="rtCurrentTags" class="tp-tags" style="margin-top:14px"></div>
                 </section>
             </div>
 
@@ -383,7 +414,7 @@
         CCR.ctx.mountBar(document.getElementById('ctxBar'), { verb: '挂主题' });
 
         var TOPICS = [], TAGS = [], PROJECTS = [], CUR = null, DETAIL = null;
-        var CAN_WRITE = false;
+        var CAN_WRITE = false, CAN_TAG = false;
         /** 「能看」与「能带走」是两件事：联表导出走 EXPORT 能力，单独判 */
         var CAN_EXPORT = false;
 
@@ -405,9 +436,11 @@
         try {
             var perm = await CCR.api('/api/permissions');
             CAN_WRITE = !!perm.PROJECT_WRITE;
+            CAN_TAG = !!perm.WRITE;
             CAN_EXPORT = !!perm.EXPORT;
         } catch (e) {
             CAN_WRITE = false;
+            CAN_TAG = false;
             CAN_EXPORT = false;
         }
         if (!CAN_EXPORT) {
@@ -457,6 +490,106 @@
                     '</option>';
             }).join('');
         }
+
+        // ---------------- 项目 / 数据集标签 ----------------
+        function resourceRows() {
+            var type = $('rtType').value;
+            return type === 'PROJECT' ? PROJECTS : DS_OPTIONS;
+        }
+
+        function resourceCode(row) {
+            return row ? (row.projectCode || row.datasetCode || row.code || '') : '';
+        }
+
+        function renderResourceObjects(keep) {
+            var rows = resourceRows();
+            var sel = $('rtObject');
+            sel.innerHTML = rows.length
+                ? '<option value="">选择资源…</option>' + rows.map(function (row) {
+                    var code = resourceCode(row);
+                    var name = row.projectName || row.datasetName || row.name || '';
+                    return '<option value="' + CCR.escape(code) + '"' +
+                        (code === keep ? ' selected' : '') + '>' +
+                        CCR.escape(code + '　' + name) + '</option>';
+                }).join('')
+                : '<option value="">暂无可用资源</option>';
+            return loadResourceTags();
+        }
+
+        function renderResourceTagPicker(used) {
+            $('rtTag').innerHTML = '<option value="">选择标签…</option>' +
+                TAGS.filter(function (tag) { return used.indexOf(tag.tagCode) < 0; })
+                    .map(function (tag) {
+                        return '<option value="' + CCR.escape(tag.tagCode) + '">' +
+                            CCR.escape(tag.tagName) + '</option>';
+                    }).join('');
+        }
+
+        async function loadResourceTags() {
+            var type = $('rtType').value;
+            var code = $('rtObject').value;
+            $('rtAddTag').disabled = true;
+            $('rtCurrentTags').textContent = '正在读取标签…';
+            if (!code) {
+                $('rtCurrentTags').innerHTML = '<span class="hint">先选择一个资源</span>';
+                renderResourceTagPicker([]);
+                return;
+            }
+            try {
+                var d = await CCR.api('/api/tags/objects?objType=' + encodeURIComponent(type) +
+                    '&objCode=' + encodeURIComponent(code));
+                if ($('rtType').value !== type || $('rtObject').value !== code) return;
+                var rows = d.rows || [];
+                var used = rows.map(function (tag) { return tag.tagCode; });
+                $('rtCurrentTags').innerHTML = rows.length ? rows.map(function (tag) {
+                    return '<span class="tag tag-' + CCR.escape(tag.tagColor || 'gray') + '">' +
+                        CCR.escape(tag.tagName) + (CAN_TAG
+                            ? ' <button class="link-btn" data-rt-remove="' +
+                                CCR.escape(tag.tagCode) + '" type="button" title="移除标签">×</button>'
+                            : '') + '</span>';
+                }).join(' ') : '<span class="hint">这个资源还没有标签</span>';
+                renderResourceTagPicker(used);
+                $('rtAddTag').disabled = !CAN_TAG;
+            } catch (e) {
+                if ($('rtType').value !== type || $('rtObject').value !== code) return;
+                $('rtCurrentTags').innerHTML = '<span class="hint">资源标签读取失败</span>';
+                renderResourceTagPicker([]);
+            }
+        }
+
+        $('rtType').addEventListener('change', function () {
+            renderResourceObjects('');
+        });
+        $('rtObject').addEventListener('change', function () {
+            loadResourceTags().catch(function () {});
+        });
+        $('rtAddTag').addEventListener('click', async function () {
+            if (!CAN_TAG) { notice('当前角色只有查看权限，不能修改资源标签。', true); return; }
+            var code = $('rtObject').value;
+            var tag = $('rtTag').value;
+            if (!code || !tag) { notice('先选择资源和标签', true); return; }
+            try {
+                var r = await CCR.api('/api/tags/bind', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ objType: $('rtType').value, objCode: code, tagCode: tag })
+                });
+                notice(r.message, !r.ok);
+                if (r.ok) await loadResourceTags();
+            } catch (e) { notice(e.detail || e.message, true); }
+        });
+        $('rtCurrentTags').addEventListener('click', async function (ev) {
+            var btn = ev.target.closest('[data-rt-remove]');
+            if (!btn) return;
+            try {
+                var r = await CCR.api('/api/tags/bind', {
+                    method: 'DELETE', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ objType: $('rtType').value, objCode: $('rtObject').value,
+                        tagCode: btn.getAttribute('data-rt-remove') })
+                });
+                notice(r.message, !r.ok);
+                if (r.ok) await loadResourceTags();
+            } catch (e) { notice(e.detail || e.message, true); }
+        });
 
         // ---------------- 数据集（批次 2） ----------------
         var DATASETS = [], DS_OPTIONS = [], UNION = null;
@@ -511,7 +644,7 @@
         async function loadDatasetOptions() {
             try {
                 var d = await CCR.api('/api/datasets');
-                DS_OPTIONS = d.rows || d.datasets || [];
+                DS_OPTIONS = (d.datasets && d.datasets.rows) || [];
             } catch (e) {
                 DS_OPTIONS = [];
             }
@@ -1104,6 +1237,11 @@
         await load();
         await loadProjects();
         await loadDatasetOptions();
+        var tagParams = new URLSearchParams(location.search);
+        if (tagParams.has('tagDataset')) $('rtType').value = 'DATASET';
+        $('rtAddTag').hidden = !CAN_TAG;
+        $('rtTag').disabled = !CAN_TAG;
+        await renderResourceObjects(tagParams.get('tagDataset') || tagParams.get('tagProject') || '');
 
         /**
          * 从课题工作台「所属主题」点进来时的定位。

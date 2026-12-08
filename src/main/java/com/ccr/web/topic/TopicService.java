@@ -15,6 +15,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 科研主题：树、标签、课题关联、成果。
@@ -94,6 +95,59 @@ public class TopicService {
     // ================================================================
     // 查询
     // ================================================================
+
+    /**
+     * 按调用者的可见范围读取单个对象的标签。
+     *
+     * <p><b>为什么权限判定放在 Service 而不是 Controller</b>：「标签该按谁的可见范围给」
+     * 是业务规则，不是表现层的参数校验。Controller 只管取 session；判定收在这里，
+     * 将来另一个入口要同样的口径时不必再写一遍。
+     *
+     * <p><b>三类对象的口径不同，这是有依据的区分而非遗漏</b>：
+     * <ul>
+     *   <li>{@code TOPIC} —— 不过滤。主题树（{@link #tree()}）本身只校验登录、全院可见，
+     *       主题标签挂在主题上，与主题同口径。若这里反而过滤，会出现「看得见主题、
+     *       看不见它的标签」的自相矛盾。</li>
+     *   <li>{@code DATASET} —— 走 {@link com.ccr.web.auth.UserService#datasetAccess}。
+     *       无 READ 权限时返回空列表。</li>
+     *   <li>{@code PROJECT} —— 走 {@link com.ccr.web.auth.UserService#visibleProjects}。</li>
+     * </ul>
+     *
+     * <p><b>{@code visibleProjects} 的 null 必须用 {@code != null} 判，不能用 isEmpty()}</b>：
+     * 该方法返回 null 有两个来源（ADMIN 不限制、查询异常），而正常路径返回的可能是
+     * <b>空集</b> —— 空集是「你确实一个课题都看不到」，null 是「不限制或判不了」。
+     * 三者语义完全不同，写成 isEmpty() 会把「无权限」与「ADMIN」判成同一件事。
+     *
+     * <p><b>无权限返回空列表而不是抛 403</b>：403 会让前端显示「读取失败」，
+     * 而正确表现是「这个资源你没有标签可看」—— 两者对用户的含义完全不同。
+     *
+     * <p><b>沿用 datasetAccess 的降级原则</b>（见 {@code UserService} 该方法注释）：
+     * ACL 表读不到时放行，而不是把所有标签清空。这不是漏洞，别「修」它。
+     *
+     * @return 该对象的标签；无权限或类型非法时为空列表
+     */
+    public List<Map<String, Object>> tagsOfVisible(String objType, String objCode,
+                                                   String username, String role) {
+        if (objType == null || objCode == null || objCode.isBlank()) {
+            return List.of();
+        }
+        String type = objType.trim().toUpperCase();
+        if (!TagBindService.OBJ_TYPES.contains(type)) {
+            return List.of();
+        }
+        if ("DATASET".equals(type)) {
+            if (users.datasetAccess(objCode, username, role) == null) {
+                return List.of();
+            }
+        } else if ("PROJECT".equals(type)) {
+            Set<String> vis = users.visibleProjects(username, role);
+            if (vis != null && !vis.contains(objCode)) {
+                return List.of();
+            }
+        }
+        // TOPIC 不过滤：主题树全院可见，主题标签与主题同口径。
+        return tagBind.tagsOf(type, objCode);
+    }
 
     /**
      * 主题树 + 标签字典 + 汇总。

@@ -246,6 +246,12 @@ public class TagBindService {
      *
      * <p>做成批量而不是「按对象逐个查」：主题树一次要渲染二十来个节点，
      * 逐个查是 N+1 次往返，在院内网络上是可感知的 2–3 秒。
+     *
+     * <p><b>本方法不对外暴露，勿删</b>：{@code GET /tags/objects} 的全量形态已移除
+     * （任何登录用户都能拿到全院标签清单，是 ACL 绕过），单对象读取走
+     * {@link #tagsOf} 并由 {@code TopicService.tagsOfVisible} 按可见范围过滤。
+     * 但本方法仍被 {@code TopicService.tagsByTopic()} 内部调用以渲染主题树 ——
+     * 那里是主题口径（全院可见），不构成泄露。清理「无调用方法」时别误删。
      */
     public Map<String, List<Map<String, Object>>> tagsByObj(String objType) {
         Map<String, List<Map<String, Object>>> map = new LinkedHashMap<>();
