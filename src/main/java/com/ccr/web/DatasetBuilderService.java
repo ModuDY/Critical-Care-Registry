@@ -5,6 +5,7 @@ import com.ccr.db.DataSourceRegistry;
 import com.ccr.web.cohort.CohortFilter;
 import com.ccr.web.cohort.CohortFilterSql;
 import com.ccr.web.cohort.DerivedSnapshot;
+import com.ccr.web.cohort.ItemFilter;
 import com.ccr.web.cohort.MetricRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -675,9 +676,39 @@ public class DatasetBuilderService {
     }
 
     /**
-     * 条件 JSON。手写而非引入 Jackson：
-     * 这里只有 17 个已知字段，序列化逻辑固定，引一个库只为这件事不值得。
-     * <b>但必须转义</b>——关键词里可能有双引号，直接拼会让存下来的
+     * 条件 JSON —— <b>登记文本，与 {@link CohortFilter} 的 28 个组件一一对应</b>。
+     *
+     * <p><b>为什么手写而不改用 Jackson 序列化整个 record：</b>这份文本已经写进
+     * {@code research_dataset.cohort_filter} 与 {@code research_dataset_manifest.cohort_filter}，
+     * 被当作证据引用，且 {@code PackConsistencyChecker.scopeItem} 靠
+     * 「两侧解析后 {@code equals}」判断课题与数据集是否同一批人。
+     * 换序列化器会改变存量文本的键序与数字格式，让历史包的条件文本与新代码
+     * 产生不可比对的差异——而比对正是那个判据的工作方式。手写可控且形态稳定。
+     *
+     * <p><b>它必须覆盖全部 28 个组件，漏一个的后果不是「少记一个字段」而是：</b>
+     * 宽表本身是按内存里的 filter 对象构建的（{@code compile(filter, …)}），
+     * 数字全对；错的是<b>登记文本</b>。于是出包侧解析不出用药/诊断/观察项/检验/
+     * 分析单位/索引病例，判 {@code FAIL} 却报「两侧条件不是同一组」——
+     * 用户会以为是自己改了条件。而无课题的亚组数据集根本不比对，
+     * 读者按这份残缺文本<b>复现不出宽表</b>，且没有任何迹象。
+     *
+     * <p><b>因此本方法有一条硬约束，由 {@code CohortFilterJsonCoverageTest} 用反射钉住：</b>
+     * 每一个 record component 都必须出现在输出里，且 {@code parse} 回来的结果
+     * 与原 filter {@code equals}。任何人往 record 尾部加字段而忘了回来改这里，
+     * 测试立刻变红——本注释此前写的是「这里只有 17 个已知字段，序列化逻辑固定」，
+     * 这句话过期了三次，而每一次都没有任何东西拦住。
+     *
+     * <p><b>空值一律不写键</b>（{@code put} 遇 null 直接返回）：缺键与「值为 null」
+     * 在 {@link CohortFilterParser} 看来是同一件事，而显式写 {@code "x":null}
+     * 会让文本更啰嗦、还会撞上「未知字段」的判据分支。
+     *
+     * <p><b>三个枚举必须写 {@code wire()} 而不是 {@code name()}：</b>
+     * {@code analysisUnit} 认的是 {@code stay/admission/patient}，
+     * {@code indexCase} 认的是 {@code none/first_stay/first_eligible}，
+     * 而 {@code MatchMode} 是唯一用 {@code name()} 的（{@code ALL/ANY}，
+     * parser 侧按 name 反查）。写错的表现是「自己序列化的文本自己解析不回来」。
+     *
+     * <p><b>必须转义</b>——关键词里可能有双引号或控制字符，直接拼会让存下来的
      * filter_json 无法再解析，「复现」就落空了。
      */
     static String filterJson(CohortFilter f) {
@@ -686,7 +717,11 @@ public class DatasetBuilderService {
         put(kv, "ageMin", f.ageMin());
         put(kv, "ageMax", f.ageMax());
         if (!f.genders().isEmpty()) {
-            kv.add("\"genders\":[" + f.genders().stream()
+            // 排序后写出：genders 在构造器里被 Set.copyOf 收成不可变集合，
+            // 其迭代顺序<b>跨 JVM 不稳定</b>（实测同一份 [男, 女] 在两次运行里
+            // 给出相反顺序）。而这份文本要作为证据被逐字比对，
+            // 「同一组条件算出两份字节不同的文本」会让比对失去意义。
+            kv.add("\"genders\":[" + f.genders().stream().sorted()
                     .map(g -> "\"" + esc(g) + "\"")
                     .reduce((a, b) -> a + "," + b).orElse("") + "]");
         }
@@ -700,11 +735,26 @@ public class DatasetBuilderService {
         put(kv, "inDepartTo", f.inDepartTo());
         put(kv, "losDaysMin", f.losDaysMin());
         put(kv, "losDaysMax", f.losDaysMax());
+        put(kv, "hospitalDaysMin", f.hospitalDaysMin());
+        put(kv, "hospitalDaysMax", f.hospitalDaysMax());
         if (f.onlyDeceased()) {
             kv.add("\"onlyDeceased\":true");
         }
         put(kv, "sortBy", f.sortBy());
         kv.add("\"sortDesc\":" + f.sortDesc());
+        put(kv, "drugKeyword", f.drugKeyword());
+        putStrings(kv, "diagnosisKeywords", f.diagnosisKeywords());
+        // MatchMode 是唯一写 name() 的枚举：parser 侧按 name 反查，见方法注释
+        put(kv, "diagnosisMode", f.diagnosisMode().name());
+        putItems(kv, "observations", f.observations());
+        put(kv, "observationMatch", f.observationMatch().name());
+        putItems(kv, "labs", f.labs());
+        put(kv, "labMatch", f.labMatch().name());
+        // 分析单位与索引病例：必须 wire()，见方法注释。
+        // 缺省值（stay / none）也照写 —— 它是一个已作出的口径声明，
+        // 而「没写」与「写了默认」在证据文本里应当是同一个字节序列。
+        kv.add("\"analysisUnit\":\"" + esc(f.analysisUnit().wire()) + "\"");
+        kv.add("\"indexCase\":\"" + esc(f.indexCase().wire()) + "\"");
         return "{" + String.join(",", kv) + "}";
     }
 
@@ -719,10 +769,116 @@ public class DatasetBuilderService {
         }
     }
 
-    /** JSON 字符串转义。只处理必须处理的四类，与 app.js 的 CCR.escape 覆盖面一致 */
+    /**
+     * 字符串列表（诊断关键词）。空列表不写键。
+     *
+     * <p>顺序<b>不排序</b>：诊断关键词的顺序本身是语义的一部分，
+     * {@code describe()} 按用户输入顺序拼进研究包回显（见 record 组件注释）。
+     * 性别那边排序是因为它的集合顺序本身不稳定，这里是 List，不存在那个问题。
+     */
+    private static void putStrings(List<String> kv, String key, List<String> values) {
+        if (values == null || values.isEmpty()) {
+            return;
+        }
+        StringBuilder sb = new StringBuilder("\"");
+        sb.append(key).append("\":[");
+        for (int i = 0; i < values.size(); i++) {
+            if (i > 0) {
+                sb.append(',');
+            }
+            sb.append('"').append(esc(values.get(i))).append('"');
+        }
+        sb.append(']');
+        kv.add(sb.toString());
+    }
+
+    /**
+     * 项目条件列表（观察项 / 检验）。空列表不写键。
+     *
+     * <p>只写 parser 认识的五个键（{@code itemCode} / {@code itemName} /
+     * {@code min} / {@code max} / {@code withinHours}），与
+     * {@code CohortFilterParser.ITEM_FIELDS} 一致 —— 多写一个键，
+     * {@code itemFilter} 会按「未知键一律报错」拒掉整份条件，
+     * 表现是数据集建成了却再也无法按原条件重建。
+     *
+     * <p>{@code itemName} 只用于回显、永不进 SQL，但<b>必须写</b>：
+     * 它是离线重建回显时唯一的名字来源（那时没有数据库连接可查字典）。
+     */
+    private static void putItems(List<String> kv, String key, List<ItemFilter> items) {
+        if (items == null || items.isEmpty()) {
+            return;
+        }
+        StringBuilder sb = new StringBuilder("\"");
+        sb.append(key).append("\":[");
+        for (int i = 0; i < items.size(); i++) {
+            if (i > 0) {
+                sb.append(',');
+            }
+            ItemFilter it = items.get(i);
+            sb.append('{');
+            appendField(sb, "itemCode", it.itemCode(), true);
+            appendField(sb, "itemName", it.itemName(), true);
+            appendField(sb, "min", it.min(), false);
+            appendField(sb, "max", it.max(), false);
+            appendField(sb, "withinHours", it.withinHours(), false);
+            sb.append('}');
+        }
+        sb.append(']');
+        kv.add(sb.toString());
+    }
+
+    /** 写一个对象字段；值非 null 才写，且按类型决定加不加引号 */
+    private static void appendField(StringBuilder sb, String key, Object v, boolean quoted) {
+        if (v == null) {
+            return;
+        }
+        if (sb.charAt(sb.length() - 1) != '{') {
+            sb.append(',');
+        }
+        sb.append('"').append(key).append("\":");
+        if (quoted) {
+            sb.append('"').append(esc(String.valueOf(v))).append('"');
+        } else {
+            sb.append(v);
+        }
+    }
+
+    /**
+     * JSON 字符串转义。
+     *
+     * <p><b>控制字符必须全部转义，不只是换行与回车。</b>此前只处理四类
+     * （{@code \\ \" \n \r}），而 {@link com.fasterxml.jackson.databind.ObjectMapper}
+     * 对字符串里的<b>任何</b>裸控制字符都报 {@code Illegal unquoted character (CTRL-CHAR)}——
+     * 实测 TAB（9）、退格（8）、换页（12）、垂直制表（11）、响铃（7）、NUL（0）全部被拒。
+     * 于是关键词里一个从 Excel 粘来的 TAB，就会让这份登记文本<b>再也解析不回来</b>，
+     * 而它看上去是一份完全正常的 JSON。自由文本字段（药名、诊断名、项目名）都会中招。
+     *
+     * <p>写法：{@code < 0x20} 的一律写成 {@code \\uXXXX}，这是 JSON 规范要求的形式，
+     * 也是唯一不依赖解析器宽容度的写法；{@code 0x7F} 不需要转义（JSON 允许裸 DEL）。
+     * 反斜杠与双引号先行替换，避免后面生成的转义序列被二次转义。
+     */
     private static String esc(String s) {
-        return s.replace("\\", "\\\\").replace("\"", "\\\"")
-                .replace("\n", "\\n").replace("\r", "\\r");
+        StringBuilder sb = new StringBuilder(s.length() + 8);
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            switch (c) {
+                case '\\' -> sb.append("\\\\");
+                case '"' -> sb.append("\\\"");
+                case '\n' -> sb.append("\\n");
+                case '\r' -> sb.append("\\r");
+                case '\t' -> sb.append("\\t");
+                case '\b' -> sb.append("\\b");
+                case '\f' -> sb.append("\\f");
+                default -> {
+                    if (c < 0x20) {
+                        sb.append(String.format("\\u%04x", (int) c));
+                    } else {
+                        sb.append(c);
+                    }
+                }
+            }
+        }
+        return sb.toString();
     }
 
     private static void bindAll(PreparedStatement ps, List<Object> params)
