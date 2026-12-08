@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>通知与提醒 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=6.4">
+    <link rel="stylesheet" href="/css/app.css?v=6.8">
 </head>
 <body>
 
@@ -12,11 +12,12 @@
     <main class="main">
         <div class="page-head">
             <div>
-                <div class="eyebrow">平台运维</div>
+                <div class="eyebrow">平台 · 通知</div>
                 <h1 class="page-title">通知与提醒</h1>
                 <p class="page-desc">站内通知、提醒规则与通道。</p>
             </div>
             <div class="page-actions">
+                <button class="btn" id="toPrefs" type="button">我的偏好</button>
                 <span class="chip chip-navy" id="unreadChip">未读 0</span>
             </div>
         </div>
@@ -24,7 +25,7 @@
         <div id="noticeSlot"></div>
 
         <div class="tabs">
-            <button data-tab="inbox" type="button">我的通知</button>
+            <button data-tab="inbox" type="button">我的通知<span class="tab-n" id="inboxTabN"></span></button>
             <button data-tab="prefs" type="button">我的偏好</button>
             <button data-tab="rules" type="button">提醒规则</button>
             <button data-tab="channels" type="button">通知通道</button>
@@ -32,31 +33,74 @@
 
         <!-- ============ 我的通知 ============ -->
         <section data-panel="inbox">
-            <div class="card">
-                <h2 class="card-title">收件箱</h2>
+            <!-- 状态摘要四卡：先说「有多少、有多急」，再看列表。
+                 82 条失败通知堆叠的教训是——列表越长越看不出构成，
+                 而「还有 24 条没读、11 条要立即处理」正是决定先看哪几条的依据。
+                 四个数都取自本次响应（与列表同一个筛选口径），不另发明接口。 -->
+            <div class="nt-summary">
+                <div class="nt-sum">
+                    <span class="ns-ico" aria-hidden="true">
+                        <svg viewBox="0 0 24 24"><path d="M3 6h18v12H3z"/><path d="m3 7 9 6 9-6"/></svg>
+                    </span>
+                    <span class="nt-sum-body">
+                        <span class="nt-sum-k">全部通知</span>
+                        <span class="nt-sum-v" id="sumAll">0<small>条</small></span>
+                    </span>
+                </div>
+                <div class="nt-sum is-acc">
+                    <span class="ns-ico" aria-hidden="true">
+                        <svg viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 8-3 8h18s-3-1-3-8"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg>
+                    </span>
+                    <span class="nt-sum-body">
+                        <span class="nt-sum-k">未读</span>
+                        <span class="nt-sum-v" id="sumUnread">0<small>条</small></span>
+                    </span>
+                </div>
+                <div class="nt-sum is-bad">
+                    <span class="ns-ico" aria-hidden="true">
+                        <svg viewBox="0 0 24 24"><path d="M12 3 2 20h20L12 3z"/><path d="M12 9v5"/><path d="M12 17.2v.1"/></svg>
+                    </span>
+                    <span class="nt-sum-body">
+                        <span class="nt-sum-k">需立即处理</span>
+                        <span class="nt-sum-v" id="sumUrgent">0<small>条</small></span>
+                    </span>
+                </div>
+                <div class="nt-sum is-warn">
+                    <span class="ns-ico" aria-hidden="true">
+                        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5"/><path d="M12 16.4v.1"/></svg>
+                    </span>
+                    <span class="nt-sum-body">
+                        <span class="nt-sum-k">需关注</span>
+                        <span class="nt-sum-v" id="sumWarn">0<small>条</small></span>
+                    </span>
+                </div>
+            </div>
+
+            <div class="nt-split">
+            <div class="nt-main">
+            <div class="card" id="inboxCard">
+                <div class="tbl-head">
+                    <div class="th-l">收件箱 <span class="th-n" id="msgCount"></span></div>
+                    <div class="th-r">
+                        <button class="btn btn-xs" id="btnReadAll" type="button">✓ 全部标记已读</button>
+                    </div>
+                </div>
                 <div class="nt-filter">
-                    <input id="qKeyword" type="search" placeholder="搜标题、正文或对象编码">
+                    <input id="qKeyword" type="search" placeholder="搜索标题、正文或对象编码">
+                    <select id="qLevel">
+                        <option value="">全部级别</option>
+                        <option value="URGENT">需立即处理</option>
+                        <option value="WARN">需关注</option>
+                        <option value="INFO">提示</option>
+                    </select>
+                    <select id="qBiz">
+                        <option value="">全部来源</option>
+                    </select>
                     <label class="chk"><input id="qUnread" type="checkbox"> 只看未读</label>
                     <button class="btn btn-sm" id="btnSearch" type="button">查询</button>
-                    <button class="btn btn-sm" id="btnReadAll" type="button">全部标记已读</button>
-                </div>
-                <!-- 概览：82 条失败通知堆叠的教训——先看构成再看列表，
-                     「哪个模块在刷屏、有多少要处理」一眼可见。 -->
-                <div class="nt-charts" id="inboxCharts" hidden>
-                    <div>
-                        <div class="nt-chart-t">级别构成</div>
-                        <div class="chart-wrap nt-chart"><canvas id="lvlChart"></canvas></div>
-                    </div>
-                    <div>
-                        <div class="nt-chart-t">处理状态</div>
-                        <div class="chart-wrap nt-chart"><canvas id="readChart"></canvas></div>
-                    </div>
-                    <div>
-                        <div class="nt-chart-t">来源模块</div>
-                        <div class="chart-wrap nt-chart"><canvas id="bizChart"></canvas></div>
-                    </div>
                 </div>
                 <div id="msgList" class="nt-list"></div>
+                <div class="pager" id="msgPager" hidden></div>
             </div>
 
             <div class="card" id="sendCard" hidden>
@@ -95,6 +139,56 @@
                     </div>
                 </form>
             </div>
+            </div><!-- /.nt-main -->
+
+            <!-- 右栏：分布 → 处理状态 → 来源 → 选中通知详情。
+                 顺序是「有多急、还剩多少、谁在刷屏、这一条说什么」——
+                 前三张是本次列表的统计，第四张是当前选中项，缺一不可。 -->
+            <div class="nt-side">
+                <div class="card">
+                    <h2 class="card-title">
+                        通知分布
+                        <span class="count" id="lvlScope">当前列表</span>
+                    </h2>
+                    <div class="nt-ring">
+                        <div class="chart-wrap">
+                            <canvas id="lvlChart"></canvas>
+                            <span class="nr-center" aria-hidden="true">
+                                <span class="nr-v" id="lvlTotal">0</span>
+                                <span class="nr-k">条</span>
+                            </span>
+                        </div>
+                        <div class="nt-ring-legend" id="lvlLegend"></div>
+                    </div>
+                </div>
+
+                <div class="card">
+                    <h2 class="card-title">处理状态</h2>
+                    <div class="nt-prog">
+                        <div class="nt-prog-l">
+                            <span>未读 <b id="readUnreadN">0</b></span>
+                            <span>已读 <b id="readDoneN">0</b></span>
+                        </div>
+                        <div class="nt-prog-bar" id="readBar"></div>
+                    </div>
+                </div>
+
+                <div class="card">
+                    <h2 class="card-title">来源模块</h2>
+                    <div class="src-list" id="bizList"></div>
+                </div>
+
+                <div class="card" id="detailCard">
+                    <h2 class="card-title">
+                        通知详情
+                        <span class="count" id="detailMeta"></span>
+                    </h2>
+                    <div id="detailBody">
+                        <p class="nt-detail-txt">在左侧点一条通知，这里显示它的来源、对象与处理记录。</p>
+                    </div>
+                </div>
+            </div><!-- /.nt-side -->
+            </div><!-- /.nt-split -->
         </section>
 
         <!-- ============ 我的偏好 ============ -->
@@ -349,81 +443,61 @@
 </div>
 
 <style>
-    .nt-filter {
-        display: flex;
-        align-items: center;
-        gap: 12px;
-        flex-wrap: wrap;
-        margin-bottom: 16px;
-    }
-    .nt-filter input[type="search"] {
-        flex: 1;
-        min-width: 240px;
-        /* 与 .field 里的控件同一档：38px 高、0 12px 内边距、--navy-line 边框。
-           此前这里是 36px + --line，同一页出现两种"输入框"，读者会以为
-           搜索框是另一个控件族。 */
-        height: 38px;
-        padding: 0 12px;
-        border: 1px solid var(--navy-line);
-        border-radius: var(--r-sm);
-        font: inherit;
-        font-size: 13px;
-    }
+    /* ============================================================
+       通知与提醒 · 页内样式（v6.0 深色临床工作台）
+       ------------------------------------------------------------
+       通用骨架（.nt-summary/.nt-sum/.nt-split/.nt-item/.nt-ring/
+       .nt-prog/.src-list/.nt-detail-*）在 app.css「22. 通知与提醒」里。
+       本块只写这一页独有的三件事：
+       ① 筛选行里的两个 select 与搜索框同高；
+       ② 投递记录（嵌在通知行下的四列表格）；
+       ③ 偏好 / 规则 / 通道三个页签的表单与预览区。
+       ============================================================ */
 
-    /* 通知列表：一条一行，左侧色条表达级别。
-       不做卡片气泡（那是聊天语言），通知书是文书。 */
-    .nt-list { display: flex; flex-direction: column; }
+    /* 筛选行：搜索框占剩余宽度，两个下拉各 112px。
+       app.css 已给 .nt-filter 的输入框与 select 定好规格，这里只补 select 的
+       最小宽度——「全部级别」四个字放不下时会被截成「全部级」。 */
+    .nt-filter select { min-width: 108px; }
+    .nt-filter .chk { margin-left: 2px; font-size: 12px; }
+    .nt-filter .btn { margin-left: auto; }
 
-    .nt-item {
-        display: grid;
-        grid-template-columns: 4px minmax(0, 1fr) auto;
-        gap: 14px;
-        padding: 14px 0;
-        border-bottom: 1px solid var(--line-2);
-    }
-    .nt-item:last-child { border-bottom: 0; }
-    .nt-item.unread { background: linear-gradient(90deg, rgba(26,92,151,.05), transparent 60%); }
+    /* ---------- 通知行内的时间与动作 ----------
+       时间用等宽字右对齐：一列时间戳如果字宽不等，"03:15" 与 "15:40" 的
+       小数点会错开，扫读时间顺序时要一个个读。 */
+    .nt-right .nt-time { font-feature-settings: "tnum"; }
 
-    .nt-bar { background: var(--line); border-radius: 2px; }
-    .nt-item[data-level="WARN"] .nt-bar { background: var(--warn); }
-    .nt-item[data-level="URGENT"] .nt-bar { background: var(--bad); }
-    .nt-item[data-level="INFO"] .nt-bar { background: var(--navy-line); }
+    /* 行内动作在窄屏会被挤到第二行（见 app.css 980px 断点），
+       这里让它们在那一行内右对齐，而不是从左边续排。 */
+    .nt-acts .btn { white-space: nowrap; }
 
-    .nt-title { font-size: 14px; color: var(--ink); margin-bottom: 4px; }
-    .nt-item.unread .nt-title { font-weight: 600; }
-    .nt-text { font-size: 13px; color: var(--text-2); line-height: 1.7; }
-    .nt-meta {
-        margin-top: 6px;
-        font-size: var(--fs-micro);
-        color: var(--muted);
-        display: flex;
-        gap: 12px;
-        flex-wrap: wrap;
-    }
-    .nt-ops { display: flex; flex-direction: column; gap: 6px; align-items: flex-end; }
+    /* 已读行的整行降透明但不降对比：文字色走 --sub（6.4:1），
+       只是不再用 500 字重强调。整行 opacity 会把「—」这类空值
+       压到 4.5:1 以下，读不出是空还是没加载。 */
 
-    /* 投递记录：同一条通知在各渠道的落地结果（SENT/DRY_RUN/SKIPPED/FAILED）。
+    /* ---------- 投递记录 ----------
+       同一条通知在各渠道的落地结果（SENT/DRY_RUN/SKIPPED/FAILED）。
        它不是"另一条通知"，所以嵌在通知正文下面、用小一号字，不做成折叠面板——
-       折叠面板要一次点击才看到，而"短信到底发没发出去"往往正是点开这一行的原因。 */
+       折叠面板要一次点击才看到，而"短信到底发没发出去"往往正是点开这一行的原因。
+       四列定宽：渠道 62 / 状态 72 / 详情 自适应 / 时间 118。 */
     .nt-dl {
-        margin-top: 10px;
+        margin-top: 9px;
         border-top: 1px dashed var(--line);
-        padding-top: 8px;
+        padding-top: 7px;
     }
 
     .nt-dl-h {
-        font-size: var(--fs-micro);
+        font-size: 11px;
         color: var(--sub);
-        margin-bottom: 6px;
+        margin-bottom: 5px;
     }
 
     .nt-dl-row {
         display: grid;
-        grid-template-columns: 62px 78px minmax(0, 1fr) 128px;
-        gap: 10px;
-        font-size: 12px;
+        grid-template-columns: 62px 72px minmax(0, 1fr) 118px;
+        gap: 9px;
+        font-size: 11px;
         line-height: 1.6;
-        padding: 3px 0;
+        padding: 2px 0;
         color: var(--text-2);
     }
 
@@ -442,12 +516,14 @@
        本页此前的 .nt-form / .nt-span2 / .nt-span3 / .nt-actions / .nt-hint
        与 .nt-form textarea 全部删除：栅格与控件规格只允许一处定义。 */
 
-    /* 模板编辑框用等宽字：XML 的缩进是给人看的，比例字会让它错位 */
+    /* 模板编辑框用等宽字：XML 的缩进是给人看的，比例字会让它错位。
+       底色比输入框更深一档（--surface-2）：模板是"一段代码"，
+       与单行输入框不是同一种东西，底色相同会让人以为它只有一行。 */
     #chHeader, #chBody, #chEnvelope {
         font-family: var(--mono);
         font-size: 12px;
         line-height: 1.6;
-        background: #FBFCFD;
+        background: var(--surface-2);
     }
 
     .nt-channels { display: flex; gap: 10px; flex-wrap: wrap; }
@@ -455,30 +531,35 @@
         display: flex;
         flex-direction: column;
         gap: 3px;
-        padding: 12px 16px;
+        padding: 11px 15px;
         border: 1px solid var(--line);
         border-radius: var(--r);
-        background: var(--paper);
+        background: var(--surface-2);
         cursor: pointer;
         font: inherit;
         text-align: left;
-        min-width: 180px;
+        min-width: 176px;
+        transition: border-color .14s, background-color .14s;
     }
-    .nt-ch-tab:hover { border-color: var(--navy-line); }
-    .nt-ch-tab.on { border-color: var(--navy); box-shadow: inset 0 -2px 0 var(--navy); }
-    .nt-ch-tab .nm { font-size: 14px; color: var(--ink); }
-    .nt-ch-tab .sb { font-size: var(--fs-micro); color: var(--sub); }
+    .nt-ch-tab:hover { border-color: var(--line-strong); background: var(--surface-3); }
+    .nt-ch-tab.on {
+        border-color: var(--accent-line);
+        background: var(--accent-tint-2);
+        box-shadow: inset 0 -2px 0 var(--accent);
+    }
+    .nt-ch-tab .nm { font-size: 13px; color: var(--ink); }
+    .nt-ch-tab .sb { font-size: 11px; color: var(--sub); }
 
     .nt-prev-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
-    .nt-prev-h { font-size: var(--fs-micro); color: var(--sub); margin-bottom: 6px; }
+    .nt-prev-h { font-size: 11px; color: var(--sub); margin-bottom: 5px; }
     .nt-pre {
         margin: 0;
         padding: 12px;
-        background: var(--paper-2);
-        border: 1px solid var(--line-2);
+        background: var(--surface-2);
+        border: 1px solid var(--line);
         border-radius: var(--r-sm);
         font-family: var(--mono);
-        font-size: 12px;
+        font-size: 11px;
         line-height: 1.65;
         color: var(--text);
         overflow: auto;
@@ -489,31 +570,22 @@
 
     /* .nt-grid-note 已删：0 处引用（说明文字统一用 app.css 的 .hint） */
 
-    /* 收件箱概览：三张图等高并排，窄屏堆叠 */
-    .nt-charts {
-        display: grid;
-        grid-template-columns: repeat(3, minmax(0, 1fr));
-        gap: 24px;
-        margin: 4px 0 20px;
-    }
-    .nt-chart { height: 200px; }
-    .nt-chart-t {
-        font-size: 12px;
-        color: var(--sub);
-        margin-bottom: 6px;
-    }
-    .nt-chart-note { grid-column: 1 / -1; margin-top: 4px; }
-    @media (max-width: 1100px) {
-        .nt-charts { grid-template-columns: 1fr; }
-    }
+    /* 收件箱分页条：一页 8 条已经把首屏占满，翻页是常态操作，
+       故它常显（与队列页「只有一页就藏起来」不同）。 */
+    #msgPager { margin-top: 10px; }
 
     @media (max-width: 1100px) {
         .nt-prev-grid { grid-template-columns: 1fr; }
     }
+    @media (max-width: 760px) {
+        .nt-dl-row { grid-template-columns: 54px 66px minmax(0, 1fr); }
+        .nt-dl-row .tm { grid-column: 2 / -1; color: var(--muted); }
+        .nt-filter .btn { margin-left: 0; }
+    }
 </style>
 
 <script src="/js/vendor/chart.umd.js?v=4.7"></script>
-<script src="/js/app.js?v=6.4"></script>
+<script src="/js/app.js?v=6.8"></script>
 <script>
     (async function () {
         var session = await CCR.shell('notify');
@@ -523,61 +595,62 @@
         var IS_ADMIN = (session.role || '') === 'ADMIN';
         var CAN_SEND = IS_ADMIN || session.role === 'PI';
 
-        // ---------------- 收件箱概览图表 ----------------
-        // 配色与其他页同一套令牌值
+        // ---------------- 收件箱统计 ----------------
+        // 配色与 app.css 的令牌同值：Chart.js 不吃 CSS 变量，只能在这里抄一份。
+        // 级别色取语义三档（提示=青绿、需关注=橙、需立即处理=珊瑚），
+        // 与左侧行首色标、与表格里的 tag 是同一组值——三处不一致时，
+        // 读者会以为「图上红的」和「行里橙的」不是同一件事。
         var CH = {
-            info: '#1A5C97', warn: '#A96A11', urgent: '#B03A34',
-            ok: '#12805C', grid: '#EEF2F6', axis: '#D2DAE3', tick: '#5D6B7A'
+            info: '#64E4CB', warn: '#FFC782', urgent: '#FF9995',
+            ok: '#5ED8A8', none: '#9FB3C6',
+            grid: '#1D2A36', axis: '#2C3F50', tick: '#8C9FB0',
+            tip: '#14212D', tipLine: '#2C3F50', tipTitle: '#8C9FB0', tipBody: '#EDF5FA'
         };
-        var CHARTS = { lvl: null, read: null, biz: null };
+        var CHARTS = { lvl: null };
 
         function fmtNum(n) {
             return Number(n).toLocaleString('zh-CN');
         }
 
-        function donut(canvasId, labels, values, colors, centerLabel) {
+        /** 环图：只画级别构成，圆心数字由 HTML 覆盖层显示（见 .nr-center）。 */
+        function donut(canvasId, labels, values, colors) {
             if (CHARTS[canvasId]) {
                 CHARTS[canvasId].destroy();
             }
             var total = values.reduce(function (a, b) { return a + b; }, 0);
-            var centerText = {
-                id: 'ntCenter',
-                afterDraw: function (ch) {
-                    var meta = ch.getDatasetMeta(0);
-                    if (!meta || !meta.data || !meta.data[0]) return;
-                    var ctx = ch.ctx;
-                    ctx.save();
-                    ctx.textAlign = 'center';
-                    ctx.textBaseline = 'middle';
-                    ctx.fillStyle = '#1A2530';
-                    ctx.font = '600 20px ' + (CCR.fontMono || 'monospace');
-                    ctx.fillText(fmtNum(total), meta.data[0].x, meta.data[0].y - 8);
-                    ctx.fillStyle = CH.tick;
-                    ctx.font = '11px sans-serif';
-                    ctx.fillText(centerLabel, meta.data[0].x, meta.data[0].y + 13);
-                    ctx.restore();
-                }
-            };
-            CHARTS[canvasId] = new Chart($(canvasId).getContext('2d'), {
+            var el = $(canvasId);
+            if (!el) return;
+            CHARTS[canvasId] = new Chart(el.getContext('2d'), {
                 type: 'doughnut',
                 data: {
                     labels: labels,
-                    datasets: [{ data: values, backgroundColor: colors, borderWidth: 0 }]
+                    datasets: [{
+                        data: values,
+                        backgroundColor: colors,
+                        borderWidth: 0,
+                        // 段与段之间留 2px 缝：暗底上靠缝分隔，不靠描边——
+                        // 描边会在深色面板上画出一圈亮线，反而不像连续的构成。
+                        spacing: 2
+                    }]
                 },
                 options: {
                     responsive: true,
                     maintainAspectRatio: false,
                     animation: { duration: 0 },
-                    cutout: '64%',
+                    cutout: '72%',
                     plugins: {
-                        legend: {
-                            position: 'bottom',
-                            labels: { color: CH.tick, font: { size: 11 }, boxWidth: 10, boxHeight: 10 }
-                        },
+                        // 图例由 HTML 渲染（.nrl-row），不用 Canvas 内画的图例：
+                        // Canvas 图例的色块与文字是同一层像素，键盘与读屏都取不到；
+                        // 而右栏这三张卡本来就要给「名称 + 数值」两列，HTML 一次给全。
+                        legend: { display: false },
                         tooltip: {
                             padding: 10,
                             displayColors: false,
-                            backgroundColor: '#0B131C',
+                            backgroundColor: CH.tip,
+                            borderColor: CH.tipLine,
+                            borderWidth: 1,
+                            titleColor: CH.tipTitle,
+                            bodyColor: CH.tipBody,
                             callbacks: {
                                 label: function (c) {
                                     return c.label + ' ' + fmtNum(c.parsed) + ' 条（'
@@ -586,106 +659,117 @@
                             }
                         }
                     }
-                },
-                plugins: [centerText]
+                }
             });
         }
 
         /**
-         * 收件箱概览：级别构成 / 处理状态 / 来源模块。
-         * 82 条失败通知的教训是「列表越长越看不出构成」，三张图回答的是：
+         * 收件箱统计：摘要四卡 + 右栏三块（分布 / 处理状态 / 来源）。
+         *
+         * <p>82 条失败通知的教训是「列表越长越看不出构成」，这几处回答的是：
          * 有多严重（级别）、还有多少没处理（未读）、谁在刷屏（来源）。
-         * 口径与当前列表一致（未读筛选、关键词也作用于图表）。
+         * 口径与当前列表一致——未读筛选与关键词也作用于统计，
+         * 右上角「当前列表」四个字把这件事写出来：否则读者会把
+         * 「提示 15 条」当成全部通知里只有 15 条提示。
+         *
+         * @param {Array} rows 本次列表返回的行
+         * @param {number} total 后端给的匹配总数（可能大于本页行数）
+         * @param {boolean} truncated 列表是否被截断
          */
-        function renderInboxCharts(rows, total, truncated) {
-            var box = $('inboxCharts');
-            if (!rows.length) {
-                box.hidden = true;
-                return;
-            }
-            box.hidden = false;
-
+        function renderInboxStats(rows, total, truncated) {
             var lvl = { INFO: 0, WARN: 0, URGENT: 0 };
             var read = { unread: 0, read: 0 };
             var biz = {};
             rows.forEach(function (m) {
-                lvl[m.level || 'INFO'] = (lvl[m.level || 'INFO'] || 0) + 1;
+                var l = m.level || 'INFO';
+                lvl[l] = (lvl[l] || 0) + 1;
                 if (m.readFlag === '1') read.read++; else read.unread++;
                 var b = m.bizType || '未标注';
                 biz[b] = (biz[b] || 0) + 1;
             });
 
-            donut('lvlChart', ['提示', '需关注', '需立即处理'],
-                [lvl.INFO, lvl.WARN, lvl.URGENT],
-                [CH.info, CH.warn, CH.urgent], '本页消息');
-            donut('readChart', ['未读', '已读'],
-                [read.unread, read.read],
-                [CH.warn, CH.ok], '本页消息');
-
-            if (CHARTS.biz) {
-                CHARTS.biz.destroy();
+            // ---- 摘要四卡 ----
+            // 「全部通知」取后端 total（匹配总数），另外三张取本页行数——
+            // 两者不一致时（列表截断）必须让读者看得出来，
+            // 故全部通知用 total、并在缩略说明里点出「本页 n 条」。
+            $('sumAll').innerHTML = fmtNum(total || rows.length) + '<small>条</small>';
+            $('sumUnread').innerHTML = fmtNum(read.unread) + '<small>条</small>';
+            $('sumUrgent').innerHTML = fmtNum(lvl.URGENT) + '<small>条</small>';
+            $('sumWarn').innerHTML = fmtNum(lvl.WARN) + '<small>条</small>';
+            $('lvlScope').textContent = truncated
+                ? '本页 ' + fmtNum(rows.length) + ' 条'
+                : '当前列表';
+            var tabN = $('inboxTabN');
+            if (tabN) {
+                tabN.textContent = read.unread ? read.unread + ' 未读' : '';
             }
+
+            // ---- 分布环图 ----
+            var LVL = [
+                { k: 'INFO', t: '提示', c: CH.info },
+                { k: 'WARN', t: '需关注', c: CH.warn },
+                { k: 'URGENT', t: '需立即处理', c: CH.urgent }
+            ];
+            donut('lvlChart', LVL.map(function (x) { return x.t; }),
+                LVL.map(function (x) { return lvl[x.k] || 0; }),
+                LVL.map(function (x) { return x.c; }));
+            $('lvlTotal').textContent = fmtNum(rows.length);
+            $('lvlLegend').innerHTML = LVL.map(function (x) {
+                return '<div class="nrl-row">' +
+                    '<b style="background:' + x.c + '"></b>' +
+                    '<span class="nrl-k">' + x.t + '</span>' +
+                    '<span class="nrl-v">' + fmtNum(lvl[x.k] || 0) + '</span>' +
+                    '</div>';
+            }).join('');
+
+            // ---- 处理状态 ----
+            // 一条两端相接的比例条：未读段青绿、已读段暗灰。
+            // 不用环图——两段构成用条比用环更容易读出差值。
+            var sum = read.unread + read.read;
+            var unreadPct = sum ? (read.unread / sum * 100) : 0;
+            $('readUnreadN').textContent = fmtNum(read.unread);
+            $('readDoneN').textContent = fmtNum(read.read);
+            $('readBar').innerHTML =
+                '<i class="unread" style="width:' + unreadPct + '%"></i>' +
+                '<i class="read" style="width:' + (100 - unreadPct) + '%"></i>';
+
+            // ---- 来源模块 ----
+            // 横条按本页最大值缩放，并在右侧给绝对条数：
+            // 只画比例时「5 条」和「5 条」看不出哪个模块在刷屏，
+            // 只给数字时又看不出量级差。两者一起给。
             var bizKeys = Object.keys(biz).sort(function (a, b) { return biz[b] - biz[a]; });
-            CHARTS.biz = new Chart($('bizChart').getContext('2d'), {
-                type: 'bar',
-                data: {
-                    labels: bizKeys,
-                    datasets: [{
-                        label: '消息数',
-                        data: bizKeys.map(function (k) { return biz[k]; }),
-                        backgroundColor: CH.info,
-                        borderWidth: 0
-                    }]
-                },
-                options: {
-                    responsive: true,
-                    maintainAspectRatio: false,
-                    animation: { duration: 0 },
-                    indexAxis: 'y',
-                    plugins: {
-                        legend: { display: false },
-                        tooltip: {
-                            padding: 10,
-                            displayColors: false,
-                            backgroundColor: '#0B131C',
-                            callbacks: {
-                                label: function (c) {
-                                    return fmtNum(c.parsed.x) + ' 条';
-                                }
-                            }
-                        }
-                    },
-                    scales: {
-                        x: {
-                            grid: { color: CH.grid },
-                            border: { color: CH.axis },
-                            ticks: {
-                                color: CH.tick,
-                                font: { size: 11 },
-                                precision: 0,
-                                callback: function (v) { return fmtNum(v); }
-                            }
-                        },
-                        y: {
-                            grid: { display: false },
-                            border: { color: CH.axis },
-                            ticks: { color: CH.tick, font: { size: 11 } }
-                        }
-                    }
-                }
-            });
+            var bizMax = bizKeys.length ? biz[bizKeys[0]] : 0;
+            $('bizList').innerHTML = bizKeys.length
+                ? bizKeys.slice(0, 6).map(function (k) {
+                    var w = bizMax ? (biz[k] / bizMax * 100) : 0;
+                    // 名称走 bizName：这里原本直接写短码，与收件箱行的
+                    // 「ETL 抽取」对不上，读者要在两套词之间来回换算。
+                    var nm = bizName(k);
+                    return '<div class="src-row">' +
+                        '<span class="sr-k" title="' + CCR.escape(nm) + '">' + CCR.escape(nm) + '</span>' +
+                        '<span class="sr-bar"><i style="width:' + w + '%"></i></span>' +
+                        '<span class="sr-v">' + fmtNum(biz[k]) + '</span>' +
+                        '</div>';
+                }).join('')
+                : '<p class="nt-detail-txt" style="margin:0">没有可统计的来源。</p>';
 
-            // 截断说明：列表只装载了前 N 条时，图表反映的是这 N 条，
-            // 不写出来会让人以为「全部通知里只有这些」。
-            var note = box.querySelector('.nt-chart-note');
-            if (!note) {
-                note = document.createElement('div');
-                note.className = 'nt-chart-note hint';
-                box.appendChild(note);
+            // 来源下拉的选项：只在第一次有数据时填，之后保持用户已选值。
+            // 每次重填会让「已选 ETL 抽取」在刷新后跳回「全部来源」——
+            // 而读者刷新正是为了在新数据里继续看同一个模块。
+            // 值仍是短码（筛选比的是 m.bizType），只有显示文字转成可读名。
+            var sel = $('qBiz');
+            if (sel && sel.options.length <= 1) {
+                var known = {};
+                rows.forEach(function (m) { if (m.bizType) known[m.bizType] = 1; });
+                Object.keys(known).sort(function (a, b) {
+                    return bizName(a).localeCompare(bizName(b), 'zh');
+                }).forEach(function (k) {
+                    var o = document.createElement('option');
+                    o.value = k;
+                    o.textContent = bizName(k);
+                    sel.appendChild(o);
+                });
             }
-            note.textContent = truncated
-                ? '图表按当前列表前 ' + fmtNum(rows.length) + ' 条统计（共 ' + fmtNum(total) + ' 条）。'
-                : '图表按当前列表 ' + fmtNum(rows.length) + ' 条统计。';
         }
 
         function notice(text, bad) {
@@ -724,6 +808,15 @@
         });
 
         // ---------------- 我的通知 ----------------
+        // 分页：一页 8 条。列表默认渲染 200 条时，文档高 3800px，
+        // 「全部标记已读」要滚回顶部才点得到；分页后首屏就能看完全部控件。
+        var PAGE = 8, CUR_PAGE = 1, CUR_ROWS = [];
+        // 最近一次接口响应的总数与截断标记。选中/翻页时只重画不定重拉，
+        // 这两个值必须留着——否则每次重画都会把「共 200 条」写成「共 8 条」。
+        var LAST_TOTAL = 0, LAST_TRUNC = false;
+        // 当前选中的通知：右侧详情卡显示它。null 表示还没选。
+        var SEL = null;
+
         async function loadMessages() {
             var q = [];
             if ($('qUnread').checked) q.push('unread=1');
@@ -733,66 +826,256 @@
                 var d = await CCR.api('/api/notify/messages' + (q.length ? '?' + q.join('&') : ''));
                 if (d.degraded) notice(d.note || '通知表不可读', true);
                 $('unreadChip').textContent = '未读 ' + (d.unread || 0);
-                renderMessages(d.rows || [], d.total || 0, d.truncated);
+                // 未读数同时写进导航徽标：侧栏的「24」与页头的「未读 24」
+                // 必须是同一个数，两处各读一次响应就会在刷新时错开。
+                if (CCR.setNotifyBadge) CCR.setNotifyBadge(d.unread || 0);
+                CUR_ROWS = d.rows || [];
+                LAST_TOTAL = d.total || 0;
+                LAST_TRUNC = !!d.truncated;
+                CUR_PAGE = 1;
+                renderMessages(CUR_ROWS);
             } catch (e) {
                 notice(e.detail || e.message, true);
             }
         }
 
-        function renderMessages(rows, total, truncated) {
-            renderInboxCharts(rows, total, truncated);
+        /** 级别 → 行级配色与图标。图标是内联 path，不引图形库。 */
+        var LVL_META = {
+            INFO: { cls: 'lv-ok', label: '提示',
+                path: '<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5"/><path d="M12 7.6v.1"/>' },
+            WARN: { cls: 'lv-warn', label: '需关注',
+                path: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v5.5"/><path d="M12 16.4v.1"/>' },
+            URGENT: { cls: 'lv-bad', label: '需立即处理',
+                path: '<path d="M12 3.5 2.5 20h19L12 3.5z"/><path d="M12 9.5v5"/><path d="M12 17.4v.1"/>' }
+        };
+
+        /**
+         * 来源模块短码 → 可读名。与摘要卡、右栏来源条同一套措辞。
+         *
+         * <p>键必须与后端实际写入的 bizType 完全一致（挨个从写入点取的：
+         * NotifyEngine / DqRunner / EtlScheduler / MilestoneScanner /
+         * UserService / DatasetBuilderService / DeniedAuditAdvice /
+         * NotifyController 的默认值）。漏一个键的后果不是报错，
+         * 而是那一类通知在收件箱里直接显示成「QUALITY」这种裸短码——
+         * 看起来像页面坏了，其实是映射表缺项。
+         */
+        var BIZ_NAME = {
+            ETL: 'ETL 抽取', PROJECT: '科研课题', TOPIC: '科研主题',
+            PACK: '研究包', DATASET: '数据集', DQ: '数据质量',
+            QUALITY: '数据质量', MILESTONE: '里程碑', SECURITY: '权限变更',
+            SYSTEM: '系统'
+        };
+
+        function bizName(code) {
+            return BIZ_NAME[code] || code || '未标注';
+        }
+
+        /**
+         * 画收件箱。
+         *
+         * <p>总数与截断标记默认取自最近一次响应（LAST_TOTAL / LAST_TRUNC）：
+         * 翻页与换选中项都不重拉接口，若每次都从参数里取，「共 200 条」
+         * 会退化成「共 8 条」。
+         *
+         * <p>客户端再筛（级别 / 来源）时才传 meta 覆盖：那时的总数应当是
+         * 筛出来的条数，否则「共 200 条」配着 3 行列表，读者会以为分页坏了。
+         *
+         * @param {Array} rows 要画的行
+         * @param {?{total:number, truncated:boolean}} meta 覆盖用
+         */
+        function renderMessages(rows, meta) {
+            var total = (meta && meta.total !== undefined) ? meta.total : LAST_TOTAL;
+            var truncated = (meta && meta.truncated !== undefined) ? meta.truncated : LAST_TRUNC;
+            renderInboxStats(rows, total, truncated);
+            var list = $('msgList');
+            var empty = $('msgPager');
             if (!rows.length) {
-                $('msgList').innerHTML = '<div class="empty">' +
+                list.innerHTML = '<div class="empty">' +
                     '没有通知。研究包完成、抽取失败、质量告警与数据集就绪会在这里出现。</div>';
+                if (empty) { empty.hidden = true; empty.innerHTML = ''; }
+                renderDetail(null);
                 return;
             }
-            var html = rows.map(function (m) {
+
+            // 选中态跟着数据走：刷新后原来选中的那条若还在列表里就继续选，
+            // 不在（被删/不匹配新筛选）就退回第一条——否则右侧详情会停在
+            // 一条列表里已经找不到的通知上，读者以为它还在。
+            var stillThere = SEL && rows.filter(function (m) { return String(m.id) === String(SEL.id); })[0];
+            if (!stillThere) {
+                SEL = rows[0];
+            } else {
+                // 用新响应的对象：未读/已读状态可能刚被改过
+                SEL = stillThere;
+            }
+
+            var pages = Math.max(1, Math.ceil(rows.length / PAGE));
+            if (CUR_PAGE > pages) CUR_PAGE = pages;
+            var from = (CUR_PAGE - 1) * PAGE;
+            var slice = rows.slice(from, from + PAGE);
+
+            list.innerHTML = slice.map(function (m) {
                 var level = m.level || 'INFO';
-                var levelLabel = { INFO: '提示', WARN: '需关注', URGENT: '需立即处理' }[level] || level;
+                var meta = LVL_META[level] || LVL_META.INFO;
                 var unread = m.readFlag !== '1';
                 // 待回执：need_ack='1' 且 ack_flag='0'。级别不参与判断——
                 // 规则把级别改成 WARN 后仍可能要求回执。
                 var needAck = m.needAck === '1' && m.ackFlag !== '1';
-                return '<div class="nt-item' + (unread ? ' unread' : '') + '" data-level="' + CCR.escape(level) + '">' +
-                    '<i class="nt-bar"></i>' +
-                    '<div>' +
-                    '<div class="nt-title">' + CCR.escape(m.title) + '</div>' +
-                    (m.content ? '<div class="nt-text">' + CCR.escape(m.content) + '</div>' : '') +
-                    '<div class="nt-meta">' +
-                    '<span>' + CCR.escape(levelLabel) + '</span>' +
-                    '<span>' + CCR.escape(m.channel) + '　' + CCR.escape(m.sendStatus || '') + '</span>' +
-                    (m.bizCode ? '<span>' + CCR.escape(m.bizType || '') + '　' + CCR.escape(m.bizCode) + '</span>' : '') +
-                    '<span>' + CCR.time(m.createTime) + '</span>' +
-                    '<span>' + CCR.escape(m.msgCode || '') + '</span>' +
-                    (needAck ? '<span class="tag tag-red">待确认</span>' : '') +
-                    (m.ackFlag === '1' ? '<span class="tag tag-green">已确认</span>' : '') +
+                var isSel = SEL && String(SEL.id) === String(m.id);
+                return '<div class="nt-item ' + meta.cls +
+                        (unread ? ' is-unread' : ' is-read') +
+                        (isSel ? ' is-sel' : '') +
+                        '" data-id="' + m.id + '" data-level="' + CCR.escape(level) + '">' +
+                    '<span class="nt-ico" aria-hidden="true">' +
+                        '<svg viewBox="0 0 24 24">' + meta.path + '</svg></span>' +
+                    '<div class="nt-main">' +
+                    '<div class="nt-line">' +
+                        '<a class="nt-t" href="#" data-open="' + m.id + '">' +
+                            CCR.escape(m.title) + '</a>' +
+                        '<span class="nt-src">' + CCR.escape(bizName(m.bizType)) + '</span>' +
+                        (needAck ? '<span class="tag tag-red">待确认</span>' : '') +
+                        (m.ackFlag === '1' ? '<span class="tag tag-green">已确认</span>' : '') +
                     '</div>' +
+                    (m.content ? '<div class="nt-text">' + CCR.escape(m.content) + '</div>' : '') +
                     '<div class="nt-dl" data-dlbox="' + m.id + '" hidden></div>' +
                     '</div>' +
-                    '<div class="nt-ops">' +
+                    '<div class="nt-right">' +
+                    '<span class="nt-time">' + CCR.time(m.createTime) + '</span>' +
+                    '<div class="nt-acts">' +
                     (needAck
                         ? '<button class="btn btn-xs btn-primary" data-ack="' + m.id + '" type="button">确认收到</button>'
                         : '') +
                     (unread
                         ? '<button class="btn btn-xs" data-read="' + m.id + '" data-to="1" type="button">标为已读</button>'
                         : '<button class="btn btn-xs" data-read="' + m.id + '" data-to="0" type="button">标为未读</button>') +
-                    (m.bizCode
-                        ? '<button class="btn btn-xs" data-dl="' + m.id + '" data-biz="' +
-                            CCR.escape(m.bizCode) + '" type="button">投递记录</button>'
-                        : '') +
-                    '<button class="btn btn-xs" data-del="' + m.id + '" type="button">删除</button>' +
-                    '</div></div>';
+                    '</div></div></div>';
             }).join('');
-            if (truncated) {
-                html += '<p class="caption" style="padding-top:12px">共 ' + CCR.n(total) +
-                    ' 条，只显示最近 200 条。用关键词收窄范围。</p>';
+
+            // 截断说明不写在列表末尾（读者翻到第 8 条时它已经在屏幕外），
+            // 而是并入明细标题旁的计数。
+            var cnt = $('msgCount');
+            if (cnt) {
+                cnt.textContent = truncated
+                    ? '共 ' + fmtNum(total) + ' 条 · 显示最近 ' + fmtNum(rows.length) + ' 条'
+                    : '共 ' + fmtNum(rows.length) + ' 条';
             }
-            $('msgList').innerHTML = html;
+
+            renderPager(pages, from, slice.length, rows.length);
+            renderDetail(SEL);
+        }
+
+        function renderPager(pages, from, shown, n) {
+            var pager = $('msgPager');
+            if (!pager) return;
+            if (pages <= 1) {
+                pager.hidden = true;
+                pager.innerHTML = '';
+                return;
+            }
+            pager.hidden = false;
+            var nums = '';
+            for (var p = 1; p <= pages; p++) {
+                nums += '<button class="pg-btn' + (p === CUR_PAGE ? ' on' : '') +
+                    '" type="button" data-msgpage="' + p + '"' +
+                    (p === CUR_PAGE ? ' aria-current="page"' : '') + '>' + p + '</button>';
+            }
+            pager.innerHTML = '<span class="pg-info">第 ' + CCR.n(from + 1) + '–' +
+                CCR.n(from + shown) + ' 条，共 ' + CCR.n(n) + ' 条</span>' +
+                '<span class="pg-nav">' +
+                '<button class="pg-btn" type="button" data-msgpage="' + (CUR_PAGE - 1) + '"' +
+                    (CUR_PAGE === 1 ? ' disabled' : '') + '>上一页</button>' +
+                nums +
+                '<button class="pg-btn" type="button" data-msgpage="' + (CUR_PAGE + 1) + '"' +
+                    (CUR_PAGE === pages ? ' disabled' : '') + '>下一页</button>' +
+                '</span>';
+        }
+
+        /**
+         * 右栏详情：选中通知的来源、对象、时间与处理动作。
+         *
+         * <p>为什么要有这一块：列表一行只有标题 + 一句正文 + 时间，
+         * 「这条说的是哪个课题的数据集」「投递记录在哪」在列表里都放不下。
+         * 而点开一条又要滚回列表找它——把详情固定成右栏一个卡，
+         * 列表位置不动，读者可以在同一屏里逐条看过去。
+         *
+         * @param {?object} m 选中的通知行；null 时显示空态
+         */
+        function renderDetail(m) {
+            var body = $('detailBody');
+            var meta = $('detailMeta');
+            if (!body) return;
+            if (!m) {
+                meta.textContent = '';
+                body.innerHTML = '<p class="nt-detail-txt">在左侧点一条通知，' +
+                    '这里显示它的来源、对象与处理记录。</p>';
+                return;
+            }
+            var level = m.level || 'INFO';
+            var lm = LVL_META[level] || LVL_META.INFO;
+            var unread = m.readFlag !== '1';
+            var needAck = m.needAck === '1' && m.ackFlag !== '1';
+            meta.textContent = lm.label;
+
+            var kv = [
+                ['来源模块', bizName(m.bizType)],
+                ['对象编码', m.bizCode || '—'],
+                ['渠道', (m.channel || '—') + (m.sendStatus ? '　' + m.sendStatus : '')],
+                ['接收时间', CCR.time(m.createTime)],
+                ['消息编码', m.msgCode || '—']
+            ];
+            if (m.ackFlag === '1') kv.push(['确认状态', '已确认']);
+
+            body.innerHTML =
+                '<div class="nt-detail-h">' +
+                    '<span class="nt-detail-txt" style="margin:0;color:var(--ink-2);font-weight:600">' +
+                        CCR.escape(m.title) + '</span>' +
+                    (needAck ? '<span class="tag tag-red">待确认</span>' : '') +
+                '</div>' +
+                (m.content ? '<p class="nt-detail-txt">' + CCR.escape(m.content) + '</p>' : '') +
+                '<div class="nt-kv">' + kv.map(function (r) {
+                    return '<div class="nt-kv-row">' +
+                        '<span class="nk-k">' + r[0] + '</span>' +
+                        '<span class="nk-v" title="' + CCR.escape(r[1]) + '">' +
+                            CCR.escape(r[1]) + '</span>' +
+                        '</div>';
+                }).join('') + '</div>' +
+                '<div class="nt-detail-acts">' +
+                (needAck
+                    ? '<button class="btn btn-sm btn-primary" data-ack="' + m.id + '" type="button">确认收到</button>'
+                    : '') +
+                (unread
+                    ? '<button class="btn btn-sm" data-read="' + m.id + '" data-to="1" type="button">标为已读</button>'
+                    : '<button class="btn btn-sm" data-read="' + m.id + '" data-to="0" type="button">标为未读</button>') +
+                (m.bizCode
+                    ? '<button class="btn btn-sm" data-dl="' + m.id + '" data-biz="' +
+                        CCR.escape(m.bizCode) + '" type="button">投递记录</button>'
+                    : '') +
+                '<button class="btn btn-sm" data-del="' + m.id + '" type="button">删除</button>' +
+                '</div>';
+        }
+
+        // 筛选：三个入口都重拉。选级别/来源在服务端也能筛，但当前接口只支持
+        // unread 与 keyword，故这里在客户端对已返回的 200 条里筛——
+        // 这两项是「在已经拿到的这批里再收窄」，不是新的查询口径。
+        function applyLocalFilter() {
+            var lv = $('qLevel') ? $('qLevel').value : '';
+            var bz = $('qBiz') ? $('qBiz').value : '';
+            if (!lv && !bz) {
+                renderMessages(CUR_ROWS);
+                return;
+            }
+            var sub = CUR_ROWS.filter(function (m) {
+                if (lv && (m.level || 'INFO') !== lv) return false;
+                if (bz && (m.bizType || '未标注') !== bz) return false;
+                return true;
+            });
+            renderMessages(sub, { total: sub.length, truncated: false });
         }
 
         $('btnSearch').addEventListener('click', loadMessages);
         $('qKeyword').addEventListener('keydown', function (e) { if (e.key === 'Enter') loadMessages(); });
         $('qUnread').addEventListener('change', loadMessages);
+        if ($('qLevel')) $('qLevel').addEventListener('change', applyLocalFilter);
+        if ($('qBiz')) $('qBiz').addEventListener('change', applyLocalFilter);
 
         $('btnReadAll').addEventListener('click', async function () {
             try {
@@ -802,9 +1085,8 @@
             } catch (e) { notice(e.detail || e.message, true); }
         });
 
-        $('msgList').addEventListener('click', async function (ev) {
-            var b = ev.target.closest('button');
-            if (!b) return;
+        /** 行内与详情区共用同一套动作：两处都带同样的 data-* 属性。 */
+        async function handleAction(b) {
             try {
                 if (b.getAttribute('data-ack')) {
                     var ra = await CCR.api('/api/notify/' + b.getAttribute('data-ack') + '/ack',
@@ -823,10 +1105,69 @@
                     var r2 = await CCR.api('/api/notify/messages/' + b.getAttribute('data-del'),
                         { method: 'DELETE' });
                     notice(r2.message, !r2.ok);
+                    if (SEL && String(SEL.id) === String(b.getAttribute('data-del'))) SEL = null;
                     await loadMessages();
                 }
             } catch (e) { notice(e.detail || e.message, true); }
+        }
+
+        $('msgList').addEventListener('click', async function (ev) {
+            // 点标题 = 选中这一条（右栏详情跟着换），不跳转、不标记已读：
+            // 「看一下」与「处理掉」是两件事，混在一起会让读者不敢点标题。
+            var open = ev.target.closest('[data-open]');
+            if (open) {
+                ev.preventDefault();
+                var id = open.getAttribute('data-open');
+                var hit = CUR_ROWS.filter(function (m) { return String(m.id) === String(id); })[0];
+                if (hit) {
+                    SEL = hit;
+                    renderMessages(CUR_ROWS);
+                }
+                return;
+            }
+            var b = ev.target.closest('button');
+            if (!b) return;
+            await handleAction(b);
         });
+
+        // 点整行也选中：标题只占一行里的一小段，点空白处没反应的列表很难用。
+        // 但必须排除按钮与链接——否则「标为已读」会顺带把选中项换掉。
+        $('msgList').addEventListener('click', function (ev) {
+            if (ev.target.closest('button') || ev.target.closest('a')) return;
+            var row = ev.target.closest('.nt-item');
+            if (!row) return;
+            var id = row.getAttribute('data-id');
+            var hit = CUR_ROWS.filter(function (m) { return String(m.id) === String(id); })[0];
+            if (hit && (!SEL || String(SEL.id) !== String(id))) {
+                SEL = hit;
+                renderMessages(CUR_ROWS);
+            }
+        });
+
+        $('detailBody').addEventListener('click', async function (ev) {
+            var b = ev.target.closest('button');
+            if (!b) return;
+            await handleAction(b);
+        });
+
+        $('msgPager').addEventListener('click', function (ev) {
+            var b = ev.target.closest('button[data-msgpage]');
+            if (!b || b.disabled) return;
+            var p = Number(b.getAttribute('data-msgpage'));
+            var pages = Math.max(1, Math.ceil(CUR_ROWS.length / PAGE));
+            if (!p || p < 1 || p > pages || p === CUR_PAGE) return;
+            CUR_PAGE = p;
+            renderMessages(CUR_ROWS);
+        });
+
+        // 页头的「我的偏好」：切页签而不是跳地址——这一页的四个页签是同一份权限
+        // 上下文（非管理员看不到后两个），跳到别处再回来就得重新拉一遍会话。
+        if ($('toPrefs')) {
+            $('toPrefs').addEventListener('click', function () {
+                activate('prefs');
+                notice('');
+            });
+        }
 
         /**
          * 展开/收起某条通知的投递记录。

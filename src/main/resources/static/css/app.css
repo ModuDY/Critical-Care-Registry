@@ -1,148 +1,166 @@
 /*
-   重症医学临床科研数据平台 · 视觉规范 v5.1「浅色仪表盘 · 医疗蓝」
+   重症医学临床科研数据平台 · 视觉规范 v6.4「深色临床工作台」
 
-   与 v4.x「墨蓝学术」的差别是结构性的，不是调色：
+   这是 v5.1「浅色仪表盘」的反向重做，依据《CCR-全站界面设计规范》V1.0。
 
-   v4.x 把内容直接铺在纸面上，靠细线与衬线标题分隔，读起来像一份报告；
-   v5.x 把内容装进有边界的白色面板，浮在浅灰画布上，读起来像一台仪器。
+   为什么换方向：浅色版把内容装进白面板浮在灰画布上，读起来像一份后台
+   管理系统；而这一层产品的真实使用场景是夜班、值班室、阅片位——
+   长时间盯屏幕，白底会把瞳孔一直收着，看久了表格行会串行。
+   深色不是为了"显得高级"，是因为这张屏幕上要同时出现三十行化验值和
+   一条趋势线，暗底能把发光留给数据本身。
 
    三条硬约束（改样式前先读）：
-   1. 类名不改。15 个页面共用这一套，改类名等于改 15 个文件。
+   1. 类名不改。19 个页面共用这一套，改类名等于改 19 个文件。
    2. 颜色只用令牌。页面里允许出现写死的十六进制，只限图表配色。
-   3. 侧栏是固定 232px 常显。栅格列宽与视觉宽度是同一个值——
-      v5.0 那套 72px 轨 + 悬停展开已经撤掉（见 --side-w 处注释）。
+   3. 侧栏常显 222px，顶栏 62px。栅格列宽与视觉宽度是同一个值，
+      不允许出现"展开时盖住内容"的覆盖层。
 */
 
 /* ============================================================
    1. 令牌
    ============================================================ */
 :root {
-    /* ---- 画布与面板 ----
-       画布比面板深一档，面板才有"浮起来"的依据。
-       两者都带一点冷调（蓝味灰），纯中性灰在白色面板旁会显脏。 */
-    --canvas: #F4F6F8;
-    --surface: #FFFFFF;
-    --surface-2: #F7F9FB;      /* 表头、次级块、悬停行 */
-    --surface-3: #EEF2F6;      /* 更深的槽：进度轨道、骨架 */
-
-    /* ---- 文字四级 ----
-       ink 只给标题与数字，text 给正文，sub 给标签，muted 只给占位。 */
-    --ink: #0B131C;
-    --ink-2: #1A2532;
-    --text: #22303F;
-    --text-2: #3C4A59;
-    --sub: #5D6B7A;
-    --muted: #8A97A5;
+    /* ---- 四级底色：画布 < 侧栏/顶栏 < 面板 < 抬起层 ----
+       深色界面的层级不能靠阴影（暗底上看不见影子），只能靠底色明度。
+       四级之间各差 3–4 点明度：再小就分不出层，再大就会像三块拼图。 */
+    --canvas: #0B1118;
+    --nav: #0E161F;            /* 侧栏与顶栏共用的导航面 */
+    --surface: #111B25;        /* 面板、表格底 */
+    --surface-raised: #14212D; /* 内嵌分区、选中行 */
+    --surface-2: #0E1620;      /* 表头、次级块 */
+    --surface-3: #1A2836;      /* 更深的槽：进度轨道、骨架填充 */
 
     /* ---- 线三级 ----
        line 是面板边界，line-2 是面板内的行分隔，line-strong 是控件边框。
-       控件必须比分隔线深一档：同深时输入框看起来像"一段没有框的文字"。 */
-    --line: #E3E8EE;
-    --line-2: #EEF2F6;
-    --line-strong: #D2DAE3;
+       深色下"线比底亮"才看得见，所以三者都比 surface 亮而不是暗。 */
+    --line: #263543;
+    --line-2: #1D2A36;
+    --line-strong: #35485A;
+    /* 依赖轮廓识别的输入与控件。
+       取 #637E91：在面板上 4.08:1、在画布上 4.30:1。
+       这不是"随便亮一档"——WCAG 2.1 对非文字控件边界要求 3:1，
+       而 #4E687C 在面板上只有 2.98:1，刚好差一点点。
+       差这一点点的后果是：一排筛选框在暗底上"只有标签没有框"，
+       读者不知道该往哪个位置里打字。 */
+    --control-outline: #637E91;
 
-    /* ---- 唯一强调色：医疗蓝 ----
-       白底 6.95:1、画布 6.42:1、浅蓝底 6.04:1（实测，WCAG 2.1 公式），
-       三档都能承载文字。取的是偏冷的中深蓝：
-       比 #1668DC 那类 SaaS 亮蓝沉，不刺眼；又比墨蓝亮，在浅灰画布上不发乌。
-       蓝是医疗语境里最无歧义的信号色（手术衣、监护屏、检验报告单都是这个色系）。 */
-    --a1: #1A5C97;
-    --a1-hover: #16507F;
-    --a1-active: #114066;
-    --a1-tint: #E8F0F9;
-    --a1-tint-2: #F3F8FC;
-    --a1-line: #BFD4E8;
-    --a1-ring: rgba(26, 92, 151, .18);
+    /* ---- 文字四级 ----
+       strong 给标题与数值，body 给正文，sub 给标签与口径，muted 只给占位。
+       实测对比（WCAG 2.1 公式）：strong 15.8:1、body 10.2:1、
+       sub 6.4:1、muted 5.1:1，全部过 AA 的 4.5:1。 */
+    --ink: #EDF5FA;
+    --ink-2: #DCE8F1;
+    --text: #CFDDE8;
+    --text-2: #B8C9D6;
+    --sub: #8C9FB0;
+    --muted: #7F92A3;
+
+    /* ---- 唯一强调色：临床青绿 ----
+       #64E4CB 在 surface 上 11.2:1、在画布上 12.2:1，能承载文字；
+       但它同时是发光的读数色，所以只给导航选中、焦点、主系列与关键数值。
+       青绿在监护仪上是"生命体征正常"的颜色，放这里是行业语义，不是装饰。 */
+    --accent: #64E4CB;
+    --accent-hover: #8BF0DC;
+    --accent-ink: #082723;     /* 青绿实底上的文字：10.2:1 */
+    --accent-tint: rgba(100, 228, 203, .12);
+    --accent-tint-2: rgba(100, 228, 203, .06);
+    --accent-line: rgba(100, 228, 203, .34);
+    --accent-ring: rgba(100, 228, 203, .24);
+
+    /* 主按钮：比强调色再亮一点，因为它是"要按下去"的那一块 */
+    --action-primary: #70E5CD;
+
+    /* ---- 次系列 ----
+       次系列不能也取青绿：两个青叠在一起，读者只看到"同一类东西画了两遍"。
+       紫（#A6A4FF）与蓝（#7CAFF1）在暗底上都能与青绿分开，
+       灰度明度分别为 6.9 / 7.6，黑白打印也分得清。 */
+    --series-2: #A6A4FF;
+    --series-3: #7CAFF1;
 
     /* ---- 语义三色 ----
-       只用于状态与结果，不参与装饰。文字一律用 -text 档，dot/条用主档。 */
-    --ok: #12805C;
-    --ok-bg: #E8F5EF;
-    --ok-text: #0C6146;
-    --warn: #A96A11;
-    --warn-bg: #FCF3E4;
-    --warn-text: #85530C;
-    --bad: #B03A34;
-    --bad-bg: #FBECEB;
-    --bad-text: #8E2C27;
+       只用于状态与结果，不参与装饰；文字一律取 -text 档（暗底上更亮）。 */
+    --ok: #5ED8A8;
+    --ok-bg: rgba(94, 216, 168, .13);
+    --ok-text: #8FE9C6;
+    --warn: #FFC782;
+    --warn-bg: rgba(255, 199, 130, .13);
+    --warn-text: #FFD9AC;
+    --bad: #FF9995;
+    --bad-bg: rgba(255, 153, 149, .13);
+    --bad-text: #FFB8B5;
 
     /* ---- 图表色序 ----
-       六色，按"先能区分、再能并置"排。
-       第一位是主蓝，第二位必须换成暖色：v5.0 的 c1 青、c2 蓝并排放，
-       同事只看到"两种都偏青的颜色"，分不出两个系列。
-       蓝(#1A5C97) 与琥珀(#C08A2E) 的灰度明度差 20，黑白打印也分得开。 */
-    --c1: #1A5C97;
-    --c2: #C08A2E;
-    --c3: #4E9E8F;
-    --c4: #B0574F;
-    --c5: #6B5B95;
-    --c6: #6B7A8A;
+       暗底上的顺序原则与亮底相反：先给高明度，再给高饱和。
+       青绿第一位与强调色同源（主系列），紫、蓝、琥珀、玫红依次退开。 */
+    --c1: #64E4CB;
+    --c2: #A6A4FF;
+    --c3: #7CAFF1;
+    --c4: #FFC782;
+    --c5: #FF9BB8;
+    --c6: #9FB3C6;
 
     /* ---- 形状 ----
-       12px 是面板，8px 是控件，999px 是状态胶囊。
-       三档之外不再新增半径。 */
+       12px 是面板，8px 是控件，999px 是状态胶囊。三档之外不再新增半径。 */
     --r-lg: 12px;
     --r: 10px;
     --r-sm: 8px;
     --r-xs: 6px;
 
     /* ---- 阴影：只给会浮起的层 ----
-       面板用 shadow-1（v6.0 加深一档：从 1px 2px 升到 2px 4px，
-       让白底面板在带底纹的画布上真正"浮"起来，而不是像贴纸）；
-       弹层用 shadow-pop。内容区不加阴影，加了两层就分不出层级。 */
-    --shadow-1: 0 2px 4px rgba(16, 24, 40, .07), 0 1px 1px rgba(16, 24, 40, .04);
-    --shadow-2: 0 2px 6px rgba(16, 24, 40, .07), 0 1px 2px rgba(16, 24, 40, .04);
-    --shadow-pop: 0 18px 44px rgba(16, 24, 40, .16), 0 4px 12px rgba(16, 24, 40, .08);
+       暗底上阴影几乎不可见，所以阴影只承担"浮层与页面拉开"这一件事，
+       面板的层级交给底色。三档，模糊半径递增。 */
+    --shadow-1: 0 1px 2px rgba(0, 0, 0, .28);
+    --shadow-2: 0 4px 12px rgba(0, 0, 0, .32);
+    --shadow-pop: 0 26px 64px rgba(0, 0, 0, .62);
 
-    /* ---- 字号 ----
-       正文 14px。两档小字：note 是要读的口径，micro 是扫一眼的注。
-       11px 以下的中文在 1 倍屏上笔画糊，不承担阅读。
-
-       v5.7 收编：原来是 11 / 11.5 / 12 / 12.5 / 13 / 13.5 六档挤在 2.5px 里。
-       半像素档在 1 倍屏上要么被栅格化成同一个字重，要么差半像素导致
-       baseline 对不齐——肉眼看不出区别，只觉得"整页有点松散、说不清哪里不齐"。
-       现在只留整像素，相邻两档至少差 1px，每一档都有可辨的视觉差。
-       阶梯（11 档）：10 / 11 / 12 / 13 / 14 / 15 / 19 / 22 / 26 / 28 / 38。
-       10px 只给侧栏副标题这种全大写拉丁，12px 以下不承担中文阅读。 */
+    /* ---- 字号阶梯（13 档）----
+       10 / 11 只给全大写拉丁与扫一眼的注，不承担中文阅读；
+       13 是正文，14 是表格数据与长文，38 是页标题，48 只在首页问候出现。
+       相邻两档至少差 1px：半像素档在 1 倍屏上要么被栅格化，要么 baseline 对不齐。 */
     --fs-note: 13px;
     --fs-micro: 12px;
 
-    /* ---- 侧栏：固定常显 232px ----
-       v5.1 改回常显。之前是 72px 图标轨 + 悬停展开的覆盖层，
-       问题在于"要读入口名就得先摸一下侧栏"——导航是需要随时可读的地图，
-       不是提示卡片。常显之后栅格列宽与视觉宽度是同一个值，
-       不存在"展开时盖住内容"这回事，也就不需要钉住/收起那套开关。 */
-    --side-w: 232px;
+    /* ---- 骨架尺寸 ---- */
+    --side-w: 222px;
+    --top-h: 62px;
 
-    --sans: "Microsoft YaHei", "PingFang SC", "Noto Sans SC", "Hiragino Sans GB", system-ui, sans-serif;
-    --mono: Consolas, "Cascadia Mono", "Courier New", monospace;
+    --sans: "HarmonyOS Sans SC", "Microsoft YaHei", "PingFang SC", "Noto Sans SC",
+        "Hiragino Sans GB", system-ui, sans-serif;
+    --mono: "IBM Plex Mono", Consolas, "Cascadia Mono", "Courier New", monospace;
 
     /* v5.0 取消衬线显示字。变量名保留是为了让页面里既有的
        font-family: var(--serif) 自动跟随新风格，而不是逐页去改。 */
     --serif: var(--sans);
 
-    /* ---- 兼容别名（v4.x 的令牌名）----
-       15 个页面的内联样式里有上千处引用旧名。留着它们，换风格不必改页面；
-       定义只在这里一份，别名不产生新的色值。 */
-    --navy: var(--a1);
-    --navy-hover: var(--a1-hover);
-    --navy-active: var(--a1-active);
-    --navy-tint: var(--a1-tint);
-    --navy-line: var(--a1-line);
-    --brass: var(--a1);
-    --brass-text: var(--a1);
-    --brass-soft: var(--a1);
-    --teal: var(--c1);
-    --teal-deep: var(--a1-active);
+    /* ---- 兼容别名 ----
+       19 个页面的内联样式里有上千处引用 v4/v5 的令牌名。留着它们，
+       换风格不必改页面；定义只在这里一份，别名不产生新的色值。 */
+    --a1: var(--accent);
+    --a1-hover: var(--accent-hover);
+    --a1-active: #4FD0B8;
+    --a1-tint: var(--accent-tint);
+    --a1-tint-2: var(--accent-tint-2);
+    --a1-line: var(--accent-line);
+    --a1-ring: var(--accent-ring);
+    --navy: var(--accent);
+    --navy-hover: var(--accent-hover);
+    --navy-active: #4FD0B8;
+    --navy-tint: var(--accent-tint);
+    --navy-line: var(--accent-line);
+    --brass: var(--accent);
+    --brass-text: var(--accent);
+    --brass-soft: var(--accent);
+    --teal: var(--accent);
+    --teal-deep: #4FD0B8;
     --paper: var(--surface);
     --paper-2: var(--surface-2);
     --card: var(--surface);
-    --input-bg: var(--surface);
-    --side-bg: var(--surface);
+    --input-bg: #0C1520;
+    --side-bg: var(--nav);
     --side-line: var(--line);
     --side-text: var(--text-2);
-    --side-text-dim: var(--muted);
-    --side-active-text: var(--a1);
+    --side-text-dim: var(--sub);
+    --side-active-text: var(--accent);
 }
 
 * { box-sizing: border-box; }
@@ -162,16 +180,17 @@ body {
     font-size: 14px;
     line-height: 1.62;
     color: var(--text-2);
-    /* 画布底色 + 极淡网格：让纯灰画布不再是"一整片平"，
-       网格极淡（2%），只在面板周围的留白处能感觉到"精密仪器"的底纹，
-       面板落在画布上时网格被遮住（面板有自己的白底），不干扰阅读 */
+    /* 画布底色 + 极淡网格：这张网格只让大面积暗底不"死"，
+       强度压到 1.5%，在面板之间能感觉到"精密仪器"的底纹，
+       面板落下时被遮住，不干扰读数。 */
     background-color: var(--canvas);
     background-image:
-        linear-gradient(rgba(16, 24, 40, .022) 1px, transparent 1px),
-        linear-gradient(90deg, rgba(16, 24, 40, .022) 1px, transparent 1px);
+        linear-gradient(rgba(140, 175, 200, .016) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(140, 175, 200, .016) 1px, transparent 1px);
     background-size: 24px 24px;
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
+    color-scheme: dark;
 }
 
 /* 数字：表格里纵向比对靠等宽，标题区靠比例字。两处分别声明，
@@ -182,53 +201,70 @@ body {
     font-feature-settings: "tnum";
 }
 
-a { color: var(--a1); text-decoration: none; }
-a:hover { color: var(--a1-hover); }
+/* 全站数值一律等宽对齐：暗底上数字的行间跳动比亮底更明显 */
+table, .kpi, .plat-v, .tp-count { font-variant-numeric: tabular-nums; }
+
+a { color: var(--accent); text-decoration: none; }
+a:hover { color: var(--accent-hover); }
 
 .serif { font-family: var(--sans); }
+
+::selection { background: var(--accent-line); color: var(--ink); }
+
+/* 滚动条：暗底上的默认滚动条是浅灰色，会把右侧切出一条亮缝 */
+* { scrollbar-color: #2C3F50 transparent; scrollbar-width: thin; }
+*::-webkit-scrollbar { width: 10px; height: 10px; }
+*::-webkit-scrollbar-track { background: transparent; }
+*::-webkit-scrollbar-thumb {
+    background: #2C3F50;
+    border: 2px solid transparent;
+    border-radius: 999px;
+    background-clip: content-box;
+}
+*::-webkit-scrollbar-thumb:hover { background: #3D5468; background-clip: content-box; }
 
 /* ============================================================
    2. 应用骨架
    ============================================================ */
+/* 两列两行：侧栏跨两行，顶栏占第 1 行第 2 列，主内容在第 2 行第 2 列。
+   列宽与行高都在 HTML 解析那一刻就固定，侧栏与顶栏由 JS 注入，
+   注入前后主内容的位置与宽度完全一致——不出现"右侧先铺满再缩回"。 */
 .shell {
-    /* 两列（fixed + 1fr）。第一列宽度在 HTML 解析那一刻就固定，
-       侧栏由 JS 注入、注入前后主内容位置与宽度完全一致。
-       这一点在 v4.4 修过一次（换页时右侧先铺满再缩回），
-       v5.0 把 256px 换成 72px，约束不变。 */
     display: grid;
     grid-template-columns: var(--side-w) minmax(0, 1fr);
+    grid-template-rows: var(--top-h) minmax(0, 1fr);
     min-height: 100vh;
     /* 第一列在侧栏注入前是空的，铺上侧栏底色：首帧就是"栏 + 内容"，
-       不会先闪一条灰再从左侧长出来。 */
+       不会先闪一条灰再从左边长出来。 */
     background: linear-gradient(to right,
         var(--side-bg) 0 var(--side-w),
         var(--canvas) var(--side-w) 100%);
-    /* 子项靠上而不是默认 stretch：否则 .side 会被拉成整页高度。 */
     align-items: flex-start;
 }
 
-/* 侧栏：固定 232px 常显。
-   v5.1 撤掉了 72px 轨 + 悬停展开那套——
-   导航是需要随时可读的地图，不该先"摸一下"才看得见入口名。 */
+/* ------------------------------------------------------------------
+   侧栏：固定 222px 常显。
+   导航是随时要读的地图，不是提示卡片——入口名必须一直在。
+   ------------------------------------------------------------------ */
 .side {
     grid-column: 1;
+    grid-row: 1 / -1;
     width: var(--side-w);
     min-width: var(--side-w);
     position: sticky;
     top: 0;
     height: 100vh;
-    background: var(--surface);
-    border-right: 1px solid var(--line);
+    background: var(--nav);
+    border-right: 1px solid var(--line-2);
     display: flex;
     flex-direction: column;
-    /* 宽度恒定，没有展开态，所以是 hidden 而不是 visible：
-       品牌名或"退出登录"在极窄屏上溢出时被裁掉，
+    /* 宽度恒定，没有展开态：极窄屏上溢出的文字被裁掉，
        而不是压到主内容区上面。 */
     overflow: hidden;
     z-index: 40;
 }
 
-/* ---- 品牌：方章 + 全称，始终两行都显示 ---- */
+/* ---- 品牌：方章 + 全称 ---- */
 .side-brand {
     position: relative;
     flex: 0 0 64px;
@@ -237,15 +273,19 @@ a:hover { color: var(--a1-hover); }
     overflow: hidden;
 }
 
+/* 方章用青绿描边 + 极淡青底，而不是实底：
+   实底方块在暗侧栏上是一块最亮的色，会把视线钉死在左上角，
+   而这里只是标识，不该抢首屏。 */
 .side-brand .mark {
     position: absolute;
-    left: 18px;
-    top: 16px;
-    width: 36px;
-    height: 36px;
-    border-radius: var(--r);
-    background: var(--a1);
-    color: #FFFFFF;
+    left: 16px;
+    top: 15px;
+    width: 34px;
+    height: 34px;
+    border-radius: var(--r-sm);
+    background: var(--accent-tint);
+    border: 1px solid var(--accent-line);
+    color: var(--accent);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -256,13 +296,13 @@ a:hover { color: var(--a1-hover); }
 
 .side-brand .name {
     position: absolute;
-    left: 62px;
+    left: 58px;
     top: 50%;
     transform: translateY(-50%);
-    /* 232 - 62 - 12 = 158 可用，留 6px 余量。
-       原来写 158 时"CCR PLATFORM"末字母会顶到侧栏右边缘被裁掉：
-       10px 字号再加 .1em 字距，实际占宽比按字数估的多。 */
-    width: 152px;
+    /* 222 - 58 - 10 = 154 可用，留 6px 余量。
+       "CCR PLATFORM" 12 字符大写英文在 10px + .06em 下约 74px，
+       第二行最长，所以宽度按它定。 */
+    width: 148px;
     font-size: 13px;
     font-weight: 600;
     line-height: 1.3;
@@ -272,14 +312,10 @@ a:hover { color: var(--a1-hover); }
 
 .side-brand .name span {
     display: block;
-    /* 9.5px 是字号阶梯里专给这个副标题的一档，不能再往下取值。
-       切边的原因是字距不是字号：12 个字符的大写英文在 .06em 下约 70px，
-       62 + 70 = 132，离 152 的盒子边界留有余量。
-       .1em 时实测顶穿边界，末字母被侧栏裁掉。 */
     font-size: 10px;
     letter-spacing: .06em;
     text-transform: uppercase;
-    color: var(--muted);
+    color: var(--sub);
     font-family: var(--sans);
     font-weight: 400;
     margin-top: 2px;
@@ -291,36 +327,34 @@ a:hover { color: var(--a1-hover); }
     min-height: 0;
     overflow-y: auto;
     overflow-x: hidden;
-    padding: 6px 0 10px;
+    padding: 8px 0 12px;
 }
 
 /* 分组标题：常显。它是导航里唯一的层级信号，
-   一旦藏起来，14 个入口就成了一串没有段落的菜单项。 */
+   一旦藏起来，16 个入口就成了一串没有段落的菜单项。 */
 .side-nav .grp {
     position: relative;
     display: flex;
     align-items: center;
     height: 22px;
-    margin: 10px 0 2px;
-    padding-left: 22px;
+    margin: 12px 0 2px;
+    padding-left: 20px;
     overflow: hidden;
 }
 
 .side-nav .grp-t {
     font-size: 11px;
     font-weight: 500;
-    letter-spacing: .06em;
+    letter-spacing: .08em;
     color: var(--muted);
     white-space: nowrap;
 }
 
-/* 导航项：图标固定在左，标签固定在其右。
-   不再有"收起时居中、展开时左移"的位移——那是图标轨的做法。 */
 .side-nav a {
     position: relative;
     display: block;
-    height: 42px;
-    margin: 2px 12px;
+    height: 38px;
+    margin: 1px 10px;
     border-radius: var(--r-sm);
     color: var(--sub);
     overflow: hidden;
@@ -330,7 +364,7 @@ a:hover { color: var(--a1-hover); }
 .side-nav a .ico {
     position: absolute;
     top: 50%;
-    left: 14px;
+    left: 12px;
     transform: translateY(-50%);
     width: 18px;
     height: 18px;
@@ -345,7 +379,7 @@ a:hover { color: var(--a1-hover); }
     fill: none;
     stroke: currentColor;
     /* 图标按 24 的画框设计，显示在 18px 时 1.5 的实际描边只有 1.1px，
-       1 倍屏上偏细、和 13px 的文字不成比例。1.7 落到约 1.3px。 */
+       暗底上偏细、和 13px 的文字不成比例。1.7 落到约 1.3px。 */
     stroke-width: 1.7;
     stroke-linejoin: round;
     stroke-linecap: round;
@@ -353,35 +387,61 @@ a:hover { color: var(--a1-hover); }
 
 .side-nav a .t {
     position: absolute;
-    left: 44px;
+    left: 40px;
     top: 50%;
     transform: translateY(-50%);
     font-size: 13px;
     white-space: nowrap;
-    /* 常显。不再有 opacity 过渡——标签一直都在。 */
 }
 
-.side-nav a:hover { background: var(--surface-2); color: var(--ink-2); }
+.side-nav a:hover { background: rgba(255, 255, 255, .045); color: var(--ink-2); }
 .side-nav a:hover .ico { color: var(--text); }
 
-/* 当前页：浅蓝底 + 蓝图标 + 蓝字 + 加粗。
-   232px 的常显侧栏里，这一块色底就是"你在这里"最省事的表达，
-   不必再加左竖条——那会和面板自身的左边线挤在一起。 */
+/* 当前页：青绿左标记 + 选中底色 + 青绿字。
+   左标记是深度导航里最省事的"你在这里"：它不占用行内宽度，
+   也不会像色块那样把一行的明度整体抬高。 */
 .side-nav a.active {
-    background: var(--a1-tint);
-    color: var(--a1);
-    font-weight: 600;
+    background: var(--accent-tint);
+    color: var(--accent);
+    font-weight: 500;
 }
 
-.side-nav a.active .ico { color: var(--a1); }
+.side-nav a.active::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 9px;
+    bottom: 9px;
+    width: 2px;
+    border-radius: 0 2px 2px 0;
+    background: var(--accent);
+}
 
-/* ---- 用户区：头像 + 姓名/角色 + 退出，全部常显 ----
-   232px 里横向塞四样东西会挤成一团（flex 撑满时"退出登录"必然贴边），
-   所以按列排：左边头像竖跨两行，右边上姓名、下角色，退出靠右与角色同行。 */
+.side-nav a.active .ico { color: var(--accent); }
+
+/* 导航项右侧的计数徽标（未读通知等）。由 JS 按需插入。 */
+.side-nav a .badge {
+    position: absolute;
+    right: 12px;
+    top: 50%;
+    transform: translateY(-50%);
+    min-width: 20px;
+    height: 18px;
+    padding: 0 6px;
+    border-radius: 999px;
+    background: var(--bad-bg);
+    color: var(--bad-text);
+    font-family: var(--mono);
+    font-size: 11px;
+    line-height: 18px;
+    text-align: center;
+}
+
+/* ---- 用户区：头像 + 姓名/角色 + 退出 ---- */
 .side-user {
     position: relative;
-    flex: 0 0 64px;
-    height: 64px;
+    flex: 0 0 62px;
+    height: 62px;
     border-top: 1px solid var(--line-2);
     overflow: hidden;
     font-size: var(--fs-micro);
@@ -394,8 +454,9 @@ a:hover { color: var(--a1-hover); }
     width: 32px;
     height: 32px;
     border-radius: 50%;
-    background: var(--a1-tint);
-    color: var(--a1);
+    background: var(--accent-tint);
+    border: 1px solid var(--accent-line);
+    color: var(--accent);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -406,8 +467,8 @@ a:hover { color: var(--a1-hover); }
 .side-user .who {
     position: absolute;
     left: 56px;
-    top: 13px;
-    width: 110px;
+    top: 12px;
+    width: 96px;
     display: flex;
     flex-direction: column;
     min-width: 0;
@@ -427,8 +488,8 @@ a:hover { color: var(--a1-hover); }
 
 .side-user .link-btn {
     position: absolute;
-    right: 12px;
-    bottom: 12px;
+    right: 10px;
+    bottom: 10px;
     font-size: 11px;
 }
 
@@ -438,35 +499,152 @@ a:hover { color: var(--a1-hover); }
     padding: 0;
     font-size: 13px;
     font-family: inherit;
-    color: var(--a1);
+    color: var(--accent);
     cursor: pointer;
     transition: color .14s;
 }
 
 .link-btn:hover {
-    color: var(--a1-hover);
+    color: var(--accent-hover);
     text-decoration: underline;
     text-underline-offset: 3px;
 }
 
 .link-btn:disabled { color: var(--muted); cursor: default; text-decoration: none; }
 
-.side-user .link-btn { font-size: 11px; color: var(--a1); }
-.side-user .link-btn:hover { color: var(--a1-hover); }
+.side-user .link-btn { font-size: 11px; color: var(--sub); }
+.side-user .link-btn:hover { color: var(--accent); }
+
+/* ------------------------------------------------------------------
+   顶栏：面包屑 + 全局搜索 + 页面级小动作。
+   62px 高，底色与侧栏同一档（--nav）——两块是同一个"框架"，
+   主内容才是"纸"。这也是深色界面里唯一能把框架和内容分开的手法。
+   ------------------------------------------------------------------ */
+.topbar {
+    grid-column: 2;
+    grid-row: 1;
+    height: var(--top-h);
+    position: sticky;
+    top: 0;
+    z-index: 30;
+    display: flex;
+    align-items: center;
+    gap: 18px;
+    padding: 0 32px;
+    background: var(--nav);
+    border-bottom: 1px solid var(--line-2);
+}
+
+.tb-crumb {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    font-size: 13px;
+    color: var(--sub);
+}
+
+.tb-crumb .tb-sep { color: #3A4C5D; }
+
+.tb-crumb .tb-here { color: var(--ink-2); font-weight: 500; }
+
+.tb-crumb a { color: var(--sub); }
+.tb-crumb a:hover { color: var(--accent); }
+
+.tb-right {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+/* 顶栏搜索入口：不是输入框而是一个"按下去展开"的按钮形态。
+   常驻输入框在每页都占去 260px，而真正用它的时刻是少数；
+   做成胶囊按钮 + Ctrl+K，既保留入口又能收回那 260px。 */
+.tb-search {
+    display: inline-flex;
+    align-items: center;
+    gap: 9px;
+    height: 34px;
+    padding: 0 10px 0 12px;
+    min-width: 232px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--r-sm);
+    background: var(--input-bg);
+    color: var(--muted);
+    font-family: inherit;
+    font-size: 13px;
+    cursor: pointer;
+    transition: border-color .14s, color .14s;
+}
+
+.tb-search:hover { border-color: var(--control-outline); color: var(--sub); }
+.tb-search:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+.tb-search svg {
+    width: 15px;
+    height: 15px;
+    flex: 0 0 15px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.8;
+}
+
+.tb-search .tb-ph { flex: 1 1 auto; text-align: left; }
+
+.tb-kbd {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--muted);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--r-xs);
+    padding: 0 5px;
+    line-height: 17px;
+}
+
+.tb-icon {
+    width: 34px;
+    height: 34px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: 1px solid transparent;
+    border-radius: var(--r-sm);
+    background: none;
+    color: var(--sub);
+    cursor: pointer;
+    position: relative;
+}
+
+.tb-icon:hover { background: rgba(255, 255, 255, .05); color: var(--ink-2); }
+.tb-icon svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.7; }
+
+.tb-icon .dot {
+    position: absolute;
+    top: 7px;
+    right: 8px;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--bad);
+    box-shadow: 0 0 0 2px var(--nav);
+}
 
 /* ---- 主区 ---- */
 .main {
-    /* 钉死第 2 列：侧栏还没注入时 .main 是第一个子项，
-       不钉会被自动放进第 1 列，宽度塌成 72px。 */
     grid-column: 2;
+    grid-row: 2;
     min-width: 0;
-    padding: 32px 36px 88px;
+    padding: 26px 32px 96px;
     max-width: 1600px;
     background: transparent;
 }
 
 /* 换页时的入场：只动整体一层，不给每个子块加动画——
-   15 页里有表格、图表、弹层，逐块动画会在数据到达时叠加成抖动。 */
+   19 页里有表格、图表、弹层，逐块动画会在数据到达时叠加成抖动。 */
 @media (prefers-reduced-motion: no-preference) {
     .main { animation: ccr-enter .26s cubic-bezier(.2, .7, .3, 1) both; }
 }
@@ -479,14 +657,15 @@ a:hover { color: var(--a1-hover); }
 /* ============================================================
    3. 页头
    ============================================================ */
-/* 页头不再是"章标题 + 底线"，而是标题块：小标签、标题、一句说明，
-   动作区在右。没有底线——面板本身已经把内容分好组了。 */
+/* 页头 = 小标签、大标题、一句说明，动作区在右。
+   常规页标题取 38px：这是"这一页是什么"的唯一锚点，
+   在 1080p 的暗底上，26px 会被下方的表格吃掉。 */
 .page-head {
     display: flex;
     align-items: flex-end;
     justify-content: space-between;
     gap: 24px;
-    margin-bottom: 20px;
+    margin-bottom: 22px;
     flex-wrap: wrap;
 }
 
@@ -494,28 +673,28 @@ a:hover { color: var(--a1-hover); }
     display: inline-flex;
     align-items: center;
     gap: 7px;
-    font-size: var(--fs-micro);
+    font-size: 11px;
     font-weight: 500;
-    letter-spacing: .04em;
-    color: var(--a1);
-    margin-bottom: 8px;
+    letter-spacing: .1em;
+    color: var(--accent);
+    margin-bottom: 9px;
 }
 
 .page-head .eyebrow::before {
     content: "";
-    width: 6px;
-    height: 6px;
-    border-radius: 2px;
-    background: var(--a1);
-    flex: 0 0 6px;
+    width: 5px;
+    height: 5px;
+    border-radius: 1px;
+    background: var(--accent);
+    flex: 0 0 5px;
 }
 
 .page-title {
     font-family: var(--sans);
-    font-size: 26px;
-    line-height: 1.28;
+    font-size: 38px;
+    line-height: 1.18;
     font-weight: 600;
-    letter-spacing: -.02em;
+    letter-spacing: -.025em;
     color: var(--ink);
     margin: 0;
 }
@@ -524,7 +703,7 @@ a:hover { color: var(--a1-hover); }
     font-size: 13px;
     line-height: 1.7;
     color: var(--sub);
-    margin: 6px 0 0;
+    margin: 8px 0 0;
     max-width: 76ch;
 }
 
@@ -532,23 +711,32 @@ a:hover { color: var(--a1-hover); }
     display: flex;
     align-items: center;
     gap: 8px;
-    padding-bottom: 2px;
+    padding-bottom: 4px;
 }
 
 /* 页内切换条 */
+/* 页签：下划线式，不用胶囊分段控件。
+   理由：胶囊的选中态靠一块比容器更亮的底，而这一层底与面板底只差一档，
+   暗底上几乎看不出哪一个是当前页签；下划线用青绿，色相与亮度都跳得出来。
+   另外胶囊把页签收进一个 30px 高的容器里，页签一多就换行成两块，
+   而下划线式可以靠一条贯穿整行的细线把「一排页签」交代清楚。 */
 .tabs {
-    display: inline-flex;
+    display: flex;
     align-items: center;
-    gap: 2px;
+    gap: 0;
     margin-bottom: 18px;
-    padding: 3px;
-    background: var(--surface-3);
-    border-radius: var(--r-sm);
+    padding: 0;
+    background: none;
+    border: 0;
+    border-bottom: 1px solid var(--line-2);
+    border-radius: 0;
     flex-wrap: wrap;
 }
 
 .tabs > button {
-    height: 30px;
+    position: relative;
+    height: 34px;
+    margin-bottom: -1px;
     padding: 0 14px;
     font-family: inherit;
     font-size: 13px;
@@ -556,9 +744,10 @@ a:hover { color: var(--a1-hover); }
     color: var(--sub);
     background: none;
     border: 0;
-    border-radius: var(--r-xs);
+    border-bottom: 2px solid transparent;
+    border-radius: 0;
     cursor: pointer;
-    transition: background-color .14s, color .14s;
+    transition: color .14s, border-color .14s;
     white-space: nowrap;
 }
 
@@ -566,28 +755,42 @@ a:hover { color: var(--a1-hover); }
 
 .tabs > button.on,
 .tabs > button[aria-selected="true"] {
-    color: var(--ink);
-    background: var(--surface);
-    box-shadow: var(--shadow-1);
+    color: var(--accent);
+    background: none;
+    border-bottom-color: var(--accent);
+    box-shadow: none;
 }
+
+/* 页签上的计数（未读数）：贴在下划线式页签右侧的一个小数字，
+   不是胶囊——胶囊会把「我的通知」变成两个可点的东西。 */
+.tabs > button .tab-n {
+    margin-left: 6px;
+    font-size: 11px;
+    font-weight: 400;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+}
+
+.tabs > button.on .tab-n { color: var(--accent); }
+.tabs > button .tab-n:empty { display: none; }
 
 /* ============================================================
    4. 分节（面板）
    ============================================================ */
-/* 一节 = 一块白面板。v4.x 的"不画盒子"在 v5.0 反转：
-   数据块之间需要明确的边界，读者才能快速跳过不关心的一段。 */
+/* 一节 = 一块面板。深色界面的分节靠"比画布亮一档"的底色 + 1px 边线，
+   不靠阴影：暗底上的阴影只有在该暗的地方才看得见，起不到分节作用。 */
 .card {
     background: var(--surface);
     border: 1px solid var(--line);
     border-radius: var(--r-lg);
-    padding: 20px 22px;
+    padding: 18px 20px 20px;
     margin-bottom: 16px;
-    box-shadow: var(--shadow-1);
+    box-shadow: none;
 }
 
 .card-title {
     font-family: var(--sans);
-    font-size: 15px;
+    font-size: 16px;
     line-height: 1.4;
     font-weight: 600;
     letter-spacing: -.01em;
@@ -609,6 +812,18 @@ a:hover { color: var(--a1-hover); }
     color: var(--sub);
 }
 
+/* 面板右上角的次要动作（"全部课题 ›"这类） */
+.card-title .more {
+    margin-left: auto;
+    font-size: 12px;
+    font-weight: 400;
+    color: var(--sub);
+    text-decoration: none;
+    white-space: nowrap;
+}
+
+.card-title .more:hover { color: var(--accent); }
+
 .caption {
     margin: 10px 0 0;
     font-size: var(--fs-note);
@@ -622,16 +837,10 @@ a:hover { color: var(--a1-hover); }
 /* ============================================================
    5. 度量（数带）
    ============================================================ */
-/* 数带 = 一组并列的磁贴。每项自带边界，所以即使落在画布上也读得懂；
+/* 数带 = 一组并列的磁贴。每项自带边界，落在画布上也读得懂；
    落在面板里时由 .card .kpi 去掉一层边界，避免嵌套盒子。 */
 .kpis {
     display: grid;
-    /* 默认 4 列。项数少时由 .k2 / .k3 覆盖成更少的列，
-       项数多时由 .k5 覆盖成 5 列。
-       v6.0 之前默认 4 列、不复用 2 项的情况：概览页「队列与评分」只有 2 项，
-       右边两格永远空着，看着像"数据没加载全"。现在 2 项就排 2 列，
-       每行都填满；代价是上下两条数带的磁贴宽度不同——但"空两格"比
-       "磁贴宽度差 20px"更显眼，取舍取前者。 */
     grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 12px;
     margin: 0;
@@ -645,7 +854,7 @@ a:hover { color: var(--a1-hover); }
     background: var(--surface);
     border: 1px solid var(--line);
     border-radius: var(--r-lg);
-    box-shadow: var(--shadow-1);
+    box-shadow: none;
 }
 
 /* 面板里的数带：去掉各自的边框与底，改成一排等分格 */
@@ -696,14 +905,14 @@ a:hover { color: var(--a1-hover); }
     text-overflow: ellipsis;
 }
 
-/* 度量值：比例字 + 等宽数字。v4.x 用纯等宽，数字在大字号下像代码；
-   这里保留 tabular-nums 的对齐，但字形回到界面字体。 */
+/* 度量值：比例字 + 等宽数字。暗底上大号等宽数字像代码，
+   所以字形回到界面字体，只保留 tabular-nums 的对齐。 */
 .kpi .v {
     font-family: var(--sans);
     font-variant-numeric: tabular-nums;
     font-feature-settings: "tnum";
-    font-size: 28px;
-    line-height: 1.15;
+    font-size: 26px;
+    line-height: 1.12;
     font-weight: 600;
     letter-spacing: -.02em;
     color: var(--ink);
@@ -712,7 +921,7 @@ a:hover { color: var(--a1-hover); }
 
 .kpi .v .unit,
 .kpi .v small {
-    font-size: 13px;
+    font-size: 12px;
     font-weight: 400;
     color: var(--sub);
     letter-spacing: 0;
@@ -720,7 +929,7 @@ a:hover { color: var(--a1-hover); }
 }
 
 .kpi .d {
-    font-size: var(--fs-note);
+    font-size: var(--fs-micro);
     color: var(--sub);
     margin-top: 6px;
     line-height: 1.5;
@@ -729,6 +938,26 @@ a:hover { color: var(--a1-hover); }
 .kpi .d.down { color: var(--bad-text); }
 .kpi .d.up { color: var(--ok-text); }
 
+/* 迷你趋势线：只在真正拿到序列时渲染（见规范 §1 末尾）。
+   用 1px 折线不加填充——填充会在暗底上变成一块发光的云，
+   把旁边的数值压下去。 */
+.kpi .spark {
+    display: block;
+    width: 100%;
+    height: 26px;
+    margin-top: 6px;
+    overflow: visible;
+}
+
+.kpi .spark polyline {
+    fill: none;
+    stroke: var(--accent);
+    stroke-width: 1.4;
+    stroke-linejoin: round;
+    stroke-linecap: round;
+    vector-effect: non-scaling-stroke;
+}
+
 /* ============================================================
    6. 表格
    ============================================================ */
@@ -736,20 +965,20 @@ table {
     width: 100%;
     border-collapse: separate;
     border-spacing: 0;
-    font-size: 14px;
+    font-size: 13px;
     background: transparent;
 }
 
 thead th {
     text-align: left;
     font-family: var(--sans);
-    font-size: var(--fs-micro);
+    font-size: 12px;
     font-weight: 600;
     letter-spacing: .02em;
     color: var(--sub);
     height: 34px;
     padding: 0 14px;
-    background: var(--surface-2);
+    background: var(--surface-raised);
     border-bottom: 1px solid var(--line);
     white-space: nowrap;
     vertical-align: middle;
@@ -760,10 +989,10 @@ thead th:last-child { padding-right: 12px; border-radius: 0 var(--r-xs) var(--r-
 
 /* ---- 论文型表格：三线表表头
    只对研究场景的表格（Table 1、队列结果、图表分档、变量字典等）生效，
-   后台列表（ETL 任务、通知、权限、课题清单等）保持默认浅灰底不变。
-
-   覆盖内容：去掉浅灰底、去掉首末圆角、顶线 + 表头下线。
-   行间线和底线留给各页面自己处理（baseline 的分组行、charts 的 bucket 行都有自己的逻辑）。 */
+   后台列表（ETL 任务、通知、权限、课题清单等）保持默认底色不变。
+   暗底上的三线表用"上下各一条亮线、表头无底色"表达，
+   上下线的颜色取 --line-strong 而不是 --ink：纯白线在表头上过重，
+   会把表头那一行变成一条明亮的横杠。 */
 .t1-table thead th,
 .bucket-table thead th,
 .cat-table thead th,
@@ -773,10 +1002,10 @@ thead th:last-child { padding-right: 12px; border-radius: 0 var(--r-xs) var(--r-
 .def-table thead th,
 .paper-table thead th {
     background: transparent !important;
-    border-top: 1.5px solid var(--ink-2);
-    border-bottom: 1.5px solid var(--ink-2);
+    border-top: 1px solid var(--line-strong);
+    border-bottom: 1px solid var(--line-strong);
     border-radius: 0 !important;
-    color: var(--ink);
+    color: var(--ink-2);
     letter-spacing: .02em;
     font-size: 12px;
     height: auto;
@@ -805,7 +1034,7 @@ thead th:last-child { padding-right: 12px; border-radius: 0 var(--r-xs) var(--r-
 }
 
 tbody td {
-    padding: 11px 14px;
+    padding: 10px 14px;
     color: var(--text-2);
     border-bottom: 1px solid var(--line-2);
     vertical-align: middle;
@@ -816,7 +1045,11 @@ tbody td:first-child { padding-left: 12px; }
 tbody td:last-child { padding-right: 12px; }
 tbody tr:last-child td { border-bottom: none; }
 tbody tr { transition: background-color .1s; }
-tbody tr:hover td { background: var(--surface-2); }
+tbody tr:hover td { background: rgba(255, 255, 255, .028); }
+
+/* 选中行：底色抬一档 + 左侧青绿标记，与 hover 区分开 */
+tbody tr.is-sel td { background: var(--accent-tint-2); }
+tbody tr.is-sel td:first-child { box-shadow: inset 2px 0 0 var(--accent); }
 
 td.num, th.num { text-align: right; }
 
@@ -840,8 +1073,10 @@ td.num, th.num { text-align: right; }
 /* ============================================================
    7. 状态与标签
    ============================================================ */
-/* 状态用软胶囊：底色极浅、文字深、前面一个点。
-   点承担"一眼扫"的任务，文字承担"读"的任务——两者都有，才既快又准。 */
+/* 状态用软胶囊：底色极浅、文字亮、前面一个点。
+   点承担"一眼扫"的任务，文字承担"读"的任务——两者都有，才既快又准。
+   暗底上的软胶囊不能靠"更白"来区分，只能靠色相；所以底色一律取
+   语义色的 13% 透明度，文字取该色相的高明度档。 */
 .tag {
     display: inline-flex;
     align-items: center;
@@ -853,7 +1088,7 @@ td.num, th.num { text-align: right; }
     line-height: 1;
     border-radius: 999px;
     background: var(--surface-3);
-    color: var(--sub);
+    color: var(--text-2);
     white-space: nowrap;
     vertical-align: middle;
 }
@@ -867,8 +1102,8 @@ td.num, th.num { text-align: right; }
     background: currentColor;
 }
 
-.tag-blue   { background: var(--a1-tint); color: var(--a1-hover); }
-.tag-teal   { background: #E4F2EF; color: #0F6157; }
+.tag-blue   { background: rgba(124, 175, 241, .14); color: #A8CCF5; }
+.tag-teal   { background: var(--accent-tint); color: var(--accent); }
 .tag-green  { background: var(--ok-bg); color: var(--ok-text); }
 .tag-amber  { background: var(--warn-bg); color: var(--warn-text); }
 .tag-red    { background: var(--bad-bg); color: var(--bad-text); }
@@ -888,8 +1123,8 @@ td.num, th.num { text-align: right; }
     white-space: nowrap;
 }
 
-.chip-navy { border-color: var(--a1-line); color: var(--a1); background: var(--a1-tint-2); }
-.chip-ok { border-color: #C2E0D3; color: var(--ok-text); background: var(--ok-bg); }
+.chip-navy { border-color: var(--accent-line); color: var(--accent); background: var(--accent-tint-2); }
+.chip-ok { border-color: rgba(94, 216, 168, .34); color: var(--ok-text); background: var(--ok-bg); }
 
 /* ============================================================
    8. 按钮
@@ -903,7 +1138,7 @@ td.num, th.num { text-align: right; }
     font-family: inherit;
     font-weight: 500;
     color: var(--text);
-    background: var(--surface);
+    background: var(--surface-raised);
     border: 1px solid var(--line-strong);
     border-radius: var(--r-sm);
     cursor: pointer;
@@ -918,47 +1153,46 @@ td.num, th.num { text-align: right; }
 .btn:hover,
 .btn-sm:hover,
 .btn-xs:hover {
-    background: var(--surface-2);
-    border-color: #C3CCD7;
-    color: var(--ink-2);
+    background: #1B2B3A;
+    border-color: var(--control-outline);
+    color: var(--ink);
 }
 
 .btn:active,
 .btn-sm:active,
-.btn-xs:active { background: var(--surface-3); }
+.btn-xs:active { background: #16232F; }
 
 .btn:focus-visible,
 .btn-sm:focus-visible,
 .btn-xs:focus-visible {
     outline: none;
-    box-shadow: 0 0 0 3px var(--a1-ring);
+    box-shadow: 0 0 0 3px var(--accent-ring);
 }
 
-/* 主操作：实底蓝。尺寸比次操作大两档（高度 +4 / 内边距 +4 / 字重 600），
-   三处同时变化，1 倍屏上才不会读成"同一个按钮的另一种颜色"。
-   v5.8：加极淡蓝投影——不是"凸起来"，只是让它从纯平贴纸变成
-   "有重量的操作按钮"，与画布底纹和面板阴影形成三层梯度 */
+/* 主操作：青绿实底 + 深墨字。深色界面里"主操作"必须是全页最亮的一块，
+   因为暗底上再也借不到"更白"这个信号。文字用 #082723 而不是白：
+   青绿底上放白字只有 1.1:1，放墨绿字有 10.2:1。 */
 .btn-primary {
-    background: var(--a1);
-    border-color: var(--a1);
-    color: #FFFFFF;
+    background: var(--action-primary);
+    border-color: var(--action-primary);
+    color: var(--accent-ink);
     font-weight: 600;
-    box-shadow: 0 1px 2px rgba(26, 92, 151, .25), 0 0 0 1px rgba(26, 92, 151, .15);
+    box-shadow: 0 0 0 1px rgba(112, 229, 205, .18), 0 2px 10px rgba(100, 228, 203, .16);
 }
 
 .btn.btn-primary { height: 38px; padding: 0 18px; font-size: 14px; }
 
 .btn-primary:hover {
-    background: var(--a1-hover);
-    border-color: var(--a1-hover);
-    color: #FFFFFF;
-    box-shadow: 0 2px 4px rgba(26, 80, 127, .3), 0 0 0 1px rgba(26, 80, 127, .2);
+    background: #8BF0DC;
+    border-color: #8BF0DC;
+    color: var(--accent-ink);
+    box-shadow: 0 0 0 1px rgba(139, 240, 220, .26), 0 3px 16px rgba(100, 228, 203, .26);
 }
 
 .btn-primary:active {
-    background: var(--a1-active);
-    border-color: var(--a1-active);
-    box-shadow: 0 1px 1px rgba(26, 64, 102, .2), 0 0 0 1px rgba(26, 64, 102, .3);
+    background: #4FD0B8;
+    border-color: #4FD0B8;
+    box-shadow: 0 0 0 1px rgba(79, 208, 184, .3);
 }
 
 .btn-primary:disabled,
@@ -968,6 +1202,7 @@ td.num, th.num { text-align: right; }
     background: var(--surface-3);
     border-color: var(--line);
     color: var(--muted);
+    box-shadow: none;
     cursor: not-allowed;
 }
 
@@ -978,6 +1213,20 @@ td.num, th.num { text-align: right; }
 .btn-block { width: 100%; }
 
 .page-head .btn { height: 34px; padding: 0 14px; font-size: 13px; }
+
+/* 危险操作：只有明确的动词与影响对象时才用（规范 §3「页头与按钮」）。
+   暗底上不用红底，用红字 + 红边——红底块在暗界面里太像报错横幅。 */
+.btn-danger {
+    background: var(--bad-bg);
+    border-color: rgba(255, 153, 149, .34);
+    color: var(--bad-text);
+}
+
+.btn-danger:hover {
+    background: rgba(255, 153, 149, .2);
+    border-color: var(--bad);
+    color: #FFC9C6;
+}
 
 /* ============================================================
    9. 表单
@@ -1025,13 +1274,16 @@ td.num, th.num { text-align: right; }
 
 .legend-note:empty { display: none; }
 
-/* 控件边框比分隔线深一档：白底 + --line 围合时读者看不到边界。
-   控件底用纯白，画布是浅灰，所以控件本身已经"浮"了一档。 */
+/* 控件底比面板再深一档（--input-bg = #0C1520）：
+   深色界面里输入框"凹进去"比"凸出来"更符合直觉，
+   而且凹槽底让输入的字有一个稳定的暗背景，不随面板底色变化。 */
 .field input[type=text],
 .field input[type=password],
 .field input[type=number],
 .field input[type=date],
 .field input[type=search],
+.field input[type=datetime-local],
+.field input[type=time],
 .field select,
 .field textarea,
 .form-input {
@@ -1040,9 +1292,9 @@ td.num, th.num { text-align: right; }
     padding: 0 11px;
     font-size: 13px;
     font-family: inherit;
-    color: var(--text);
+    color: var(--ink-2);
     background: var(--input-bg);
-    border: 1px solid var(--line-strong);
+    border: 1px solid var(--control-outline);
     border-radius: var(--r-sm);
     outline: none;
     transition: border-color .14s, box-shadow .14s;
@@ -1078,19 +1330,21 @@ td.num, th.num { text-align: right; }
     padding-right: 30px;
 }
 
+.field select option { background: var(--surface); color: var(--ink-2); }
+
 .field input:focus,
 .field select:focus,
 .field textarea:focus,
 .form-input:focus {
-    border-color: var(--a1);
-    box-shadow: 0 0 0 3px var(--a1-ring);
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-ring);
 }
 
 .field input:focus-visible,
 .field select:focus-visible,
 .field textarea:focus-visible,
 .form-input:focus-visible {
-    outline: 2px solid var(--a1);
+    outline: 2px solid var(--accent);
     outline-offset: 1px;
 }
 
@@ -1099,7 +1353,17 @@ td.num, th.num { text-align: right; }
 
 .field input:disabled,
 .field select:disabled,
-.field textarea:disabled { background: var(--surface-2); color: var(--muted); }
+.field textarea:disabled {
+    background: var(--surface-2);
+    border-color: var(--line);
+    color: var(--muted);
+}
+
+/* 日期控件的日历图标：暗底上默认是黑图标，看不见 */
+.field input::-webkit-calendar-picker-indicator {
+    filter: invert(.72);
+    cursor: pointer;
+}
 
 .range { display: flex; align-items: center; gap: 6px; }
 .range > span { font-size: 12px; color: var(--muted); flex: 0 0 auto; }
@@ -1115,10 +1379,11 @@ td.num, th.num { text-align: right; }
     cursor: pointer;
 }
 
-.chk input[type=checkbox] {
+.chk input[type=checkbox],
+.chk input[type=radio] {
     width: 14px;
     height: 14px;
-    accent-color: var(--a1);
+    accent-color: var(--accent);
     margin: 0;
 }
 
@@ -1252,8 +1517,9 @@ td.num, th.num { text-align: right; }
 /* ============================================================
    10. 提示条
    ============================================================ */
-/* 一条提示 = 一张浅底条 + 左侧色标。比 v4.x 多了一点圆角与底色差，
-   因为在浅灰画布上"只有一条左线"会漂得没有边界。 */
+/* 一条提示 = 一张浅底条 + 左侧色标。
+   暗底上的提示条不能是"白卡"，只能是"带色偏的深条"，
+   否则一个提示就把整页的亮度基调拔掉了。 */
 .notice {
     display: flex;
     align-items: flex-start;
@@ -1265,16 +1531,16 @@ td.num, th.num { text-align: right; }
     color: var(--text-2);
     background: var(--surface);
     border: 1px solid var(--line);
-    border-left: 3px solid var(--a1);
+    border-left: 3px solid var(--accent);
     border-radius: var(--r-xs);
-    box-shadow: var(--shadow-1);
+    box-shadow: none;
 }
 
 .notice > .k {
     flex: 0 0 auto;
     font-size: var(--fs-micro);
     font-weight: 600;
-    color: var(--a1);
+    color: var(--accent);
     padding-top: 1px;
     white-space: nowrap;
 }
@@ -1282,15 +1548,15 @@ td.num, th.num { text-align: right; }
 .notice > .b { flex: 1 1 auto; min-width: 0; }
 .notice b { font-weight: 600; color: var(--ink); }
 
-.notice.n-warn { background: var(--warn-bg); border-color: #F1E1C6; border-left-color: var(--warn); }
+.notice.n-warn { background: rgba(255, 199, 130, .07); border-color: rgba(255, 199, 130, .22); border-left-color: var(--warn); }
 .notice.n-warn > .k,
 .notice.n-warn b { color: var(--warn-text); }
 
-.notice.n-bad { background: var(--bad-bg); border-color: #F2D9D7; border-left-color: var(--bad); }
+.notice.n-bad { background: rgba(255, 153, 149, .07); border-color: rgba(255, 153, 149, .22); border-left-color: var(--bad); }
 .notice.n-bad > .k,
 .notice.n-bad b { color: var(--bad-text); }
 
-.notice.n-info { background: var(--a1-tint-2); border-color: var(--a1-line); border-left-color: var(--a1); }
+.notice.n-info { background: var(--accent-tint-2); border-color: var(--accent-line); border-left-color: var(--accent); }
 
 /* ============================================================
    11. 空状态
@@ -1364,7 +1630,7 @@ td.num, th.num { text-align: right; }
     text-decoration: none;
 }
 
-.mw-name:hover { color: var(--a1); text-decoration: underline; text-underline-offset: 3px; }
+.mw-name:hover { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
 
 /* ============================================================
    12. 进度
@@ -1382,7 +1648,7 @@ td.num, th.num { text-align: right; }
     display: block;
     height: 100%;
     border-radius: 999px;
-    background: var(--a1);
+    background: var(--accent);
 }
 
 .stepdots {
@@ -1400,7 +1666,7 @@ td.num, th.num { text-align: right; }
     background: var(--surface-3);
 }
 
-.stepdots > i.on { background: var(--a1); }
+.stepdots > i.on { background: var(--accent); }
 
 .stepdots > b {
     margin-left: 5px;
@@ -1417,12 +1683,11 @@ td.num, th.num { text-align: right; }
     position: relative;
     height: 330px;
     padding: 4px 0 0;
-    /* 图表区极淡网格：比 body 画布的网格稍密（16px vs 24px）、
-       稍深（3% vs 2.2%）——让图表区在白底面板里有"仪器读数"的坐标感，
-       与画布底纹形成层次感 */
+    /* 图表区极淡网格：比画布的网格稍密（16px vs 24px），
+       让图在面板里有"仪器读数"的坐标感。 */
     background-image:
-        linear-gradient(rgba(26, 92, 151, .035) 1px, transparent 1px),
-        linear-gradient(90deg, rgba(26, 92, 151, .035) 1px, transparent 1px);
+        linear-gradient(rgba(100, 228, 203, .03) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(100, 228, 203, .03) 1px, transparent 1px);
     background-size: 16px 16px;
 }
 
@@ -1445,54 +1710,59 @@ td.num, th.num { text-align: right; }
     border-radius: 2px;
     margin-right: 6px;
     vertical-align: middle;
-    background: var(--a1);
+    background: var(--accent);
 }
 
 /* ============================================================
    14. 登录
    ============================================================ */
-/* 左侧是深蓝封面、右侧是白底表单。不居中放一张白卡——
-   那是最容易被读成"模板生成"的登录形态。 */
+/* 左侧是深色特征曲面封面、右侧是表单。
+   不居中放一张卡片——那是最容易被读成"模板生成"的登录形态。 */
 .login-wrap {
     min-height: 100vh;
     display: grid;
-    grid-template-columns: minmax(0, 1.1fr) minmax(400px, .9fr);
-    background: var(--surface);
+    grid-template-columns: minmax(0, 1.15fr) minmax(400px, .85fr);
+    background: var(--canvas);
 }
 
 .login-aside {
     position: relative;
     overflow: hidden;
-    background: var(--a1-active);
-    color: #E8F0FA;
+    background:
+        radial-gradient(120% 90% at 78% 22%, rgba(100, 228, 203, .16) 0%, rgba(100, 228, 203, 0) 58%),
+        linear-gradient(160deg, #0D1A24 0%, #0A1219 100%);
+    color: var(--text-2);
     padding: 48px 56px 40px;
     display: flex;
     flex-direction: column;
+    border-right: 1px solid var(--line-2);
 }
 
-/* 封面底纹：同心细环。极低对比，只让深底不"死"，
+/* 封面底纹：等距细网格。极低对比，只让深底不"死"，
    不参与任何信息表达，也不做成渐变。 */
-.login-aside::before,
-.login-aside::after {
+.login-aside::before {
     content: "";
     position: absolute;
-    border-radius: 50%;
-    border: 1px solid rgba(255, 255, 255, .06);
+    inset: 0;
+    background-image:
+        linear-gradient(rgba(100, 228, 203, .055) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(100, 228, 203, .055) 1px, transparent 1px);
+    background-size: 44px 44px;
+    mask-image: radial-gradient(90% 70% at 60% 40%, #000 20%, transparent 78%);
+    -webkit-mask-image: radial-gradient(90% 70% at 60% 40%, #000 20%, transparent 78%);
     pointer-events: none;
 }
 
-.login-aside::before {
-    width: 620px;
-    height: 620px;
-    right: -220px;
-    top: -180px;
-}
-
 .login-aside::after {
-    width: 920px;
-    height: 920px;
-    right: -360px;
-    top: -330px;
+    content: "";
+    position: absolute;
+    width: 760px;
+    height: 760px;
+    right: -300px;
+    bottom: -420px;
+    border-radius: 50%;
+    border: 1px solid rgba(100, 228, 203, .12);
+    pointer-events: none;
 }
 
 .login-aside .top {
@@ -1501,35 +1771,36 @@ td.num, th.num { text-align: right; }
     align-items: center;
     gap: 10px;
     font-size: 13px;
-    color: rgba(255, 255, 255, .72);
+    color: var(--sub);
 }
 
 .login-aside .top .mark {
     width: 32px;
     height: 32px;
     border-radius: var(--r-sm);
-    background: rgba(255, 255, 255, .12);
+    background: var(--accent-tint);
+    border: 1px solid var(--accent-line);
     display: flex;
     align-items: center;
     justify-content: center;
     font-family: var(--sans);
     font-size: 14px;
     font-weight: 600;
-    color: #FFFFFF;
+    color: var(--accent);
 }
 
 .login-aside .mid {
     position: relative;
     margin: auto 0;
     padding-bottom: 20px;
-    max-width: 460px;
+    max-width: 480px;
 }
 
 .login-aside .cap {
     position: relative;
     font-size: var(--fs-micro);
-    letter-spacing: .08em;
-    color: #9CC0E0;
+    letter-spacing: .1em;
+    color: var(--accent);
     margin-bottom: 16px;
 }
 
@@ -1537,10 +1808,10 @@ td.num, th.num { text-align: right; }
     position: relative;
     font-family: var(--sans);
     font-size: 38px;
-    line-height: 1.4;
+    line-height: 1.32;
     font-weight: 600;
-    letter-spacing: -.02em;
-    color: #FFFFFF;
+    letter-spacing: -.025em;
+    color: var(--ink);
     margin: 0;
 }
 
@@ -1549,15 +1820,16 @@ td.num, th.num { text-align: right; }
     width: 40px;
     height: 3px;
     border-radius: 2px;
-    background: #9CC0E0;
+    background: var(--accent);
     margin: 26px 0 20px;
+    box-shadow: 0 0 18px rgba(100, 228, 203, .55);
 }
 
 .login-aside .desc {
     position: relative;
     font-size: 13px;
     line-height: 1.9;
-    color: rgba(230, 242, 240, .72);
+    color: var(--sub);
     max-width: 400px;
     margin: 0;
 }
@@ -1568,17 +1840,17 @@ td.num, th.num { text-align: right; }
     gap: 44px;
     margin-top: 36px;
     padding-top: 20px;
-    border-top: 1px solid rgba(255, 255, 255, .12);
+    border-top: 1px solid var(--line-2);
 }
 
-.login-aside .facts div { font-size: var(--fs-micro); color: rgba(230, 242, 240, .56); line-height: 1.8; }
+.login-aside .facts div { font-size: var(--fs-micro); color: var(--sub); line-height: 1.8; }
 
 .login-aside .facts b {
     display: block;
     font-family: var(--sans);
     font-size: 14px;
     font-weight: 600;
-    color: #FFFFFF;
+    color: var(--ink);
     letter-spacing: 0;
     margin-bottom: 5px;
 }
@@ -1604,8 +1876,8 @@ td.num, th.num { text-align: right; }
 .login-card .cap {
     font-size: var(--fs-micro);
     font-weight: 500;
-    letter-spacing: .06em;
-    color: var(--a1);
+    letter-spacing: .08em;
+    color: var(--accent);
     margin-bottom: 8px;
 }
 
@@ -1657,7 +1929,7 @@ td.num, th.num { text-align: right; }
     content: "·";
     margin: 0 7px;
     /* 分隔点纯装饰，不承载信息，所以可以是浅色 */
-    color: var(--line-strong);
+    color: #35485A;
 }
 
 /* ============================================================
@@ -1666,7 +1938,8 @@ td.num, th.num { text-align: right; }
 .modal-mask {
     position: fixed;
     inset: 0;
-    background: rgba(11, 19, 28, .46);
+    background: rgba(4, 8, 12, .66);
+    backdrop-filter: blur(2px);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -1747,8 +2020,16 @@ td.num, th.num { text-align: right; }
    17. 自适应
    ============================================================ */
 @media (max-width: 1280px) {
-    .main { padding: 28px 26px 72px; }
+    .main { padding: 24px 26px 80px; }
     .kpis { grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .topbar { padding: 0 26px; }
+    .tb-search { min-width: 196px; }
+}
+
+@media (max-width: 1080px) {
+    .tb-search .tb-ph,
+    .tb-search .tb-kbd { display: none; }
+    .tb-search { min-width: 0; width: 34px; padding: 0; justify-content: center; }
 }
 
 @media (max-width: 1020px) {
@@ -1757,17 +2038,29 @@ td.num, th.num { text-align: right; }
     .login-main { padding: 40px 24px; }
 }
 
-/* 窄屏降级：图标轨变成顶部横条。不是设计目标，只保证可用。 */
+/* 窄屏降级：侧栏收成顶部横条，顶栏与横条合并成一条。
+   这不是设计目标，只保证可用——所以横条里只留图标，
+   当前页单独展开成"图标 + 文字"，让人知道自己在哪。 */
 @media (max-width: 980px) {
     .shell {
         grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: 56px auto;
+        background: var(--nav);
+    }
+
+    .main {
+        grid-column: 1;
+        grid-row: 2;
+        padding: 18px 16px 56px;
         background: var(--canvas);
     }
 
-    .main { grid-column: 1; padding: 20px 16px 56px; }
+    /* 顶栏在窄屏取消常驻：横条已经占掉一行，再叠一行就吃掉首屏 */
+    .topbar { display: none; }
 
     .side {
         grid-column: 1;
+        grid-row: 1;
         width: 100%;
         min-width: 0;
         height: 56px;
@@ -1775,11 +2068,11 @@ td.num, th.num { text-align: right; }
         flex-direction: row;
         align-items: center;
         border-right: 0;
-        border-bottom: 1px solid var(--line);
+        border-bottom: 1px solid var(--line-2);
     }
 
     .side-brand { flex: 0 0 56px; height: 56px; border-bottom: 0; }
-    .side-brand .mark { left: 12px; top: 12px; width: 32px; height: 32px; border-radius: var(--r-sm); }
+    .side-brand .mark { left: 11px; top: 11px; width: 34px; height: 34px; }
     .side-brand .name { display: none; }
 
     .side-nav {
@@ -1809,10 +2102,10 @@ td.num, th.num { text-align: right; }
     }
 
     .side-nav a .t { display: none; }
+    .side-nav a .badge { display: none; }
+    .side-nav a.active::before { display: none; }
 
-    /* 横条里只放图标的话，读者连自己在哪一页都认不出——
-       所以当前页单独展开成"图标 + 文字"，宽度由内容决定。
-       这是全站唯一一处标签随页面变化的布局，仅在 980px 以下生效。 */
+    /* 当前页单独展开：横条里只放图标的话，读者连自己在哪一页都认不出 */
     .side-nav a.active {
         width: auto;
         flex: 0 0 auto;
@@ -1821,7 +2114,7 @@ td.num, th.num { text-align: right; }
     }
 
     .side-nav a.active .ico {
-        left: 12px;
+        left: 11px;
         transform: translateY(-50%);
     }
 
@@ -1846,10 +2139,10 @@ td.num, th.num { text-align: right; }
     .side-user .who,
     .side-user .link-btn { display: none; }
 
-    .page-title { font-size: 22px; }
-    .card { padding: 16px 14px; border-radius: var(--r); }
-    /* 窄屏数带排两列。单列时四个磁贴就占满整屏，首屏看不到下面真正的内容；
-       两列（每格约 380px）仍放得下「1.95 亿」这样的值。 */
+    .page-title { font-size: 26px; }
+    .page-head { margin-bottom: 16px; }
+    .card { padding: 15px 14px; border-radius: var(--r); }
+    /* 窄屏数带排两列。单列时四个磁贴就占满整屏，首屏看不到下面真正的内容。 */
     .kpis,
     .kpis.k2,
     .kpis.k3,
@@ -1866,9 +2159,6 @@ td.num, th.num { text-align: right; }
    18. 加载骨架
    异步页在接口返回前会是空的。骨架回答"这里马上有东西"，
    不是装饰。形态必须与真实内容同构，否则数据到达时整页跳一次。
-
-   v5.0 的骨架底改到 --surface-3（比 v4.x 的线色深一档）：
-   白面板上 --line-2 几乎与底色同色，骨架看不见。
    ============================================================ */
 .sk {
     display: block;
@@ -1878,6 +2168,8 @@ td.num, th.num { text-align: right; }
     border-radius: var(--r-xs);
 }
 
+/* 扫光在暗底上要改成"一小块更亮的暗色"，不能是白色：
+   白色扫光在深色面板上像一根灯管划过。 */
 .sk::after {
     content: "";
     position: absolute;
@@ -1885,7 +2177,7 @@ td.num, th.num { text-align: right; }
     transform: translateX(-100%);
     background: linear-gradient(90deg,
         rgba(255, 255, 255, 0) 0%,
-        rgba(255, 255, 255, .85) 50%,
+        rgba(160, 200, 225, .07) 50%,
         rgba(255, 255, 255, 0) 100%);
     animation: sk-sweep 1.5s cubic-bezier(.4, 0, .2, 1) infinite;
 }
@@ -1910,7 +2202,7 @@ td.num, th.num { text-align: right; }
     border-bottom: 1px solid var(--line-2);
 }
 
-.sk-tr:first-child { border-bottom-color: var(--line); background: var(--surface-2); }
+.sk-tr:first-child { border-bottom-color: var(--line); background: var(--surface-raised); }
 .sk-td { height: 9px; flex: 0 0 auto; }
 
 .sk-p { height: 9px; margin-bottom: 11px; }
@@ -1923,9 +2215,8 @@ td.num, th.num { text-align: right; }
 }
 
 /* ============================================================
-   主题页 · 数据集与跨课题联合分析（批次 2）
+   19. 主题页 · 数据集与跨课题联合分析
    ------------------------------------------------------------
-   这一组只服务于主题详情的后两段（数据集 / 联合分析）。
    合并结果的「三个数字」必须并排且等宽：它们是口径对照的核心，
    排成一行小字时读者会只记住最后一个数。
    ============================================================ */
@@ -1982,7 +2273,6 @@ td.num, th.num { text-align: right; }
 
 .tp-count .v {
     display: block;
-    /* 19px 在规范阶梯内（19/22），20px 属越界值，会卡住字号审计 */
     font-size: 19px;
     font-weight: 600;
     color: var(--ink);
@@ -2023,7 +2313,7 @@ td.num, th.num { text-align: right; }
     .tp-counts { grid-template-columns: 1fr; }
 }
 
-/* 研究流程里的「计划完成日期」（批次 2）
+/* 研究流程里的「计划完成日期」
    ------------------------------------------------------------
    它和「标记为完成」并排在同一行动作区，必须视觉上分开：
    一个是计划、一个是事实。给一条竖线 + 浅底把它隔开，
@@ -2044,12 +2334,12 @@ td.num, th.num { text-align: right; }
 .step-plan input[type="date"] {
     height: 30px;
     padding: 0 8px;
-    border: 1px solid var(--line);
+    border: 1px solid var(--control-outline);
     border-radius: var(--r-sm);
     background: var(--input-bg);
     font: inherit;
     font-size: 13px;
-    color: var(--text);
+    color: var(--ink-2);
 }
 
 .step-plan-hint { font-size: var(--fs-micro); color: var(--sub); }
@@ -2057,76 +2347,153 @@ td.num, th.num { text-align: right; }
 .step-plan-hint.is-none { color: var(--muted); }
 
 /* ============================================================
-   首页（dashboard）组件 —— v6.3「真正的首页」改造新增
+   20. 首页（dashboard）
    ------------------------------------------------------------
-   只服务 app/dashboard.html 一页：hero 带、全局搜索（含建议下拉与
-   历史标签）、进展时间线、热门主题标签流、推荐卡片、可折叠数据速览。
+   只服务 app/dashboard.html：hero 带（问候 + 曲面主视觉）、
+   全局搜索（含建议下拉与历史标签）、快捷入口、紧急通知、
+   数带、在研课题、趋势、进展时间线、热门主题、推荐卡片、事实记录。
 
-   令牌来源：hero 渐变用 --a1-active → --a1，同一色相的色阶，
-   不是新增色值（规范允许的唯一强调色体系内）；其余颜色一律取
-   --surface / --line / --ink-2 / --sub / --muted / 语义三色。
-   深蓝底上的次级文字用白色透明度分级（rgba 白），不产生新色相。
-
-   低配机约束：渐变是单次绘制，无动画、无阴影堆叠（仅搜索建议
-   下拉作为浮层用一档 --shadow-pop，与全站浮层同一档）。
-   字号全部落在 11 档阶梯：12 / 13 / 14 / 15 / 19 / 22 / 26。
+   令牌来源：hero 的青绿光晕取 --accent 的透明度分级，
+   不引入新色相；其余颜色一律取 surface / line / 四级文字 / 语义三色。
    ============================================================ */
 
 /* ---- hero 带：全页唯一视觉焦点，仅首页一处 ----
-   其余页面维持「白面板 + 灰画布」的仪器风格，首页是玄关。 */
+   它是"玄关"：进门第一眼看到的是"你是谁、现在几点、要干什么"。
+   底纹是一张等距网格 + 一条青绿等高线，隐喻临床变量的多维曲面，
+   与规范里的「多维临床特征示意」对应。 */
 .hero {
     position: relative;
-    margin-bottom: 22px;
-    padding: 36px 40px 32px;
+    margin-bottom: 18px;
+    padding: 32px 34px 30px;
     border-radius: var(--r-lg);
-    background: linear-gradient(120deg, var(--a1-active), var(--a1));
-    color: var(--surface);
-    text-align: center;
+    border: 1px solid var(--line);
+    background:
+        radial-gradient(120% 150% at 88% 18%, rgba(100, 228, 203, .13) 0%, rgba(100, 228, 203, 0) 62%),
+        linear-gradient(128deg, #0F1B26 0%, #0C141C 74%);
+    overflow: hidden;
 }
+
+/* 网格底纹：只在右上角可见（遮罩把左侧压掉），
+   让文字区保持干净、图形区有"示波器"的坐标感。 */
+.hero::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background-image:
+        linear-gradient(rgba(100, 228, 203, .07) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(100, 228, 203, .07) 1px, transparent 1px);
+    background-size: 38px 38px;
+    mask-image: radial-gradient(70% 120% at 92% 30%, #000 8%, transparent 72%);
+    -webkit-mask-image: radial-gradient(70% 120% at 92% 30%, #000 8%, transparent 72%);
+    pointer-events: none;
+}
+
+/* 曲面示意：用 SVG 画的等高线山形，由 JS 在需要时插入。
+   纯装饰，不承载数据——所以 aria-hidden，且不理会 reduced-motion
+   （它是静态图，本来就没有动画）。 */
+.hero-figure {
+    position: absolute;
+    right: -4%;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 58%;
+    max-width: 720px;
+    height: 118%;
+    pointer-events: none;
+    opacity: .92;
+}
+
+.hero-figure svg { width: 100%; height: 100%; display: block; }
+
+.hero-figure .hf-grid { stroke: rgba(100, 228, 203, .16); stroke-width: 1; fill: none; }
+.hero-figure .hf-ridge { fill: none; stroke: rgba(100, 228, 203, .5); stroke-width: 1.2; }
+.hero-figure .hf-ridge-2 { fill: none; stroke: rgba(124, 175, 241, .34); stroke-width: 1; }
+.hero-figure .hf-dot { fill: var(--accent); }
+.hero-figure .hf-halo { fill: rgba(100, 228, 203, .16); }
+.hero-figure text {
+    font-family: var(--sans);
+    font-size: 10px;
+    fill: var(--sub);
+}
+
+.hero-inner { position: relative; z-index: 1; max-width: 62%; }
 
 .hero-eyebrow {
-    margin: 0 0 8px;
-    font-size: var(--fs-micro);
-    color: rgba(255, 255, 255, .72);
+    margin: 0 0 10px;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 11px;
+    font-weight: 500;
+    letter-spacing: .1em;
+    color: var(--accent);
 }
 
+.hero-eyebrow::before {
+    content: "";
+    width: 5px;
+    height: 5px;
+    border-radius: 1px;
+    background: var(--accent);
+}
+
+/* 问候语 48px：规范 §2 定的 48–50 档，全站唯一一处这么大。
+   它是"玄关"上的第一句话，级别高于页标题（38px），
+   两者相差 10px 才读得出"这是首页"而不是"又一个工作页"。 */
 .hero-greet {
     margin: 0;
-    font-size: 26px;
+    font-size: 48px;
     font-weight: 600;
-    line-height: 1.4;
-    color: var(--surface);
+    line-height: 1.16;
+    letter-spacing: -.035em;
+    color: var(--ink);
 }
 
 .hero-date {
-    margin: 6px 0 0;
-    font-size: var(--fs-note);
-    color: rgba(255, 255, 255, .78);
+    margin: 8px 0 0;
+    font-size: 13px;
+    color: var(--sub);
 }
 
-/* 搜索框白底大圆角落在线性渐变带上，是全页唯一的控件级焦点 */
+/* 搜索框：凹槽底 + 描边，与页面其余输入控件同族，
+   但它比它们大一号（46px），因为它承载的是全站入口。 */
 .hero-search {
     position: relative;
-    max-width: 560px;
-    margin: 22px auto 0;
+    max-width: 480px;
+    margin: 20px 0 0;
 }
 
 .hero-search input {
     width: 100%;
-    height: 46px;
-    padding: 0 20px;
-    border: 1px solid transparent;
-    border-radius: 999px;
-    background: var(--surface);
+    height: 44px;
+    padding: 0 16px 0 42px;
+    border: 1px solid var(--control-outline);
+    border-radius: var(--r-sm);
+    background: rgba(8, 14, 20, .72);
     color: var(--ink);
     font-family: inherit;
-    font-size: 15px;
+    font-size: 14px;
     outline: none;
+    transition: border-color .14s, box-shadow .14s;
+}
+
+/* 放大镜放在框内左侧：用 background-image 画，
+   避免为一个图标再加一层 DOM。 */
+.hero-search::before {
+    content: "";
+    position: absolute;
+    left: 15px;
+    top: 13px;
+    width: 16px;
+    height: 16px;
+    background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%238C9FB0' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='M16.5 16.5L21 21'/%3E%3C/svg%3E");
+    background-size: 16px 16px;
+    pointer-events: none;
 }
 
 .hero-search input:focus {
-    border-color: var(--a1-line);
-    box-shadow: 0 0 0 3px var(--a1-ring);
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-ring);
 }
 
 .hero-search input::placeholder { color: var(--muted); }
@@ -2136,10 +2503,10 @@ td.num, th.num { text-align: right; }
     position: absolute;
     left: 0;
     right: 0;
-    top: 52px;
+    top: 50px;
     z-index: 40;
-    background: var(--surface);
-    border: 1px solid var(--line);
+    background: var(--surface-raised);
+    border: 1px solid var(--line-strong);
     border-radius: var(--r);
     box-shadow: var(--shadow-pop);
     text-align: left;
@@ -2161,12 +2528,12 @@ td.num, th.num { text-align: right; }
     text-decoration: none;
 }
 
-.hs-item:hover { background: var(--a1-tint-2); }
+.hs-item:hover { background: var(--accent-tint-2); }
 
 .hs-item .hs-t {
     flex: 1;
     min-width: 0;
-    font-size: 14px;
+    font-size: 13px;
     color: var(--ink-2);
     overflow: hidden;
     text-overflow: ellipsis;
@@ -2193,62 +2560,401 @@ td.num, th.num { text-align: right; }
     background: var(--surface-2);
 }
 
-/* 搜索历史标签行：深蓝带上的白描边胶囊 */
+/* 搜索历史标签行：暗底上的描边胶囊 */
 .hs-history {
     margin-top: 14px;
     display: flex;
     flex-wrap: wrap;
     gap: 8px;
     align-items: center;
-    justify-content: center;
 }
 
 .hs-h-label {
     font-size: var(--fs-micro);
-    color: rgba(255, 255, 255, .72);
+    color: var(--muted);
 }
 
 .hs-tag {
-    border: 1px solid rgba(255, 255, 255, .38);
-    background: rgba(255, 255, 255, .12);
-    color: var(--surface);
+    border: 1px solid var(--line-strong);
+    background: rgba(255, 255, 255, .045);
+    color: var(--text-2);
     border-radius: 999px;
     padding: 3px 12px;
     font-family: inherit;
     font-size: var(--fs-micro);
     cursor: pointer;
+    transition: border-color .14s, color .14s;
 }
 
-.hs-tag:hover { background: rgba(255, 255, 255, .22); }
+.hs-tag:hover { border-color: var(--accent-line); color: var(--accent); }
 
-/* ---- 左「我的在研课题」+ 右「最新进展」双列 ----
-   只挡住一列被偏好隐藏时的半宽空洞：剩哪列，哪列占满。 */
+/* ---- 快捷入口行 ----
+   四列等宽，图标 + 主文字 + 副文字横排（与效果图一致）：
+   横排比竖排少占 40% 高度，首屏因此能多出半张数带。 */
+.quick-row {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+    margin-bottom: 16px;
+}
+
+.qk {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 13px 14px;
+    border: 1px solid var(--line);
+    border-radius: var(--r);
+    background: var(--surface);
+    text-decoration: none;
+    transition: border-color .14s, background-color .14s;
+}
+
+.qk:hover { border-color: var(--accent-line); background: var(--surface-raised); }
+
+.qk .qk-ico {
+    flex: 0 0 32px;
+    width: 32px;
+    height: 32px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: var(--r-sm);
+    background: var(--accent-tint);
+    color: var(--accent);
+}
+
+.qk .qk-ico svg { width: 17px; height: 17px; }
+
+.qk-body { flex: 1 1 auto; min-width: 0; }
+
+.qk-t {
+    display: block;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--ink-2);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.qk:hover .qk-t { color: var(--accent); }
+
+.qk-d {
+    display: block;
+    margin-top: 2px;
+    font-size: 11px;
+    color: var(--sub);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.qk .qk-go {
+    flex: 0 0 auto;
+    color: var(--muted);
+    font-size: 13px;
+}
+
+/* ---- 紧急通知条 ----
+   全页唯一"必须处理"的块：红底极浅 + 左侧红标 + 右侧主操作。
+   它排在快捷入口之后、所有内容之前。 */
+.urgent-bar {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 12px 10px 14px;
+    margin-bottom: 16px;
+    border: 1px solid rgba(255, 153, 149, .26);
+    border-left: 3px solid var(--bad);
+    border-radius: var(--r-xs);
+    background: rgba(255, 153, 149, .07);
+    font-size: 13px;
+    color: var(--text-2);
+}
+
+.urgent-bar .u-ico {
+    flex: 0 0 auto;
+    width: 16px;
+    height: 16px;
+    color: var(--bad);
+}
+
+.urgent-bar .u-ico svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; }
+
+.urgent-bar .u-txt { flex: 1 1 auto; min-width: 0; }
+.urgent-bar .u-txt b { color: var(--bad-text); font-weight: 600; }
+
+.urgent-bar .u-code {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--sub);
+}
+
+/* ---- 数带区标题行：左标题 + 右口径 ---- */
+.band-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 16px;
+    margin: 6px 0 12px;
+}
+
+.band-row .br-t {
+    font-size: 16px;
+    font-weight: 600;
+    color: var(--ink);
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+}
+
+.band-row .br-t .br-sub {
+    font-size: 11px;
+    font-weight: 400;
+    color: var(--muted);
+}
+
+.band-row .br-r {
+    font-size: 11px;
+    color: var(--muted);
+    white-space: nowrap;
+}
+
+/* 数带磁贴（首页专用形态）：比 .kpi 多一条迷你趋势线与右侧空白 */
+.mk-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+    margin-bottom: 22px;
+}
+
+.mk {
+    position: relative;
+    padding: 14px 15px 12px;
+    border: 1px solid var(--line);
+    border-radius: var(--r);
+    background: var(--surface);
+}
+
+.mk .mk-t {
+    font-size: 12px;
+    color: var(--sub);
+    margin-bottom: 6px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.mk .mk-v {
+    display: flex;
+    align-items: baseline;
+    gap: 5px;
+    font-size: 26px;
+    font-weight: 600;
+    line-height: 1.1;
+    letter-spacing: -.02em;
+    color: var(--ink);
+    font-variant-numeric: tabular-nums;
+}
+
+.mk .mk-v small { font-size: 12px; font-weight: 400; color: var(--sub); letter-spacing: 0; }
+
+.mk .mk-d {
+    margin-top: 6px;
+    font-size: 11px;
+    color: var(--muted);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.mk .mk-d .up { color: var(--ok-text); }
+.mk .mk-d .down { color: var(--bad-text); }
+
+.mk .mk-spark {
+    position: absolute;
+    right: 12px;
+    bottom: 14px;
+    width: 46%;
+    height: 26px;
+    opacity: .9;
+}
+
+.mk .mk-spark polyline {
+    fill: none;
+    stroke: var(--accent);
+    stroke-width: 1.4;
+    stroke-linejoin: round;
+    vector-effect: non-scaling-stroke;
+}
+
+/* ---- 在研课题卡：名称 + 顶置标签 + 细进度条 + 步骤 + 继续 ---- */
+.mw-item {
+    padding: 12px 0 13px;
+    border-top: 1px solid var(--line-2);
+}
+
+.mw-item:first-child { border-top: 0; padding-top: 2px; }
+
+.mw-h {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    margin-bottom: 9px;
+}
+
+.mw-h .mw-title {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--ink-2);
+    text-decoration: none;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.mw-h .mw-title:hover { color: var(--accent); }
+
+/* 顶置标记：一个 18px 的小方块，不是胶囊——
+   胶囊和后面的状态标签同形，两个胶囊并排会读成同一类信息。 */
+.mw-pin {
+    flex: 0 0 auto;
+    height: 17px;
+    padding: 0 5px;
+    font-size: 10px;
+    line-height: 17px;
+    border-radius: 3px;
+    background: var(--accent-tint);
+    color: var(--accent);
+    border: 1px solid var(--accent-line);
+}
+
+.mw-bar {
+    position: relative;
+    height: 4px;
+    border-radius: 999px;
+    background: var(--surface-3);
+    overflow: hidden;
+    margin-bottom: 8px;
+}
+
+.mw-bar > i {
+    display: block;
+    height: 100%;
+    border-radius: 999px;
+    background: var(--accent);
+    box-shadow: 0 0 10px rgba(100, 228, 203, .5);
+}
+
+.mw-foot {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 11px;
+    color: var(--muted);
+}
+
+.mw-foot .mw-step { flex: 1 1 auto; min-width: 0; }
+.mw-foot .mw-step b { color: var(--text-2); font-weight: 500; }
+
+.mw-go {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 24px;
+    padding: 0 9px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--r-xs);
+    background: transparent;
+    color: var(--text-2);
+    font-family: inherit;
+    font-size: 11px;
+    text-decoration: none;
+    cursor: pointer;
+}
+
+.mw-go:hover { border-color: var(--accent-line); color: var(--accent); }
+
+/* ---- 趋势图卡（入 ICU 人次）：右上角大字 + 同比徽标 ---- */
+.trend-h {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    margin-bottom: 6px;
+}
+
+.trend-h .th-t {
+    flex: 1 1 auto;
+    font-size: 16px;
+    font-weight: 600;
+    color: var(--ink);
+}
+
+.trend-h .th-sub {
+    display: block;
+    margin-top: 4px;
+    font-size: 11px;
+    font-weight: 400;
+    /* 这一行写的是「近 12 个月 · 按入科月份归集」——是读图的前提，
+       不是占位符。muted 只留给"这里本来该有东西但还没有"，
+       口径说明一律用 sub（对比度 6.4:1 对 5.1:1，暗底上差别看得出来）。 */
+    color: var(--sub);
+}
+
+.trend-h .th-v {
+    font-size: 26px;
+    font-weight: 600;
+    line-height: 1.1;
+    letter-spacing: -.02em;
+    color: var(--ink);
+    font-variant-numeric: tabular-nums;
+}
+
+.trend-h .th-badge {
+    align-self: center;
+    height: 19px;
+    padding: 0 7px;
+    border-radius: 4px;
+    font-size: 11px;
+    line-height: 19px;
+    background: var(--ok-bg);
+    color: var(--ok-text);
+}
+
+.trend-h .th-badge.down { background: var(--bad-bg); color: var(--bad-text); }
+
+/* ---- 双列区：左「我的在研课题」+ 右「趋势」 ---- */
 .home-duo {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    gap: 24px;
-    margin-bottom: 28px;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.02fr);
+    gap: 16px;
+    margin-bottom: 16px;
 }
 
 .home-duo.solo { grid-template-columns: minmax(0, 1fr); }
+.home-duo > .card { margin-bottom: 0; }
 
 /* ---- 进展时间线 ----
    视觉语言复用 workspace 的 rail/dot 竖线模式（步骤条），
-   这里泛化成「事件流」：圆点色由事件级别/业务域决定，竖线只画在
+   这里泛化成「事件流」：圆点色由事件级别决定，竖线只画在
    相邻两条之间，首尾不出头。 */
 .tl { display: flex; flex-direction: column; }
 
 .tl-item {
     display: grid;
-    grid-template-columns: 24px 1fr;
+    grid-template-columns: 22px 1fr;
     position: relative;
 }
 
 .tl-item:not(:last-child) .tl-rail::after {
     content: '';
     position: absolute;
-    left: 5px;
-    top: 17px;
+    left: 4px;
+    top: 16px;
     bottom: 0;
     width: 1px;
     background: var(--line);
@@ -2258,221 +2964,189 @@ td.num, th.num { text-align: right; }
 
 .tl-dot {
     display: block;
-    width: 11px;
-    height: 11px;
+    width: 9px;
+    height: 9px;
     margin-top: 5px;
     border-radius: 50%;
-    background: var(--a1);
+    background: var(--accent);
+    box-shadow: 0 0 0 3px rgba(100, 228, 203, .1);
 }
 
-.tl-dot.tl-ok { background: var(--ok); }
-.tl-dot.tl-warn { background: var(--warn); }
-.tl-dot.tl-bad { background: var(--bad); }
-.tl-dot.tl-gray { background: var(--muted); }
+.tl-dot.tl-ok { background: var(--ok); box-shadow: 0 0 0 3px rgba(94, 216, 168, .1); }
+.tl-dot.tl-warn { background: var(--warn); box-shadow: 0 0 0 3px rgba(255, 199, 130, .1); }
+.tl-dot.tl-bad { background: var(--bad); box-shadow: 0 0 0 3px rgba(255, 153, 149, .1); }
+.tl-dot.tl-gray { background: var(--muted); box-shadow: 0 0 0 3px rgba(127, 146, 163, .1); }
 
-.tl-body { padding: 0 0 14px; }
+.tl-body { padding: 0 0 13px; }
 
 .tl-title {
-    font-size: 14px;
+    font-size: 13px;
     font-weight: 500;
     color: var(--ink-2);
     line-height: 1.5;
     text-decoration: none;
 }
 
-a.tl-title:hover { color: var(--a1); text-decoration: underline; text-underline-offset: 3px; }
+a.tl-title:hover { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
 
 .tl-text {
     margin-top: 2px;
-    font-size: var(--fs-note);
+    font-size: var(--fs-micro);
     line-height: 1.6;
     color: var(--sub);
 }
 
-/* 时间戳与业务域标签：扫一眼的注，用 muted */
 .tl-meta {
     margin-top: 3px;
     display: flex;
     gap: 10px;
-    font-size: var(--fs-micro);
+    font-size: 11px;
     color: var(--muted);
 }
 
 .tl-more { padding-top: 2px; }
 
 /* ---- 热门主题标签流 ----
-   字号即热度：按在研课题数映射到字号阶梯的 12–22 档，
-   不引词云库——字号阶梯本身就是现成的热度刻度。 */
+   字号即热度：按在研课题数映射到字号阶梯的 12–19 档，
+   不引词云库——字号阶梯本身就是现成的热度刻度。
+   暗底上用青绿描边胶囊会更跳，所以热度只由"字重 + 明度"表达。 */
 .tagflow {
     display: flex;
     flex-wrap: wrap;
-    gap: 10px 16px;
+    gap: 9px 10px;
     align-items: baseline;
 }
 
 .tf-tag {
-    color: var(--a1);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--text-2);
     line-height: 1.5;
     text-decoration: none;
+    padding: 2px 9px;
+    border-radius: 4px;
+    background: var(--accent-tint-2);
+    border: 1px solid transparent;
 }
 
-.tf-tag:hover { color: var(--a1-hover); text-decoration: underline; text-underline-offset: 3px; }
+.tf-tag:hover { color: var(--accent); border-color: var(--accent-line); background: var(--accent-tint); }
 
 .tf-tag i {
     font-style: normal;
+    font-family: var(--mono);
     font-size: 11px;
     color: var(--muted);
-    margin-left: 3px;
 }
 
-/* ---- 推荐卡片流：替代原来的文字行列表 ---- */
+/* ---- 公告与推荐 ---- */
+.bul-list { margin: 0; padding: 0; list-style: none; }
+
+.bul-item {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    padding: 7px 0;
+    font-size: 13px;
+    color: var(--text-2);
+    border-top: 1px solid var(--line-2);
+}
+
+.bul-item:first-child { border-top: 0; }
+
+.bul-item .bul-k {
+    flex: 0 0 auto;
+    height: 17px;
+    padding: 0 5px;
+    font-size: 10px;
+    line-height: 17px;
+    border-radius: 3px;
+    background: var(--warn-bg);
+    color: var(--warn-text);
+}
+
+.bul-item .bul-k.k-blue { background: rgba(124, 175, 241, .14); color: #A8CCF5; }
+
+.bul-item .bul-t {
+    flex: 1 1 auto;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* ---- 事实记录：一行五个等分格，单位独立成注 ---- */
+.fact-row {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 0;
+}
+
+.fact-cell {
+    padding: 2px 18px 2px 0;
+    border-left: 1px solid var(--line-2);
+}
+
+.fact-cell:first-child { border-left: 0; padding-left: 0; }
+
+.fact-k {
+    display: block;
+    font-size: 12px;
+    color: var(--sub);
+    margin-bottom: 6px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.fact-v {
+    display: block;
+    font-size: 22px;
+    font-weight: 600;
+    line-height: 1.15;
+    letter-spacing: -.02em;
+    color: var(--ink);
+    font-variant-numeric: tabular-nums;
+}
+
+/* ---- 推荐卡片流：三列 ---- */
 .rec-cards {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 14px;
+    gap: 12px;
 }
 
 .rc-card {
     display: block;
-    padding: 14px 16px;
+    padding: 13px 14px;
     border: 1px solid var(--line);
     border-radius: var(--r);
     background: var(--surface-2);
     text-decoration: none;
+    transition: border-color .14s;
 }
 
-.rc-card:hover { border-color: var(--a1-line); background: var(--a1-tint-2); }
+.rc-card:hover { border-color: var(--accent-line); background: var(--surface-raised); }
 
 .rc-name {
-    font-size: 14px;
+    font-size: 13px;
     font-weight: 600;
     line-height: 1.5;
     color: var(--ink-2);
 }
 
-.rc-card:hover .rc-name { color: var(--a1); }
+.rc-card:hover .rc-name { color: var(--accent); }
 
 .rc-why { margin-top: 8px; }
 
 .rc-detail {
     margin-top: 6px;
-    font-size: var(--fs-note);
+    font-size: 11px;
     line-height: 1.6;
-    color: var(--sub);
+    color: var(--muted);
 }
 
-/* ---- 全院数据速览（可折叠）----
-   原 dashboard 的主体（KPI 两带 + 入 ICU 趋势）整块下移进
-   <details>：首页首先回答「我该接着干什么」，馆长视角的数据
-   仍在，但不再占据首屏。标题行常驻，收起态只留一行。 */
-.ov-fold { margin-top: 8px; }
-
-.ov-head {
-    display: flex;
-    align-items: baseline;
-    gap: 12px;
-    padding: 6px 0 16px;
-    font-size: 15px;
-    font-weight: 600;
-    color: var(--ink);
-    cursor: pointer;
-    list-style: none;
-    user-select: none;
-}
-
-.ov-head::-webkit-details-marker { display: none; }
-.ov-head:focus-visible { outline: 2px solid var(--a1); outline-offset: 2px; }
-
-.ov-head .ov-sub {
-    font-size: var(--fs-micro);
-    font-weight: 400;
-    color: var(--sub);
-}
-
-/* 展开/收起文案由 CSS 出（与紧急通知折叠条同一手法），
-   标签里不写第二遍，JS 也不必为一行字挂事件 */
-.ov-head .ov-more {
-    margin-left: auto;
-    font-size: var(--fs-micro);
-    font-weight: 400;
-    color: var(--a1);
-    text-decoration: underline;
-    text-underline-offset: 2px;
-}
-
-.ov-head .ov-more::after { content: '收起'; }
-.ov-fold:not([open]) .ov-head .ov-more::after { content: '展开'; }
-
-@media (max-width: 1100px) {
-    .home-duo { grid-template-columns: 1fr; }
-    .rec-cards { grid-template-columns: 1fr; }
-    .hero { padding: 28px 20px 24px; }
-}
-
-/* ============================================================
-   角色化首页编排（v6.4 / P1-1）
-   ------------------------------------------------------------
-   两块新组件：.quick-row（按角色的快捷入口）与 .plat-grid
-   （管理员专属的平台运行态三列）。
-
-   令牌来源与首页其余组件一致：面板/圆角/边框/四级文字全取令牌，
-   不新增色相、不加动画。快捷入口的图标复用侧栏那套内联 SVG
-   （CCR.icon 输出 currentColor 描边），与导航视觉同源——
-   读者在侧栏见过的图形在这里再出现一次，不必重新辨认。
-   ============================================================ */
-
-/* ---- 快捷入口行 ----
-   四列等宽。项内是「图标 + 主文字 + 副文字」的竖排块：
-   图标在上、文字在下，卡片高度一致，扫读时是按位置认而不是逐个读字。 */
-.quick-row {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 12px;
-    margin-bottom: 24px;
-}
-
-.qk {
-    display: block;
-    padding: 14px 16px;
-    border: 1px solid var(--line);
-    border-radius: var(--r);
-    background: var(--surface);
-    box-shadow: var(--shadow-1);
-    text-decoration: none;
-}
-
-.qk:hover { border-color: var(--a1-line); background: var(--a1-tint-2); }
-
-/* 图标 20px：比侧栏的 18px 大一号——这四块是首屏的主动作，
-   与侧栏的「可扫读地图」不是同一个层级。 */
-.qk .qk-ico {
-    display: block;
-    height: 20px;
-    color: var(--a1);
-}
-
-.qk .qk-ico svg { width: 20px; height: 20px; }
-
-.qk-t {
-    display: block;
-    margin-top: 9px;
-    font-size: 14px;
-    font-weight: 600;
-    color: var(--ink-2);
-}
-
-.qk:hover .qk-t { color: var(--a1); }
-
-.qk-d {
-    display: block;
-    margin-top: 2px;
-    font-size: var(--fs-micro);
-    color: var(--sub);
-}
-
-/* ---- 平台运行态：三列度量 ----
-   刻意不复用 .kpis：那是九宫格数带（28px 大字、竖分隔线），
-   而这里要的是「三条运行状态」，值不大、注很长，用紧凑三列更合适。 */
+/* ---- 平台运行态：三列度量 ---- */
 .plat-grid {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -2515,13 +3189,71 @@ a.tl-title:hover { color: var(--a1); text-decoration: underline; text-underline-
     display: inline-block;
     margin-top: 6px;
     font-size: var(--fs-micro);
-    color: var(--a1);
+    color: var(--accent);
     text-decoration: none;
 }
 
 .plat-a:hover { text-decoration: underline; text-underline-offset: 3px; }
 
+/* ---- 全院数据速览（可折叠）---- */
+.ov-fold { margin-top: 8px; }
+
+.ov-head {
+    display: flex;
+    align-items: baseline;
+    gap: 12px;
+    padding: 6px 0 16px;
+    font-size: 16px;
+    font-weight: 600;
+    color: var(--ink);
+    cursor: pointer;
+    list-style: none;
+    user-select: none;
+}
+
+.ov-head::-webkit-details-marker { display: none; }
+.ov-head:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.ov-head .ov-sub {
+    font-size: var(--fs-micro);
+    font-weight: 400;
+    color: var(--sub);
+}
+
+/* 展开/收起文案由 CSS 出（与紧急通知折叠条同一手法），
+   标签里不写第二遍，JS 也不必为一行字挂事件 */
+.ov-head .ov-more {
+    margin-left: auto;
+    font-size: var(--fs-micro);
+    font-weight: 400;
+    color: var(--accent);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+}
+
+/* 「数据截至 …」与「收起」挤在折叠头右端：两者都是次要信息，
+   但前者是数据的时间锚点、后者是操作，中间留 14px 分开。
+   若只靠 .ov-more 的 margin-left:auto，锚点会紧贴操作文字，
+   读起来像「数据截至 2026-11 收起」一句连读的话。 */
+.ov-head #kpiAsOf { margin-left: auto; }
+.ov-head #kpiAsOf + .ov-more { margin-left: 14px; }
+.ov-head #kpiAsOf:empty { display: none; }
+.ov-head #kpiAsOf:empty + .ov-more { margin-left: auto; }
+
+.ov-head .ov-more::after { content: '收起'; }
+.ov-fold:not([open]) .ov-head .ov-more::after { content: '展开'; }
+
+@media (max-width: 1280px) {
+    .mk-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .hero-inner { max-width: 100%; }
+    .hero-figure { opacity: .45; }
+    .fact-row { grid-template-columns: repeat(3, minmax(0, 1fr)); row-gap: 16px; }
+    .fact-cell:nth-child(4) { border-left: 0; padding-left: 0; }
+}
+
 @media (max-width: 1100px) {
+    .home-duo { grid-template-columns: 1fr; }
+    .rec-cards { grid-template-columns: 1fr; }
     .quick-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .plat-grid { grid-template-columns: 1fr; }
     .plat-cell {
@@ -2530,4 +3262,760 @@ a.tl-title:hover { color: var(--a1); text-decoration: underline; text-underline-
         padding: 12px 0;
     }
     .plat-cell:first-child { border-top: 0; padding-top: 4px; }
+    .hero { padding: 26px 20px 24px; }
+    .hero-figure { display: none; }
 }
+
+@media (max-width: 980px) {
+    .mk-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .fact-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .fact-cell:nth-child(3) { border-left: 0; padding-left: 0; }
+    .fact-cell:nth-child(4) { border-left: 1px solid var(--line-2); padding-left: 18px; }
+    .quick-row { grid-template-columns: 1fr; }
+}
+
+/* ============================================================
+   21. 队列检索（cohort）
+   ------------------------------------------------------------
+   双栏：左筛选 + 纳排归因（260–280px），右分布 + 明细。
+   顶部是一条四步纳排过程条——它回答的不是"筛了什么"，
+   而是"筛到第几步、每步剩多少"，这是队列页最常被问的一句话。
+   ============================================================ */
+
+/* ---- 纳排过程条 ----
+   列数不写死 4：条件条数由后端按实际筛选条件给出，可能 2 条也可能 8 条。
+   auto-fit + 最小 150px 让它在任何条数下都排得下，多了自动折行，
+   而不用在页面里算「几个条件该分几栏」。 */
+.funnel-steps {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 0;
+    margin-bottom: 18px;
+    padding: 12px 6px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--r);
+}
+
+.fs-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 0 14px;
+    position: relative;
+    min-width: 0;
+}
+
+.fs-item + .fs-item::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 4px;
+    bottom: 4px;
+    width: 1px;
+    background: var(--line-2);
+}
+
+.fs-n {
+    flex: 0 0 22px;
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    border: 1px solid var(--line-strong);
+    color: var(--sub);
+    font-family: var(--mono);
+    font-size: 11px;
+    line-height: 20px;
+    text-align: center;
+}
+
+.fs-item.on .fs-n {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--accent-ink);
+    font-weight: 600;
+}
+
+.fs-item.done .fs-n { border-color: var(--accent-line); color: var(--accent); }
+
+.fs-body { min-width: 0; }
+
+.fs-t {
+    display: block;
+    font-size: 12px;
+    color: var(--ink-2);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.fs-v {
+    display: block;
+    font-size: 11px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+}
+
+.fs-item.on .fs-v { color: var(--accent); }
+
+/* ---- 双栏主体 ---- */
+.co-split {
+    display: grid;
+    grid-template-columns: 272px minmax(0, 1fr);
+    gap: 16px;
+    align-items: start;
+}
+
+.co-side { min-width: 0; }
+.co-main { min-width: 0; }
+
+/* 左栏两张卡叠起来，第一张（筛选）可折叠 */
+.co-side .card { margin-bottom: 14px; }
+
+/* 归因卡：三行"总数 / 剩余 / 纳入"，最后一行用大字收口 */
+.attr-list { margin: 0; padding: 0; }
+
+.attr-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 8px 0;
+    border-top: 1px solid var(--line-2);
+    font-size: 12px;
+    color: var(--sub);
+}
+
+.attr-row:first-child { border-top: 0; }
+
+.attr-row .ar-k {
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.attr-row .ar-v {
+    font-family: var(--mono);
+    font-variant-numeric: tabular-nums;
+    color: var(--text-2);
+    white-space: nowrap;
+}
+
+.attr-foot {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    margin-top: 4px;
+    padding-top: 12px;
+    border-top: 1px solid var(--line);
+}
+
+.attr-foot .af-k { font-size: 13px; font-weight: 600; color: var(--ink-2); }
+
+.attr-foot .af-v {
+    font-size: 26px;
+    font-weight: 600;
+    line-height: 1.1;
+    letter-spacing: -.02em;
+    color: var(--accent);
+    font-variant-numeric: tabular-nums;
+}
+
+.attr-foot .af-v small { font-size: 12px; font-weight: 400; color: var(--sub); margin-left: 4px; }
+
+/* ---- 结果区标题行：左标题 + 右"总量/样本" ---- */
+.res-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 16px;
+    margin-bottom: 10px;
+    flex-wrap: wrap;
+}
+
+.res-head .rh-t {
+    font-size: 16px;
+    font-weight: 600;
+    color: var(--ink);
+}
+
+.res-head .rh-sub {
+    margin-top: 3px;
+    font-size: 11px;
+    font-weight: 400;
+    color: var(--muted);
+}
+
+.res-head .rh-v {
+    font-size: 26px;
+    font-weight: 600;
+    line-height: 1.1;
+    letter-spacing: -.02em;
+    color: var(--accent);
+    font-variant-numeric: tabular-nums;
+}
+
+.res-head .rh-v small { font-size: 12px; font-weight: 400; color: var(--sub); margin-left: 4px; }
+
+/* ---- 分布卡：两列并排，每张自带标题与单位 ---- */
+.co-charts {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+    margin-bottom: 16px;
+}
+
+.co-chart {
+    border: 1px solid var(--line);
+    border-radius: var(--r);
+    background: var(--surface-2);
+    padding: 12px 14px 8px;
+    min-width: 0;
+}
+
+.co-chart-h {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 6px;
+}
+
+.co-chart-t { font-size: 13px; font-weight: 600; color: var(--ink-2); }
+.co-chart-u { font-size: 11px; color: var(--muted); }
+
+.co-chart .chart-wrap { height: 150px; background-image: none; padding: 0; }
+
+/* 构成条：性别 / 结局这类 2–4 段的比例条。
+   段与段之间留 2px 缝，靠缝分隔而不是靠描边——
+   描边会在暗底上画出一道亮线，反而不像连续的构成。 */
+.cbar { display: flex; gap: 2px; height: 8px; margin: 10px 0 8px; }
+
+.cbar > i {
+    display: block;
+    height: 100%;
+    border-radius: 2px;
+    min-width: 3px;
+}
+
+.cbar-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 14px;
+    font-size: 11px;
+    color: var(--sub);
+}
+
+.cbar-legend span { display: inline-flex; align-items: center; gap: 5px; }
+
+.cbar-legend b {
+    width: 7px;
+    height: 7px;
+    border-radius: 2px;
+    flex: 0 0 7px;
+}
+
+.cbar-legend .cb-n {
+    font-family: var(--mono);
+    color: var(--text-2);
+    font-variant-numeric: tabular-nums;
+}
+
+/* ---- 明细表头行 ---- */
+.tbl-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    margin-bottom: 10px;
+    flex-wrap: wrap;
+}
+
+.tbl-head .th-l {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    font-size: 16px;
+    font-weight: 600;
+    color: var(--ink);
+}
+
+.tbl-head .th-l .th-n {
+    font-family: var(--mono);
+    font-size: 12px;
+    font-weight: 400;
+    color: var(--sub);
+}
+
+.tbl-head .th-r {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--sub);
+}
+
+/* 分页条：页码按钮 26px 见方，当前页青绿实底 */
+.pager {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+}
+
+.pg-btn {
+    min-width: 26px;
+    height: 26px;
+    padding: 0 6px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--r-xs);
+    background: transparent;
+    color: var(--text-2);
+    font-family: var(--mono);
+    font-size: 12px;
+    line-height: 24px;
+    text-align: center;
+    cursor: pointer;
+}
+
+.pg-btn:hover:not(:disabled) { border-color: var(--accent-line); color: var(--accent); }
+.pg-btn:disabled { color: var(--muted); cursor: default; }
+
+.pg-btn.on {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--accent-ink);
+    font-weight: 600;
+}
+
+/* ============================================================
+   22. 通知与提醒（notify）
+   ------------------------------------------------------------
+   顶部四张摘要卡 → 左收件箱 + 右分布/状态/来源/详情。
+   收件箱每行左侧一条级别色标：未读与已读的差别不能只靠字重，
+   暗底上"加粗"几乎看不出来，一条 2px 的色标才分得开。
+   ============================================================ */
+
+/* ---- 摘要四卡 ---- */
+.nt-summary {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+    margin-bottom: 18px;
+}
+
+.nt-sum {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 13px 15px;
+    border: 1px solid var(--line);
+    border-radius: var(--r);
+    background: var(--surface);
+}
+
+.nt-sum .ns-ico {
+    flex: 0 0 34px;
+    width: 34px;
+    height: 34px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: var(--r-sm);
+    background: var(--surface-3);
+    color: var(--text-2);
+}
+
+.nt-sum .ns-ico svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.7; }
+
+.nt-sum.is-warn .ns-ico { background: var(--warn-bg); color: var(--warn); }
+.nt-sum.is-bad .ns-ico { background: var(--bad-bg); color: var(--bad); }
+.nt-sum.is-ok .ns-ico { background: var(--ok-bg); color: var(--ok); }
+.nt-sum.is-acc .ns-ico { background: var(--accent-tint); color: var(--accent); }
+
+.nt-sum-body { min-width: 0; }
+
+.nt-sum-k { display: block; font-size: 12px; color: var(--sub); }
+
+.nt-sum-v {
+    display: block;
+    font-size: 22px;
+    font-weight: 600;
+    line-height: 1.2;
+    color: var(--ink);
+    font-variant-numeric: tabular-nums;
+}
+
+.nt-sum-v small { font-size: 11px; font-weight: 400; color: var(--muted); margin-left: 3px; }
+
+/* ---- 收件箱 + 右栏 ---- */
+.nt-split {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 320px;
+    gap: 16px;
+    align-items: start;
+}
+
+.nt-side > .card { margin-bottom: 14px; }
+
+/* 筛选行 */
+.nt-filter {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 12px;
+}
+
+.nt-filter input[type=search] {
+    flex: 1 1 220px;
+    min-width: 0;
+    height: 32px;
+    padding: 0 11px;
+    font-size: 13px;
+    font-family: inherit;
+    color: var(--ink-2);
+    background: var(--input-bg);
+    border: 1px solid var(--control-outline);
+    border-radius: var(--r-sm);
+    outline: none;
+}
+
+.nt-filter input[type=search]:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
+.nt-filter input[type=search]::placeholder { color: var(--muted); }
+
+.nt-filter select {
+    height: 32px;
+    padding: 0 26px 0 10px;
+    font-size: 12px;
+    font-family: inherit;
+    color: var(--text-2);
+    background: var(--input-bg);
+    border: 1px solid var(--control-outline);
+    border-radius: var(--r-sm);
+    -webkit-appearance: none;
+    appearance: none;
+    background-image:
+        linear-gradient(45deg, transparent 50%, var(--sub) 50%),
+        linear-gradient(135deg, var(--sub) 50%, transparent 50%);
+    background-position: calc(100% - 14px) 14px, calc(100% - 9px) 14px;
+    background-size: 5px 5px, 5px 5px;
+    background-repeat: no-repeat;
+}
+
+/* 通知行：左侧色标 + 正文 + 右侧时间/状态 + 行内动作 */
+.nt-list { margin: 0; padding: 0; list-style: none; }
+
+.nt-item {
+    position: relative;
+    display: grid;
+    grid-template-columns: 26px minmax(0, 1fr) auto;
+    gap: 10px;
+    padding: 11px 0 11px 12px;
+    border-top: 1px solid var(--line-2);
+    align-items: start;
+}
+
+.nt-item:first-child { border-top: 0; }
+
+.nt-item::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 11px;
+    bottom: 11px;
+    width: 2px;
+    border-radius: 2px;
+    background: transparent;
+}
+
+.nt-item.is-unread::before { background: var(--accent); }
+.nt-item.lv-bad::before { background: var(--bad); }
+.nt-item.lv-warn::before { background: var(--warn); }
+.nt-item.lv-ok::before { background: var(--ok); }
+
+.nt-item.is-read .nt-t { color: var(--sub); font-weight: 400; }
+.nt-item.is-read .nt-ico { opacity: .5; }
+
+.nt-ico {
+    width: 26px;
+    height: 26px;
+    margin-top: 1px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: var(--r-xs);
+    background: var(--surface-3);
+    color: var(--text-2);
+}
+
+.nt-ico svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; }
+
+.nt-item.lv-bad .nt-ico { background: var(--bad-bg); color: var(--bad); }
+.nt-item.lv-warn .nt-ico { background: var(--warn-bg); color: var(--warn); }
+.nt-item.lv-ok .nt-ico { background: var(--ok-bg); color: var(--ok); }
+
+.nt-main { min-width: 0; }
+
+.nt-line {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.nt-t {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--ink-2);
+    text-decoration: none;
+}
+
+.nt-t:hover { color: var(--accent); }
+
+.nt-src {
+    font-size: 11px;
+    color: var(--muted);
+}
+
+.nt-text {
+    margin-top: 3px;
+    font-size: 12px;
+    line-height: 1.6;
+    color: var(--sub);
+    display: -webkit-box;
+    -webkit-line-clamp: 1;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+}
+
+.nt-right {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 6px;
+    padding-top: 1px;
+}
+
+.nt-time {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--muted);
+    white-space: nowrap;
+}
+
+.nt-acts {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+/* ---- 右栏：分布环图 ---- */
+.nt-ring {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+}
+
+.nt-ring .chart-wrap {
+    flex: 0 0 108px;
+    width: 108px;
+    height: 108px;
+    background-image: none;
+    padding: 0;
+    position: relative;
+}
+
+.nt-ring .nr-center {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+}
+
+.nt-ring .nr-v {
+    font-size: 22px;
+    font-weight: 600;
+    line-height: 1.1;
+    color: var(--ink);
+    font-variant-numeric: tabular-nums;
+}
+
+.nt-ring .nr-k { font-size: 10px; color: var(--muted); }
+
+.nt-ring-legend { flex: 1 1 auto; min-width: 0; }
+
+.nrl-row {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 4px 0;
+    font-size: 12px;
+    color: var(--sub);
+}
+
+.nrl-row b { width: 7px; height: 7px; border-radius: 2px; flex: 0 0 7px; }
+
+.nrl-row .nrl-k { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.nrl-row .nrl-v {
+    font-family: var(--mono);
+    font-variant-numeric: tabular-nums;
+    color: var(--text-2);
+}
+
+/* ---- 右栏：处理状态（已读/未读对比条） ---- */
+.nt-prog { margin-top: 2px; }
+
+.nt-prog-l {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 10px;
+    font-size: 11px;
+    color: var(--sub);
+    margin-bottom: 6px;
+}
+
+.nt-prog-l b { color: var(--text-2); font-family: var(--mono); font-variant-numeric: tabular-nums; }
+
+.nt-prog-bar {
+    display: flex;
+    height: 8px;
+    border-radius: 999px;
+    overflow: hidden;
+    background: var(--surface-3);
+}
+
+.nt-prog-bar > i { display: block; height: 100%; }
+.nt-prog-bar > i.unread { background: var(--accent); }
+.nt-prog-bar > i.read { background: #33475A; }
+
+/* ---- 右栏：来源模块（横条） ---- */
+.src-list { margin: 0; padding: 0; }
+
+.src-row {
+    display: grid;
+    /* 64px 装不下「权限变更」「里程碑」这类四字名称（11px × 4 加两侧留白
+       已到 60 上下，一遇字体回退就顶格）。加到 72px 让四字名有整行可站，
+       更长的（「ETL 抽取」以外的自由输入来源码）仍走省略号。 */
+    grid-template-columns: 72px minmax(0, 1fr) 34px;
+    align-items: center;
+    gap: 9px;
+    padding: 5px 0;
+    font-size: 11px;
+    color: var(--sub);
+}
+
+.src-row .sr-k { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.src-row .sr-bar {
+    height: 6px;
+    border-radius: 999px;
+    background: var(--surface-3);
+    overflow: hidden;
+}
+
+.src-row .sr-bar > i {
+    display: block;
+    height: 100%;
+    border-radius: 999px;
+    background: var(--accent);
+}
+
+.src-row .sr-v {
+    font-family: var(--mono);
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+    color: var(--text-2);
+}
+
+/* ---- 右栏：详情 ---- */
+.nt-detail-h {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    margin-bottom: 10px;
+}
+
+.nt-detail-h .nd-t {
+    flex: 1 1 auto;
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.45;
+    color: var(--ink-2);
+}
+
+.nt-detail-txt {
+    margin: 0 0 12px;
+    font-size: 12px;
+    line-height: 1.7;
+    color: var(--sub);
+}
+
+.nt-kv { margin: 0; }
+
+.nt-kv-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 5px 0;
+    font-size: 11px;
+    border-top: 1px solid var(--line-2);
+}
+
+.nt-kv-row:first-child { border-top: 0; }
+
+.nt-kv-row .nk-k { color: var(--muted); white-space: nowrap; }
+
+.nt-kv-row .nk-v {
+    color: var(--text-2);
+    font-family: var(--mono);
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+    word-break: break-all;
+}
+
+.nt-detail-acts {
+    display: flex;
+    gap: 8px;
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px solid var(--line-2);
+    flex-wrap: wrap;
+}
+
+/* 选中行：左标记换成整行一层极淡底 + 左侧标记加长。
+   只在列表滚过去之后还得知道「右栏详情说的是哪一条」时才需要它——
+   所以底色比 hover 更淡，靠的是那条已经变亮的色标，而不是一块深色底。 */
+.nt-item.is-sel { background: var(--accent-tint-2); }
+.nt-item.is-sel::before { top: 6px; bottom: 6px; width: 3px; }
+.nt-item.is-sel .nt-t { color: var(--accent); }
+
+@media (max-width: 1280px) {
+    .nt-split { grid-template-columns: minmax(0, 1fr) 280px; }
+    .co-split { grid-template-columns: 248px minmax(0, 1fr); }
+}
+
+@media (max-width: 1100px) {
+    .nt-split, .co-split { grid-template-columns: 1fr; }
+    .nt-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .co-charts { grid-template-columns: 1fr; }
+    .funnel-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 10px; }
+    .fs-item:nth-child(3)::before { display: none; }
+}
+
+@media (max-width: 980px) {
+    .nt-summary { grid-template-columns: 1fr; }
+    .funnel-steps { grid-template-columns: 1fr; }
+    .fs-item + .fs-item::before { display: none; }
+    .nt-item { grid-template-columns: 26px minmax(0, 1fr); }
+    .nt-right { grid-column: 2; flex-direction: row; align-items: center; justify-content: space-between; }
+}
+
+

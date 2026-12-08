@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>血缘视图 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=6.4">
+    <link rel="stylesheet" href="/css/app.css?v=6.8">
 </head>
 <body>
 
@@ -94,12 +94,16 @@
     .lg-wrap { overflow-x: auto; padding: 6px 0 2px; }
     .lg-node { cursor: pointer; }
     .lg-node rect { transition: filter .12s ease; }
-    .lg-node:hover rect { filter: brightness(.97); }
+    /* 暗底上 hover 要提亮而不是压暗：brightness(.97) 是把黑再压黑一档，
+       十个人里有九个看不出差别，剩下的那个会以为没反应。 */
+    .lg-node:hover rect { filter: brightness(1.34); }
     .lg-edge { cursor: pointer; }
     .lg-edge:hover path { stroke-width: 2.4 !important; }
 
-    /* 选中态：链路全亮，其余压暗——五十个节点里一眼读出「它的上下游」 */
-    .lg-dim { opacity: .18; }
+    /* 选中态：链路全亮，其余压暗——五十个节点里一眼读出「它的上下游」。
+       0.18 在亮底上等于"淡出"，在暗底上等于"彻底消失"，
+       所以下限提到 0.28：要能看出那里还有东西，只是不在当前链路上。 */
+    .lg-dim { opacity: .28; }
     .lg-hit rect {
         stroke: var(--a1) !important;
         stroke-width: 2.2;
@@ -199,25 +203,29 @@
     .lg-io a { cursor: pointer; }
 </style>
 
-<script src="/js/app.js?v=6.4"></script>
+<script src="/js/app.js?v=6.8"></script>
 <script>
     (function () {
         'use strict';
 
-        // 图层与边色：与后端 layers 顺序一致；色值与整站令牌同族
+        // 图层与边色：与后端 layers 顺序一致；色值与整站令牌同族。
+        // 暗底上不能再用"浅底深字"的胶囊：五个浅色块并排会像五张贴纸贴在
+        // 暗画布上，而且每块的明度都比画布高两档，视线全被块本身吸走。
+        // 改成"深底 + 同族色描边 + 同族亮色字"：色相仍在，但明度压在
+        // surface 一档，节点读起来是"嵌在画布里的格子"，不是浮起来的物件。
         var LAYER_STYLE = {
-            source: { fill: '#FBF3E4', stroke: '#E3C488', text: '#6B4D12' },
-            stg: { fill: '#EAF2FA', stroke: '#9DC3E0', text: '#1A5C97' },
-            core: { fill: '#E8F5EF', stroke: '#93D2B5', text: '#12805C' },
-            derived: { fill: '#F1EBF7', stroke: '#C3A6D8', text: '#7A4E8F' },
-            view: { fill: '#F0F2F5', stroke: '#C5CDD6', text: '#5D6B7A' }
+            source: { fill: '#1B1A16', stroke: '#8A6E33', text: '#FFC782' },
+            stg: { fill: '#141B27', stroke: '#3C5A78', text: '#7CAFF1' },
+            core: { fill: '#11201D', stroke: '#2E6A57', text: '#5ED8A8' },
+            derived: { fill: '#191829', stroke: '#4B477E', text: '#A6A4FF' },
+            view: { fill: '#16202A', stroke: '#3A4C5C', text: '#9FB3C6' }
         };
         var EDGE_STYLE = {
-            extract: { color: '#1A5C97', label: '抽取（含逐列映射）' },
-            dict: { color: '#7A4E8F', label: '字典同步' },
-            load: { color: '#12805C', label: '事实装载' },
-            derive: { color: '#A96A11', label: '派生计算' },
-            grain: { color: '#5D6B7A', label: '研究视图粒度' }
+            extract: { color: '#7CAFF1', label: '抽取（含逐列映射）' },
+            dict: { color: '#A6A4FF', label: '字典同步' },
+            load: { color: '#5ED8A8', label: '事实装载' },
+            derive: { color: '#FFC782', label: '派生计算' },
+            grain: { color: '#9FB3C6', label: '研究视图粒度' }
         };
 
         var GRAPH = null;         // 接口返回的原图
@@ -292,14 +300,27 @@
                 cols[ci].push(n);
             });
 
-            // 节点尺寸：五层要在一屏装下（派生/视图层被挤出首屏，读者会
-            // 以为链路只到核心层为止），宽度按「五列总和 ≈ 内容区」反推。
-            // 代价是长表名截断——完整名在 tooltip 与详情面板里，不丢信息。
-            // PADY 比常规大：顶部要留一条「路由通道」——跨列边（如
-            // config 字典 → dim_item，横跨整个 STG 列）从通道绕过去，
-            // 直线硬穿会在节点间隙露出断线残段，看起来像乱纹
-            var W = 168, H = 40, GX = 52, GY = 12, PADX = 20, PADY = 44;
+            // 节点尺寸：宽度必须由容器反算，不能写死。
+            // 原先固定 W=168 / GX=52，五列算下来 1088px，而卡片内容区只有
+            // 724px（页宽 1186 - 侧栏 222 后，右边还钉着 340px 详情面板）——
+            // 结果最右的「研究视图层」整个被卡片裁掉，读者看到的链路止于
+            // 派生层，会以为血缘就画到这里。注释里写着「五层要在一屏装下」，
+            // 但算式与容器宽度从来没有联系。
+            // 现在按 slot 实际宽度反算 W，并给下限：真的窄到放不下时
+            // 宁可横向滚动（.lg-wrap 有 overflow-x:auto），也要保证节点完整。
+            var slotW = slot.clientWidth || 724;
+            var GX = 24, PADX = 12, H = 40, GY = 12, PADY = 44;
+            var W = Math.floor((slotW - PADX * 2 - GX * (cols.length - 1)) / cols.length);
+            W = Math.max(104, Math.min(168, W));
             var ROUTE_Y = 28; // 路由通道高度：图层标题之下、首行节点之上
+            // 截断长度跟着 W 走：写死 22 字在窄节点里会溢出到相邻列，
+            // 在宽节点里又白白丢掉半行信息。
+            // 比例取 7px/字符（不是理论上的 6px）：容器里若有字体回退，
+            // 实际等宽字宽会到 6.6–6.9px，按 6px 算出的 16 字会溢出 1–2 字。
+            // 中文按 11px/字同理。宁可早截一个字，也不让表名压在隔壁节点上——
+            // 完整名在 tooltip 与详情面板里，不丢信息。
+            var NAME_MAX = Math.max(8, Math.floor((W - 16) / 7));
+            var SUB_MAX = Math.max(6, Math.floor((W - 16) / 11));
             var maxRows = 0;
             cols.forEach(function (c) { maxRows = Math.max(maxRows, c.length); });
             var pos = {};
@@ -366,9 +387,10 @@
             nodes.forEach(function (n) {
                 var p = pos[n.id];
                 var st = LAYER_STYLE[n.layer] || LAYER_STYLE.view;
-                var label = n.label.length > 22 ? n.label.substring(0, 21) + '…' : n.label;
+                var label = n.label.length > NAME_MAX
+                    ? n.label.substring(0, NAME_MAX - 1) + '…' : n.label;
                 var sub = (n.sub || '');
-                sub = sub.length > 24 ? sub.substring(0, 23) + '…' : sub;
+                sub = sub.length > SUB_MAX ? sub.substring(0, SUB_MAX - 1) + '…' : sub;
                 s += '<g class="lg-node" data-id="' + CCR.escape(n.id) + '">'
                     + '<title>' + CCR.escape(n.label + (n.sub ? '\n' + n.sub : '')) + '</title>'
                     + '<rect x="' + p.x + '" y="' + p.y + '" width="' + W + '" height="' + H + '" rx="6"'
@@ -383,6 +405,26 @@
 
             s += '</svg></div>';
             slot.innerHTML = s;
+
+            /* 文字截断的兜底：字符宽度随字体回退变化，用常量估算总有偏差
+               （本机实测 derived_apache2 这类 22 字符的等宽表名，按 7px/字符
+               算出的 16 字仍然超出节点右边界 20 多像素）。渲染完拿
+               getComputedTextLength() 实测，超宽就继续删字。
+               这是唯一能保证不溢出的做法——估算再保守，也会在某个
+               没装等宽字体的机器上破功，而溢出的表名会压到隔壁节点上，
+               读者分不清它属于哪一列。 */
+            var avail = W - 20;
+            slot.querySelectorAll('.lg-node').forEach(function (g) {
+                g.querySelectorAll('text').forEach(function (t) {
+                    var full = t.textContent || '';
+                    var i = full.length;
+                    if (!i) { return; }
+                    while (i > 1 && t.getComputedTextLength() > avail) {
+                        i--;
+                        t.textContent = full.substring(0, i - 1).replace(/…$/, '') + '…';
+                    }
+                });
+            });
 
             document.getElementById('lgCount').textContent =
                 nodes.length + ' 个节点 · ' + EDGES.length + ' 条链路';

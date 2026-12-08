@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>文献检索 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=6.4">
+    <link rel="stylesheet" href="/css/app.css?v=6.8">
 </head>
 <body>
 
@@ -509,7 +509,7 @@
     .pg-btn.on {
         background: var(--a1);
         border-color: var(--a1);
-        color: #FFFFFF;
+        color: var(--accent-ink);
         font-weight: 600;
     }
 
@@ -537,7 +537,7 @@
 </style>
 
 <script src="/js/vendor/chart.umd.js?v=4.7"></script>
-<script src="/js/app.js?v=6.4"></script>
+<script src="/js/app.js?v=6.8"></script>
 <script>
     (async function () {
         var session = await CCR.shell('literature');
@@ -586,11 +586,13 @@
         // ---------------- 库概览图表 ----------------
         // 配色与 quality/cohort 同一套令牌值：十七页看起来是一个系统
         var LC = {
-            a1: '#1A5C97', ok: '#12805C', warn: '#A96A11',
-            grid: '#EEF2F6', axis: '#D2DAE3', tick: '#5D6B7A'
+            a1: '#64E4CB', ok: '#5ED8A8', warn: '#FFC782',
+            grid: '#1D2A36', axis: '#2C3F50', tick: '#8C9FB0',
+            tip: '#14212D', tipLine: '#2C3F50', tipTitle: '#8C9FB0', tipBody: '#EDF5FA'
         };
-        // 环图多扇区配色：从令牌里取，不足循环——来源通道最多四类，够用
-        var LC_DONUT = ['#1A5C97', '#12805C', '#A96A11', '#B03A34', '#5D6B7A'];
+        // 环图多扇区配色：从令牌里取，不足循环——来源通道最多四类，够用。
+        // 暗底序第一位必须是青绿（主系列），后面的紫/蓝/琥珀依次退开。
+        var LC_DONUT = ['#64E4CB', '#A6A4FF', '#7CAFF1', '#FFC782', '#9FB3C6'];
 
         function fmtN(n) {
             return Number(n).toLocaleString('zh-CN');
@@ -634,7 +636,11 @@
                             tooltip: {
                                 padding: 10,
                                 displayColors: false,
-                                backgroundColor: '#0B131C',
+                                backgroundColor: LC.tip,
+                                borderColor: LC.tipLine,
+                                borderWidth: 1,
+                                titleColor: LC.tipTitle,
+                                bodyColor: LC.tipBody,
                                 callbacks: {
                                     label: function (c) {
                                         return fmtN(c.parsed.y) + ' 篇';
@@ -719,7 +725,11 @@
                             tooltip: {
                                 padding: 10,
                                 displayColors: false,
-                                backgroundColor: '#0B131C',
+                                backgroundColor: LC.tip,
+                                borderColor: LC.tipLine,
+                                borderWidth: 1,
+                                titleColor: LC.tipTitle,
+                                bodyColor: LC.tipBody,
                                 callbacks: {
                                     label: function (c) {
                                         return c.label + ' ' + fmtN(c.parsed) + ' 篇（'
@@ -760,7 +770,11 @@
                             tooltip: {
                                 padding: 10,
                                 displayColors: false,
-                                backgroundColor: '#0B131C',
+                                backgroundColor: LC.tip,
+                                borderColor: LC.tipLine,
+                                borderWidth: 1,
+                                titleColor: LC.tipTitle,
+                                bodyColor: LC.tipBody,
                                 callbacks: {
                                     title: function (items) {
                                         // tooltip 标题放全名，轴标签放截断名

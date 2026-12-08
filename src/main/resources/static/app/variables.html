@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>变量字典 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=6.4">
+    <link rel="stylesheet" href="/css/app.css?v=6.8">
 </head>
 <body>
 
@@ -226,9 +226,11 @@
     .var-row.is-open td { background: var(--navy-tint); }
 
     /* 展开行：单变量的取值分布。
-       底色与 hover 同族但要更浅，让人看出它是「附在上一条下面」而不是新的一条。 */
+       底色与 hover 同族但层级更低，让人看出它是「附在上一条下面」而不是新的一条。
+       暗底的方向与亮底相反：亮底靠"更白"表示下沉，暗底只能靠"更暗"，
+       所以这里取 surface-2（比面板 surface 更深一档），而不是更亮的色。 */
     .var-detail td {
-        background: #FAFCFE;
+        background: var(--surface-2);
         padding: 2px 14px 14px;
         font-size: var(--fs-note);
         line-height: 1.9;
@@ -328,7 +330,7 @@
 </style>
 
 <script src="/js/vendor/chart.umd.js?v=4.7"></script>
-<script src="/js/app.js?v=6.4"></script>
+<script src="/js/app.js?v=6.8"></script>
 <script>
     (function () {
         /** 全量数据。前端本地筛选，不再发请求 —— dim_item 只有几百到两千行 */
@@ -531,8 +533,9 @@
         // ---------------- 构成概览图表 ----------------
         // 配色与 quality/cohort/literature 同一套令牌值
         var VC = {
-            a1: '#1A5C97', ok: '#12805C', warn: '#A96A11', none: '#D2DAE3',
-            grid: '#EEF2F6', axis: '#D2DAE3', tick: '#5D6B7A'
+            a1: '#64E4CB', ok: '#5ED8A8', warn: '#FFC782', none: '#9FB3C6',
+            grid: '#1D2A36', axis: '#2C3F50', tick: '#8C9FB0',
+            tip: '#14212D', tipLine: '#2C3F50', tipTitle: '#8C9FB0', tipBody: '#EDF5FA'
         };
         var VAR_CHARTS = [];
 
@@ -587,7 +590,11 @@
                         tooltip: {
                             padding: 10,
                             displayColors: false,
-                            backgroundColor: '#0B131C',
+                            backgroundColor: VC.tip,
+                            borderColor: VC.tipLine,
+                            borderWidth: 1,
+                            titleColor: VC.tipTitle,
+                            bodyColor: VC.tipBody,
                             callbacks: {
                                 label: function (c) {
                                     return CCR.n(c.parsed.x) + ' 项';
@@ -686,7 +693,11 @@
                         tooltip: {
                             padding: 10,
                             displayColors: false,
-                            backgroundColor: '#0B131C',
+                            backgroundColor: VC.tip,
+                            borderColor: VC.tipLine,
+                            borderWidth: 1,
+                            titleColor: VC.tipTitle,
+                            bodyColor: VC.tipBody,
                             callbacks: {
                                 label: function (c) {
                                     return c.label + ' ' + CCR.n(c.parsed) + ' 项（'

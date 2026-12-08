@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>数据质量 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=6.4">
+    <link rel="stylesheet" href="/css/app.css?v=6.8">
 </head>
 <body>
 
@@ -62,7 +62,9 @@
         position: relative;
         width: 108px;
         height: 4px;
-        background: #EFF2F5;
+        /* 轨道比底色再深一档：暗底上"挖一个槽"比"画一条灰线"更像刻度 */
+        background: var(--surface-3);
+        border-radius: 2px;
         flex: 0 0 108px;
     }
     .dq-bar .fill {
@@ -70,6 +72,7 @@
         left: 0;
         top: 0;
         bottom: 0;
+        border-radius: 2px;
         background: var(--warn);
     }
     .dq-bar .fill.zero { background: var(--line); }
@@ -116,15 +119,19 @@
 </style>
 
 <script src="/js/vendor/chart.umd.js?v=4.7"></script>
-<script src="/js/app.js?v=6.4"></script>
+<script src="/js/app.js?v=6.8"></script>
 <script>
     (function () {
         'use strict';
 
-        // 图表配色与 dashboard 同一套令牌值，两边看起来是一个系统
+        // 图表配色与 dashboard 同一套令牌值，两边看起来是一个系统。
+        // 暗底配色与亮底是反着来的：网格线与轴线要"比底亮"才看得见，
+        // 刻度字要"比正文暗"才不会和图形抢眼睛。亮底那套（#EEF2F6 网格）
+        // 搬过来会变成一片白线，把图直接糊掉。
         var C = {
-            ok: '#12805C', bad: '#B03A34', warn: '#A96A11',
-            grid: '#EEF2F6', axis: '#D2DAE3', tick: '#5D6B7A'
+            ok: '#5ED8A8', bad: '#FF9995', warn: '#FFC782',
+            grid: '#1D2A36', axis: '#2C3F50', tick: '#8C9FB0',
+            tip: '#14212D', tipLine: '#2C3F50', tipTitle: '#8C9FB0', tipBody: '#EDF5FA'
         };
 
         function fmtNum(n) {
@@ -200,7 +207,11 @@
                         tooltip: {
                             padding: 10,
                             displayColors: false,
-                            backgroundColor: '#0B131C',
+                            backgroundColor: C.tip,
+                            borderColor: C.tipLine,
+                            borderWidth: 1,
+                            titleColor: C.tipTitle,
+                            bodyColor: C.tipBody,
                             callbacks: {
                                 label: function (c) {
                                     var v = c.parsed;
@@ -257,7 +268,11 @@
                         tooltip: {
                             padding: 10,
                             displayColors: false,
-                            backgroundColor: '#0B131C',
+                            backgroundColor: C.tip,
+                            borderColor: C.tipLine,
+                            borderWidth: 1,
+                            titleColor: C.tipTitle,
+                            bodyColor: C.tipBody,
                             callbacks: {
                                 label: function (c) {
                                     return c.dataset.label + ' ' + fmtNum(c.parsed.x) + ' 项';

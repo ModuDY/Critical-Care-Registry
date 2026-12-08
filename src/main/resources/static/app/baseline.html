@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>基线表 Table 1 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=6.4">
+    <link rel="stylesheet" href="/css/app.css?v=6.8">
 </head>
 <body>
 
@@ -310,7 +310,7 @@
 </style>
 
 <script src="/js/vendor/chart.umd.js?v=4.7"></script>
-<script src="/js/app.js?v=6.4"></script>
+<script src="/js/app.js?v=6.8"></script>
 <script>
     (function () {
         // 当前生效的筛选条件。
@@ -639,12 +639,15 @@
 
         // ---------------- 组间分布对比图 ----------------
         // 配色与其他页同一套令牌值；组颜色在整页所有小图里保持一致，
-        // 读者不必每张图重新学一遍「蓝的是哪组」
+        // 读者不必每张图重新学一遍「蓝的是哪组」。
+        // 组色序改成暗底序：青绿 → 紫 → 蓝 → 琥珀 → 玫红 → 灰蓝。
+        // 亮底那套（#1A5C97 深蓝为首）在暗底上明度不够，四条线会糊成一片。
         var BC = {
-            tick: '#5D6B7A', grid: '#EEF2F6', axis: '#D2DAE3'
+            grid: '#1D2A36', axis: '#2C3F50', tick: '#8C9FB0',
+            tip: '#14212D', tipLine: '#2C3F50', tipTitle: '#8C9FB0', tipBody: '#EDF5FA'
         };
-        var GROUP_COLORS = ['#1A5C97', '#12805C', '#A96A11',
-            '#B03A34', '#5D6B7A', '#7A4E8F'];
+        var GROUP_COLORS = ['#64E4CB', '#A6A4FF', '#7CAFF1',
+            '#FFC782', '#FF9BB8', '#9FB3C6'];
         var COMPARE_CHARTS = [];
 
         function killCompare() {
@@ -747,7 +750,11 @@
                                 tooltip: {
                                     padding: 10,
                                     displayColors: false,
-                                    backgroundColor: '#0B131C',
+                                    backgroundColor: BC.tip,
+                                    borderColor: BC.tipLine,
+                                    borderWidth: 1,
+                                    titleColor: BC.tipTitle,
+                                    bodyColor: BC.tipBody,
                                     callbacks: {
                                         // tooltip 给的是表格里那行原文与分母，
                                         // 图与表的对应关系不靠读者心算
@@ -813,7 +820,11 @@
                                 tooltip: {
                                     padding: 10,
                                     displayColors: false,
-                                    backgroundColor: '#0B131C',
+                                    backgroundColor: BC.tip,
+                                    borderColor: BC.tipLine,
+                                    borderWidth: 1,
+                                    titleColor: BC.tipTitle,
+                                    bodyColor: BC.tipBody,
                                     callbacks: {
                                         // tooltip 给表格里那行原文（n 与 %），
                                         // 与表格的对应不靠读者换算
@@ -882,7 +893,11 @@
                                 tooltip: {
                                     padding: 10,
                                     displayColors: false,
-                                    backgroundColor: '#0B131C',
+                                    backgroundColor: BC.tip,
+                                    borderColor: BC.tipLine,
+                                    borderWidth: 1,
+                                    titleColor: BC.tipTitle,
+                                    bodyColor: BC.tipBody,
                                     callbacks: {
                                         label: function (c) {
                                             var cell = (r.byGroup || {})[c.dataset.label]

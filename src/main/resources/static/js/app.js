@@ -124,28 +124,33 @@
     };
 
     /**
-     * 导航分组（v6.3 重构）：按科研主流程归组，不再按对象分。
+     * 品牌章字形。单独取常量是为了让侧栏与登录页共用同一枚字，
+     * 两处各写一个字迟早会一个"症"一个"重"。
+     */
+    CCR.MARK = '症';
+
+    /**
+     * 导航分组（v6.5 按《CCR-全站界面设计规范》§1 归组）。
      *
-     * 旧三组（数据/研究/平台）把五步流程拦腰截断——「定队列」「定变量」
-     * 被归在"数据"组，「立题」在"研究"组，用户按菜单走到第 2 步就断到
-     * 另一个组去了。新六组与「立题 → 定队列 → 定变量 → 出表 → 出包」
-     * 一一同构，组名本身就是流程说明书：
-     *   首页 = 玄关（问候、全局搜索、我的在研、最新进展）；
-     *   选题 = 立题前的输入（先看别人写过什么，再看科里在做什么方向，
-     *         然后立自己的题）；
-     *   取数 = 第 2–3 步（定队列、定变量、建成数据集资产）；
-     *   分析 + 产出 = 第 4–5 步（出表、出图、出包）；
-     *   平台 = 与科研无关的运维。
+     * <p>与 v6.3 的差别只在组名与两处归属：
+     * <ul>
+     *   <li>「选题」组改为 文献检索 → 科研主题 → 科研课题（原「研究」组）；</li>
+     *   <li>「取数」组改为 队列检索 → 变量字典 → 数据集（原顺序是 队列→变量→数据集，
+     *       规范要求变量在数据集之前，与实际取数动作一致：先定变量再建宽表）；</li>
+     *   <li>「平台」组的通知与提醒提到首位（它是个人待办，不是运维工具）。</li>
+     * </ul>
+     *
+     * <p>组名本身就是流程说明书：首页 = 玄关；选题 = 立题前的输入；
+     * 取数 = 第 2–3 步（定队列、定变量、建成数据集资产）；
+     * 分析 + 产出 = 第 4–5 步（出表、出图、出包）；平台 = 与科研无关的运维。
      * 组内条目保持原相对顺序，老用户的肌肉记忆只在一处失效：
-     * dashboard 条目的显示名改为「首页」（它已是科研工作者首页，
-     * 不再是全院看板——全院 KPI 与趋势仍在，只是收进页尾可折叠的
-     * 「全院数据速览」里）。
+     * dashboard 条目的显示名改为「首页」。
      */
     CCR.NAV = [
         {
             group: '首页',
             items: [
-                ['dashboard', '首页', '问候、全局搜索与我的在研课题']
+                ['dashboard', '首页', '问候、全局搜索与我的在研课题', 'dashboard']
             ]
         },
         {
@@ -154,34 +159,34 @@
                 // 组内顺序 = 真实动作顺序：先看文献，再看方向，然后立题。
                 // 副标题里必须带「离线」：这一页的数据是导入的快照，
                 // 不是实时检索，读者在点进来之前就应该知道这件事。
-                ['literature', '文献检索', '离线文献库，引用数为导入快照'],
-                ['topics', '科研主题', '主题树、标签与跨项目成果'],
+                ['literature', '文献检索', '离线文献库，引用数为导入快照', 'literature'],
+                ['topics', '科研主题', '主题树、标签与跨项目成果', 'topics'],
                 // 名称与页面 H1 统一为「科研课题」。真正「我的」是首页那张
                 // 「我的在研课题」卡片，两处不再撞名。
-                ['projects', '科研课题', '新建课题 → 五步研究流程']
+                ['projects', '科研课题', '新建课题 → 五步研究流程', 'projects']
             ]
         },
         {
             group: '取数',
             items: [
                 // 队列 → 变量 → 数据集：流程第 2、3 步与「建成资产」的落点。
-                ['cohort', '队列检索', '按条件筛选 ICU 停留'],
-                ['variables', '变量字典', '变量定义与字段覆盖率'],
-                ['datasets', '数据集', '分层资产与已登记宽表']
+                ['cohort', '队列检索', '按条件筛选 ICU 停留', 'cohort'],
+                ['variables', '变量字典', '变量定义与字段覆盖率', 'variables'],
+                ['datasets', '数据集', '分层资产与已登记宽表', 'datasets']
             ]
         },
         {
             group: '分析',
             items: [
-                ['baseline', '基线表 Table 1', '按分组描述队列基线特征'],
-                ['charts', '科研图表', '时长分布、结局构成与评分分项'],
-                ['visualize', '自助绘图', '选字段画柱状、折线、散点、饼图']
+                ['baseline', '基线表 Table 1', '按分组描述队列基线特征', 'baseline'],
+                ['charts', '科研图表', '时长分布、结局构成与评分分项', 'charts'],
+                ['visualize', '自助绘图', '选字段画柱状、折线、散点、饼图', 'visualize']
             ]
         },
         {
             group: '产出',
             items: [
-                ['pack', '研究包', '出包任务与历史包']
+                ['pack', '研究包', '出包任务与历史包', 'pack']
             ]
         },
         {
@@ -190,17 +195,39 @@
                 // 通知提到平台组第 1 位：它承载的是「我的课题步骤逾期了、
                 // 我的包出好了」这类个人待办，该长在离手最近的位置，
                 // 而不是和 ETL、血缘排在一起。
-                ['notify', '通知与提醒', '站内消息、提醒规则与短信通道'],
+                ['notify', '通知与提醒', '站内消息、提醒规则与短信通道', 'notify'],
                 // 血缘紧跟 ETL：排障的人看完「任务为什么没跑」，
                 // 下一问就是「这条链路的数据从哪来」。
-                ['etl', 'ETL 任务', '抽取通道执行与补跑'],
-                ['lineage', '血缘视图', '数据从源系统到变量的全链路'],
-                ['quality', '数据质量', 'DQ 规则执行结果'],
-                ['admin', '用户与权限', '账号、成员、授权与审计'],
-                ['settings', '系统设置', '运行态、部署约束与数据源']
+                ['etl', 'ETL 任务', '抽取通道执行与补跑', 'etl'],
+                ['lineage', '血缘视图', '数据从源系统到变量的全链路', 'lineage'],
+                ['quality', '数据质量', 'DQ 规则执行结果', 'quality'],
+                ['admin', '用户与权限', '账号、成员、授权与审计', 'admin'],
+                ['settings', '系统设置', '运行态、部署约束与数据源', 'settings']
             ]
         }
     ];
+
+    /**
+     * 导航项 → 所属组名。面包屑的上级一级从它取，避免每页各写一份。
+     */
+    CCR.navGroupOf = function (key) {
+        for (let i = 0; i < CCR.NAV.length; i++) {
+            if (CCR.NAV[i].items.some(function (n) { return n[0] === key; })) {
+                return CCR.NAV[i].group;
+            }
+        }
+        return '';
+    };
+
+    /** 导航项 → 显示名。 */
+    CCR.navNameOf = function (key) {
+        for (let i = 0; i < CCR.NAV.length; i++) {
+            const hit = CCR.NAV[i].items.filter(function (n) { return n[0] === key; })[0];
+            if (hit) return hit[1];
+        }
+        return '';
+    };
+
 
     /**
      * 渲染左侧导航 + 用户区，返回当前会话。
@@ -240,7 +267,7 @@
 
         side.innerHTML =
             '<div class="side-brand">' +
-            '<span class="mark">症</span>' +
+            '<span class="mark">' + CCR.MARK + '</span>' +
             '<span class="name">重症科研平台<span>CCR Platform</span></span>' +
             '</div>' +
             '<nav class="side-nav">' + navHtml + '</nav>' +
@@ -261,15 +288,17 @@
             throw new Error('页面缺少 .shell 容器，无法挂载侧栏');
         }
         shell.insertBefore(side, shell.firstChild);
+        // 顶栏与侧栏同时挂载：两块是同一个"框架"，缺一块就是半个框架。
+        // 顶栏在窄屏由 CSS 隐藏（.topbar { display: none }），不影响布局。
+        shell.insertBefore(CCR.topbar(activeKey), side.nextSibling);
 
         side.querySelector('#logout').addEventListener('click', async function () {
             await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
             location.href = '/login.html';
         });
 
-        // v5.1 起侧栏是固定 232px 常显，没有展开/收起这回事，
+        // 侧栏是固定 222px 常显，没有展开/收起这回事，
         // 所以这里不需要钉住开关，也不需要 Esc 收起。
-        // （v5.0 那套 .open 逻辑随图标轨一起去掉了。）
 
         // 侧栏已经成形，再去取身份。慢的是这一步，但它不再影响宽度与位置。
         const session = await CCR.api('/api/auth/status');
@@ -291,6 +320,115 @@
 
         return session;
     };
+
+    /* ------------------------------------------------------------
+       顶栏：面包屑（组 › 页名）+ 右侧全局搜索入口 + 通知铃
+       ------------------------------------------------------------
+       为什么做成"按下展开"而不是常驻输入框：常驻输入框在每页占去 260px，
+       而真正用它的时刻是少数；做成胶囊按钮 + Ctrl+K，入口还在，
+       首屏却把那 260px 让给了内容。
+       ------------------------------------------------------------ */
+
+    /** 顶栏里的图标（内联 SVG，与侧栏同一套画法，不引外图）。 */
+    CCR.TB_ICONS = {
+        search: '<circle cx="11" cy="11" r="7"/><path d="M16.5 16.5 21 21"/>',
+        bell: '<path d="M6 21V3.5"/><path d="M6 4.5h12l-3 4 3 4H6"/>'
+    };
+
+    CCR.tbIcon = function (key, cls) {
+        const body = CCR.TB_ICONS[key] || '';
+        return '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"' +
+            (cls ? ' class="' + cls + '"' : '') + '>' + body + '</svg>';
+    };
+
+    /**
+     * 构造顶栏。参数 activeKey 决定面包屑与"当前页"。
+     *
+     * <p>面包屑只到两级（组 › 页名）：19 个页面里没有三级结构，
+     * 硬造三级会让"平台 › ETL 任务"这种只有两层的路径看起来缺一层。
+     *
+     * <p>全局搜索按钮不在这里实现跳转逻辑——它派发 {@code ccr:search}
+     * 事件，首页自己监听（首页有建议下拉与历史），其余页收不到事件时
+     * 落到默认行为：直接去文献检索页。这样"各页顶栏维持同一入口行为"
+     * 不需要在 19 个文件里各写一遍搜索实现。
+     */
+    CCR.topbar = function (activeKey) {
+        const bar = document.createElement('header');
+        bar.className = 'topbar';
+
+        const group = CCR.navGroupOf(activeKey);
+        const name = CCR.navNameOf(activeKey) || document.title.split('·')[0].trim();
+
+        // 首页的组名与页名同为「首页」，两级写出来就是「首页 › 首页」。
+        // 只在两者不同时才补上级：面包屑的作用是指出「你在哪一层」，
+        // 重复一遍不提供任何信息。
+        const hasParent = group && group !== name;
+
+        bar.innerHTML =
+            '<div class="tb-crumb">' +
+            (hasParent ? '<span>' + CCR.escape(group) + '</span>' +
+                '<span class="tb-sep" aria-hidden="true">›</span>' : '') +
+            '<span class="tb-here">' + CCR.escape(name) + '</span>' +
+            '</div>' +
+            '<div class="tb-right">' +
+            '<button class="tb-search" id="tbSearch" type="button" ' +
+            'aria-label="全局搜索：课题、主题、文献">' +
+            CCR.tbIcon('search') +
+            '<span class="tb-ph">全局搜索</span>' +
+            '<span class="tb-kbd" aria-hidden="true">Ctrl K</span>' +
+            '</button>' +
+            '<button class="tb-icon" id="tbBell" type="button" aria-label="通知与提醒">' +
+            CCR.tbIcon('bell') +
+            '</button>' +
+            '</div>';
+
+        bar.querySelector('#tbSearch').addEventListener('click', function () {
+            if (activeKey === 'dashboard') {
+                const box = document.getElementById('homeSearch');
+                if (box) { box.focus(); box.select(); return; }
+            }
+            location.href = '/app/literature';
+        });
+
+        bar.querySelector('#tbBell').addEventListener('click', function () {
+            location.href = '/app/notify';
+        });
+
+        // Ctrl+K / ⌘K：只在没有焦点在输入控件里时接管，
+        // 否则会把"在文本框里按 Ctrl+K 删到行尾"这类习惯改掉。
+        document.addEventListener('keydown', function (ev) {
+            if (!(ev.ctrlKey || ev.metaKey) || String(ev.key).toLowerCase() !== 'k') return;
+            const el = document.activeElement;
+            const editing = el && (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.isContentEditable);
+            if (editing) return;
+            ev.preventDefault();
+            if (activeKey === 'dashboard') {
+                const box = document.getElementById('homeSearch');
+                if (box) { box.focus(); box.select(); return; }
+            }
+            location.href = '/app/literature';
+        });
+
+        return bar;
+    };
+
+    /**
+     * 未读通知计数徽标：写进侧栏「通知与提醒」那一项。
+     * 只在拿到真实数字时插入；拿不到就什么都不做——
+     * 显示一个 "0" 会让人以为"没有未读"，而实际是"没取到"。
+     */
+    CCR.setNotifyBadge = function (n) {
+        const link = document.querySelector('.side-nav a[href="/app/notify"]');
+        if (!link) return;
+        const old = link.querySelector('.badge');
+        if (old) old.remove();
+        if (!n) return;
+        const b = document.createElement('span');
+        b.className = 'badge';
+        b.textContent = n > 99 ? '99+' : String(n);
+        link.appendChild(b);
+    };
+
 
     CCR.roleName = function (role) {
         return {
@@ -382,13 +520,18 @@
      */
     CCR.fitKpiBand = function (slot, count) {
         if (!slot) return;
+        // 保留调用方自己加在容器上的语义类（如首页事实记录带的 .facts）：
+        // 早先这里直接 `className = cls`，会把页面上的附加类一起抹掉，
+        // 表现为"数据到了以后，事实记录那一带突然变成和上面一样的四列"。
+        const keep = Array.prototype.slice.call(slot.classList)
+            .filter(function (c) { return c !== 'kpis' && !/^k[2-5]$/.test(c); });
         let cls = 'kpis';
         if (count === 9) cls = 'kpis k3';
         else if (count === 2) cls = 'kpis k2';
         else if (count === 3) cls = 'kpis k3';
         else if (count === 5) cls = 'kpis k5';
         else if (count > 5) cls = 'kpis k4';
-        slot.className = cls;
+        slot.className = cls + (keep.length ? ' ' + keep.join(' ') : '');
     };
 
     /**

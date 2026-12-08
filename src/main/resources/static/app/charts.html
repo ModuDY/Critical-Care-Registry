@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>科研图表 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=6.4">
+    <link rel="stylesheet" href="/css/app.css?v=6.8">
 </head>
 <body>
 
@@ -283,20 +283,23 @@
 </style>
 
 <script src="/js/vendor/chart.umd.js?v=4.7"></script>
-<script src="/js/app.js?v=6.4"></script>
+<script src="/js/app.js?v=6.8"></script>
 <script>
     (function () {
         'use strict';
 
         /* 配色取自令牌：一个数据系列只用一种主色。
            图里出现四种以上颜色，读者就分不清哪个是重点。 */
+        // 暗底重配：柱用青绿主系列，参考线用灰蓝（不与任何系列抢色相），
+        // 网格与轴线比底色亮一档才可见，刻度字压暗到 muted。
         var C = {
-            bar: '#1A5C97',
-            barSoft: 'rgba(26, 92, 151, .18)',
-            ref: '#8A97A5',
-            grid: '#EEF2F6',
-            axis: '#D2DAE3',
-            tick: '#5D6B7A'
+            bar: '#64E4CB',
+            barSoft: 'rgba(100, 228, 203, .18)',
+            ref: '#9FB3C6',
+            grid: '#1D2A36',
+            axis: '#2C3F50',
+            tick: '#8C9FB0',
+            tip: '#14212D', tipLine: '#2C3F50', tipTitle: '#8C9FB0', tipBody: '#EDF5FA'
         };
 
         var charts = {};
@@ -326,7 +329,11 @@
                     tooltip: {
                         padding: 10,
                         displayColors: false,
-                        backgroundColor: '#0B131C',
+                        backgroundColor: C.tip,
+                        borderColor: C.tipLine,
+                        borderWidth: 1,
+                        titleColor: C.tipTitle,
+                        bodyColor: C.tipBody,
                         titleFont: { size: 11, weight: '400' },
                         bodyFont: { size: 12 }
                     }

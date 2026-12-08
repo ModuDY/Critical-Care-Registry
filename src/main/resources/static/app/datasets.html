@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>数据集 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=6.4">
+    <link rel="stylesheet" href="/css/app.css?v=6.8">
 </head>
 <body>
 
@@ -194,7 +194,7 @@
 </style>
 
 <script src="/js/vendor/chart.umd.js?v=4.7"></script>
-<script src="/js/app.js?v=6.4"></script>
+<script src="/js/app.js?v=6.8"></script>
 <script>
     (function () {
         'use strict';
@@ -291,8 +291,11 @@
                 '<div class="cell-code">' + CCR.escape(hit.exportCode || '') + '</div>';
         }
 
-        // 图表配色与其他页同一套令牌值
-        var CH = { a1: '#1A5C97', grid: '#EEF2F6', axis: '#D2DAE3', tick: '#5D6B7A' };
+        // 图表配色与其他页同一套令牌值（暗底序）
+        var CH = {
+            a1: '#64E4CB', grid: '#1D2A36', axis: '#2C3F50', tick: '#8C9FB0',
+            tip: '#14212D', tipLine: '#2C3F50', tipTitle: '#8C9FB0', tipBody: '#EDF5FA'
+        };
         var SCALE_CHART = null;
 
         /** 万/亿缩略，给对数轴刻度用（fmtRows 输出带 span 标记，不适合坐标轴） */
@@ -343,7 +346,11 @@
                         tooltip: {
                             padding: 10,
                             displayColors: false,
-                            backgroundColor: '#0B131C',
+                            backgroundColor: CH.tip,
+                            borderColor: CH.tipLine,
+                            borderWidth: 1,
+                            titleColor: CH.tipTitle,
+                            bodyColor: CH.tipBody,
                             callbacks: {
                                 label: function (c) {
                                     return '估算 ' + Number(c.parsed.x).toLocaleString('zh-CN') + ' 行';

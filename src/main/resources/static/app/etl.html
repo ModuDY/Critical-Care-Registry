@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>ETL 任务 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=6.4">
+    <link rel="stylesheet" href="/css/app.css?v=6.8">
 </head>
 <body>
 
@@ -181,7 +181,7 @@
     .etl-table tbody tr.row-flash td { background: var(--a1-tint-2); }
 </style>
 
-<script src="/js/app.js?v=6.4"></script>
+<script src="/js/app.js?v=6.8"></script>
 <script>
     (function () {
         'use strict';
@@ -308,10 +308,10 @@
             failed:  { label: '失败',   fill: 'var(--bad-bg)',  stroke: 'var(--bad)',   text: 'var(--bad-text)' },
             running: { label: '执行中', fill: 'var(--a1-tint)', stroke: 'var(--a1)',    text: 'var(--a1-hover)' },
             paused:  { label: '已暂停', fill: 'var(--warn-bg)', stroke: 'var(--warn)',  text: 'var(--warn-text)' },
-            ready:   { label: '待执行', fill: 'var(--surface-3,#F1F4F8)', stroke: 'var(--line-strong)', text: 'var(--sub)' },
-            skipped: { label: '已跳过', fill: 'var(--surface-3,#F1F4F8)', stroke: 'var(--line-strong)', text: 'var(--sub)' }
+            ready:   { label: '待执行', fill: 'var(--surface-3,#1A2836)', stroke: 'var(--line-strong)', text: 'var(--sub)' },
+            skipped: { label: '已跳过', fill: 'var(--surface-3,#1A2836)', stroke: 'var(--line-strong)', text: 'var(--sub)' }
         };
-        var DAG_NONE = { label: '本批未登记', fill: 'var(--surface-3,#F1F4F8)', stroke: 'var(--line-strong)', text: 'var(--sub)' };
+        var DAG_NONE = { label: '本批未登记', fill: 'var(--surface-3,#1A2836)', stroke: 'var(--line-strong)', text: 'var(--sub)' };
 
         /** 节点上只显示差异段：etl_ 是全员共享前缀，没有信息量 */
         function dagShortName(code) {

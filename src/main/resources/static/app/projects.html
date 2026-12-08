@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>科研课题 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=6.4">
+    <link rel="stylesheet" href="/css/app.css?v=6.8">
 </head>
 <body>
 
@@ -124,7 +124,7 @@
         appearance: none;
         max-width: 116px;
     }
-    .stage-sel:hover { border-color: var(--line); background-color: #FFFFFF; }
+    .stage-sel:hover { border-color: var(--control-outline); background-color: var(--surface-raised); }
     .stage-sel:focus { outline: none; border-color: var(--navy); }
 
     /* 自报进度不再画条：这一列现在是「五步证据 dots + 自报 N% 副行」，
@@ -166,7 +166,7 @@
         border: 1px solid var(--line);
         border-radius: 6px;
         color: var(--text-2);
-        background-color: #FFFFFF;
+        background-color: var(--surface);
         background-image:
             linear-gradient(45deg, transparent 50%, var(--sub) 50%),
             linear-gradient(135deg, var(--sub) 50%, transparent 50%);
@@ -181,7 +181,7 @@
     .due-filter:focus { outline: none; border-color: var(--navy); }
 </style>
 
-<script src="/js/app.js?v=6.4"></script>
+<script src="/js/app.js?v=6.8"></script>
 <script>
     (function () {
         'use strict';

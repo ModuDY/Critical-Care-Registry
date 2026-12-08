@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>课题工作台 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=6.4">
+    <link rel="stylesheet" href="/css/app.css?v=6.8">
     <style>
         .flow { display: flex; flex-direction: column; gap: 0; }
 
@@ -28,11 +28,16 @@
             display: flex; align-items: center; justify-content: center;
             font: 600 13px/1 var(--mono, ui-monospace, monospace);
             border: 1px solid var(--line);
-            background: #FFFFFF; color: var(--sub);
+            /* 未开始的步骤：槽底而不是白底。暗底上白圆点是全场最亮的东西，
+               五个步骤条并排看过去，视线会被"还没做的事"全部吸走。 */
+            background: var(--surface-3); color: var(--sub);
             margin-top: 14px;
         }
-        .step.is-done .dot { background: var(--ok); border-color: var(--ok); color: #FFFFFF; }
-        .step.is-now .dot { background: var(--navy); border-color: var(--navy); color: #FFFFFF; }
+        /* 完成/当前两步的圆点里是序号，底色是实心语义色 —— 字必须取
+           该底色上的深色（accent-ink / 画布色），不能取白：
+           青绿底上的白字只有 1.1:1，等于没写字。 */
+        .step.is-done .dot { background: var(--ok); border-color: var(--ok); color: var(--accent-ink); }
+        .step.is-now .dot { background: var(--navy); border-color: var(--navy); color: var(--accent-ink); }
 
         .step-body {
             border: 0;
@@ -121,7 +126,7 @@
     </main>
 </div>
 
-<script src="/js/app.js?v=6.4"></script>
+<script src="/js/app.js?v=6.8"></script>
 <script>
     (function () {
         'use strict';

@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>队列检索 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=6.4">
+    <link rel="stylesheet" href="/css/app.css?v=6.8">
 </head>
 <body>
 
@@ -12,14 +12,17 @@
 <main class="main">
     <div class="page-head">
         <div>
-            <div class="eyebrow">研究设计</div>
+            <div class="eyebrow">取数 · 队列</div>
             <h1 class="page-title">队列检索</h1>
-            <p class="page-desc">筛选 ICU 停留，构建研究队列。</p>
+            <p class="page-desc">按 ICU 停留筛选，构建研究队列。</p>
         </div>
         <div class="page-actions">
             <button class="btn" id="bindCohort" type="button" hidden>存为本课题队列</button>
-            <button class="btn" id="toBaseline" type="button">去出 Table 1</button>
-            <button class="btn" id="toDatasets" type="button">保存为数据集</button>
+            <!-- 「生成 Table 1」是描边按钮、「保存为数据集」是实心按钮：
+                 两者都是结果的下游，但前者是「看一眼」、后者是「落一件东西」。
+                 实心留给会产出资产的那个，页头因此只突出一个主动作。 -->
+            <button class="btn" id="toBaseline" type="button">生成 Table 1</button>
+            <button class="btn btn-primary" id="toDatasets" type="button">保存为数据集</button>
         </div>
     </div>
 
@@ -27,6 +30,14 @@
 
     <div id="noticeSlot"></div>
 
+    <!-- 纳排过程条：横跨整幅，位于双栏之上。
+         它回答的不是「筛了什么」，而是「筛到第几步、每步还剩多少」——
+         这是队列页最常被追问的一句话，所以给一条独立的横向条。
+         逐步明细（谁排掉了多少）在左栏的归因卡里，两者共用同一次接口响应。 -->
+    <div id="funnelSlot" class="funnel-steps" hidden></div>
+
+    <div class="co-split">
+    <div class="co-side">
     <section class="card" id="filterSection">
         <h2 class="card-title">
             筛选条件
@@ -262,7 +273,7 @@
 
             <div class="fbar">
                 <button class="btn" type="button" id="resetBtn">重 置</button>
-                <button class="btn btn-primary" type="submit">查 询</button>
+                <button class="btn btn-primary" type="submit">应用筛选</button>
             </div>
         </form>
 
@@ -272,66 +283,94 @@
     </section>
 
     <!-- 纳排归因：回答「为什么只有这么多例」。
-         放在结果表之前——表格可能长达 200 行，归因被压到后面等于没有。
+         放在左栏筛选卡下面——它与筛选是同一件事的两个面（改条件 / 条件砍掉了谁），
+         且左栏常驻，不必滚过结果表才看得到。
          条件为空时整节收起（见 renderFunnel）：一段「尚未设置纳排条件」的说明
-         会占掉近一屏，把结果表推到首屏之外，而它说的正是「还没有东西可看」；
+         会占掉近一屏，而它说的正是「还没有东西可看」；
          结果区的空态已经交代了同一件事。 -->
     <section class="card" id="funnelSection" hidden>
         <h2 class="card-title">
             纳排归因
-            <span class="meta" id="funnelMeta"></span>
+            <span class="count" id="funnelMeta"></span>
         </h2>
-        <div id="funnelSlot"></div>
+        <div id="funnelDetail"></div>
     </section>
+    </div><!-- /.co-side -->
 
-    <section class="card">
-        <h2 class="card-title">
-            结果
-            <span class="meta" id="total"></span>
-            <!-- 排序从筛选区搬到了这里：它决定的是「这批人怎么排」，
-                 不是「谁进这批」——放在筛选区末尾时，它和纳排条件混在同一份
-                 表单里提交，读起来像是又一条筛人条件。改变排序不该重算人群，
-                 但它确实要重排表格，所以放在结果标题上，改一次就重拉一次。 -->
-            <span class="rsort">
-                <label for="sortBy">排序</label>
-                <select id="sortBy">
-                    <option value="inDepart">入 ICU 日期</option>
-                    <option value="losDays">停留天数</option>
-                    <option value="age">年龄</option>
-                    <option value="sofa">SOFA</option>
-                    <option value="apache2">APACHE II</option>
-                    <option value="kdigo">KDIGO 分期</option>
-                </select>
-                <select id="sortDesc">
-                    <option value="true">降序</option>
-                    <option value="false">升序</option>
-                </select>
-            </span>
-        </h2>
+    <div class="co-main">
+    <section class="card" id="resultSection">
+        <!-- 结果区标题：左边说这批人是什么，右边给总量。
+             总量单独放一个大号数字，是因为它是这一页唯一的结论。 -->
+        <div class="res-head">
+            <div>
+                <div class="rh-t">队列概况</div>
+                <div class="rh-sub" id="resultScope">图表基于当前返回的停留绘制</div>
+            </div>
+            <div class="rh-v"><span id="total"></span><small id="totalSub"></small></div>
+        </div>
         <!-- 表头之上只留一行摘要：给数字与分母，不给解释。
              原来这一段是后端 note + 诊断覆盖率 + 观察项/检验覆盖率三块叠着，
              1440×900 下约 200px，第一屏看不到任何一行数据。 -->
         <div id="coverageStrip" class="coverage-strip" hidden></div>
         <!-- 结果概览：年龄/停留天数分布 + 性别/结局构成。
-             队列表一行行读不出人群画像，四张图先把「这批人长什么样」交代了。 -->
+             队列表一行行读不出人群画像，四张图先把「这批人长什么样」交代了。
+             四张图共用同一份 data.rows，故样本范围只有一处要写（#resultScope）。 -->
         <div class="co-charts" id="overviewCharts" hidden>
-            <div>
-                <div class="co-chart-t">年龄分布</div>
-                <div class="chart-wrap co-chart"><canvas id="ageChart"></canvas></div>
+            <div class="co-chart">
+                <div class="co-chart-h">
+                    <span class="co-chart-t">年龄分布</span>
+                    <span class="co-chart-u">条停留</span>
+                </div>
+                <div class="chart-wrap"><canvas id="ageChart"></canvas></div>
             </div>
-            <div>
-                <div class="co-chart-t">停留天数分布</div>
-                <div class="chart-wrap co-chart"><canvas id="losChart"></canvas></div>
+            <div class="co-chart">
+                <div class="co-chart-h">
+                    <span class="co-chart-t">停留天数分布</span>
+                    <span class="co-chart-u">条停留</span>
+                </div>
+                <div class="chart-wrap"><canvas id="losChart"></canvas></div>
             </div>
-            <div>
-                <div class="co-chart-t">性别构成</div>
-                <div class="chart-wrap co-chart"><canvas id="sexChart"></canvas></div>
+            <div class="co-chart">
+                <div class="co-chart-h">
+                    <span class="co-chart-t">性别构成</span>
+                    <span class="co-chart-u">条停留</span>
+                </div>
+                <div class="chart-wrap"><canvas id="sexChart"></canvas></div>
             </div>
-            <div>
-                <div class="co-chart-t">结局构成</div>
-                <div class="chart-wrap co-chart"><canvas id="outcomeChart"></canvas></div>
+            <div class="co-chart">
+                <div class="co-chart-h">
+                    <span class="co-chart-t">结局构成</span>
+                    <span class="co-chart-u">条停留</span>
+                </div>
+                <div class="chart-wrap"><canvas id="outcomeChart"></canvas></div>
             </div>
             <div class="co-chart-note hint" id="overviewNote"></div>
+        </div>
+
+        <!-- 明细表标题行：标题 + 排序 + 分页。
+             排序从筛选区搬到了这里：它决定的是「这批人怎么排」，
+             不是「谁进这批」——放在筛选区末尾时，它和纳排条件混在同一份
+             表单里提交，读起来像是又一条筛人条件。改变排序不该重算人群，
+             但它确实要重排表格，所以放在明细标题上，改一次就重拉一次。 -->
+        <div class="tbl-head">
+            <div class="th-l">停留明细 <span class="th-n" id="tableCount"></span></div>
+            <div class="th-r">
+                <span class="rsort">
+                    <label for="sortBy">排序</label>
+                    <select id="sortBy">
+                        <option value="inDepart">入 ICU 日期</option>
+                        <option value="losDays">停留天数</option>
+                        <option value="age">年龄</option>
+                        <option value="sofa">SOFA</option>
+                        <option value="apache2">APACHE II</option>
+                        <option value="kdigo">KDIGO 分期</option>
+                    </select>
+                    <select id="sortDesc">
+                        <option value="true">降序</option>
+                        <option value="false">升序</option>
+                    </select>
+                </span>
+            </div>
         </div>
         <div id="tableSlot"></div>
         <!-- 表注：按诊断筛选时说明命中依据（匹配全部诊断类型，而不是表里那一列）。
@@ -358,73 +397,129 @@
             <div id="itemCoverageNote"></div>
         </details>
     </section>
+    </div><!-- /.co-main -->
+    </div><!-- /.co-split -->
 </main>
 </div>
 
 <style>
-    /* ---------- 查询区：三组 + 常驻动作条 ----------
-       原来 14 个条件块平铺在同一个栅格里，没有分组：找一个条件只能从上往下
-       线性扫；观察项/检验这两块可重复项各占整行、空着也占位，把常用条件挤散；
-       查询按钮压在 340px 表单的最后一行，改一次条件要滚到底、改下一次再滚回来。
-       这里只做分组与定位，字段本身一个没动。 */
+    /* ============================================================
+       队列检索 · 页内样式（v6.0 深色临床工作台）
+       ------------------------------------------------------------
+       通用骨架（.co-split / .funnel-steps / .attr-* / .res-head /
+       .co-chart / .tbl-head / .pager）在 app.css「21. 队列检索」里。
+       本块只写这一页独有的两件事：
+       ① 左栏 272px，12 栅格必须收成单列——w4 在 232px 内宽里只有 70px；
+       ② 纳排漏斗的行结构（轨道 + 斜纹 + 数字），它是本页的图形主体。
+       ============================================================ */
+
+    /* ---------- 左栏：把 12 栅格压成单列 ----------
+       页面在 1440px 时左栏内宽 232px（272 − 40 内边距）。原表单按 12 栅格
+       分 w3/w4，放在这个宽度里每个字段只剩 60–70px——「APACHE II（0–71）」
+       的标签会折成三行，两个数字框挤成竖排。故左栏内一律单列。
+       字段本身一个没动，只改容器。 */
+    .co-side .fgrid {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 13px;
+    }
+    .co-side .fgrid > .field,
+    .co-side .fgrid > .w2,
+    .co-side .fgrid > .w3,
+    .co-side .fgrid > .w4,
+    .co-side .fgrid > .w6,
+    .co-side .fgrid > .w8,
+    .co-side .fgrid > .w12 { grid-column: 1 / -1; }
+    .co-side .fgroup { padding: 13px 0 4px; }
+    /* 窄栏里标签与控件之间的 6px 已经够分辨，不必再留 8px */
+    .co-side .field { margin-bottom: 0; }
+    .co-side .field label { margin-bottom: 5px; }
+    /* 左栏控件 34px 高：与右侧结果区的排序、分页按钮同一档，
+       窄栏里 38px 会让「查询」与「重置」两个按钮占掉一屏的 1/6。 */
+    .co-side .field input[type=text],
+    .co-side .field input[type=search],
+    .co-side .field input[type=number],
+    .co-side .field input[type=date],
+    .co-side .field select { height: 34px; font-size: 13px; }
+    .co-side .field input[type=number] { min-width: 0; }
+    .co-side .item-row select.item-code { max-width: none; min-width: 0; }
+    .co-side .item-row input[type="number"] { width: 76px; }
+
+    /* 分组标题：暗底上靠一道青绿短线定位，而不是靠蓝字——
+       蓝字在四个分组里连成一片，扫描时反而看不出分节。 */
     .fgroup {
         padding: 14px 0 6px;
         border-top: 1px solid var(--line-2);
     }
-    /* 第一组紧贴标题，不需要再画一条线 */
     .fcond > .fgroup:first-child { border-top: 0; padding-top: 2px; }
     .fgroup-h {
-        display: flex;
-        align-items: baseline;
-        gap: 10px;
-        margin-bottom: 12px;
+        display: block;
+        margin-bottom: 11px;
     }
-    .fgroup-t { font-size: 13px; font-weight: 600; color: var(--navy); }
-    .fgroup-n { font-size: 12px; color: var(--muted); }
+    .fgroup-t {
+        display: block;
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--ink-2);
+    }
+    /* 分组说明在 232px 里必然折行，故单独一行、11px、
+       不用 flex-baseline 并排——并排时它会把标题挤到换行。 */
+    .fgroup-n {
+        display: block;
+        margin-top: 3px;
+        font-size: 11px;
+        line-height: 1.5;
+        color: var(--muted);
+    }
 
-    /* 两块可重复项收成一行两个入口：没用到时只占 34px，不再各占一整行。
-       虚线边框表示"这里可以往里加"，与实线的输入框区分开。 */
-    .popen { grid-column: span 12; display: flex; flex-wrap: wrap; gap: 10px; }
+    /* 两个「＋ 观察项 / ＋ 检验」入口：虚线表示"可以往里加"，
+       与实线输入框区分。窄栏里竖排，各占满宽。 */
+    .popen { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 8px; }
     .popen-btn {
-        display: inline-flex;
-        align-items: center;
-        gap: 8px;
-        height: 34px;
-        padding: 0 14px;
-        border: 1px dashed var(--navy-line);
-        border-radius: var(--r);
+        display: block;
+        width: 100%;
+        padding: 8px 11px;
+        border: 1px dashed var(--line-strong);
+        border-radius: var(--r-sm);
         background: transparent;
         color: var(--text-2);
         font-family: inherit;
-        font-size: 13px;
+        font-size: 12px;
+        text-align: left;
         cursor: pointer;
         transition: border-color .14s, color .14s, background-color .14s;
     }
-    .popen-btn span { font-size: 12px; color: var(--muted); }
-    .popen-btn:hover { border-color: var(--navy); color: var(--navy); background: var(--navy-tint); }
-    .popen-btn:hover span { color: var(--navy); }
-    .popen-btn:focus-visible { outline: 2px solid var(--navy); outline-offset: 1px; }
+    .popen-btn span {
+        display: block;
+        margin-top: 2px;
+        font-size: 11px;
+        color: var(--muted);
+    }
+    .popen-btn:hover {
+        border-color: var(--accent-line);
+        color: var(--accent);
+        background: var(--accent-tint-2);
+    }
+    .popen-btn:hover span { color: var(--sub); }
+    .popen-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
     /* 动作条：sticky 只在表单可见时起作用，表单收起来它自然消失。
-       底色取纸色并盖住下方内容，否则滚过时会与字段文字叠在一起。 */
+       底色取面板色并盖住下方内容，否则滚过时会与字段文字叠在一起。 */
     .fbar {
         position: sticky;
         bottom: 0;
         display: flex;
         align-items: center;
-        justify-content: flex-end;
-        gap: 10px;
-        margin-top: 8px;
-        padding: 14px 0 12px;
+        gap: 8px;
+        margin-top: 12px;
+        padding: 12px 0 4px;
         border-top: 1px solid var(--line-2);
-        background: var(--paper);
+        background: var(--surface);
     }
+    .fbar .btn { flex: 1 1 0; justify-content: center; }
+    .fbar #resetBtn { flex: 0 0 auto; }
 
-    /* 条件 chip 是一个按钮：点它跳回那个字段，点 × 直接删掉这条条件。
-       此前它只是一段静态文字，要改条件只能展开整张表再从头找。 */
-    /* 回显挪到了表单之上：它现在紧跟标题，不再是被表单压在下面的一段补充，
-       故去掉 app.css 给 .filter-echo 的那条上横线与 18px 上边距。 */
-    #filterSection > .filter-echo { margin-top: 12px; padding-top: 0; border-top: 0; }
+    /* 条件 chip 是一个按钮：点它跳回那个字段，点 × 直接删掉这条条件。 */
+    #filterSection > .filter-echo { margin-top: 10px; padding-top: 0; border-top: 0; }
     .filter-echo .lead-note { font-size: 11px; color: var(--muted); }
     .filter-echo .chip-a {
         display: inline-flex;
@@ -432,8 +527,8 @@
         gap: 2px;
         padding: 1px 4px 1px 7px;
         border: 1px solid var(--line);
-        border-radius: var(--r-sm);
-        background: transparent;
+        border-radius: var(--r-xs);
+        background: var(--surface-2);
         color: var(--text-2);
         font-family: inherit;
         font-size: 11px;
@@ -441,8 +536,8 @@
         cursor: pointer;
         transition: border-color .14s, color .14s;
     }
-    .filter-echo .chip-a:hover { border-color: var(--navy); color: var(--navy); }
-    .filter-echo .chip-a:focus-visible { outline: 2px solid var(--navy); outline-offset: 1px; }
+    .filter-echo .chip-a:hover { border-color: var(--accent-line); color: var(--accent); }
+    .filter-echo .chip-a:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
     .filter-echo .chip-a .x {
         display: inline-flex;
         align-items: center;
@@ -454,41 +549,40 @@
         font-size: 12px;
         line-height: 1;
     }
-    .filter-echo .chip-a .x:hover { color: #B42318; background: #FDF3F2; }
+    .filter-echo .chip-a .x:hover { color: var(--bad); background: var(--bad-bg); }
 
-    /* 结果标题上的排序：它是"怎么排"，不是"谁进"，故与结果标题同行 */
+    /* ---------- 明细表头的排序 ----------
+       它是"怎么排"、不是"谁进"，故与明细标题同行，不与筛选表单同框。 */
     .rsort {
         display: inline-flex;
         align-items: center;
         gap: 6px;
-        margin-left: auto;
     }
     .rsort label { font-size: 12px; color: var(--muted); }
     .rsort select {
-        height: 28px;
-        padding: 0 6px;
-        border: 1px solid var(--navy-line);
-        border-radius: var(--r-sm);
+        height: 30px;
+        padding: 0 8px;
+        border: 1px solid var(--line-strong);
+        border-radius: var(--r-xs);
         background: var(--input-bg);
         font-family: inherit;
         font-size: 12px;
         color: var(--text-2);
     }
-    .rsort select:focus-visible { outline: 2px solid var(--navy); outline-offset: 1px; }
+    .rsort select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
     /* ---------- 结果区文字层次 ----------
        表头之上只留一行摘要（.coverage-strip），完整口径收进表格之后的
-       <details>。左边一道 2px 细线把它与表格分开：它是表注的抬头，
-       不是又一段正文。不换底色、不加圆角——v4.0 的「细线分节」照旧。 */
+       <details>。左边一道 2px 细线把它与表格分开：它是表注的抬头。 */
     .coverage-strip {
         margin: 0 0 14px;
-        padding: 3px 0 3px 12px;
-        border-left: 2px solid var(--navy-line);
-        font-size: 13px;
+        padding: 3px 0 3px 11px;
+        border-left: 2px solid var(--accent-line);
+        font-size: 12px;
         line-height: 1.7;
         color: var(--sub);
         font-variant-numeric: tabular-nums;
-        /* 保持一行：它一旦折成两行就又开始挤压表格了。
+        /* 保持一行：它一旦折成两行就又开始挤压表格。
            窄屏放不下时给省略号，全句在 title 里。 */
         white-space: nowrap;
         overflow: hidden;
@@ -498,7 +592,7 @@
     .coverage-strip .sep { color: var(--muted); }
 
     .note-detail {
-        margin-top: 18px;
+        margin-top: 16px;
         padding-top: 10px;
         border-top: 1px solid var(--line-2);
     }
@@ -507,7 +601,7 @@
         align-items: center;
         gap: 6px;
         padding: 2px 0;
-        font-size: 13px;
+        font-size: 12px;
         color: var(--sub);
         cursor: pointer;
         list-style: none;
@@ -520,24 +614,20 @@
         color: var(--muted);
     }
     .note-detail[open] > summary::before { content: '▾'; }
-    .note-detail > summary:hover { color: var(--navy); }
-    .note-detail > summary:focus-visible {
-        outline: 2px solid var(--navy);
-        outline-offset: 1px;
-    }
+    .note-detail > summary:hover { color: var(--accent); }
+    .note-detail > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
     /* 三个 div 可能只填了其中一个：空的那个不该留下 .caption 的上边距 */
     .note-detail > div:empty { display: none; }
     .note-detail[open] > summary { margin-bottom: 4px; }
 
     /* ---------- 区间输入 ----------
-       年龄 / 性别 / SOFA / APACHE II / KDIGO / 日期 / 停留天数 按 12 栅格显式
-       分配宽度，最窄的 w2 在 1440 视口下是 163px。app.css 给 input[type=number]
-       的 min-width:88px 是为宽表单定的：两个数字框 + 连字符要 196px，
-       在这个格子里会溢出去撞右邻字段。故本页放开收缩，靠收窄内边距补回。 */
+       两个数字框 + 连字符在 232px 内宽里要挤进两个 88px：放开 app.css 的
+       min-width:88px，靠收窄内边距补回。 */
+    .fgrid .range { gap: 5px; }
     .fgrid .range input[type="number"],
     .fgrid .range input[type="date"] {
         min-width: 0;
-        padding: 0 9px;
+        padding: 0 8px;
     }
 
     .item-rows { display: flex; flex-direction: column; gap: 8px; }
@@ -548,13 +638,11 @@
         gap: 6px;
     }
     .item-row select.item-code {
-        flex: 1 1 260px;
-        min-width: 200px;
-        max-width: 420px;
+        flex: 1 1 100%;
+        min-width: 0;
     }
-    .item-row input[type="number"] { width: 88px; }
     .item-row .sep { color: var(--sub); font-size: 12px; }
-    .item-row .unit { color: var(--sub); font-size: 12px; min-width: 34px; }
+    .item-row .unit { color: var(--sub); font-size: 11px; min-width: 30px; }
     .item-row .item-del {
         background: none;
         border: none;
@@ -562,8 +650,9 @@
         cursor: pointer;
         font-size: 12px;
         padding: 2px 6px;
+        border-radius: var(--r-xs);
     }
-    .item-row .item-del:hover { color: #b42318; }
+    .item-row .item-del:hover { color: var(--bad); background: var(--bad-bg); }
     /* 文本型项目不能填数值：置灰而不是隐藏——隐藏会让这一行的控件
        忽隐忽现，用户以为自己点坏了什么 */
     .item-row .item-min[disabled],
@@ -572,38 +661,42 @@
         display: flex;
         flex-wrap: wrap;
         align-items: center;
-        gap: 12px;
+        gap: 10px;
         margin-top: 8px;
     }
-    .item-match { font-size: 12px; color: var(--sub); }
+    .item-match { font-size: 11px; color: var(--sub); }
     .item-empty { font-size: 12px; color: var(--sub); padding: 2px 0; }
 
     /* 展开/收起是一个正文里的动作，不是按钮：
-       它不改变数据，只改变"要不要看"。做成按钮会与「查询」抢重量。 */
+       它不改变数据，只改变"要不要看"。做成按钮会与「应用筛选」抢重量。 */
     .card-title .toggle {
-        font-size: 12px;
+        margin-left: auto;
+        font-size: 11px;
         color: var(--sub);
         font-weight: 400;
     }
-    .card-title .toggle:hover { color: var(--navy); }
+    .card-title .toggle:hover { color: var(--accent); }
 
-    /* ---------- 纳排漏斗 ----------
-       这是本页的图形主体：长度以「基数」为共同基准，逐行可核对。
-       若每条都按自身最大值铺满，形状会看起来都差不多长，
-       而真实含义是「还剩多少」——那样等于把信息抹掉。 */
+    /* ---------- 纳排漏斗（左栏归因卡内）----------
+       长度以「基数」为共同基准、逐行可核对：若每条都按自身最大值铺满，
+       形状会看起来都差不多长，而真实含义是「还剩多少」——那等于把信息抹掉。
+       窄栏里三列排不下，改为「标签 → 轨道 → 数字」竖排两行。 */
     .fn-row {
         display: grid;
-        grid-template-columns: 172px 1fr 208px;
+        grid-template-columns: minmax(0, 1fr) auto;
+        grid-template-areas:
+            "label nums"
+            "track track";
         align-items: center;
-        gap: 16px;
-        padding: 10px 0;
+        gap: 4px 10px;
+        padding: 9px 0;
         border-bottom: 1px solid var(--line-2);
     }
     .fn-row:last-child { border-bottom: none; }
-    .fn-row:hover { background: #FAFBFC; }
 
     .fn-label {
-        font-size: 13px;
+        grid-area: label;
+        font-size: 12px;
         color: var(--text-2);
         overflow: hidden;
         text-overflow: ellipsis;
@@ -611,9 +704,11 @@
     }
 
     .fn-track {
+        grid-area: track;
         position: relative;
-        height: 18px;
-        background: #F2F4F6;
+        height: 6px;
+        border-radius: 3px;
+        background: var(--surface-3);
         overflow: hidden;
     }
 
@@ -623,7 +718,9 @@
         left: 0;
         top: 0;
         bottom: 0;
-        background: var(--navy);
+        border-radius: 3px;
+        background: var(--accent);
+        opacity: .82;
     }
 
     /* 本步排除量：紧贴剩余条右侧的一段斜纹，
@@ -633,51 +730,53 @@
         top: 0;
         bottom: 0;
         background: repeating-linear-gradient(
-            45deg, var(--brass-soft) 0 3px, transparent 3px 7px);
-        border-left: 1px solid var(--brass);
-        opacity: .62;
+            45deg, var(--warn) 0 2px, transparent 2px 6px);
+        border-left: 1px solid var(--warn);
+        opacity: .55;
     }
 
     .fn-nums {
+        grid-area: nums;
         display: flex;
         align-items: baseline;
-        gap: 8px;
+        gap: 6px;
         font-family: var(--mono);
         font-variant-numeric: tabular-nums;
-        font-size: 13px;
+        font-size: 12px;
         justify-content: flex-end;
         white-space: nowrap;
     }
-    .fn-nums .rem { font-size: 14px; font-weight: 600; color: var(--ink); }
+    .fn-nums .rem { font-size: 13px; font-weight: 600; color: var(--ink); }
     .fn-nums .drop { color: var(--bad-text); }
-    .fn-nums .pct { color: var(--sub); min-width: 48px; text-align: right; }
+    .fn-nums .pct { color: var(--muted); }
 
-    .fn-base .fn-keep { background: var(--ink-2); }
+    .fn-base .fn-keep { background: var(--text-2); opacity: .55; }
     .fn-base .fn-label { color: var(--ink); font-weight: 600; }
 
     /* 末行：最终规模。给一个大号数字，但只用一条线把它与上文的步进分开，
        不做彩色底——一屏只能有一个"结论"，底色会让它变成两块。 */
     .fn-final {
-        margin-top: 14px;
+        margin-top: 6px;
         padding-top: 12px;
         border-top: 1px solid var(--line);
         display: flex;
         align-items: baseline;
         justify-content: space-between;
-        gap: 16px;
-        font-size: 13px;
+        gap: 12px;
+        font-size: 12px;
         color: var(--sub);
     }
     .fn-final .v {
         font-family: var(--mono);
         font-variant-numeric: tabular-nums;
-        font-size: 26px;
+        font-size: 22px;
         font-weight: 600;
-        color: var(--ink);
-        letter-spacing: -0.2px;
+        color: var(--accent);
+        letter-spacing: -.02em;
     }
 
-    /* 结果表固定列宽。
+    /* ---------- 结果表 ----------
+       结果表固定列宽。
        原来八列都是 auto：浏览器按内容分配，「年龄」这种最窄的列只剩 26px，
        表头两个汉字直接顶到下一列的起点上，数据行读起来像 "89 1-3B" 是一串。
        定宽之后「病区」「入 ICU 日期」也有了稳定的左缘，纵向扫读才对得齐。
@@ -685,85 +784,62 @@
        min-width 是给窄屏用的兜底：九列定宽合计 768px，主要诊断列吃剩余空间。
        容器一窄，剩余空间归零，那一列就被压成竖排单字（900px 下实测 38px）。
        定一个下限，容器不够时整表横向滚动，列宽不再被牺牲。 */
-    .cohort-table { table-layout: fixed; min-width: 960px; }
+    .cohort-table { table-layout: fixed; min-width: 940px; }
 
-    /* ---------- 结果表分页条 ----------
+    /* ---------- 分页条 ----------
        200 行一次全渲进 DOM 时，文档高 9601px：在一屏 900px 的屏幕上要滚十屏，
        右侧滚动条短得看不出自己在哪。分页后一页 50 行，四页就能翻完。
-       样式克制到只有「换页」这一件事：不用卡片包它、不加背景色，
-       它是表格的附属控件，不该比表格更醒目。 */
+       样式克制到只有「换页」这一件事：它是表格的附属控件，不该比表格更醒目。 */
     .pager {
         display: flex;
         align-items: center;
         justify-content: space-between;
-        gap: 16px;
+        gap: 12px;
         flex-wrap: wrap;
-        margin-top: 14px;
+        margin-top: 12px;
         padding-top: 12px;
         border-top: 1px solid var(--line-2);
     }
     .pg-info {
-        font-size: 12px;
-        color: var(--sub);
+        font-size: 11px;
+        color: var(--muted);
         font-variant-numeric: tabular-nums;
     }
     .pg-nav { display: flex; align-items: center; gap: 4px; }
-    .pg-btn {
-        min-width: 30px;
-        height: 28px;
-        padding: 0 9px;
-        border: 1px solid var(--line-strong);
-        border-radius: var(--r-xs);
-        background: var(--surface);
-        color: var(--text-2);
-        font-family: inherit;
-        font-size: 13px;
-        font-variant-numeric: tabular-nums;
-        cursor: pointer;
-        transition: border-color .14s, color .14s, background-color .14s;
-    }
-    .pg-btn:hover:not(:disabled) { border-color: var(--a1); color: var(--a1); }
-    .pg-btn:focus-visible { outline: 2px solid var(--a1); outline-offset: 1px; }
-    .pg-btn:disabled { color: var(--muted); cursor: default; background: var(--surface-2); }
-    /* 结果概览：2×2 网格，每张图等高；窄屏单列堆叠 */
-    .co-charts {
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 20px 28px;
-        margin: 14px 0 20px;
-    }
-    .co-chart { height: 220px; }
-    .co-chart-t {
-        font-size: 12px;
-        color: var(--sub);
-        margin-bottom: 6px;
-    }
-    .co-chart-note { grid-column: 1 / -1; margin-top: 2px; }
-    @media (max-width: 900px) {
-        .co-charts { grid-template-columns: 1fr; }
-    }
-
-    /* 当前页用实底：在一排按钮里，它是唯一需要"定位"的那一个 */
-    .pg-btn.on {
-        background: var(--a1);
-        border-color: var(--a1);
-        color: #FFFFFF;
-        font-weight: 600;
-    }
-    .pg-gap { color: var(--muted); font-size: 13px; padding: 0 2px; }
+    .pg-gap { color: var(--muted); font-size: 12px; padding: 0 2px; }
 
     /* 失败与矛盾提示统一走 CCR.errorNotice / CCR.notice('bad', …)，
        页面不再自带一套 .fn-bad 样式——两套"坏消息"形态并存，
        读者会以为它们语义不同。 */
 
-    @media (max-width: 860px) {
-        .fn-row { grid-template-columns: 1fr; gap: 6px; }
-        .fn-nums { justify-content: flex-start; }
+    /* ---------- 窄屏 ----------
+       1100px 以下双栏塌成单列（见 app.css），此时左栏不再是 272px，
+       12 栅格可以回来了；但为免「筛选表单忽宽忽窄」的跳变，
+       这里让它在单列下仍然保持两列排布。 */
+    @media (max-width: 1100px) {
+        .co-side .fgrid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        .co-side .fgrid > .field,
+        .co-side .fgrid > .w2,
+        .co-side .fgrid > .w3,
+        .co-side .fgrid > .w4 { grid-column: span 1; }
+        .co-side .fgrid > .w6,
+        .co-side .fgrid > .w8,
+        .co-side .fgrid > .w12 { grid-column: 1 / -1; }
+        .popen { flex-direction: row; flex-wrap: wrap; }
+        .popen-btn { width: auto; flex: 1 1 200px; }
+    }
+    @media (max-width: 720px) {
+        .co-side .fgrid { grid-template-columns: minmax(0, 1fr); }
+        .co-side .fgrid > .field,
+        .co-side .fgrid > .w2,
+        .co-side .fgrid > .w3,
+        .co-side .fgrid > .w4 { grid-column: 1 / -1; }
     }
 </style>
 
+
 <script src="/js/vendor/chart.umd.js?v=4.7"></script>
-<script src="/js/app.js?v=6.4"></script>
+<script src="/js/app.js?v=6.8"></script>
 <script>
     (function () {
         /**
@@ -1421,20 +1497,29 @@
          *
          * 相对基数算排除率会让靠后的步骤显得无害：某步在 1800 人里排掉 900
          * 其实是砍掉一半，但按 6600 的基数算只有 13.6%，看不出它才是主因。
+         *
+         * <p><b>一次响应画两处</b>：顶部过程条（#funnelSlot，横条，只说「第几步、
+         * 剩多少」）与左栏归因（#funnelDetail，竖表，说「这一步排掉了多少」）。
+         * 两处必须同源——各自拼条件就会出现「条上末步 187 / 表里末步 185」，
+         * 而两边单独看都正常。故它们都从这一个 d 渲染，不各自请求。
          */
         function renderFunnel(d) {
             var meta = document.getElementById('funnelMeta');
-            var slot = document.getElementById('funnelSlot');
+            var bar = document.getElementById('funnelSlot');
+            var detail = document.getElementById('funnelDetail');
             var section = document.getElementById('funnelSection');
 
             if (d.error) {
-                // 出错时这一节必须留着：错误提示就挂在它下面。
+                // 出错时归因卡必须留着：错误提示就挂在它下面。
+                // 顶部过程条不画——一条画到一半的漏斗比没有更误导。
                 if (section) {
                     section.hidden = false;
                 }
                 meta.textContent = '';
-                slot.innerHTML = '';
-                slot.appendChild(CCR.errorNotice(d.error));
+                bar.hidden = true;
+                bar.innerHTML = '';
+                detail.innerHTML = '';
+                detail.appendChild(CCR.errorNotice(d.error));
                 return;
             }
 
@@ -1449,7 +1534,9 @@
                 // 结果区的空态（没有匹配的记录 / 队列为空）已经交代了同一件事。
                 // 故整节收起：页面上不存在的区块，不会被读成「这里出错了」。
                 meta.textContent = '';
-                slot.innerHTML = '';
+                bar.hidden = true;
+                bar.innerHTML = '';
+                detail.innerHTML = '';
                 if (section) {
                     section.hidden = true;
                 }
@@ -1464,8 +1551,38 @@
             // dim_stay 的行数，一个病人两次入 ICU 就是两行。标「例」等于把停留数
             // 谎报成人数，而这些数字会被抄进论文方法学部分的「共纳入 N 例患者」——
             // 那一步抄错，后面所有分母都跟着错，且没人会发现。
-            meta.textContent = CCR.n(base) + ' → ' + CCR.n(d.finalCount) + ' 条停留';
+            meta.textContent = CCR.n(base) + ' → ' + CCR.n(d.finalCount);
 
+            // ---------- 顶部过程条 ----------
+            // 每一步一格：序号圆点 + 这一步的名字 + 这一步之后还剩多少。
+            // 末格是「生成研究队列」的落点，用 .on 标出——它才是当前结论。
+            // 圆点数必须与格数一致：条上写「3」而实际有 4 步，读者会去数。
+            var barHtml = '';
+            barHtml += '<div class="fs-item done">' +
+                '<span class="fs-n">1</span>' +
+                '<span class="fs-body">' +
+                '<span class="fs-t">全部 ICU 停留</span>' +
+                '<span class="fs-v">' + CCR.n(base) + ' 条</span>' +
+                '</span></div>';
+            steps.forEach(function (s, i) {
+                barHtml += '<div class="fs-item done">' +
+                    '<span class="fs-n">' + (i + 2) + '</span>' +
+                    '<span class="fs-body">' +
+                    '<span class="fs-t" title="' + CCR.escape(s.label) + '">' +
+                        CCR.escape(s.label) + '</span>' +
+                    '<span class="fs-v">' + CCR.n(s.remaining) + ' 条</span>' +
+                    '</span></div>';
+            });
+            barHtml += '<div class="fs-item on">' +
+                '<span class="fs-n">' + (steps.length + 2) + '</span>' +
+                '<span class="fs-body">' +
+                '<span class="fs-t">生成研究队列</span>' +
+                '<span class="fs-v">' + CCR.n(d.finalCount) + ' 条</span>' +
+                '</span></div>';
+            bar.innerHTML = barHtml;
+            bar.hidden = false;
+
+            // ---------- 左栏归因 ----------
             var html = '';
 
             // 基数行：全部可用停留，作为所有条形的共同长度基准
@@ -1505,8 +1622,8 @@
             });
 
             html += '<div class="fn-final">' +
-                '<span>最终可纳入队列</span>' +
-                '<span class="v">' + CCR.n(d.finalCount) + ' 条停留</span>' +
+                '<span>最终纳入</span>' +
+                '<span class="v">' + CCR.n(d.finalCount) + ' 条</span>' +
                 '</div>';
 
             // 自洽性必须显式暴露，而不是悄悄画一个看起来正常的漏斗。
@@ -1527,7 +1644,7 @@
                 html += CCR.caption(CCR.escape(d.note));
             }
 
-            slot.innerHTML = html;
+            detail.innerHTML = html;
         }
 
         /**
@@ -1961,6 +2078,449 @@
             return false;
         }
 
+        /* ====================================================================
+         * 入口参数 ?filter= —— 从下游页（数据集 / Table 1）回到本页复核时，
+         * 把当时带走的条件原样接回来。
+         *
+         * 【这个洞原先有多大】出口 exportHref() 会把 lastFilter 拼进 URL，
+         * 而入口只读了 ?code=。于是「构建数据集后回队列复核」这一跳回来时
+         * 表单是空的、页面按无条件下发 /api/cohort?limit=200，出来的是全库
+         * 口径。科研场景里这张表会被当成「我筛过的那批人」写进论文 ——
+         * 它看起来完全正常，只是分母从 523 换成了 6,623。
+         *
+         * 【为什么用白名单而不是「认得就填、不认得就跳过」】跳过一个不认识
+         * 的字段，等于悄悄把条件放宽：页面照常出一张表，只是那批人比链接里
+         * 说的多，而读者没有任何线索。宁可整条链接判为不可用并在页首说明，
+         * 也不能让一张「看起来筛过」的表其实没筛。
+         * ================================================================== */
+
+        /** 文本型条件 → 控件 id */
+        var FILTER_TEXT_IDS = { keyword: 'q', drugKeyword: 'drugKeyword' };
+        var FILTER_NUM_IDS = ['ageMin', 'ageMax', 'sofaMin', 'sofaMax',
+            'apache2Min', 'apache2Max', 'kdigoMin', 'kdigoMax',
+            'losDaysMin', 'losDaysMax'];
+        var FILTER_DATE_IDS = ['inDepartFrom', 'inDepartTo'];
+        /** 必须与结果区的 <select id="sortBy"> 的 option 逐个一致（e2e 有断言钉住） */
+        var SORT_BY_KEYS = ['inDepart', 'losDays', 'age', 'sofa', 'apache2', 'kdigo'];
+        var MATCH_MODES = ['ALL', 'ANY'];
+        var GENDER_VALUES = ['男', '女'];
+        var ITEM_KINDS = { observations: 'observe', labs: 'lab' };
+        var ITEM_MATCH_KEYS = { observationMatch: 'observe', labMatch: 'lab' };
+        var DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+        /**
+         * 是不是真存在的日历日期。
+         *
+         * <p>光看 {@code \d{4}-\d{2}-\d{2}} 不够：2025-02-31 也是那个形状，
+         * 而 {@code <input type="date">} 收到它会<b>静默清成空串</b> ——
+         * 回填后 collect() 读回来就少了时间窗，页面照出一张少筛了一项的表。
+         * 判定放在这里而不是只靠回填后的往返校验，是因为它不依赖任何浏览器
+         * 的清洗行为，在哪一层都不会漏。
+         */
+        function isRealDate(v) {
+            if (typeof v !== 'string' || !DATE_RE.test(v)) return false;
+            var p = v.split('-');
+            var y = Number(p[0]), mo = Number(p[1]), d = Number(p[2]);
+            if (mo < 1 || mo > 12 || d < 1) return false;
+            // Date 会把 2 月 31 日进位成 3 月 3 日，故用「进位后是否还对得上」判断。
+            var dt = new Date(y, mo - 1, d);
+            return dt.getFullYear() === y && dt.getMonth() === mo - 1
+                && dt.getDate() === d;
+        }
+
+        /** diagList() 的分隔符：词里含它，回填后再拆一次必然对不上 */
+        var DIAG_SEP_RE = /[,，、;；\n\r]/;
+
+        function isFiniteNumber(v) {
+            return typeof v === 'number' && isFinite(v);
+        }
+
+        function filterKeyKnown(k) {
+            return k === 'keyword' || k === 'drugKeyword'
+                || k === 'diagnosisKeywords' || k === 'diagnosisMode'
+                || k === 'genders' || k === 'onlyDeceased'
+                || k === 'sortBy' || k === 'sortDesc'
+                || k === 'observations' || k === 'observationMatch'
+                || k === 'labs' || k === 'labMatch'
+                || FILTER_NUM_IDS.indexOf(k) >= 0
+                || FILTER_DATE_IDS.indexOf(k) >= 0;
+        }
+
+        /**
+         * 第一关：把 URL 里的 filter 原文解析成结构化条件。
+         *
+         * <p>JSON.parse 失败必须静默吞掉 —— URL 可能被手改、被聊天软件截断，
+         * 抛出去就是整页白屏。此处只判「能不能用」，不做任何 DOM 写入。
+         *
+         * @param {string} raw URL 里的 filter 参数原文
+         * @returns {{ok:boolean, filter:?Object, reason:string}}
+         */
+        function parseFilterParam(raw) {
+            var bad = function (reason) {
+                return { ok: false, filter: null, reason: reason };
+            };
+            var f;
+            try {
+                f = JSON.parse(raw);
+            } catch (e) {
+                return bad('不是合法的 JSON');
+            }
+            if (!f || typeof f !== 'object' || Array.isArray(f)) {
+                return bad('不是条件对象');
+            }
+            var keys = Object.keys(f);
+            var i;
+            for (i = 0; i < keys.length; i++) {
+                if (!filterKeyKnown(keys[i])) {
+                    return bad('含本页不认识的字段 ' + keys[i]);
+                }
+            }
+            var textKeys = Object.keys(FILTER_TEXT_IDS);
+            for (i = 0; i < textKeys.length; i++) {
+                if (f[textKeys[i]] !== undefined && typeof f[textKeys[i]] !== 'string') {
+                    return bad(textKeys[i] + ' 不是文本');
+                }
+            }
+            for (i = 0; i < FILTER_NUM_IDS.length; i++) {
+                var nv = f[FILTER_NUM_IDS[i]];
+                if (nv !== undefined && !isFiniteNumber(nv)) {
+                    return bad(FILTER_NUM_IDS[i] + ' 不是数值');
+                }
+            }
+            for (i = 0; i < FILTER_DATE_IDS.length; i++) {
+                var dv = f[FILTER_DATE_IDS[i]];
+                if (dv !== undefined && !isRealDate(dv)) {
+                    return bad(FILTER_DATE_IDS[i] + ' 不是存在的日历日期');
+                }
+            }
+            if (f.diagnosisKeywords !== undefined) {
+                if (!Array.isArray(f.diagnosisKeywords)) {
+                    return bad('diagnosisKeywords 不是数组');
+                }
+                var seen = {};
+                for (i = 0; i < f.diagnosisKeywords.length; i++) {
+                    var w = f.diagnosisKeywords[i];
+                    // 首尾空格会被 diagList() trim 掉，重复项会被它去重：
+                    // 两种情况回填后都还原不出原文，故在此直接判不可用。
+                    if (typeof w !== 'string' || w === '' || w !== w.trim()
+                            || DIAG_SEP_RE.test(w)) {
+                        return bad('诊断关键词里有本页拆不动的写法');
+                    }
+                    if (seen[w]) {
+                        return bad('诊断关键词里有重复项');
+                    }
+                    seen[w] = true;
+                }
+            }
+            if (f.diagnosisMode !== undefined
+                    && MATCH_MODES.indexOf(f.diagnosisMode) < 0) {
+                return bad('diagnosisMode 不是「且/或」');
+            }
+            if (f.genders !== undefined) {
+                if (!Array.isArray(f.genders)) {
+                    return bad('genders 不是数组');
+                }
+                for (i = 0; i < f.genders.length; i++) {
+                    if (GENDER_VALUES.indexOf(f.genders[i]) < 0) {
+                        return bad('genders 含未知取值');
+                    }
+                }
+            }
+            if (f.onlyDeceased !== undefined && typeof f.onlyDeceased !== 'boolean') {
+                return bad('onlyDeceased 不是布尔值');
+            }
+            if (f.sortBy !== undefined && SORT_BY_KEYS.indexOf(f.sortBy) < 0) {
+                return bad('sortBy 不是本页的排序项');
+            }
+            if (f.sortDesc !== undefined && typeof f.sortDesc !== 'boolean') {
+                return bad('sortDesc 不是布尔值');
+            }
+            var listKeys = Object.keys(ITEM_KINDS);
+            for (i = 0; i < listKeys.length; i++) {
+                var list = f[listKeys[i]];
+                if (list === undefined) continue;
+                if (!Array.isArray(list)) {
+                    return bad(listKeys[i] + ' 不是数组');
+                }
+                for (var j = 0; j < list.length; j++) {
+                    var it = list[j];
+                    if (!it || typeof it !== 'object' || Array.isArray(it)) {
+                        return bad(listKeys[i] + ' 里有不是对象的项');
+                    }
+                    if (typeof it.itemCode !== 'string' || it.itemCode === '') {
+                        return bad(listKeys[i] + ' 里有项缺 itemCode');
+                    }
+                    if ((it.min !== undefined && !isFiniteNumber(it.min))
+                            || (it.max !== undefined && !isFiniteNumber(it.max))
+                            || (it.withinHours !== undefined
+                                && !isFiniteNumber(it.withinHours))) {
+                        return bad(listKeys[i] + ' 里有项的区间或时间窗不是数值');
+                    }
+                }
+            }
+            var matchKeys = Object.keys(ITEM_MATCH_KEYS);
+            for (i = 0; i < matchKeys.length; i++) {
+                if (f[matchKeys[i]] !== undefined
+                        && MATCH_MODES.indexOf(f[matchKeys[i]]) < 0) {
+                    return bad(matchKeys[i] + ' 不是「且/或」');
+                }
+            }
+            return { ok: true, filter: f, reason: '' };
+        }
+
+        /**
+         * 第二关：条件里的项目编码在不在字典里。
+         *
+         * <p>项目行是按字典 {@code createElement} 出来的，字典里没有的编码
+         * 建不出那一行，条件会被静默丢掉 —— 那正是本页最不能发生的事。
+         * 故在写 DOM 之前先判：字典读失败或该模块为空时，这里一律判不可用。
+         *
+         * @param {!Object} f 已过第一关的条件对象
+         * @returns {string} 空串 = 可还原；非空 = 不可还原的原因
+         */
+        function filterUnrepresentable(f) {
+            var keys = Object.keys(ITEM_KINDS);
+            for (var i = 0; i < keys.length; i++) {
+                var list = f[keys[i]];
+                if (!Array.isArray(list)) continue;
+                var kind = ITEM_KINDS[keys[i]];
+                for (var j = 0; j < list.length; j++) {
+                    if (!findItem(kind, list[j].itemCode)) {
+                        return '项目 ' + list[j].itemCode + ' 不在'
+                            + (kind === 'lab' ? '检验' : '观察项') + '字典里';
+                    }
+                }
+            }
+            return '';
+        }
+
+        /**
+         * 把条件写回表单控件。
+         *
+         * <p>必须真的写控件而不是只把条件存在变量里：用户回到这一页是要
+         * 「复核」，他得看得见自己筛的是什么，才可能发现条件被改过。
+         * 写完之后 {@code render()} 的 collect() 会从表单读回同一份条件，
+         * 于是「表单 / 请求 / lastFilter / 出口地址」四处永远同源。
+         */
+        function applyFilterToForm(f) {
+            Object.keys(FILTER_TEXT_IDS).forEach(function (k) {
+                if (typeof f[k] === 'string') {
+                    setVal(FILTER_TEXT_IDS[k], f[k]);
+                }
+            });
+            FILTER_NUM_IDS.concat(FILTER_DATE_IDS).forEach(function (id) {
+                if (f[id] !== undefined) {
+                    setVal(id, String(f[id]));
+                }
+            });
+            if (Array.isArray(f.diagnosisKeywords) && f.diagnosisKeywords.length) {
+                setVal('diagnosisKeywords', f.diagnosisKeywords.join('，'));
+            }
+            if (f.diagnosisMode) {
+                setVal('diagnosisMode', f.diagnosisMode);
+            }
+            if (Array.isArray(f.genders)) {
+                document.getElementById('sexM').checked =
+                    f.genders.indexOf('男') >= 0;
+                document.getElementById('sexF').checked =
+                    f.genders.indexOf('女') >= 0;
+            }
+            document.getElementById('onlyDeceased').checked =
+                f.onlyDeceased === true;
+            if (f.sortBy) {
+                setVal('sortBy', f.sortBy);
+            }
+            if (typeof f.sortDesc === 'boolean') {
+                setVal('sortDesc', String(f.sortDesc));
+            }
+            Object.keys(ITEM_KINDS).forEach(function (key) {
+                var list = f[key];
+                if (!Array.isArray(list) || !list.length) return;
+                var kind = ITEM_KINDS[key];
+                list.forEach(function (it) {
+                    addItemRow(kind);
+                    var rows = itemBox(kind).querySelectorAll('.item-row');
+                    var row = rows[rows.length - 1];
+                    if (!row) return;
+                    row.querySelector('.item-code').value = it.itemCode;
+                    if (it.min !== undefined) {
+                        row.querySelector('.item-min').value = String(it.min);
+                    }
+                    if (it.max !== undefined) {
+                        row.querySelector('.item-max').value = String(it.max);
+                    }
+                    if (it.withinHours !== undefined) {
+                        row.querySelector('.item-hours').value =
+                            String(it.withinHours);
+                    }
+                    // 不派发 change 事件，直接调它唯一做的事：文本型项目会把
+                    // 区间清掉 —— 那种条件本来就表达不了，由下面的等价校验
+                    // 判为不可用，而不是把清空后的条件当成「还原成功」。
+                    syncRow(row);
+                });
+                var matchKey = key === 'observations'
+                    ? 'observationMatch' : 'labMatch';
+                if (f[matchKey]) {
+                    itemMatchSelect(kind).value = f[matchKey];
+                }
+                refreshItemFoot(kind);
+            });
+            refreshDiagHint();
+        }
+
+        /** 可选数值是否等价：两边都没有算等价，一边有一边没有就是丢条件 */
+        function sameOptNum(a, b) {
+            var aHas = a !== undefined && a !== null;
+            var bHas = b !== undefined && b !== null;
+            if (aHas !== bHas) return false;
+            return !aHas || a === b;
+        }
+
+        /**
+         * 项目条件列表是否逐项等价。
+         *
+         * <p>不比 itemName：名称只是给离线回显看的元数据，筛人靠的是
+         * itemCode，且它由字典权威给出，与链接里那份可能不同名。
+         */
+        function sameItemList(src, got) {
+            var a = src || [];
+            var b = got || [];
+            if (a.length !== b.length) return false;
+            for (var i = 0; i < a.length; i++) {
+                if (a[i].itemCode !== b[i].itemCode) return false;
+                if (!sameOptNum(a[i].min, b[i].min)) return false;
+                if (!sameOptNum(a[i].max, b[i].max)) return false;
+                if (!sameOptNum(a[i].withinHours, b[i].withinHours)) return false;
+            }
+            return true;
+        }
+
+        /**
+         * 第三关：回填后再从表单读一遍，逐项核对有没有走样。
+         *
+         * <p>这一层不是多余。前两关只验证「参数长什么样」，验证不了
+         * 「浏览器收不收」—— {@code <input type="date">} 会把 2025-02-31
+         * 静默清成空串，{@code <select>} 会把不在选项里的值清成空串。
+         * 少任何一项，就等于悄悄放宽了条件，而页面上看不出来。
+         *
+         * <p>排序不参与比对：它只改显示顺序、不改人群，值不同在表格上一眼
+         * 可见，不属于「表看着对、人却换了」那类静默错误。
+         *
+         * @param {!Object} src URL 里带来的条件
+         * @param {!Object} got 从回填后的表单 collect() 回来的条件
+         * @returns {boolean} 逐项一致则为 true
+         */
+        function filterRoundTripped(src, got) {
+            var i;
+            var textKeys = Object.keys(FILTER_TEXT_IDS);
+            for (i = 0; i < textKeys.length; i++) {
+                if ((src[textKeys[i]] || '') !== (got[textKeys[i]] || '')) {
+                    return false;
+                }
+            }
+            var sd = src.diagnosisKeywords || [];
+            var gd = got.diagnosisKeywords || [];
+            if (sd.length !== gd.length) return false;
+            for (i = 0; i < sd.length; i++) {
+                if (sd[i] !== gd[i]) return false;
+            }
+            // 单项下 collect() 不传连接方式（传了就是 filter_json 里的噪声），
+            // 故只在多项时才比对；缺省按后端缺省的「且」算。
+            if (sd.length > 1
+                    && (src.diagnosisMode || 'ALL') !== (got.diagnosisMode || 'ALL')) {
+                return false;
+            }
+            var scalars = FILTER_NUM_IDS.concat(FILTER_DATE_IDS);
+            for (i = 0; i < scalars.length; i++) {
+                var a = src[scalars[i]];
+                var b = got[scalars[i]];
+                if (a === undefined) {
+                    if (b !== undefined) return false;
+                } else if (a !== b) {
+                    return false;
+                }
+            }
+            var sg = (src.genders || []).slice().sort();
+            var gg = (got.genders || []).slice().sort();
+            if (sg.join('|') !== gg.join('|')) return false;
+            if (!!src.onlyDeceased !== !!got.onlyDeceased) return false;
+            if (!sameItemList(src.observations, got.observations)) return false;
+            if (!sameItemList(src.labs, got.labs)) return false;
+            var obsLen = (src.observations || []).length;
+            var labLen = (src.labs || []).length;
+            if (obsLen > 1 && (src.observationMatch || 'ALL')
+                    !== (got.observationMatch || 'ALL')) {
+                return false;
+            }
+            if (labLen > 1 && (src.labMatch || 'ALL') !== (got.labMatch || 'ALL')) {
+                return false;
+            }
+            return true;
+        }
+
+        /**
+         * 把筛选表单清回空态（降级路径专用）。
+         *
+         * <p>降级要「按无条件下发」，而回填可能已经写了一半条件进去。
+         * 留着那半份，页首的提示写的是无条件、实际请求却带着条件 ——
+         * 两处对不上，比不回填更糟。
+         *
+         * <p>不动字典读失败时写在项目区里的那句原因：清掉它，用户就
+         * 只看到「观察项」是空的，无从判断是字典没通还是条件没带过来。
+         */
+        function resetFilterForm() {
+            Object.keys(FILTER_TEXT_IDS).forEach(function (k) {
+                setVal(FILTER_TEXT_IDS[k], '');
+            });
+            FILTER_NUM_IDS.concat(FILTER_DATE_IDS).forEach(function (id) {
+                setVal(id, '');
+            });
+            setVal('diagnosisKeywords', '');
+            setVal('diagnosisMode', 'ALL');
+            document.getElementById('sexM').checked = false;
+            document.getElementById('sexF').checked = false;
+            document.getElementById('onlyDeceased').checked = false;
+            setVal('sortBy', 'inDepart');
+            setVal('sortDesc', 'true');
+            ['observe', 'lab'].forEach(function (kind) {
+                if (itemBox(kind).querySelectorAll('.item-row').length) {
+                    clearItemRows(kind);
+                }
+            });
+            refreshDiagHint();
+        }
+
+        /**
+         * 页首那条关于「带回来的条件」的说明。
+         *
+         * <p><b>为什么用 warn 而不是 error：</b>errorNotice 的语义在本项目里
+         * 是「数据没上来」，而这里接口是通的、结果也是真数据，只是<b>口径</b>
+         * 需要说明——照 warnNotice 的定义（「数据是真的，但不全/口径需要
+         * 说明」）正好对上。用「加载失败」会把一次正常打开写成事故。
+         *
+         * <p><b>为什么必须挂在页首而不是表单里：</b>降级后表单是空的，错误
+         * 提示在表单下面等于把「这页是全库口径」这句话藏在了最不容易看到的地方。
+         *
+         * @param {string} reason 条件不可用的原因；空串表示条件可用
+         * @param {boolean=} sortOnly 条件里只有排序字段（等于全库口径）
+         */
+        function showEntryFilterNotice(reason, sortOnly) {
+            var slot = document.getElementById('noticeSlot');
+            if (!slot) return;
+            var n;
+            if (sortOnly) {
+                n = CCR.warnNotice('链接里没有带来筛选条件（为空或只有排序方式），'
+                    + '下面是全库口径的停留记录。若你要复核的是筛过的队列，'
+                    + '请回到原页面重新生成链接，或在这里重新设条件。');
+            } else {
+                n = CCR.warnNotice('链接里带来的筛选条件无法还原（' + reason
+                    + '），已按无条件下发——下面是全库口径的停留记录，'
+                    + '不是筛过的队列。请回到原页面重新生成链接，或在这里重新设条件。');
+            }
+            slot.innerHTML = '';
+            slot.appendChild(n);
+        }
+
         /**
          * 两个出口的地址：把「当前这批人」原样带到下游。
          *
@@ -2151,13 +2711,23 @@
         function countText(d) {
             // 0 与缺失同样不显示：与改动前一致（0 条时表区自己会说「没有匹配的记录」）
             if (!d || !d.total) return '';
-            var stayText = CCR.n(d.total) + ' 条停留';
+            return CCR.n(d.total);
+        }
+
+        /**
+         * 结果标题里大号数字后面的单位小字。
+         *
+         * <p>单位与小字必须跟着人数一起给：大号数字单独站着时，读者会把它当成
+         * 「例患者」——而它是 dim_stay 的行数。去重患者数是另一个量，
+         * 放在同一行的次一级文字里，两个数一起进论文方法学才不会串。
+         */
+        function countUnit(d) {
+            if (!d || !d.total) return '';
             var p = d.patientTotal;
-            // 只认真正给了数的情形：null / undefined / '' / 非数字 一律视为「没有」
             if (p === null || p === undefined || p === '' || !isFinite(Number(p))) {
-                return stayText;
+                return '条停留';
             }
-            return stayText + ' · ' + CCR.n(p) + ' 例患者';
+            return '条停留 · ' + CCR.n(p) + ' 例';
         }
 
         async function render() {
@@ -2169,7 +2739,7 @@
             // 那一两秒的空白会被读成"查询没生效"。骨架在，读者知道在算。
             CCR.skeleton.table(document.getElementById('tableSlot'), 8,
                 [14, 7, 7, 13, 13, 9, 24]);
-            CCR.skeleton.lines(document.getElementById('funnelSlot'), 2);
+            CCR.skeleton.lines(document.getElementById('funnelDetail'), 2);
             // 覆盖率提示先清空：上一次查询的覆盖率若留在这里，
             // 加载中的一两秒里它会挂在新条件的标题下，读作新队列的数字。
             document.getElementById('coverageNote').innerHTML = '';
@@ -2185,6 +2755,9 @@
             document.getElementById('overviewCharts').hidden = true;
             // 表头摘要同理，而且它离表头最近，留着最容易被当成新结果。
             clearCoverageStrip();
+            // 顶部过程条同理：它是「上一组条件砍到第几步」的图形，
+            // 留在新结果头上等于说这批人是按旧条件筛出来的。
+            document.getElementById('funnelSlot').hidden = true;
             // 三处都清空了，details 的显隐也要跟着收：否则加载中的一两秒里
             // 会挂着一个点开是空的「口径与覆盖率说明」。
             syncNoteDetail();
@@ -2212,6 +2785,7 @@
             // 不同——data.filter 照旧进 filter_json 与研究包，它才是证据。
             renderChips();
             document.getElementById('total').textContent = countText(data);
+            document.getElementById('totalSub').textContent = countUnit(data);
             // 记下这一次成功查询的条件与人数，供「存为本课题队列」原样写回。
             // 0 例也要记：0 是「按这组条件一个都没有」，是一个结论，
             // 与「还没查过」（null）不是一回事。
@@ -2394,6 +2968,14 @@
                 });
                 tb.innerHTML = body;
 
+                // 明细标题旁的总量：它是「这一页能翻到多少行」，
+                // 不是「队列里有多少人」——后者在右上的大号数字里。
+                // 当前翻到第几行写在底部分页条（那里才有翻页动作与上下文）。
+                var cnt = document.getElementById('tableCount');
+                if (cnt) {
+                    cnt.textContent = '共 ' + CCR.n(pageRows.length) + ' 行';
+                }
+
                 var pager = document.getElementById('cohortPager');
                 if (!pager) return;
 
@@ -2493,10 +3075,13 @@
         }
 
         // ---------------- 结果概览图表 ----------------
-        // 配色与其他页同一套令牌值；结局颜色与表格里 tag 的语义色一致
+        // 配色与 app.css 的令牌同值：Chart.js 不吃 CSS 变量，只能在这里抄一份。
+        // 抄的规则是「暗底三件套」——网格比面板亮一档、轴线比网格亮一档、
+        // 刻度字用 --sub 的十六进制值，三者亮度递增，柱子在暗底上才立得起来。
         var OC = {
-            a1: '#1A5C97', ok: '#12805C', warn: '#A96A11', bad: '#B03A34',
-            none: '#D2DAE3', grid: '#EEF2F6', axis: '#D2DAE3', tick: '#5D6B7A'
+            a1: '#64E4CB', ok: '#5ED8A8', warn: '#FFC782', bad: '#FF9995',
+            none: '#9FB3C6', grid: '#1D2A36', axis: '#2C3F50', tick: '#8C9FB0',
+            tip: '#14212D', tipLine: '#2C3F50', tipTitle: '#8C9FB0', tipBody: '#EDF5FA'
         };
         var OVERVIEW_CHARTS = [];
 
@@ -2524,7 +3109,11 @@
                     tooltip: {
                         padding: 10,
                         displayColors: false,
-                        backgroundColor: '#0B131C',
+                        backgroundColor: OC.tip,
+                        borderColor: OC.tipLine,
+                        borderWidth: 1,
+                        titleColor: OC.tipTitle,
+                        bodyColor: OC.tipBody,
                         callbacks: {
                             label: function (c) { return fmtN(c.parsed.y) + ' 例'; }
                         }
@@ -2565,7 +3154,11 @@
                     tooltip: {
                         padding: 10,
                         displayColors: false,
-                        backgroundColor: '#0B131C',
+                        backgroundColor: OC.tip,
+                        borderColor: OC.tipLine,
+                        borderWidth: 1,
+                        titleColor: OC.tipTitle,
+                        bodyColor: OC.tipBody,
                         callbacks: {
                             label: function (c) {
                                 var total = c.chart.data.datasets[0].data
@@ -2699,8 +3292,18 @@
             });
 
             var approx = rows.some(function (r) { return r.ageApproximate; });
+            var truncated = data.total > rows.length;
+            // 样本范围写两处：结果标题下的小字（读者一进结果区就看到），
+            // 与四张图下面的注脚（读者看图时要能就地核对分母）。
+            // 只写后一处，标题旁边的大号数字会被当成「图也是按这个数画的」。
+            var scope = document.getElementById('resultScope');
+            if (scope) {
+                scope.textContent = truncated
+                    ? '图表按返回的前 ' + fmtN(rows.length) + ' 条停留绘制'
+                    : '图表按当前 ' + fmtN(rows.length) + ' 条停留绘制';
+            }
             document.getElementById('overviewNote').textContent =
-                (data.total > rows.length
+                (truncated
                     ? '概览按当前返回的前 ' + fmtN(rows.length) + ' 行绘制（队列共 '
                         + fmtN(data.total) + ' 例）。'
                     : '概览按当前队列 ' + fmtN(rows.length) + ' 例绘制。')
@@ -2778,13 +3381,42 @@
             // 没有 code 时这一页仍然是原来的独立筛选工具，行为不变——
             // 强行要求先建课题才能筛队列，会把「先看看这批数据长什么样」
             // 这个完全正当的用途也堵掉。
-            boundCode = new URLSearchParams(location.search).get('code') || '';
+            var entryParams = new URLSearchParams(location.search);
+            boundCode = entryParams.get('code') || '';
             if (boundCode) {
                 var bar = document.getElementById('boundBar');
                 bar.hidden = false;
                 bar.innerHTML = '<div class="chip">正在为课题 <b class="mono">'
                     + CCR.escape(boundCode) + '</b> 框队列</div>';
                 document.getElementById('bindCohort').addEventListener('click', bindCohort);
+            }
+
+            // 入口 ?filter=：从数据集 / Table 1 页回本页复核时把条件接回来。
+            //
+            // 【为什么必须在这里读、且必须先读】下面 `await render()` 是无条件
+            // 触发的首屏查询；它用的是 collect()，而 collect() 读的是表单。
+            // 条件若不在 render() 之前写进表单，那一次查询就是全库口径 ——
+            // 正是这个洞本身。放在 form 事件绑定之前，读参数与写控件都不会
+            // 挤掉用户的手动操作。
+            //
+            // 【为什么不改写 history】replaceState 会把地址栏变成「已回填」的
+            // 样子，可这个链接本来的语义就是「带着这组条件」，原样留着才是
+            // 可分享、可复核的。也不写 sessionStorage：那是「表单该不该展开」
+            // 的偏好语义，与「这次带了什么条件」不是一回事。
+            var entryFilterRaw = entryParams.get('filter');
+            var entryFilterPending = null;
+            if (entryFilterRaw !== null && entryFilterRaw !== '') {
+                var parsed = parseFilterParam(entryFilterRaw);
+                if (!parsed.ok) {
+                    showEntryFilterNotice(parsed.reason);
+                } else if (!hasRealFilter(parsed.filter)) {
+                    // 只带排序字段 = 没有筛人条件。照回填不误，但要说清它
+                    // 等于全库，否则读者会把「6,623 条」当成筛过的人数。
+                    applyFilterToForm(parsed.filter);
+                    showEntryFilterNotice('', true);
+                } else {
+                    entryFilterPending = parsed.filter;
+                }
             }
 
             // 两个出口：初始态是禁用的（还没查过，没有可带走的条件），
@@ -2839,8 +3471,48 @@
                 });
             });
 
-            await render();
-            await itemsReady;
+            // 【带条件进来时绝不能先发一次无条件查询】那一次会真的把全库口径
+            // 拉到页面上（一张 6,623 行的表），随后才被带条件的结果换掉。
+            // 表在几秒内先大后小，读者完全可能截到第一张 —— 而这正是本次
+            // 要消灭的那个口径。故带条件时字典与回填先行，一次查询都不浪费；
+            // 没有 filter 参数时保持原顺序：首屏结果与字典并行，互不等待。
+            if (entryFilterPending) {
+                await itemsReady;
+                var why = filterUnrepresentable(entryFilterPending);
+                if (why) {
+                    // 字典读失败或该模块为空时，条件里的项目建不出行。
+                    // 这里判为不可用而不是「少筛一项照出表」——后者正是
+                    // 本页最不能发生的那件事。
+                    resetFilterForm();
+                    showEntryFilterNotice(why);
+                } else {
+                    applyFilterToForm(entryFilterPending);
+                    // 第三关：回填后从表单读回来，逐项核对有没有走样。
+                    // 走样了（date/select 控件静默清值）就整体降级，
+                    // 绝不带着少了几项的条件去查。
+                    if (!filterRoundTripped(entryFilterPending, collect())) {
+                        resetFilterForm();
+                        showEntryFilterNotice('部分条件无法在表单里还原');
+                    } else {
+                        // 表单默认是收起的，带条件进来时必须展开：用户回这一页
+                        // 的目的就是复核自己筛了什么，一个空白的「当前条件」区
+                        // 加上收起态，等于什么都没接回来。
+                        // 但不写 sessionStorage——那是用户自己的偏好，
+                        // 这一跳替他改掉会让他下一次进来时莫名其妙。
+                        if (form.hidden) {
+                            form.hidden = false;
+                            toggle.textContent = '收起';
+                        }
+                    }
+                }
+                // 条件已在表单里（降级时表单已被清空），render() 的 collect()
+                // 读的就是它：请求带条件、lastFilter 同步成同一份、
+                // 两个出口的 data-href 也就能继续把条件带到下一个页面。
+                await render();
+            } else {
+                await render();
+                await itemsReady;
+            }
 
             form.addEventListener('submit', async function (e) {
                 e.preventDefault();

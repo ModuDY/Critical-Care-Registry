@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>首页 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=6.4">
+    <link rel="stylesheet" href="/css/app.css?v=6.8">
 </head>
 <body>
 
@@ -12,41 +12,89 @@
 <main class="main">
 
     <!-- ① 问候带 + ② 全局搜索（hero 带，全页唯一视觉焦点）。
-         这一页的定位在 v6.3 从「全院数据看板」改为「科研工作者首页」：
-         首屏回答的是「我是谁、我要找什么、我的活干到哪了」，
-         全院 KPI 与趋势仍在，但收进页尾可折叠的「全院数据速览」。
-         hero 样式在 app.css（深蓝渐变带仅首页一处，其余页维持仪器风格）。 -->
+         首屏回答的是「我是谁、我要找什么、我的活干到哪了」。
+         右上角的等高线曲面是「多维临床特征示意」：纯装饰，不承载数据，
+         aria-hidden；它给这一页一个"这是临床数据空间"的隐喻。 -->
     <section class="hero" id="heroBand">
-        <p class="hero-eyebrow">重症科研平台 · 首页</p>
-        <h1 class="hero-greet" id="greet">你好</h1>
-        <p class="hero-date" id="greetDate"></p>
+        <div class="hero-inner">
+            <p class="hero-eyebrow">临床科研工作台</p>
+            <h1 class="hero-greet" id="greet">你好</h1>
+            <p class="hero-date" id="greetDate"></p>
 
-        <div class="hero-search">
-            <input id="homeSearch" type="search" autocomplete="off"
-                   placeholder="搜索课题 / 主题 / 文献…"
-                   aria-label="全局搜索：课题、主题、文献">
-            <div class="hs-suggest" id="hsSuggest" hidden></div>
+            <div class="hero-search">
+                <input id="homeSearch" type="search" autocomplete="off"
+                       placeholder="搜索课题、主题或文献"
+                       aria-label="全局搜索：课题、主题、文献">
+                <div class="hs-suggest" id="hsSuggest" hidden></div>
+            </div>
+
+            <!-- 搜索历史：复活 /api/home/searches（此前是前端零调用的死接口）。
+                 没有历史时整行隐藏——空标签行对读者没有信息量。 -->
+            <div class="hs-history" id="hsHistory" hidden>
+                <span class="hs-h-label">最近搜索</span>
+                <span class="hs-h-tags" id="hsHistoryTags"></span>
+            </div>
         </div>
 
-        <!-- 搜索历史：复活 /api/home/searches（此前是前端零调用的死接口）。
-             没有历史时整行隐藏——空标签行对读者没有信息量。 -->
-        <div class="hs-history" id="hsHistory" hidden>
-            <span class="hs-h-label">最近搜索</span>
-            <span class="hs-h-tags" id="hsHistoryTags"></span>
+        <!-- 多维临床特征示意：等距网格 + 三条山脊 + 变量锚点。
+             用最简单的 path 画，不引任何图形库；颜色全取令牌。 -->
+        <div class="hero-figure" aria-hidden="true">
+            <svg viewBox="0 0 720 420" preserveAspectRatio="xMidYMid meet">
+                <!-- 底面网格：斜向等距线，制造"平放在空间里的坐标系" -->
+                <g class="hf-grid" opacity=".5">
+                    <path d="M40 300 L360 150 L680 300 L360 450 Z"/>
+                    <path d="M40 300 L360 450" opacity=".6"/>
+                    <path d="M190 375 L510 225" opacity=".5"/>
+                    <path d="M300 330 L620 180" opacity=".4"/>
+                    <path d="M100 265 L420 115" opacity=".4"/>
+                    <path d="M250 340 L250 190 M400 415 L400 265 M550 340 L550 190"/>
+                </g>
+                <!-- 三条山脊：生命体征（主）、器官功能、药疗 -->
+                <path class="hf-ridge"
+                      d="M60 296 C140 292 168 262 214 250 C262 238 288 258 316 244
+                         C348 228 368 176 404 168 C440 160 458 210 492 214
+                         C528 218 552 176 586 170 C616 164 646 186 664 196"/>
+                <path class="hf-ridge" opacity=".62"
+                      d="M60 312 C132 310 176 288 216 282 C262 274 292 292 326 284
+                         C360 276 392 240 428 236 C464 232 486 262 520 264
+                         C556 266 588 240 620 236 C640 234 654 244 664 250"/>
+                <path class="hf-ridge-2"
+                      d="M60 330 C140 330 190 316 232 312 C280 308 306 322 342 316
+                         C378 310 406 288 442 284 C480 280 506 300 540 300
+                         C576 300 604 286 630 282 C648 280 658 286 664 290"/>
+                <!-- 变量锚点：三个可见标记，与右侧图注一一对应 -->
+                <circle class="hf-halo" cx="404" cy="168" r="9"/>
+                <circle class="hf-dot" cx="404" cy="168" r="2.6"/>
+                <circle class="hf-halo" cx="214" cy="250" r="7"/>
+                <circle class="hf-dot" cx="214" cy="250" r="2.2"/>
+                <circle class="hf-halo" cx="596" cy="238" r="7"/>
+                <circle class="hf-dot" cx="596" cy="238" r="2.2"/>
+                <text x="412" y="150">生命体征</text>
+                <text x="222" y="234">器官功能</text>
+                <text x="604" y="224">药疗</text>
+                <text x="470" y="252" opacity=".8">实验室检验</text>
+            </svg>
+            <p class="hero-figcap">多维临床特征示意</p>
         </div>
     </section>
 
-    <!-- 快捷入口行（v6.4，P1-1）：按角色的默认编排给出最该走的那几个入口。
-         六种角色此前共用同一张脸——ADMIN 关心 ETL 与质量告警，RA 关心自己的
-         课题走到第几步，VIEWER 只想看看文献与主题。这一行就是角色差异的落点，
+    <!-- 快捷入口行：按角色的默认编排给出最该走的那几个入口。
+         六种角色共用一个模板会带来两个后果——ADMIN 看到「新建课题」，
+         VIEWER 看到自己点进去吃 403 的入口。这一行就是角色差异的落点，
          渲染项来自 ROLE_PROFILE[role].quick。
          注意：这是「默认编排」，不是权限——每个入口背后仍各自鉴权。 -->
     <div class="quick-row" id="quickRow" hidden></div>
 
-    <!-- 平台运行态卡（v6.4，仅 ADMIN）：ETL 通道、质量规则、未读通知。
+    <div id="noticeSlot"></div>
+
+    <!-- 待回执的紧急通知：唯一一个「必须先处理再往下看」的块，
+         因此放在快捷入口之下、所有内容之前。 -->
+    <div id="urgentSlot"></div>
+
+    <!-- 平台运行态卡（仅 ADMIN）：ETL 通道、质量规则、未读通知。
          三块各自独立请求、各自吞掉失败（单块失败只隐该块）。
          非 ADMIN 绝不请求 /api/etl/control（那一接口是 requireAdmin，会吃 403）。 -->
-    <section class="card" id="platformCard" style="margin-bottom:24px" hidden>
+    <section class="card" id="platformCard" hidden>
         <h2 class="card-title">
             平台运行态
             <span class="count" id="platformMeta"></span>
@@ -54,200 +102,214 @@
         <div class="plat-grid" id="platformGrid"></div>
     </section>
 
-    <div id="noticeSlot"></div>
+    <!-- ③ 全院数据速览：队列与评分覆盖。
+         四块磁贴直接落在画布上（.kpi 自带边界），因为第一屏已经有一块
+         hero 面板，再来一块白底面板会让首屏变成"两层盒子"。
 
-    <!-- 待回执的紧急通知：唯一一个「必须先处理再往下看」的块，
-         因此放在 hero 之下、所有内容之前。明细默认收起（标题行常驻），
-         只有一条时直接展开。 -->
-    <div id="urgentSlot"></div>
+         整块用 <details> 包起来、默认展开：
+         - 默认展开是因为它就在首屏，「全院多少条停留」是打开页面就要知道的数；
+         - 可折叠是因为往下还有在研课题与趋势，看完这几个数的人想把它们收掉腾位置。
+         折叠状态不写偏好——它是当次阅读的临时动作，不是长期设置
+         （长期设置走「我的首页偏好」里的 hiddenCards，那才是真隐藏）。 -->
+    <details class="ov-fold" id="overviewFold" open>
+        <summary class="ov-head">
+            全院数据速览
+            <span class="ov-sub">队列与评分覆盖</span>
+            <span class="br-r" id="kpiAsOf"></span>
+            <span class="ov-more"></span>
+        </summary>
 
-    <!-- ③ 左列「我的在研课题」+ 右列「最新进展」时间线。
+    <div id="kpiBlock" class="kpi-block">
+        <div class="kpis" id="kpisStay"></div>
+
+        <!-- 事实记录：以记录条数为单位，不是人数。
+             五格等分横排，值与标签同一行读得完，不切两带。 -->
+        <section class="card" id="factCard" style="margin-top:16px">
+            <div class="band-row" style="margin:0 0 12px">
+                <div class="br-t">事实记录 <span class="br-sub">以记录条数为单位</span></div>
+            </div>
+            <div class="kpis facts" id="kpisFact"></div>
+            <div id="kpiNote"></div>
+        </section>
+    </div>
+    </details>
+
+    <!-- ④ 左「我的在研课题」+ 右「入 ICU 人次」趋势。
          两块都可能被偏好或接口失败隐藏，剩哪列哪列占满（见 fixDuo）。 -->
     <div class="home-duo" id="homeDuo">
         <section class="card" id="myWork" hidden>
             <h2 class="card-title">
                 我的在研课题
                 <span class="count" id="myWorkMeta"></span>
+                <a class="more" href="/app/projects">全部课题 ›</a>
             </h2>
             <div id="myWorkList"></div>
         </section>
 
-        <section class="card" id="feedCard" hidden>
-            <h2 class="card-title">
-                最新进展
-                <span class="count" id="feedMeta"></span>
-            </h2>
-            <div class="tl" id="feedList"></div>
-            <div class="tl-more"><a class="link-btn" href="/app/notify">查看全部通知</a></div>
+        <!-- 入 ICU 人次的时间序列。右上角是最近一个月的值，
+             右侧说明栏只放由同一序列算出的三个数。 -->
+        <section class="card" id="trendCard" hidden>
+            <div class="trend-h">
+                <div class="th-t">
+                    <span id="trendTitle">入 ICU 人次</span>
+                    <span class="th-sub" id="trendMeta"></span>
+                </div>
+                <span class="th-v" id="sLatest">—</span>
+                <span class="th-badge" id="sDelta">—</span>
+            </div>
+
+            <div class="chart-wrap"><canvas id="trendChart"></canvas></div>
+
+            <div class="trend-foot">
+                <div class="trend-legend">
+                    <span><i></i>入 ICU 人次</span>
+                    <span class="legend-note" id="trendCaption"></span>
+                </div>
+                <aside class="trend-side" id="trendSide" hidden>
+                    <span class="ts-row"><i>区间峰值</i><b id="sPeak">—</b><em id="sPeakAt"></em></span>
+                    <span class="ts-row"><i>月均</i><b id="sMean">—</b></span>
+                </aside>
+            </div>
+
+            <p class="caption" id="axisNote">
+                <b>纵轴不从零起</b>：为便于分辨月度波动，刻度区间贴合实际取值。
+            </p>
         </section>
     </div>
 
-    <!-- 运营位：公告 / 热点 / 重点课题。三者同一张卡片，因为读者对它们的
-         动作是同一个——「扫一眼有没有跟我相关的事」。 -->
-    <section class="card" id="opContent" style="margin-bottom:28px" hidden>
-        <h2 class="card-title">
-            平台公告与推荐
-            <span class="count" id="opMeta"></span>
-        </h2>
-        <div id="opList"></div>
-    </section>
+    <!-- ⑤ 左「最新进展」+ 右「热门主题 / 平台公告与推荐」。
+         右列两块叠在一起：它们的动作都是「扫一眼有没有跟我相关的事」。 -->
+    <div class="home-duo" id="homeDuo2">
+        <section class="card" id="feedCard" hidden>
+            <h2 class="card-title">
+                最新进展
+                <a class="more" href="/app/notify">全部通知 ›</a>
+            </h2>
+            <div class="tl" id="feedList"></div>
+        </section>
 
-    <!-- ④ 热门主题标签流：字号即热度（按在研课题数映射字号阶梯） -->
-    <section class="card" id="topicCard" style="margin-bottom:28px" hidden>
-        <h2 class="card-title">
-            热门主题
-            <span class="count" id="topicMeta"></span>
-        </h2>
-        <div class="tagflow" id="topicFlow"></div>
-    </section>
+        <div class="duo-stack">
+            <!-- 热门主题标签流：字号即热度（按在研课题数映射字号阶梯） -->
+            <section class="card" id="topicCard" hidden>
+                <h2 class="card-title">热门主题</h2>
+                <div class="tagflow" id="topicFlow"></div>
+            </section>
 
-    <!-- 推荐课题：只在真的有推荐时出现。空着不显示，是因为「没有推荐」
-         对读者没有信息量，而空态卡片会让人以为是加载失败。 -->
-    <section class="card" id="recCard" style="margin-bottom:28px" hidden>
-        <h2 class="card-title">
-            可能相关的研究
-            <span class="count" id="recMeta"></span>
-        </h2>
+            <!-- 运营位：公告 / 热点 / 重点课题 -->
+            <section class="card" id="opContent" hidden>
+                <h2 class="card-title">
+                    平台公告与推荐
+                    <span class="count" id="opMeta"></span>
+                </h2>
+                <div id="opList"></div>
+            </section>
+        </div>
+    </div>
+
+    <!-- ⑥ 可能相关的研究：只在真的有推荐时出现。
+         空着不显示，是因为「没有推荐」对读者没有信息量，
+         而空态卡片会让人以为是加载失败。 -->
+    <section class="card" id="recCard" hidden>
+        <h2 class="card-title">可能相关的研究</h2>
         <div class="rec-cards" id="recList"></div>
     </section>
 
-    <!-- ⑤ 全院数据速览：KPI 两带 + 入 ICU 趋势，整块下移、可折叠。
-         馆长视角的数据不再占据首屏，但一条都不少。
-         KPI 与趋势各自尊重偏好里的 hiddenCards；两块都被隐藏时连标题行一起收掉。 -->
-    <details class="ov-fold" id="overviewFold" open>
-        <summary class="ov-head">
-            全院数据速览
-            <span class="ov-sub">队列、事实记录与入 ICU 趋势</span>
-            <span class="ov-more"></span>
-        </summary>
-
-        <div id="kpiBlock">
-            <div class="band-head">
-                队列与评分
-                <span class="band-u">以 ICU 停留为单位</span>
-            </div>
-            <div class="kpis" id="kpisStay"></div>
-
-            <div class="band-head">
-                事实记录
-                <span class="band-u">以记录条数为单位，不是人数</span>
-            </div>
-            <div class="kpis" id="kpisFact"></div>
-
-            <div id="kpiNote"></div>
-        </div>
-
-        <!-- 入 ICU 人次的时间序列，右侧一列只放由同一序列算出的四个数。 -->
-        <section class="card" style="margin-top:20px" id="trendCard">
-            <h2 class="card-title" id="trendTitle">
-                入 ICU 人次
-                <span class="meta" id="trendMeta"></span>
-            </h2>
-
-            <div class="trend-layout">
-                <div class="trend-figure">
-                    <div class="chart-wrap"><canvas id="trendChart"></canvas></div>
-                    <div class="chart-legend">
-                        <span><i></i>入 ICU 人次</span>
-                        <!-- 区间说明跟着图走：.legend-note 强制换行到图例下方。 -->
-                        <span class="legend-note" id="trendCaption"></span>
-                    </div>
-                    <p class="caption" id="axisNote">
-                        <b>纵轴不从零起</b>：为便于分辨月度波动，刻度区间贴合实际取值，
-                        各月数值以左侧数字与右侧「最新月份」为准。
-                    </p>
-                </div>
-
-                <aside class="trend-side" id="trendSide" hidden>
-                    <div class="side-row">
-                        <span class="k">最新月份</span>
-                        <span class="v num" id="sLatest">—</span>
-                    </div>
-                    <div class="side-row">
-                        <span class="k">区间峰值</span>
-                        <span class="v num" id="sPeak">—</span>
-                        <span class="n" id="sPeakAt"></span>
-                    </div>
-                    <div class="side-row">
-                        <span class="k">月均</span>
-                        <span class="v num" id="sMean">—</span>
-                    </div>
-                    <div class="side-row">
-                        <span class="k">末月较首月</span>
-                        <span class="v num" id="sDelta">—</span>
-                    </div>
-                    <p class="side-note">
-                        以上均由同一序列直接算出，不做平滑、不补齐缺失月份。
-                    </p>
-                </aside>
-            </div>
-        </section>
-    </details>
 </main>
 </div>
 
 <style>
-    /* 图表是本节的主角，右侧一列只放由同一序列算出的四个数。
-       两栏比例刻意不对称：主图 4/5，侧列 1/5，读者一眼就知道先看哪边。 */
-    .trend-layout {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr) 208px;
-        gap: 44px;
-        align-items: start;
+    /* 四项磁贴落在画布上：靠 .kpi 自带的边界成立，不额外套面板。
+       这一层只负责"和上下文的间距"。 */
+    .kpi-block { margin-bottom: 22px; }
+
+    /* 事实记录：五格等分，值比上方磁贴小一档（22 vs 26）。
+       两处若同尺寸，读者会以为它们是同一层级的指标；
+       事实记录是"库里有多少行"，与队列规模不是同一个量。 */
+    .kpis.facts { gap: 0; }
+    .kpis.facts .kpi { padding: 0 20px 0 0; }
+    .kpis.facts .kpi + .kpi { padding-left: 20px; border-left: 1px solid var(--line-2); }
+    .kpis.facts .kpi .v { font-size: 22px; }
+    .kpis.facts .kpi .t { margin-bottom: 5px; }
+
+    /* 趋势卡底部：图例在左、三个派生数在右。
+       三个数是同一序列的读数，不该另起一栏抢主图的宽度。 */
+    .trend-foot {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 18px;
+        margin-top: 8px;
+        padding-top: 10px;
+        border-top: 1px solid var(--line-2);
+        flex-wrap: wrap;
     }
 
-    .trend-side {
-        border-left: 1px solid var(--line-2);
-        padding-left: 22px;
-    }
-
-    .trend-side .side-row {
-        padding: 9px 0 10px;
-        border-bottom: 1px solid var(--line-2);
-    }
-    .trend-side .side-row:last-of-type { border-bottom: none; }
-
-    .trend-side .k {
-        display: block;
+    .trend-legend {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        flex-wrap: wrap;
         font-size: 12px;
         color: var(--sub);
-        margin-bottom: 3px;
+        min-width: 0;
     }
 
-    .trend-side .v {
-        font-size: 19px;
+    .trend-legend i {
+        display: inline-block;
+        width: 12px;
+        height: 3px;
+        border-radius: 2px;
+        margin-right: 6px;
+        vertical-align: middle;
+        background: var(--accent);
+    }
+
+    .trend-legend .legend-note { flex: 1 0 100%; color: var(--muted); }
+
+    .trend-side {
+        display: flex;
+        gap: 22px;
+        flex: 0 0 auto;
+    }
+
+    .trend-side .ts-row {
+        display: inline-flex;
+        align-items: baseline;
+        gap: 6px;
+        font-size: 11px;
+        color: var(--muted);
+    }
+
+    .trend-side .ts-row i { font-style: normal; }
+    .trend-side .ts-row b {
+        font-family: var(--mono);
+        font-variant-numeric: tabular-nums;
+        font-size: 13px;
         font-weight: 600;
-        color: var(--ink);
-        letter-spacing: -0.2px;
+        color: var(--ink-2);
     }
-
-    .trend-side .n {
-        display: block;
-        font-size: 11px;
-        color: var(--muted);
-        margin-top: 1px;
-    }
-
-    .trend-side .side-note {
-        margin: 12px 0 0;
-        font-size: 11px;
-        line-height: 1.7;
+    .trend-side .ts-row em {
+        font-style: normal;
+        font-size: 10px;
         color: var(--muted);
     }
+
+    /* 右列两块叠放：热门主题在上、公告在下 */
+    .duo-stack { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+    .duo-stack > .card { margin-bottom: 0; }
 
     /* ---------------- 待回执的紧急通知 ----------------
-       用一条左侧色条 + 浅底，不用整块高饱和红：这一页是"读结论"，
-       整块红会把视线从数据上抢走，而待办只有一两行。
-       整块是 <details>，标题行常驻、明细可折。 */
+       一条左色标 + 极淡红底，不用整块高饱和红：这一页是"读结论"，
+       整块红会把视线从数据上抢走，而待办只有一两行。 */
     .ug-band {
         display: block;
-        margin-bottom: 18px;
-        padding: 0 0 0 16px;
+        margin-bottom: 14px;
+        padding: 0 0 0 14px;
         border-left: 3px solid var(--bad);
-        background: linear-gradient(90deg, var(--bad-bg), transparent 72%);
+        background: linear-gradient(90deg, rgba(255, 153, 149, .08), transparent 70%);
+        border-radius: 0 var(--r-xs) var(--r-xs) 0;
     }
 
-    /* summary 去掉浏览器默认的三角标记，改由 .ug-more 表达可展开 */
     .ug-head {
         display: flex;
         align-items: center;
@@ -255,8 +317,7 @@
         font-size: 12px;
         font-weight: 600;
         color: var(--bad-text);
-        letter-spacing: .02em;
-        padding: 8px 0;
+        padding: 9px 12px 9px 0;
         cursor: pointer;
         list-style: none;
         user-select: none;
@@ -265,44 +326,30 @@
     .ug-head:focus-visible { outline: 2px solid var(--bad); outline-offset: 2px; }
 
     .ug-more {
+        margin-left: auto;
         font-size: 12px;
         font-weight: 400;
         color: var(--bad-text);
-        opacity: .72;
-        /* 展开态把「展开全部」换成「收起」：文案由 CSS 出，
-           避免为一行字再挂一个 JS 事件 */
+        opacity: .8;
         text-decoration: underline;
         text-underline-offset: 2px;
     }
     .ug-more::after { content: '展开全部'; }
     .ug-band[open] .ug-more::after { content: '收起'; }
 
-    .ug-body { padding-bottom: 6px; }
+    .ug-body { padding-bottom: 4px; }
 
     .ug-row {
         display: flex;
         align-items: center;
         gap: 14px;
-        padding: 8px 0;
-        border-top: 1px solid rgba(0, 0, 0, .05);
+        padding: 8px 12px 8px 0;
+        border-top: 1px solid rgba(255, 153, 149, .16);
     }
-
     .ug-row:first-of-type { border-top: 0; }
-
     .ug-main { flex: 1; min-width: 0; }
-
-    .ug-title {
-        font-size: 13px;
-        font-weight: 500;
-        color: var(--ink-2);
-        line-height: 1.5;
-    }
-
-    .ug-sub {
-        margin-top: 2px;
-        font-size: 11px;
-        color: var(--sub);
-    }
+    .ug-title { font-size: 13px; font-weight: 500; color: var(--ink-2); line-height: 1.5; }
+    .ug-sub { margin-top: 2px; font-size: 11px; color: var(--sub); }
 
     /* ---------------- 运营位 ----------------
        公告/热点/重点课题共用一套行结构：左侧一个小标签说明"这是什么"，
@@ -310,19 +357,21 @@
     .op-row {
         display: flex;
         align-items: baseline;
-        gap: 12px;
-        padding: 10px 0;
+        gap: 10px;
+        padding: 8px 0;
         border-top: 1px solid var(--line-2);
     }
-
     .op-row:first-child { border-top: 0; }
 
     .op-kind {
         flex: 0 0 auto;
-        width: 56px;
-        font-size: 11px;
-        letter-spacing: .04em;
-        color: var(--muted);
+        height: 17px;
+        padding: 0 5px;
+        font-size: 10px;
+        line-height: 17px;
+        border-radius: 3px;
+        background: var(--accent-tint);
+        color: var(--accent);
     }
 
     .op-body { flex: 1; min-width: 0; }
@@ -334,15 +383,9 @@
         text-decoration: none;
         line-height: 1.55;
     }
+    a.op-title:hover { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
 
-    a.op-title:hover { color: var(--a1); text-decoration: underline; text-underline-offset: 3px; }
-
-    .op-text {
-        margin-top: 3px;
-        font-size: 12px;
-        line-height: 1.72;
-        color: var(--sub);
-    }
+    .op-text { margin-top: 2px; font-size: 12px; line-height: 1.65; color: var(--sub); }
 
     .op-when {
         flex: 0 0 auto;
@@ -352,36 +395,32 @@
     }
 
     @media (max-width: 1100px) {
-        .trend-layout { grid-template-columns: 1fr; gap: 28px; }
-        .trend-side {
-            border-left: none;
-            padding-left: 0;
-            border-top: 1px solid var(--line-2);
-            padding-top: 16px;
-            display: grid;
-            grid-template-columns: repeat(2, minmax(0, 1fr));
-            gap: 0 32px;
-        }
-        .trend-side .side-note { grid-column: 1 / -1; }
+        .trend-side { width: 100%; }
+        .duo-stack { display: contents; }
+    }
+
+    @media (max-width: 980px) {
+        .kpis.facts .kpi + .kpi { padding-left: 0; border-left: 0; }
     }
 </style>
 
 <script src="/js/vendor/chart.umd.js?v=4.7"></script>
-<script src="/js/app.js?v=6.4"></script>
+<script src="/js/app.js?v=6.8"></script>
 <script>
     (function () {
         'use strict';
 
         var chart = null;
 
-        /* 图表配色取自令牌：线用墨蓝，网格用最浅一条，
-           刻度字用次级字色。图表里出现四种以上颜色，读者就分不清哪个是重点。 */
+        /* 图表配色取自令牌（暗底）：主系列用青绿，网格取比面板亮一档的线色，
+           刻度字取次级字色。图里出现四种以上颜色，读者就分不清哪个是重点。 */
         var C = {
-            line: '#1A5C97',
-            fill: 'rgba(26, 92, 151, .08)',
-            grid: '#EEF2F6',
-            axis: '#D2DAE3',
-            tick: '#5D6B7A'
+            line: '#64E4CB',
+            fill: 'rgba(100, 228, 203, .10)',
+            grid: '#1D2A36',
+            axis: '#2C3F50',
+            tick: '#8C9FB0',
+            tip: '#14212D'
         };
 
         function fmtNum(n) {
@@ -432,7 +471,11 @@
                         tooltip: {
                             padding: 10,
                             displayColors: false,
-                            backgroundColor: '#0B131C',
+                            backgroundColor: C.tip,
+                            borderColor: '#2C3F50',
+                            borderWidth: 1,
+                            titleColor: '#8C9FB0',
+                            bodyColor: '#EDF5FA',
                             titleFont: { size: 11, weight: '400' },
                             bodyFont: { size: 12 },
                             callbacks: {
@@ -456,8 +499,7 @@
                         y: {
                             /* 不从 0 起：月度人次在 468–587 之间波动，
                                从 0 起会把整条曲线压成顶部一条平线，
-                               读者看不出"最近三个月在涨"这个真正要看的事。
-                               刻度仍由 Chart.js 取向整，不加装饰性截断标注。 */
+                               读者看不出"最近三个月在涨"这个真正要看的事。 */
                             beginAtZero: false,
                             grace: '12%',
                             grid: { color: C.grid, drawTicks: false },
@@ -475,7 +517,7 @@
             });
         }
 
-        /** 右侧四个数全部由序列直接算出，不引入任何假设 */
+        /** 右侧派生数全部由序列直接算出，不引入任何假设 */
         function renderSide(labels, values) {
             if (!values.length) return;
 
@@ -490,13 +532,27 @@
             document.getElementById('sPeak').textContent = fmtNum(peak);
             document.getElementById('sPeakAt').textContent = peakAt;
             document.getElementById('sMean').textContent = fmtNum(Math.round(mean));
-            document.getElementById('sDelta').textContent =
-                delta === null ? '—' : (delta > 0 ? '+' : '') + delta.toFixed(1) + '%';
+
+            var badge = document.getElementById('sDelta');
+            if (delta === null || !isFinite(delta)) {
+                badge.hidden = true;
+            } else {
+                // 徽标紧跟最新值：涨为正、跌为负，符号比颜色更可靠
+                badge.hidden = false;
+                badge.textContent = (delta > 0 ? '+' : '') + delta.toFixed(1) + '% 较首月';
+                badge.className = 'th-badge' + (delta < 0 ? ' down' : '');
+            }
 
             document.getElementById('trendSide').hidden = false;
+
+            // 「数据截至」取序列最后一个月的标签（2026-11 → 2026-11）
+            var asOf = document.getElementById('kpiAsOf');
+            if (asOf && labels.length) {
+                asOf.textContent = '数据截至 ' + labels[labels.length - 1];
+            }
         }
 
-        // ---------------- 角色档位（v6.4 / P1-1）----------------
+        // ---------------- 角色档位 ----------------
 
         /**
          * 六种角色的首页默认编排。
@@ -507,18 +563,8 @@
          * （hiddenCards）其实早就支持按块隐藏，说明「不同人关注点不同」
          * 产品上是认的，但把它留给了用户手动配置——90% 的人不会去配。
          *
-         * <p><b>字段含义：</b>
-         * <ul>
-         *   <li>{@code quick}：快捷入口，key 即 CCR.ICONS 的键名，
-         *       链接为 /app/&lt;key&gt;</li>
-         *   <li>{@code pinMilestone}：时间线是否把「里程碑逾期」提到最前。
-         *       PI/RA 有里程碑责任，逾期对他们是要立刻处理的；
-         *       分析岗与只读岗看到它只增噪音</li>
-         *   <li>{@code platform}：是否显示「平台运行态」卡（仅 ADMIN）</li>
-         * </ul>
-         *
-         * <p><b>这是默认值，不是权限，也不是硬编码的门禁：</b>每个入口背后
-         * 仍各自鉴权；hiddenCards 里用户的显式选择永远压过这里。
+         * <p><b>这是默认值，不是权限</b>：每个入口背后仍各自鉴权；
+         * hiddenCards 里用户的显式选择永远压过这里。
          *
          * <p>未知角色（升级前的老会话、后端新增的角色）一律回落 VIEWER 档位：
          * 宁可少给入口，也不要给一个点进去吃 403 的入口。
@@ -566,7 +612,10 @@
                 platform: false
             },
             VIEWER: {
-                // 只读岗不产生任何资产：给「看什么」，不给「做什么」
+                // 只读岗不产生任何资产：给「看什么」，不给「做什么」。
+                // 队列检索留在这里：它是只读查询，点进去看到的是筛选条与分布图，
+                // 「保存为数据集」那类动作自有 WRITE 能力把关，页面不会因为
+                // 有人只读就整页不可用。
                 quick: [
                     { key: 'literature', label: '文献检索', note: '离线文献库' },
                     { key: 'topics', label: '科研主题', note: '主题树与跨项目成果' },
@@ -579,6 +628,8 @@
             ENTERER: {
                 // 录入员当前只有 DATA_ENTRY 一项能力，且还没有录入端点消费它，
                 // 故只给「先读后写」的浏览入口，不引导他去建课题/构建数据集。
+                // 三个而不是四个：这一档本来就窄，硬凑第四个只会塞进
+                // 一个他也用不上的页面。
                 quick: [
                     { key: 'literature', label: '文献检索', note: '离线文献库' },
                     { key: 'topics', label: '科研主题', note: '主题树与跨项目成果' },
@@ -589,17 +640,14 @@
             }
         };
 
-        /** 未知角色回落 VIEWER 档位：宁可少给入口，也不给点进去 403 的入口。 */
+        /** 取角色档位；未知角色回落 VIEWER（不给会吃 403 的入口）。 */
         function profileOf(role) {
             return ROLE_PROFILE[role] || ROLE_PROFILE.VIEWER;
         }
 
         /**
-         * 能力判定。后端下发的是 {@code Map<能力名, 布尔>}（RolePolicy.capabilities），
-         * 不是字符串数组——按对象读，同时兼容数组形态，避免后端换形状时整块失效。
-         *
-         * @param caps /api/auth/status 的 capabilities
-         * @param name 能力名，如 'PROJECT_WRITE'
+         * 能力判断。后端 capabilities 可能是数组或对象两种形状
+         * （历史版本给的是数组），两种都要认。
          */
         function hasCap(caps, name) {
             if (!caps) return false;
@@ -616,8 +664,11 @@
             row.innerHTML = items.map(function (it) {
                 return '<a class="qk" href="/app/' + CCR.escape(it.key) + '">' +
                     '<span class="qk-ico">' + CCR.icon(it.key) + '</span>' +
+                    '<span class="qk-body">' +
                     '<span class="qk-t">' + CCR.escape(it.label) + '</span>' +
                     (it.note ? '<span class="qk-d">' + CCR.escape(it.note) + '</span>' : '') +
+                    '</span>' +
+                    '<span class="qk-go" aria-hidden="true">›</span>' +
                     '</a>';
             }).join('');
             row.hidden = false;
@@ -635,7 +686,6 @@
             var grid = document.getElementById('platformGrid');
             card.hidden = false;
 
-            // 三块并发发出，各自把结果写成 {html} 或 null（null = 该块不显示）
             var cells = await Promise.all([
                 loadEtlCell(),
                 loadQualityCell(),
@@ -714,6 +764,8 @@
                 return null;
             }
             var n = d && d.unread != null ? d.unread : ((d && d.rows) || []).length;
+            // 顺便把侧栏徽标补上：顶栏铃铛之外，导航条目也要能看出"有事"
+            try { CCR.setNotifyBadge(n); } catch (e) { /* 侧栏未挂载时忽略 */ }
             return '<div class="plat-cell">' +
                 '<span class="plat-k">未读通知</span>' +
                 '<span class="plat-v">' + CCR.n(n) + ' 条</span>' +
@@ -729,11 +781,14 @@
         function pad2(n) { return (n < 10 ? '0' : '') + n; }
 
         /**
-         * 问候语：时段 + 显示名 + 角色中文名 + 当天日期。
+         * 问候语：时段 + 显示名，第二行是角色 + 当天日期。
          *
          * <p>数据全部来自 /api/auth/status（CCR.shell 的返回），
          * 时段与日期在前端拼——后端不下发「上午好」这种文案，
          * 它不是数据，是排版。
+         *
+         * <p>角色从问候语里挪到第二行：48px 的问候语后面挂一对括号，
+         * 括号会把那一行的字距撑得很难看，而角色与日期本来就是同一层信息。
          */
         function renderGreeting(session) {
             var now = new Date();
@@ -742,11 +797,11 @@
                 : h < 18 ? '下午好' : '晚上好';
             var name = (session && session.displayName) || '';
             var role = (session && session.role) ? CCR.roleName(session.role) : '';
-            document.getElementById('greet').textContent =
-                part + (name ? '，' + name : '') + (role ? '（' + role + '）' : '');
+            document.getElementById('greet').textContent = part + (name ? '，' + name : '');
             document.getElementById('greetDate').textContent =
-                '今天 ' + pad2(now.getMonth() + 1) + '-' + pad2(now.getDate()) +
-                ' 周' + WEEK_NAMES[now.getDay()];
+                (role ? role + ' · ' : '') +
+                now.getFullYear() + ' 年 ' + (now.getMonth() + 1) + ' 月 ' +
+                now.getDate() + ' 日 周' + WEEK_NAMES[now.getDay()];
         }
 
         // ---------------- ② 全局搜索 ----------------
@@ -799,7 +854,6 @@
             }
             if (lits.length) {
                 html += '<div class="hs-grp">文献</div>' + lits.map(function (r) {
-                    // 文献详情在列表页内展开，带 q 跳到已检索好的列表
                     return suggestItem('/app/literature?q=' + encodeURIComponent(kw),
                         r.title, r.journalName || '');
                 }).join('');
@@ -843,9 +897,7 @@
                 clearTimeout(searchTimer);
                 if (!kw) {
                     // 清空必须让在途请求作废：runSuggest 末尾靠 seq 比对丢弃
-                    // 过期结果，而 seq 只在这里递增。不递增的话，清空之前发出的
-                    // 慢请求返回后仍会通过比对，把「回车：到文献检索查 xx」
-                    // 重新弹出来——框已经空了，下拉却自己打开。
+                    // 过期结果，而 seq 只在这里递增。
                     searchSeq++;
                     suggestBox.hidden = true;
                     suggestBox.innerHTML = '';
@@ -923,7 +975,6 @@
                         paramsJson: JSON.stringify({ q: kw })
                     })
                 });
-                // 同名已存在时后端回 ok:false——历史里已有这个词，不是失败
             } catch (e) {
                 // 保存失败不影响检索本身
             }
@@ -934,14 +985,12 @@
             var b = ev.target.closest('.hs-tag');
             if (!b) return;
             var q = b.getAttribute('data-q') || '';
-            // 点标签 = 直接执行该搜索（词已存在历史里，不重复保存）
             if (q) location.href = '/app/literature?q=' + encodeURIComponent(q);
         });
 
-        // ---------------- ③ 右列：最新进展时间线 ----------------
+        // ---------------- ③ 最新进展时间线 ----------------
         // 通知接口不下发 eventType（那是规则侧的字典），消息行带的是 bizType
-        // （PACK/ETL/DATASET/TOPIC/PROJECT/MILESTONE/DQ/SECURITY/SYSTEM）与
-        // level（INFO/WARN/URGENT）。文案与圆点色都由这两个字段定，
+        // 与 level（INFO/WARN/URGENT）。文案与圆点色都由这两个字段定，
         // 不去猜标题里的关键词。
         var BIZ_META = {
             PACK: { label: '研究包', tone: 'ok' },
@@ -954,18 +1003,14 @@
             SECURITY: { label: '安全', tone: 'bad' },
             SYSTEM: { label: '系统', tone: 'gray' }
         };
-        var FEED_SIZE = 8;
+        var FEED_SIZE = 6;
 
         /**
          * 里程碑逾期置顶。
          *
          * <p><b>为什么不用 sort：</b>Array#sort 的「返回 0 视为相等」在比较函数
-         * 里对「不该动的元素」返回 0 依赖引擎的稳定性实现细节，不同引擎/不同
-         * 数据量下顺序会漂。两次 filter 拼接是显式的稳定分区：先挑出要提的，
-         * 再拼上剩下的——两组内部各自的相对顺序原样保留。
-         *
-         * @param rows   已按时间倒序的消息行
-         * @param pin    是否置顶（只对 PI/RA 为真）
+         * 里对「不该动的元素」返回 0 依赖引擎的稳定性实现细节。两次 filter
+         * 拼接是显式的稳定分区：先挑出要提的，再拼上剩下的。
          */
         function pinOverdueMilestones(rows, pin) {
             if (!pin) return rows;
@@ -988,17 +1033,12 @@
                 // 通知接口挂了不该拖垮首页：这一块静默隐藏
                 return;
             }
-            // 按时间倒序（后端已是倒序，这里再守一次，防两端口径漂移）
             var rows = ((d && d.rows) || []).slice().sort(function (a, b) {
                 return String(b.createTime || '').localeCompare(String(a.createTime || ''));
             });
-            // 里程碑逾期置顶是「切片前的排序」：先让该被看见的进前一屏，
-            // 再裁到 8 条。反过来的话，逾期的第 12 条永远上不来。
             rows = pinOverdueMilestones(rows, profileOf(session && session.role).pinMilestone)
                 .slice(0, FEED_SIZE);
             box.hidden = false;
-            document.getElementById('feedMeta').textContent =
-                rows.length ? '最近 ' + rows.length + ' 条' : '';
             var list = document.getElementById('feedList');
             if (!rows.length) {
                 list.innerHTML = '<div class="empty empty-tight">' +
@@ -1023,10 +1063,11 @@
         }
 
         // ---------------- ④ 热门主题标签流 ----------------
-        // 「热门」的口径是在研课题数（topic 表没有访问量字段，加计数是 P1 的事）。
-        // 字号按热度映射到字号阶梯的 12–22 档——不引词云库，
-        // 字号阶梯本身就是现成的热度刻度。
-        var TAGFLOW_SIZES = [12, 13, 14, 15, 19, 22];
+        // 「热门」的口径是在研课题数。字号按热度映射到字号阶梯的 12–19 档——
+        // 不引词云库，字号阶梯本身就是现成的热度刻度。
+        // 上限取 19 而不是 22：侧栏已常显 222px，右列只有约 380px 宽，
+        // 22px 的标签会把两行挤成三行。
+        var TAGFLOW_SIZES = [12, 13, 14, 15, 19];
 
         async function loadHotTopics() {
             var box = document.getElementById('topicCard');
@@ -1040,11 +1081,9 @@
                 return (t.projectCount || 0) > 0;
             }).sort(function (a, b) {
                 return (b.projectCount || 0) - (a.projectCount || 0);
-            }).slice(0, 20);
+            }).slice(0, 14);
             if (!rows.length) return;   // 没有主题时整块不显示（空态没有信息量）
             var max = rows[0].projectCount || 1;
-            document.getElementById('topicMeta').textContent =
-                'Top ' + rows.length + ' · 按在研课题数排序';
             document.getElementById('topicFlow').innerHTML = rows.map(function (t) {
                 var ratio = (t.projectCount || 0) / max;
                 var sz = TAGFLOW_SIZES[Math.min(TAGFLOW_SIZES.length - 1,
@@ -1082,7 +1121,7 @@
         // ---------------- 待回执的紧急通知 ----------------
 
         /**
-         * 首页顶部的「待确认」块。
+         * 首页的「待确认」块。
          *
          * <p>只显示 need_ack='1' 且未回执的站内通知（后端已按此过滤）。
          * 这里不提供「忽略」：紧急通知的意义就是必须有人认领，
@@ -1101,6 +1140,26 @@
                 slot.innerHTML = '';
                 return;
             }
+
+            // 只有一条时不做折叠：折叠省不到高度，反而多一次点击。
+            // 这时直接把"一句话 + 一个按钮"排成一行（与效果图一致）。
+            //
+            // 「待确认」三个字在单条形态里也不能省：
+            // 省掉之后读起来是「1 条紧急通知…（已确认）」的反向歧义——
+            // 读者会以为这条已经处理过了；而这条横幅存在的唯一理由
+            // 就是"还没人认领"。后面那个「确认收到」按钮正是为它给的。
+            if (items.length === 1) {
+                var one = items[0];
+                slot.innerHTML = '<div class="urgent-bar">' +
+                    '<span class="u-ico">' + CCR.tbIcon('bell') + '</span>' +
+                    '<span class="u-txt">待确认 1 条紧急通知　<b>' + CCR.escape(one.title) + '</b>' +
+                    (one.bizCode ? '　<span class="u-code">' + CCR.escape(one.bizCode) + '</span>' : '') +
+                    '</span>' +
+                    '<button class="btn btn-sm" type="button" data-ack="' + one.id + '">确认收到</button>' +
+                    '</div>';
+                return;
+            }
+
             var head = '待确认 ' + CCR.n(d.urgentPending || items.length) + ' 条紧急通知';
             var rows = items.map(function (it) {
                 return '<div class="ug-row">' +
@@ -1114,15 +1173,11 @@
                     '</div>';
             }).join('');
             // 用 <details> 而不是自己写展开状态：浏览器原生管键盘与可访问性。
-            // 默认收起，标题行（含条数与「展开全部」）常驻——
-            // 读者一眼知道「有事要处理、有几条」，但不用先滚过三条明细才看到内容。
-            // 只有一条时直接展开：此时收起省不到高度，反而多一次点击。
-            slot.innerHTML = '<details class="ug-band"' +
-                (items.length === 1 ? ' open' : '') + '>' +
+            slot.innerHTML = '<details class="ug-band">' +
                 '<summary class="ug-head">' + head +
                 // 文案由 CSS 的 ::after 提供（展开态自动换成「收起」），
                 // 标签里不能再写一遍，否则会显示成「展开全部展开全部」。
-                (items.length > 1 ? '<span class="ug-more"></span>' : '') +
+                '<span class="ug-more"></span>' +
                 '</summary>' +
                 '<div class="ug-body">' + rows + '</div>' +
                 '</details>';
@@ -1176,7 +1231,6 @@
             var html = '';
             var total = 0;
             groups.forEach(function (g) {
-                // 公告与推广各自可被单独隐藏
                 if (g.kind === 'ANNOUNCE' && isHidden(prefs, 'ANNOUNCE')) return;
                 if (g.kind !== 'ANNOUNCE' && isHidden(prefs, 'PROMO')) return;
                 g.rows.forEach(function (r) {
@@ -1230,10 +1284,9 @@
             }
             var rows = (d && d.rows) || [];
             if (!rows.length) return;
-            document.getElementById('recMeta').textContent = '按同主题 → 同负责人 → 最近活跃补位';
             // v6.3 从文字行列表改成卡片流：推荐理由跟着课题名走，
             // 读者先看「是什么课题」，再看「为什么推给我」。
-            document.getElementById('recList').innerHTML = rows.map(function (r) {
+            document.getElementById('recList').innerHTML = rows.slice(0, 3).map(function (r) {
                 var href = '/app/workspace?code=' + encodeURIComponent(r.projectCode);
                 return '<a class="rc-card" href="' + href + '">' +
                     '<div class="rc-name">' + CCR.escape(r.projectName) + '</div>' +
@@ -1248,7 +1301,7 @@
         // ---------------- 我的在研课题 ----------------
 
         /**
-         * 「我的在研课题」：把「继续做哪一个」摆在首页最上面。
+         * 「我的在研课题」：把「继续做哪一个」摆在首页最显眼的位置。
          *
          * <p>排序由后端给：置顶优先（按用户拖过的顺序），其余按活跃倒序。
          * 前端不再自己 sort——两处各排一次，页面顺序和设置页里看到的
@@ -1267,7 +1320,6 @@
                 d = await CCR.api('/api/home/projects');
             } catch (e) {
                 // 课题接口挂了不该拖垮首页：这一块是附加通道，不是页面主体。
-                // 静默隐藏比报一个红框更合适——首页其余区块仍然可用。
                 return;
             }
             var rows = ((d && d.rows) || []).filter(function (p) {
@@ -1276,20 +1328,12 @@
             box.hidden = false;
 
             if (!rows.length) {
-                meta.textContent = '从零开始';
+                meta.textContent = '';
                 // 空态 CTA 由<b>能力</b>决定，不由角色字符串决定：
-                // VIEWER / ENTERER 没有 WRITE，给他「去新建课题」等于给
-                // 一个点进去吃 403 的按钮。
-                //
                 // 判据必须与后端 ApiController.requireWriter 同源，也就是
                 // WRITE，<b>不是</b> PROJECT_WRITE：后者只给 PI，而 WRITE 是
-                // PI | RA | ANALYST（RolePolicy.can）。用错这一格的表现很难看——
-                // RA/ANALYST 顶部快捷入口写着「新建课题」（档位表给的），
-                // 下面空态却说「当前账号是浏览权限」，同一屏自相矛盾，
-                // 而他们点进课题列表其实是可以建的。
+                // PI | RA | ANALYST（RolePolicy.can）。
                 var caps = session && session.capabilities;
-                // 老会话可能没有 capabilities 快照，那时按角色回落，且必须
-                // 回落成 requireWriter 放行的那三个角色（不是只有 PI）。
                 var WRITER_ROLES = ['PI', 'RA', 'ANALYST'];
                 var canWrite = hasCap(caps, 'WRITE')
                     || (!caps && !!session && WRITER_ROLES.indexOf(session.role) > -1);
@@ -1325,41 +1369,82 @@
             // 置顶的一律显示（置顶本身就是用户说"这个我要常看见"），
             // 剩余名额补到 3 个
             var shown = rows.slice(0, Math.max(3, pinnedCount));
-            meta.textContent = pinnedCount
-                ? '共 ' + rows.length + ' 个 · 置顶 ' + pinnedCount + ' 个'
-                : '共 ' + rows.length + ' 个';
+            // 计数分两段写：总数是"我手上还有几件"，置顶数是"其中几件是我钉住的"。
+            // 只写「5 个进行中」时，下面为什么只列三条、为什么第一条带标记，
+            // 都要读者自己推。
+            meta.textContent = '共 ' + rows.length + ' 个'
+                + (pinnedCount ? ' · 置顶 ' + pinnedCount + ' 个' : '');
 
             list.innerHTML = shown.map(function (p) {
                 var code = p.projectCode;
                 var full = byCode[code];
-                var sub;
                 var next = -1;
+                var done = 0;
+                var total = CCR.STEP_ORDER.length;
                 if (full && full.stepKeys && full.stepKeys.length) {
                     var sp = CCR.stepProgress(full, full.stepKeys, null);
+                    done = sp.done;
                     for (var i = 0; i < CCR.STEP_ORDER.length; i++) {
                         if (sp.keys.indexOf(CCR.STEP_ORDER[i]) < 0) {
                             next = i;
                             break;
                         }
                     }
-                    sub = '已确认 ' + sp.done + '/' + sp.total + ' 步' +
-                        (next < 0
-                            ? ' · 五步已齐，可以出包交付'
-                            : ' · 下一步：第 ' + (next + 1) + ' 步');
-                } else {
-                    // 拿不到步骤定义时只报阶段，不编一个进度出来
-                    sub = '阶段：' + (p.stage || '—') +
-                        (p.lastActiveTime ? ' · 最近活动 ' + CCR.time(p.lastActiveTime) : '');
+                } else if (full && full.stage) {
+                    // 步骤证据表没建（029 未执行）时 stepKeys 为空，拿不到 n/5。
+                    // 这时不能编一个「0/5」——那会被读成"一步都没做"，
+                    // 而实际上是"不知道做了几步"。改报课题自己记的阶段与最近活动，
+                    // 这是同一件事的可信降级。
+                    // （stage 是后端 project.stage 字段，值如 cohort / variables）
                 }
                 var href = '/app/workspace?code=' + encodeURIComponent(code);
+                var pct = Math.round(done / total * 100);
+                /* 进度条只表示"已确认几步"，不表示时间进度——
+                   所以它叫"已确认 n/5 步"，不叫"完成度"。
+
+                   这三段是分开读的，不能先拼成一句话再 replace 掉前缀：
+                   早先的写法是拼「下一步：第 2 步 · 定队列」再把它中途替换成
+                   「定队列」，结果「第 2 步」这个最要紧的编号被自己吃掉了，
+                   屏幕上只剩一个步骤名，读者不知道现在在第几步。 */
+                var stepText;
+                var stepPrefix = '';
+                if (!full || !full.stepKeys || !full.stepKeys.length) {
+                    // 阶段优先取项目清单里的那一条（/api/home/projects 自带的 stage），
+                    // 而不是 full.stage：/api/projects 整条失败时 byCode 是空的，
+                    // 此时 full 不存在，能用的只有清单里的 stage。
+                    var st = (p && p.stage) || (full && full.stage);
+                    stepText = st
+                        ? '阶段：' + CCR.escape(String(st))
+                        : '步骤进度暂不可读';
+                } else if (next < 0) {
+                    stepText = '五步已齐，可以出包交付';
+                } else {
+                    stepPrefix = '下一步：第 ' + (next + 1) + ' 步 · ';
+                    stepText = CCR.stepName(CCR.STEP_ORDER[next]);
+                }
+                // 置顶用 .tag 而不是自定义徽标：全站只有一种胶囊标签，
+                // 再发明一个"顶置"样式会让同一个语义有两种长相。
+                var pinHtml = p.pinned
+                    ? '<span class="tag">置顶</span>'
+                    : '';
                 return '<div class="mywork-row">' +
                     '<div class="mw-main">' +
-                    '<a class="mw-name" href="' + href + '">' + CCR.escape(p.projectName) + '</a>' +
-                    (p.pinned ? CCR.tag('置顶', 'blue') : '') +
-                    '<div class="cell-sub">' + sub + '</div>' +
+                    '<div class="mw-h">' +
+                    '<a class="mw-name" href="' + href + '" title="' +
+                    CCR.escape(p.projectName) + '">' + CCR.escape(p.projectName) + '</a>' +
+                    pinHtml +
                     '</div>' +
-                    '<a class="btn btn-sm' + (next < 0 ? '' : ' btn-primary') + '" href="' + href + '">' +
-                    (next < 0 ? '查看' : '继续') + '</a>' +
+                    '<div class="bar"><i style="width:' + pct + '%"></i></div>' +
+                    '<div class="mw-foot">' +
+                    /* 这里不用 <b> 包「1/5 步」：整行只有这一处数字，
+                       加粗不制造层级，只会让数字比中文更重、视线先落在
+                       "1/5"而不是"已确认"——而"已确认"才是这行的主语。
+                       需要强调时用颜色（.mw-step b 的令牌），不靠字重。 */
+                    '<span class="mw-step">已确认 ' + done + '/' + total + ' 步 · '
+                    + stepPrefix + stepText + '</span>' +
+                    '</div></div>' +
+                    '<a class="mw-go" href="' + href + '">' +
+                    (next < 0 && done === total ? '查看' : '继续') + '</a>' +
                     '</div>';
             }).join('');
         }
@@ -1368,11 +1453,21 @@
         function fixDuo() {
             var duo = document.getElementById('homeDuo');
             var a = document.getElementById('myWork').hidden;
-            var b = document.getElementById('feedCard').hidden;
+            var b = document.getElementById('trendCard').hidden;
             if (a && b) {
                 duo.hidden = true;
             } else if (a !== b) {
                 duo.className = 'home-duo solo';
+            }
+
+            var duo2 = document.getElementById('homeDuo2');
+            var c = document.getElementById('feedCard').hidden;
+            var d = document.getElementById('topicCard').hidden
+                && document.getElementById('opContent').hidden;
+            if (c && d) {
+                duo2.hidden = true;
+            } else if (c !== d) {
+                duo2.className = 'home-duo solo';
             }
         }
 
@@ -1395,8 +1490,8 @@
                 '口径：已结算停留，按入 ICU 月份归集';
 
             if (!values.length) {
-                document.getElementById('trendTitle').innerHTML =
-                    '入 ICU 人次 <span class="meta">暂无数据</span>';
+                document.getElementById('trendTitle').textContent = '入 ICU 人次';
+                document.getElementById('trendMeta').textContent = '暂无数据';
                 return;
             }
 
@@ -1410,52 +1505,35 @@
             // 问候带只依赖会话，先填上：首屏第一眼是「你是谁」
             renderGreeting(session);
 
-            // 角色化编排（v6.4）：快捷入口按角色默认档位渲染；平台运行态
-            // 卡只在 ADMIN 分支里才去请求 /api/etl/control（requireAdmin，
-            // 非管理员请求会吃 403）。两者都不受 hiddenCards 影响——
-            // hiddenCards 管的是内容块（公告/推荐/我的课题/KPI/趋势），
-            // 快捷入口与运行态是「导航性」的，没有对应的偏好键。
+            // 角色化编排：快捷入口按角色默认档位渲染；平台运行态
+            // 卡只在 ADMIN 分支里才去请求 /api/etl/control。
             renderQuick(session);
             loadPlatform(session && session.role)
                 .catch(function (e) { console.warn('平台运行态加载失败', e); });
 
-            // 搜索交互立刻挂上（不等任何接口）；历史、进展、热门主题
-            // 与偏好无关，先行并发发出。
+            // 搜索交互立刻挂上（不等任何接口）
             initSearch();
             loadHistory().catch(function (e) { console.warn('搜索历史加载失败', e); });
             var feedP = loadFeed(session).catch(function (e) { console.warn('最新进展加载失败', e); });
             loadHotTopics().catch(function (e) { console.warn('热门主题加载失败', e); });
 
-            // 偏好先取：四块附加内容的"显不显示"都取决于它，
-            // 先发出去再并发三个内容请求，比每个请求各判一次快得多。
+            // 偏好先取：四块附加内容的"显不显示"都取决于它
             var prefs = await loadPrefs();
 
-            // 各块互不依赖，串行会让首屏多等几个来回。
-            // 每块内部都已吞掉自己的失败，这里再兜一层是防渲染期异常冒出
-            // 未处理的 rejection。
             loadUrgent().catch(function (e) { console.warn('紧急通知加载失败', e); });
             loadOpContent(prefs).catch(function (e) { console.warn('运营位加载失败', e); });
             var myWorkP = loadMyWork(prefs, session).catch(function (e) { console.warn('我的课题加载失败', e); });
             loadRecommendations(prefs).catch(function (e) { console.warn('推荐加载失败', e); });
 
-            Promise.all([myWorkP, feedP]).then(function () {
-                try { fixDuo(); } catch (e) { /* 布局校正失败不影响内容 */ }
-            });
-
             var slot = document.getElementById('noticeSlot');
             var hideKpi = isHidden(prefs, 'KPI');
             var hideTrend = isHidden(prefs, 'TREND');
 
-            // 两块都被偏好隐藏时，连「全院数据速览」的标题行一起收掉
-            if (hideKpi && hideTrend) {
-                document.getElementById('overviewFold').hidden = true;
-            }
-
             if (hideKpi) {
-                // 收起整块，连骨架都不铺：铺了再隐藏会闪一下
                 document.getElementById('kpiBlock').hidden = true;
+                document.getElementById('kpiAsOf').hidden = true;
             } else {
-                // 九项度量在真实库上要 1–2 秒。先按真实项数铺骨架：
+                // 四 + 五块度量在真实库上要 1–2 秒。先按真实项数铺骨架：
                 // 项数一致，数据到达时列数不变，页面不会横向跳一次。
                 CCR.skeleton.band(document.getElementById('kpisStay'), 4);
                 CCR.skeleton.band(document.getElementById('kpisFact'), 5);
@@ -1464,8 +1542,6 @@
                 if (k.error) {
                     slot.appendChild(CCR.errorNotice('KPI 数据加载失败：' + k.error));
                 } else {
-                    // dataNote 说明的是「哪张事实表还空着」——这是真实运行状态，不是缺陷提示，
-                    // 故用 warnNotice（说明）而不是 errorNotice（失败）
                     if (k.degraded && k.note) {
                         slot.appendChild(CCR.warnNotice(k.note));
                     }
@@ -1474,7 +1550,6 @@
                     // 分组依据是 unit，不是 label 白名单：
                     // 九项的语义就只有两类——「以 ICU 停留计（例）」与
                     // 「以事实记录计（条）」。label 会随文案调整，量词不会。
-                    // 出现第三类单位时自然落到事实记录这一条，仍然显示得出来。
                     var stayItems = items.filter(function (it) { return it.unit === '例'; });
                     var factItems = items.filter(function (it) { return it.unit !== '例'; });
 
@@ -1490,9 +1565,6 @@
                         });
                     };
 
-                    // 后端给的是 "较上月 +37" 这类文案，直接落在第三行当口径用。
-                    // 量词（例/条/个）必须渲染成小一号的字：1,130,878 后面若跟同字号
-                    // 的"条"，读者会把它读成数字的一部分。
                     CCR.renderKpiBand(document.getElementById('kpisStay'), toBand(stayItems));
                     CCR.renderKpiBand(document.getElementById('kpisFact'), toBand(factItems));
 
@@ -1505,9 +1577,14 @@
 
             if (hideTrend) {
                 document.getElementById('trendCard').hidden = true;
-                return;
+            } else {
+                document.getElementById('trendCard').hidden = false;
+                await loadTrend();
             }
-            await loadTrend();
+
+            Promise.all([myWorkP, feedP]).then(function () {
+                try { fixDuo(); } catch (e) { /* 布局校正失败不影响内容 */ }
+            });
         })();
     })();
 </script>

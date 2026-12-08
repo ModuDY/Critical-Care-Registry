@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>自助绘图 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=6.4">
+    <link rel="stylesheet" href="/css/app.css?v=6.8">
 </head>
 <body>
 
@@ -174,7 +174,7 @@
 </style>
 
 <script src="/js/vendor/chart.umd.js?v=4.7"></script>
-<script src="/js/app.js?v=6.4"></script>
+<script src="/js/app.js?v=6.8"></script>
 <script>
     (function () {
         'use strict';
@@ -198,13 +198,16 @@
         };
 
         /** 与 charts.html 同一套配色令牌，避免同平台两种图的视觉分叉。 */
+        // 暗底重配：主系列青绿、次系列按令牌序退开。
+        // 软色用于面积填充，18% 透明度在暗底上刚好是一层不抢线的薄雾。
         var C = {
-            main: '#1A5C97',
-            soft: 'rgba(26, 92, 151, .18)',
-            axis: '#D2DAE3',
-            grid: '#EEF2F6',
-            tick: '#5D6B7A',
-            series: ['#1A5C97', '#0F7B6C', '#B07520', '#7B4FA0', '#B0473F', '#5D6B7A']
+            main: '#64E4CB',
+            soft: 'rgba(100, 228, 203, .18)',
+            axis: '#2C3F50',
+            grid: '#1D2A36',
+            tick: '#8C9FB0',
+            tip: '#14212D', tipLine: '#2C3F50', tipTitle: '#8C9FB0', tipBody: '#EDF5FA',
+            series: ['#64E4CB', '#A6A4FF', '#7CAFF1', '#FFC782', '#FF9BB8', '#9FB3C6']
         };
 
         var S = {
@@ -611,7 +614,11 @@
                     },
                     tooltip: {
                         padding: 10,
-                        backgroundColor: '#0B131C',
+                        backgroundColor: C.tip,
+                        borderColor: C.tipLine,
+                        borderWidth: 1,
+                        titleColor: C.tipTitle,
+                        bodyColor: C.tipBody,
                         titleFont: { size: 11, weight: '400' },
                         bodyFont: { size: 12 }
                     }
@@ -810,6 +817,10 @@
             out.width = src.width;
             out.height = src.height;
             var c = out.getContext('2d');
+            /* 导出图铺白底：界面上是暗底（夜班看屏幕不刺眼），但导出的
+               PNG 要进论文、进 PPT、进打印稿 —— 那些地方一律是白纸，
+               透明底贴上去会变成"深色方块里有几条浅色线"，整张图看不见。
+               这里全站唯一一处"故意写白"，不要改成令牌。 */
             c.fillStyle = '#FFFFFF';
             c.fillRect(0, 0, out.width, out.height);
             c.drawImage(src, 0, 0);

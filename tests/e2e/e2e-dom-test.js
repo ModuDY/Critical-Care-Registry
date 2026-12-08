@@ -151,18 +151,46 @@ function inlineScripts(html) {
     const css = fs.readFileSync(path.join(STATIC, 'css/app.css'), 'utf8');
     const cssCode = css.replace(/\/\*[\s\S]*?\*\//g, '');
 
-    // 主题令牌。v5.1 的主色是医疗蓝 #1A5C97；v5.0 的深青 #0E6E63、
-    // v4 的墨蓝 #1B3A5C 与 v3.1 的亮蓝 #1668DC 都已退役。
+    // 主题令牌。v6.4 是「深色临床工作台」，唯一强调色是临床青绿 #64E4CB；
+    // v5.1 的医疗蓝 #1A5C97、v5.0 的深青 #0E6E63、v4 的墨蓝 #1B3A5C
+    // 与 v3.1 的亮蓝 #1668DC 都已退役。
     // 强调色只允许一套——v4 曾在主色之外另挂一套古铜，
     // 两套并列时"哪个是重点"没有答案。
-    ok('主色为医疗蓝 #1A5C97', /--a1:\s*#1A5C97/.test(cssCode));
+    ok('强调色为临床青绿 #64E4CB', /--accent:\s*#64E4CB/.test(cssCode));
+
     ok('旧古铜配色已退场', !cssCode.includes('#9A7B3F') && !cssCode.includes('#8F7238'));
     ok('使用系统字体栈', cssCode.includes('Microsoft YaHei'));
     ok('标题改用无衬线族', /--serif:\s*var\(--sans\)/.test(cssCode));
     ok('数字用 Consolas', cssCode.includes('Consolas'));
     ok('未使用外部字体/CDN', !cssCode.includes('@import') && !cssCode.includes('fonts.googleapis') && !cssCode.includes('cdn.'));
-    ok('主色加深档可承载正文', /--a1-hover:\s*#16507F/.test(cssCode));
-    ok('必读说明用 sub', /--sub:\s*#5D6B7A/.test(cssCode));
+    // 悬停档是更亮一档的青绿（不是更暗）：暗底上"加深"读成失效。
+    ok('强调色悬停档更亮而非更深', /--accent-hover:\s*#8BF0DC/.test(cssCode));
+    // 青绿实底上的文字必须取墨绿 #082723：白字在青绿上只有 1.56:1
+    // （v6.4 重算过，v5.x 注释里写的 1.1:1 是估的）。
+    ok('实底文字用墨绿 accent-ink', /--accent-ink:\s*#082723/.test(cssCode));
+    ok('必读说明用 sub', /--sub:\s*#8C9FB0/.test(cssCode));
+
+    // 控件边框是"非文字"元素里唯一有硬门槛的一类：WCAG 2.1 要求
+    // 边界对比度 ≥3:1。v6.4 第一版用了 #4E687C，在面板上只有 2.98:1 ——
+    // 差这一点点，一排筛选框在暗底上就"只有标签没有框"，
+    // 读者不知道该往哪个位置里打字。#637E91 实测 4.08:1。
+    // 这里同时钉住值与下限，避免以后"顺手调暗一档"又跌破门槛。
+    const outlineM = cssCode.match(/--control-outline:\s*#([0-9A-Fa-f]{6})/);
+    ok('控件边框取 --control-outline #637E91', !!outlineM && outlineM[1].toUpperCase() === '637E91');
+    if (outlineM) {
+        const lum = (hex) => {
+            const ch = [0, 2, 4].map(i => parseInt(hex.slice(i, i + 2), 16) / 255)
+                .map(v => v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4));
+            return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2];
+        };
+        const surfaceM = cssCode.match(/--surface:\s*#([0-9A-Fa-f]{6})/);
+        if (surfaceM) {
+            const a = lum(outlineM[1]), b = lum(surfaceM[1]);
+            const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+            ok('控件边框在面板上达 3:1（非文字控件门槛）', ratio >= 3,
+                '实测 ' + ratio.toFixed(2) + ':1');
+        }
+    }
 
     // 旧主题的亮蓝不得回流：它曾同时用于导航/按钮/链接/图标/图表，
     // 是全站"AI 味"的主要来源之一。
@@ -174,7 +202,7 @@ function inlineScripts(html) {
 
     // muted 按规范应存在（占位符/时间戳），但不得用于必读说明类
     // 判定方式：找到所有使用 var(--muted) 的声明块，确认其选择器不属于必读文本类
-    ok('定义了 muted token', /--muted:\s*#8A97A5/.test(cssCode));
+    ok('定义了 muted token', /--muted:\s*#7F92A3/.test(cssCode));
     const mutedUses = [];
     const reMuted = /([^{}]*)\{[^{}]*var\(--muted\)[^{}]*\}/g;
     let mm;
@@ -187,15 +215,22 @@ function inlineScripts(html) {
     });
     ok('muted 未用于必读说明', badMuted.length === 0, '违规选择器: ' + badMuted.join(' | '));
 
-    // 字号阶梯：登录封面 38px、页面标题 26px、KPI 数值 28px。
+    // 字号阶梯：v6.4 的三块基准字号。
     // v5.0 起按块断言，不再用全文件 includes —— 同一份 CSS 里 28px
     // 可能来自别处，全局匹配会让断言恒真（v4.x 的「KPI 数值 30px」就是这样）。
+    // 38 是设计规范给的常规页标题（36–42）落在档位上的值；
+    // 26 是 KPI 数值，与 app.css「--fs-*」注释一致。
     const titleBlk = (cssCode.match(/\n\.page-title\s*\{[^}]*\}/) || [''])[0];
-    ok('页面标题 26px', /font-size:\s*26px/.test(titleBlk));
+    ok('页面标题 38px', /font-size:\s*38px/.test(titleBlk));
     const kpiValBlk = (cssCode.match(/\.kpi \.v\s*\{[^}]*\}/) || [''])[0];
-    ok('KPI 数值 28px', /font-size:\s*28px/.test(kpiValBlk));
+    ok('KPI 数值 26px', /font-size:\s*26px/.test(kpiValBlk));
     const loginH1Blk = (cssCode.match(/\.login-aside h1\s*\{[^}]*\}/) || [''])[0];
     ok('登录封面 38px', /font-size:\s*38px/.test(loginH1Blk));
+    // 首页问候是规范里唯一的 48–50px 档：它比页标题大一档，
+    // 是靠字号本身在说「这是开始，不是某一页」。
+    const greetBlk = (cssCode.match(/\n\.hero-greet\s*\{[^}]*\}/) || [''])[0]
+        || (cssCode.match(/\n\.greet\s*\{[^}]*\}/) || [''])[0];
+    ok('首页问候 48px', /font-size:\s*48px/.test(greetBlk));
 
     // 中文界面不得使用"大写 + 宽字距"的英文标签体例：
     // 中文没有大写形态，加宽字距只会把词拆散。
@@ -209,8 +244,13 @@ function inlineScripts(html) {
     // v5.0 反过来：浅灰画布 + 白面板 + 一档轻阴影。这四条是两种语言的分界，
     // 任何一条被改回去，十五页会一起退回旧观感。
 
-    ok('画布与面板分两级', /--canvas:\s*#F4F6F8/.test(cssCode) &&
-        /--surface:\s*#FFFFFF/.test(cssCode));
+    // v6.4：底色分四级而不止两级——画布 < 导航面 < 面板 < 抬起层。
+    // 深色界面的层级不能靠阴影（暗底上看不见影子），只能靠底色明度；
+    // 四级之间各差 3–4 点明度，再小分不出层，再大就像三块拼图。
+    ok('画布与面板分四级', /--canvas:\s*#0B1118/.test(cssCode) &&
+        /--nav:\s*#0E161F/.test(cssCode) &&
+        /--surface:\s*#111B25/.test(cssCode) &&
+        /--surface-raised:\s*#14212D/.test(cssCode));
 
     const mainBlk = (cssCode.match(/\n\.main\s*\{[^}]*\}/) || [''])[0];
     ok('主区落在画布上而非自带白底', /background:\s*transparent/.test(mainBlk));
@@ -222,7 +262,7 @@ function inlineScripts(html) {
 
     // 阴影只分三档：面板（shadow-1）、次级面板（shadow-2）、浮层（shadow-pop）。
     // 判据盯的是「档位数量与层级关系」，不是某个具体像素值 ——
-    // 原来把它钉成 `0 1px 2px`，导致调深半档（v6.0 让白面板在带底纹的画布上
+    // 原来把它钉成 `0 1px 2px`，导致调深半档（v6.4 让白面板在带底纹的画布上
     // 真正浮起来）就误报，而那次调整并没有新增档位。
     // 这里改为：恰好定义 3 个 --shadow-*，且模糊半径递增（面板 < 浮层）。
     const shadowDecls = [...cssCode.matchAll(/--shadow-[a-z0-9]+:\s*([^;]+);/g)].map(m => m[1]);
@@ -244,7 +284,7 @@ function inlineScripts(html) {
     ok('状态带圆点', /\.tag::before/.test(cssCode) && /border-radius:\s*50%/.test(cssCode));
 
     // 强调色只允许一套。换色改一处令牌，页面里不得再写死第二套主色。
-    ok('强调色单一定义', /--a1:\s*#1A5C97/.test(cssCode));
+    ok('强调色为临床青绿 #64E4CB', /--accent:\s*#64E4CB/.test(cssCode));
     ok('旧铜色不再作为文字色', !/color:\s*var\(--brass\)/.test(cssCode));
 
     // ---------- 字号阶梯：规范 §3.2 与代码必须逐值一致 ----------
@@ -257,9 +297,20 @@ function inlineScripts(html) {
     // 字号阶梯：只收整像素，相邻两档至少差 1px。
     // 原来允许 9.5 / 10.5 / 11.5 / 12.5 / 13.5 / 16 / 17 这些半像素与碎档，
     // 实测 11 / 11.5 / 12 / 12.5 / 13 / 13.5 六档挤在 2.5px 里：
-    // 1 倍屏上要么栅格化成同一个字重，要么差半像素导致 baseline 对不齐，
-    // 肉眼分辨不出，只觉得"整页有点松散"。收编为 11 档后每一档都有可辨差异。
-    const SPEC_SIZES = [10, 11, 12, 13, 14, 15, 19, 22, 26, 28, 38];
+    // 1 倍屏上要么栅格化成一个字重，要么差半像素导致 baseline 对不齐，
+    // 肉眼分辨不出，只觉得"整页有点松散"。
+    //
+    // v6.4 的 12 档（与 app.css 令牌注释一一对应）：
+    //   10 / 11  只给全大写拉丁与扫一眼的注，不承担中文阅读
+    //   12 / 13  12 是表注与图表刻度，13 是正文
+    //   14 / 15  14 是表格数据与长文，15 是面板内小标题
+    //   16       面板标题（设计规范：16–18）
+    //   19 / 22  卡片内的大字与次级度量
+    //   26       KPI 数值
+    //   38       常规页标题（设计规范：36–42）
+    //   48       首页问候（设计规范：48–50）
+    // 26 与 38 同时存在不是冗余：26 是「面板里的一组数」，38 是「页面叫什么」。
+    const SPEC_SIZES = [10, 11, 12, 13, 14, 15, 16, 19, 22, 26, 38, 48];
     const used = new Set();
     cssCode.replace(/font-size:\s*([0-9.]+)px/g, (_, v) => used.add(Number(v)));
     // 扫全部页面，而不是挑八页：漏扫的页面一旦引入越界字号，
@@ -496,7 +547,8 @@ function inlineScripts(html) {
         /grid-template-columns:\s*var\(--side-w\)\s+minmax\(0,\s*1fr\)/.test(v44Shell));
     ok('.shell 第一列铺侧栏底色', /background:\s*linear-gradient/.test(v44Shell) &&
         /var\(--side-bg\)/.test(v44Shell));
-    ok('定义侧栏宽度令牌', /--side-w:\s*232px/.test(cssCode));
+    // 设计规范 V1.0：侧栏 222px。栅格列宽与视觉宽度是同一个值。
+    ok('定义侧栏宽度令牌', /--side-w:\s*222px/.test(cssCode));
 
     // v5.1：侧栏改回固定常显，栅格列宽与视觉宽度是同一个值。
     // v5.0 那套 72px 轨 + 悬停展开（--rail-open 覆盖层）已撤掉：
@@ -566,6 +618,118 @@ function inlineScripts(html) {
     ok('空队列禁用下游入口', /lastTotal !== null && lastTotal > 0/.test(uxCohort)
         && /0 例，无法存为课题队列/.test(uxCohort));
     ok('空队列在结果区说明恢复动作', /当前队列为 0 例，已停用/.test(uxCohort));
+
+    // ---------- [5D] 队列页入口 ?filter=：从下游页回本页复核，条件必须接回来 ----------
+    //
+    // 【这次事故长什么样】出口 exportHref() 一直会把 lastFilter 拼进 URL，
+    // 而入口只读 ?code=。于是「构建数据集后回队列复核」这一跳回来时表单是空的、
+    // 页面按无条件下发 /api/cohort?limit=200 —— 出来的是全库口径。科研场景里
+    // 这张表会被当成「我筛过的那批人」写进论文，而它只是分母从 523 换成了 6,623。
+    //
+    // 【为什么在静态层也要钉】真正的行为断言在 tools/cohort-render-check.js
+    // （真跑页面脚本）。这里守的是「入口那一行读参数的代码别再被删掉」——
+    // 它是整个修复的地基，删掉之后渲染层的断言会因为桩里没有 filter 而全绿，
+    // 只有真浏览器才会现形。所以这里只钉源码结构，不重复行为判据。
+    section('[5D] 队列页入口 filter 参数回填');
+
+    const entryCohort = fs.readFileSync(path.join(STATIC, 'app/cohort.html'), 'utf8');
+
+    // 入口必须读 filter 参数（而不只是 code）
+    ok('队列页入口读 ?filter= 参数',
+        /entryParams\.get\('filter'\)/.test(entryCohort),
+        '未找到 entryParams.get(\'filter\')');
+    // JSON.parse 必须包在 try 里：URL 可能被手改，抛出去就是整页白屏
+    ok('filter 参数解析有 try/catch（解析失败不白屏）',
+        /try\s*\{\s*f\s*=\s*JSON\.parse\(raw\)/.test(entryCohort)
+        && /catch \(e\) \{\s*return bad\(/.test(entryCohort),
+        'JSON.parse 未被 try/catch 保护');
+    // 解析成功后必须写回表单：只存变量不写控件，用户看不到自己筛了什么
+    ok('回填条件写回表单控件', /applyFilterToForm\(entryFilterPending\)/.test(entryCohort)
+        && /function applyFilterToForm\(f\)/.test(entryCohort));
+    // 回填后必须触发查询：否则页面还是首屏那份无条件结果
+    // 【判据不能只看「回填分支里有没有 render()」】那只证明得了「调了」，
+    // 证明不了「调的时候条件已经在表单里」。真要守的是顺序：
+    // applyFilterToForm → render，且 render 落在 else 之前。
+    const entryBranch = (entryCohort.match(
+        /if \(entryFilterPending\) \{([\s\S]*?)\n            \} else \{/) || [])[1] || '';
+    const iApply = entryBranch.indexOf('applyFilterToForm(');
+    const iRender = entryBranch.indexOf('await render()');
+    ok('回填后触发一次查询（复核语义）',
+        iApply > -1 && iRender > iApply,
+        '回填分支里 applyFilterToForm(' + iApply + ') 必须排在 await render()('
+        + iRender + ') 之前；分支长度 ' + entryBranch.length);
+    // 降级必须给提示，且必须是 warn 语义（口径说明，不是「加载失败」）
+    ok('filter 不可用时给页首提示', /showEntryFilterNotice\(parsed\.reason\)/.test(entryCohort));
+    ok('降级提示用 warnNotice（不是 errorNotice）',
+        /CCR\.warnNotice\('链接里带来的筛选条件无法还原/.test(entryCohort)
+        && !/CCR\.errorNotice\('链接里带来的筛选条件无法还原/.test(entryCohort),
+        '提示语义错：接口是通的、数据是真数据，只是口径需要说明');
+    // 两条文案都必须出现在**降级提示那一条**里，不能在页面别处蹭到
+    // （比如上面那段解释这次事故的注释）。正则里用 [^']* 而不是 [\s\S]*?：
+    // 文案是拼在单引号串里的，用非贪婪的任意字符会在第一个单引号处截断。
+    const noticeFn = (entryCohort.match(
+        /function showEntryFilterNotice\([\s\S]*?\n        \}/) || [''])[0];
+    // 该文案是跨多行拼起来的几个单引号串（'…' + '…' + reason + '…'），
+    // 故取整个 warnNotice( … ); 调用而不是单个字符串字面量。
+    const degradeText = (noticeFn.match(
+        /CCR\.warnNotice\('链接里带来的筛选条件无法还原[\s\S]*?\);/) || [''])[0];
+    ok('降级提示写明「全库口径」与「不是筛过的队列」',
+        /下面是全库口径的停留记录/.test(degradeText)
+        && /不是筛过的队列/.test(degradeText),
+        '降级文案: ' + (degradeText.slice(0, 90) || '(未取到)'));
+    // 未知字段必须整条判不可用：跳过一个不认识字段 = 悄悄放宽条件
+    ok('未知字段整条判不可用（不得悄悄放宽）',
+        /function filterKeyKnown\(k\)/.test(entryCohort)
+        && /含本页不认识的字段/.test(entryCohort));
+    // 未知条件键白名单必须含全部筛人字段，漏一个就是「带回来的条件被悄悄放宽」
+    const entryRequiredKeys = ['keyword', 'drugKeyword', 'diagnosisKeywords', 'diagnosisMode',
+        'genders', 'onlyDeceased', 'observations', 'observationMatch', 'labs', 'labMatch',
+        'ageMin', 'ageMax', 'sofaMin', 'sofaMax', 'apache2Min', 'apache2Max',
+        'kdigoMin', 'kdigoMax', 'losDaysMin', 'losDaysMax', 'inDepartFrom', 'inDepartTo'];
+    // 数值/日期键在白名单函数里是通过 FILTER_NUM_IDS / FILTER_DATE_IDS 两张表
+    // 间接覆盖的（各 10 / 2 个），所以要把这两张表的定义一起读进来判，
+    // 只截 filterKeyKnown 那个函数体会把它们全判成「漏了」。
+    const keyScope = (entryCohort.match(
+        /var FILTER_NUM_IDS = \[[\s\S]{0,400}?var FILTER_DATE_IDS = \[[^\]]*\];/) || [''])[0]
+        + (entryCohort.match(/function filterKeyKnown\(k\)[\s\S]*?\n        \}/) || [''])[0];
+    const missingKeys = entryRequiredKeys.filter(k => !new RegExp("'" + k + "'").test(keyScope));
+    ok('条件键白名单覆盖全部筛人字段', missingKeys.length === 0,
+        '白名单漏了: ' + missingKeys.join(',') + ' / 扫描范围长度 ' + keyScope.length);
+    // 项目编码不在字典里必须判不可用，而不是少筛一项照出表
+    // 只验函数存在不够（一个空函数照样存在），必须验它在回填分支里真被调用
+    // 且返回值真的决定走降级路径。
+    ok('项目编码不在字典时判不可用',
+        /function filterUnrepresentable\(f\)/.test(entryCohort)
+        && /var why = filterUnrepresentable\(entryFilterPending\)/.test(entryCohort)
+        && /if \(why\) \{[\s\S]{0,200}?showEntryFilterNotice\(why\)/.test(entryCohort),
+        'filterUnrepresentable 未被调用或其返回值未用于降级判断');
+    // 回填后必须往返核对：date/select 控件会静默清值
+    ok('回填后往返核对（控件静默清值要拦住）',
+        /function filterRoundTripped\(src, got\)/.test(entryCohort)
+        && /filterRoundTripped\(entryFilterPending, collect\(\)\)/.test(entryCohort));
+    // 不得改写 history：那会把可分享链接变味
+    ok('回填不改写 history（URL 保持原样）',
+        !/history\.(replaceState|pushState)/.test(entryCohort),
+        '页面里出现了 history.replaceState/pushState');
+    // 不得把 filter 写进 sessionStorage：那是「表单该不该展开」的偏好语义
+    // 判据要排除 'ccr.cohort.filterOpen' —— 那是「表单该不该展开」的用户偏好，
+    // 名字里带 filter 但与本次的 filter 参数无关，写它是对的。
+    const ssWrites = entryCohort.match(/sessionStorage\.setItem\([^;]*\)/g) || [];
+    const badSs = ssWrites.filter(w => /'filter'|"filter"|filter=/.test(w));
+    ok('filter 不写进 sessionStorage（不混进偏好语义）', badSs.length === 0,
+        '出现了把 filter 写进 sessionStorage 的调用: ' + badSs.join(' ; '));
+    // 带条件进来时不得先发一次无条件查询：那张全库表会真的出现在页面上
+    ok('带条件进来时不先发无条件查询',
+        !/if \(entryFilterPending\) \{\s*\n\s*await render\(\);/.test(entryCohort),
+        '回填分支里先调了 render()，会先拉一次全库口径');
+    // 无 filter 参数时必须走原路径：这一页仍要支持「先看看数据长什么样」
+    // 两条路径必须并列存在：有 filter 时先等字典再回填再查（一次都不白跑），
+    // 无 filter 时保持原顺序（首屏结果与字典并行，互不等待）。
+    const elseBranch = (entryCohort.match(
+        /if \(entryFilterPending\) \{[\s\S]*?\n            \} else \{\n([\s\S]*?)\n            \}/) || [])[1] || '';
+    ok('无 filter 参数时走原路径（行为不变）',
+        /await render\(\);/.test(elseBranch) && /await itemsReady;/.test(elseBranch),
+        '未找到「有 filter / 无 filter」两条并列路径，else 分支: ' + elseBranch.slice(0, 120));
 
     const uxProjects = fs.readFileSync(path.join(STATIC, 'app/projects.html'), 'utf8');
     ok('课题表有横向滚动容器', /table-wrap.*project-table/.test(uxProjects));
@@ -641,12 +805,18 @@ function inlineScripts(html) {
     ok('复活搜索历史接口（POST）', /CCR\.api\('\/api\/home\/searches',\s*\{[\s\S]*?method:\s*'POST'/.test(homeSrc));
     ok('进展时间线读站内消息', homeSrc.includes("'/api/notify/messages'")
         && /<div class="tl" id="feedList">/.test(homeSrc));
-    ok('热门主题按课题数排序', hotTopicsBlk.includes("CCR.api('/api/topics')")
+    // 排序在这里是「热度」的定义：字号由 projectCount 映射，若不同时排序，
+    // 最大的那团可能落在第二屏。取 14 条而不是 20 条，是因为标签流在
+    // 「最新进展」右列的一块卡里，20 条会把它撑成整屏高、把运营位挤下去。
+    ok('热门主题按课题数排序',
+        hotTopicsBlk.includes("CCR.api('/api/topics')")
         && /sort\(function \(a, b\) \{\s*return \(b\.projectCount \|\| 0\) - \(a\.projectCount \|\| 0\);/.test(hotTopicsBlk)
-        && /slice\(0, 20\)/.test(hotTopicsBlk));
+        && /slice\(0, 14\)/.test(hotTopicsBlk));
     // 标签字号只允许取规范阶梯内的档位（词云效果的合规实现）：
     // 常量存在还不够，必须真的被算进 font-size——固定写死 14px 也该判失败。
-    ok('标签字号取自规范阶梯', /TAGFLOW_SIZES\s*=\s*\[12, 13, 14, 15, 19, 22\]/.test(homeSrc)
+    // 5 档而不是 6 档：最大档 22px 在 222px 侧栏 + 双列右栏的宽度里
+    // 会把「脓毒症相关急性肾损伤」挤成两行，热度差反而不易读。
+    ok('标签字号取自规范阶梯', /TAGFLOW_SIZES\s*=\s*\[12, 13, 14, 15, 19\]/.test(homeSrc)
         && /TAGFLOW_SIZES\[Math\.min\(/.test(hotTopicsBlk)
         && /font-size:' \+ sz \+ 'px/.test(hotTopicsBlk));
     ok('推荐已从文字行改卡片流', /class="rec-cards" id="recList"/.test(homeSrc));
@@ -666,10 +836,13 @@ function inlineScripts(html) {
     const iEtl = navBlock.indexOf("['etl'");
     ok('通知与提醒上提至平台组首位', iPlat > -1 && iNotify > iPlat && iNotify < iEtl);
 
-    // hero 渐变与组件样式沉淀在 app.css：渐变取同一色相的医疗蓝色阶，
-    // 不是新增色值；时间线/标签流/搜索下拉是新增组件，必须全站唯一一份。
-    ok('hero 渐变取自医疗蓝色阶',
-        /\.hero\s*\{[^}]*linear-gradient\([^)]*var\(--a1-active\)[^)]*var\(--a1\)/.test(cssCode));
+    // hero 渐变与组件样式沉淀在 app.css。
+    // v6.4 的首次图层不是「主色阶」，是「暗面 + 一团青绿辉光」：
+    // 暗色渐变给底，radial-gradient 的 accent 辉光只落在右上角，
+    // 与右侧的变量空间示意线对齐。整块不得出现第二个强调色。
+    ok('hero 用暗面渐变 + 青绿辉光',
+        /\.hero\s*\{[^}]*radial-gradient\([^)]*100,\s*228,\s*203/.test(cssCode)
+        && /\.hero\s*\{[^}]*linear-gradient\(1[0-9]{2}deg,\s*#0[0-9A-F]{5}/.test(cssCode));
     ok('时间线组件已沉淀到 app.css', /\.tl-rail/.test(cssCode) && /\.tl-dot/.test(cssCode));
     ok('标签流组件已沉淀到 app.css', /\.tagflow/.test(cssCode) && /\.tf-tag/.test(cssCode));
     ok('搜索建议下拉为浮层', /\.hs-suggest\s*\{[^}]*box-shadow:\s*var\(--shadow-pop\)/.test(cssCode));

@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>系统设置 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=6.4">
+    <link rel="stylesheet" href="/css/app.css?v=6.8">
 </head>
 <body>
 
@@ -387,7 +387,9 @@
         letter-spacing: .02em;
     }
     .ds-ex-badge.ok { background: var(--navy-tint); color: var(--a1); }
-    .ds-ex-badge.off { background: #FDF3E7; color: var(--warn-text); }
+    /* 徽标底一律走语义底：--warn-text 在暗底上是很亮的琥珀，
+       配浅底（原 #FDF3E7）会变成"亮字压亮底"，字比底还浅，读不出来。 */
+    .ds-ex-badge.off { background: var(--warn-bg); color: var(--warn-text); }
 
     /* 缺什么：紧贴徽标下方，左竖线与徽标对齐，读作「这一条的解释」 */
     .ds-ex-miss {
@@ -424,7 +426,7 @@
     }
 </style>
 
-<script src="/js/app.js?v=6.4"></script>
+<script src="/js/app.js?v=6.8"></script>
 <script>
     (function () {
         function fmtUptime(s) {
