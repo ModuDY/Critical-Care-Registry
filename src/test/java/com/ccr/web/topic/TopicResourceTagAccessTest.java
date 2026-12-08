@@ -690,8 +690,12 @@ class TopicResourceTagAccessTest {
                             + "写法，写侧照抄它就是上一轮实测的 6 条违规的根因。\n"
                             + "写侧改用 users.configuredProjects() + visibleProjects() 判，"
                             + "故这条守卫守的是「写侧不得回到内联 SQL」。\n"
-                            + "本断言只取方法体、不并常量：写侧若把含 NOT EXISTS 的 SQL 提成常量"
-                            + "再引用，D3 实测仍会红（那条 SQL 会随方法体一并进入断言范围）。");
+                            + "本断言只取方法体、不并常量：写侧若引用一个含 NOT EXISTS 的"
+                            + "无关常量（如审计 SQL），并入常量会让这里误红 ——"
+                            + "而 NOT EXISTS 在 SQL 里是极常见的写法，那种误红会让人放宽本断言。\n"
+                            + "【注意】本判据抓不到「把含 NOT EXISTS 的 SQL 提成方法外常量"
+                            + "再引用」—— 常量的值在方法体外，bodyOf 取不到。"
+                            + "那种形态（D3）靠下面第二条判据 QUERYFOROBJECT 抓住。");
             assertFalse(body.contains("QUERYFOROBJECT") || body.contains("JDBCTEMPLATE")
                             || body.contains("SELECT ") || body.contains(" FROM "),
                     "写侧方法体不得出现任何 SQL —— 它必须走 Java 侧判定"
@@ -699,6 +703,15 @@ class TopicResourceTagAccessTest {
                             + "这是与读侧的结构性差别，不是 catch 方向的差别。\n"
                             + "写侧一旦内联 SQL，判定就无法用替身测试（jdbc() 直连连接池，"
                             + "无库环境抛 IllegalStateException），守卫只能退化成 grep SQL 文本。\n"
+                            + "本判据是 D3 的唯一防线：D3（把含 NOT EXISTS 的 SQL 提成方法外"
+                            + "常量再引用）下，上面那条 NOT EXISTS 判据不命中（常量的值在"
+                            + "方法体外），靠本判据的 QUERYFOROBJECT 抓住。\n"
+                            + "【本断言仍覆盖不到的情形】若写侧把 SQL 提到方法外常量、再把取数"
+                            + "逻辑抽成本类的另一个私有方法，方法体内就不留任何 SQL 关键字，"
+                            + "本断言会绿。此时靠 MutationSelfProof.memberAndNonMemberDiffer"
+                            + "与 ConfiguredProjectNeedsMembership.effectiveMemberCanEdit"
+                            + "两条行为测试兜住（它们不依赖文本形状）。"
+                            + "不要因为「本断言没红」就认为写侧仍是 Java 侧判定。\n"
                             + "当前方法体内容：\n" + body);
         }
 
