@@ -1,12 +1,28 @@
 {
   "assets": {
     "/css/app.css": {
-      "version": "6.9",
-      "hash": "673f7cd377ce"
+      "version": "7.1",
+      "hash": "a002ccf0dbdc"
+    },
+    "/css/gateway.css": {
+      "version": "1.0",
+      "hash": "a3e84b10f274"
     },
     "/js/app.js": {
-      "version": "6.9",
-      "hash": "ecd4825d589d"
+      "version": "7.2",
+      "hash": "01f6ad1613ab"
+    },
+    "/js/gateway-lineage.js": {
+      "version": "1.1",
+      "hash": "9113da595e80"
+    },
+    "/js/gateway-sources.js": {
+      "version": "1.1",
+      "hash": "f80dea768538"
+    },
+    "/js/gateway.js": {
+      "version": "1.1",
+      "hash": "df0c86f3ec06"
     },
     "/js/vendor/chart.umd.js": {
       "version": "4.7",

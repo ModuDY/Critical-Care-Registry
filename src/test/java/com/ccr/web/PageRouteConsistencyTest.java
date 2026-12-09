@@ -227,6 +227,11 @@ class PageRouteConsistencyTest {
         // 路由与 forward 必须成对：只写路由不写 forward（或反之）都不会走通
         List<String> problems = new ArrayList<>();
         for (String r : routes) {
+            if ("lineage".equals(r)) {
+                assertEquals("redirect:/app/gateway?view=lineage", new PageController().lineage());
+                assertTrue(forwards.contains("gateway"), "旧血缘地址应跳转到有效的接入工作台");
+                continue;
+            }
             if (!forwards.contains(r)) {
                 problems.add("路由 /app/" + r + " 缺少 forward 语句");
             }

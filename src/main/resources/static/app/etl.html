@@ -2,9 +2,15 @@
 <html lang="zh-CN">
 <head>
     <meta charset="UTF-8">
+    <meta name="color-scheme" content="dark">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <!-- 首帧底色兜底：app.css 未到达时，浏览器要能凭这一条把画布直接画成品牌深色。
+         位置必须在 <link rel=stylesheet> 之前。颜色写死为字面量 #0B1118：
+         :root{--canvas} 定义在 app.css 里，文件没到时变量根本不存在，写 var() 无意义。
+         改色时须同步 app.css 的 --canvas 与此处全部页面，tools/check-inline-canvas.js 会拦住不一致。 -->
+    <style>html{background-color:#0B1118;color-scheme:dark}</style>
     <title>ETL 任务 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=6.9">
+    <link rel="stylesheet" href="/css/app.css?v=7.1">
 </head>
 <body>
 
@@ -17,8 +23,7 @@
                 <p class="page-desc">抽取通道的执行状态与手动触发。</p>
             </div>
             <div class="page-actions">
-                <a class="btn" href="/app/gateway">抽取通道</a>
-                <a class="btn" href="/app/lineage">血缘视图</a>
+                <a class="btn" href="/app/gateway">数据接入</a>
                 <button class="btn" id="refreshBtn" type="button">刷 新</button>
                 <button class="btn btn-primary" id="runBtn" type="button">立即执行一轮</button>
             </div>
@@ -184,7 +189,7 @@
     .etl-table tbody tr.row-flash td { background: var(--a1-tint-2); }
 </style>
 
-<script src="/js/app.js?v=6.9"></script>
+<script src="/js/app.js?v=7.2"></script>
 <script>
     (function () {
         'use strict';

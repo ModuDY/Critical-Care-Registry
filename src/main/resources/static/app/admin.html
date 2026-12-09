@@ -2,9 +2,15 @@
 <html lang="zh-CN">
 <head>
     <meta charset="UTF-8">
+    <meta name="color-scheme" content="dark">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <!-- 首帧底色兜底：app.css 未到达时，浏览器要能凭这一条把画布直接画成品牌深色。
+         位置必须在 <link rel=stylesheet> 之前。颜色写死为字面量 #0B1118：
+         :root{--canvas} 定义在 app.css 里，文件没到时变量根本不存在，写 var() 无意义。
+         改色时须同步 app.css 的 --canvas 与此处全部页面，tools/check-inline-canvas.js 会拦住不一致。 -->
+    <style>html{background-color:#0B1118;color-scheme:dark}</style>
     <title>用户与权限 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=6.9">
+    <link rel="stylesheet" href="/css/app.css?v=7.1">
 </head>
 <body>
 
@@ -67,11 +73,7 @@
                 <div class="table-wrap" id="userTable"></div>
             </div>
 
-            <!-- 角色能力说明。
-                 刻意做成静态文字而不是从接口拉：能力矩阵的判据只有一份
-                 （RolePolicy.can），接口只能给出"当前登录人"的快照。
-                 为了让管理员看到全貌而新增一个端点是过度设计；
-                 这里写清"能做什么/不能做什么"，与 RolePolicy 一一对应。 -->
+            <!-- 能力清单从 /api/roles 读取，与后端 RolePolicy 同源。 -->
             <div class="card">
                 <h2 class="card-title">角色能力 <span class="count">判据只有一处：RolePolicy.can</span></h2>
                 <div class="table-wrap">
@@ -83,54 +85,7 @@
                             <th>能做什么</th>
                         </tr>
                         </thead>
-                        <tbody>
-                        <tr>
-                            <td>管理员</td>
-                            <td><span class="tag tag-gray">ADMIN</span></td>
-                            <td>
-                                全部能力，含账号管理、数据集授权、ETL 运行、运营内容与
-                                <b>文献库导入</b>。
-                                <div class="cell-sub">
-                                    文献导入只有管理员：文献库是全院共用的一份参照，
-                                    导入一次所有人的检索结果都变，且没有回退路径——
-                                    导错一批只能再导一次覆盖。它有独立的能力点
-                                    （LITERATURE_MANAGE），不随「写操作」一起下放。
-                                </div>
-                            </td>
-                        </tr>
-                        <tr>
-                            <td>首席研究员</td>
-                            <td><span class="tag tag-gray">PI</span></td>
-                            <td>建数据集、检索、导出、出包、维护课题；可录入（见下）</td>
-                        </tr>
-                        <tr>
-                            <td>研究助理</td>
-                            <td><span class="tag tag-gray">RA</span></td>
-                            <td>建数据集、检索、导出、出包、维护课题；可录入（见下）</td>
-                        </tr>
-                        <tr>
-                            <td>数据分析师</td>
-                            <td><span class="tag tag-gray">ANALYST</span></td>
-                            <td>检索、图表、导出；不能建数据集、不能改课题</td>
-                        </tr>
-                        <tr>
-                            <td>只读</td>
-                            <td><span class="tag tag-gray">VIEWER</span></td>
-                            <td>只能看；任何写操作都返回 403</td>
-                        </tr>
-                        <tr>
-                            <td>数据录入员</td>
-                            <td><span class="tag tag-gray">ENTERER</span></td>
-                            <td>
-                                仅「数据录入」一项能力，<b>不含</b>队列检索、导出、建数据集、出包。
-                                <div class="cell-sub">
-                                    录入功能待确认范围后开通；当前平台没有任何录入端点消费这项能力，
-                                    因此不会显示录入入口，也不会因为缺入口而报错。
-                                    文献检索不在此列：它是只读的公开元数据，任何登录用户都能查。
-                                </div>
-                            </td>
-                        </tr>
-                        </tbody>
+                        <tbody id="roleMatrix"></tbody>
                     </table>
                 </div>
             </div>
@@ -139,7 +94,7 @@
         <!-- 课题成员 -->
         <section data-panel="members" hidden>
             <div class="card">
-                <h2 class="card-title">课题成员 <span class="count">未配置成员的课题对全员可见</span></h2>
+                <h2 class="card-title">课题成员 <span class="count">存量未配置项目仅只读；配置后的撤权立即生效</span></h2>
                 <div class="fgrid">
                     <div class="field w6">
                         <label for="mProject">课题编码</label>
@@ -166,6 +121,7 @@
                             <option value="CO_PI">共同负责人</option>
                             <option value="ANALYST">分析师</option>
                             <option value="VIEWER">只读</option>
+                            <option value="ENTERER">数据录入员</option>
                         </select>
                     </div>
                     <div class="acts">
@@ -182,7 +138,8 @@
         <!-- 数据集授权 -->
         <section data-panel="acl" hidden>
             <div class="card">
-                <h2 class="card-title">数据集授权 <span class="count">READ &lt; EXPORT &lt; EDIT</span></h2>
+                <h2 class="card-title">数据集授权 <span class="count">READ &lt; EXPORT &lt; EDIT；编辑权限不含授权管理</span></h2>
+                <p class="cell-sub">配置过授权的数据集仅按显式授权访问；撤销最后一条后不会恢复项目继承。角色能力仍限制操作范围。</p>
                 <div class="fgrid">
                     <div class="field w6">
                         <label for="aDataset">数据集编码</label>
@@ -366,7 +323,7 @@
 </div>
 
 <script src="/js/vendor/chart.umd.js?v=4.7"></script>
-<script src="/js/app.js?v=6.9"></script>
+<script src="/js/app.js?v=7.2"></script>
 
 <style>
     /* 审计概览图表：趋势条图宽，动作分布与结果环图各占一份 */
@@ -391,7 +348,28 @@
 </style>
 <script>
     (async function () {
-        await CCR.shell('admin');
+        var identity = await CCR.shell('admin');
+        var isAdmin = identity.role === 'ADMIN';
+        var allowedTabs = isAdmin ? ['users', 'members', 'acl', 'audit', 'content'] : ['members', 'acl'];
+        var roleDefinitions = [];
+        if (isAdmin) {
+            try {
+                var roleResponse = await CCR.api('/api/roles');
+                roleDefinitions = roleResponse.rows || [];
+                var capabilityLabels = {USER_MANAGE:'账号与审计', PROJECT_WRITE:'课题维护', PROJECT_DELETE:'删除课题',
+                    DATASET_BUILD:'构建数据集', DATASET_DELETE:'删除数据集', EXPORT:'导出', PACK_CREATE:'研究包',
+                    ETL_RUN:'ETL运行', ACL_MANAGE:'成员与授权管理', WRITE:'研究资产写入', DATA_ENTRY:'研究录入',
+                    VARIABLE_DEF_MANAGE:'变量字典维护', LITERATURE_MANAGE:'文献库导入', ETHICS_MANAGE:'伦理方案维护'};
+                document.getElementById('roleMatrix').innerHTML = roleDefinitions.map(function (role) {
+                    var caps = Object.keys(role.capabilities).filter(function (key) { return role.capabilities[key]; });
+                    return '<tr><td>' + CCR.escape(role.label) + '</td><td>' + CCR.escape(role.role) + '</td><td>' +
+                        CCR.escape(caps.map(function (key) { return capabilityLabels[key] || key; }).join('、') || '只读授权资源') + '</td></tr>';
+                }).join('');
+                document.getElementById('uRole').innerHTML = roleDefinitions.map(function (role) {
+                    return '<option value="' + CCR.escape(role.role) + '"' + (role.role === 'RA' ? ' selected' : '') + '>' + CCR.escape(role.label) + '</option>';
+                }).join('');
+            } catch (error) { notice(error.detail || error.message, true); }
+        }
 
         var currentProject = '';
         var currentDataset = '';
@@ -428,6 +406,7 @@
         var tabs = document.querySelectorAll('[data-tab]');
         var panels = document.querySelectorAll('[data-panel]');
         function activate(key) {
+            if (allowedTabs.indexOf(key) < 0) return;
             panels.forEach(function (p) { p.hidden = p.getAttribute('data-panel') !== key; });
             tabs.forEach(function (t) {
                 t.classList.toggle('on', t.getAttribute('data-tab') === key);
@@ -438,12 +417,13 @@
             if (key === 'audit') loadAuditStats();
         }
         tabs.forEach(function (t) {
+            t.hidden = allowedTabs.indexOf(t.getAttribute('data-tab')) < 0;
             t.addEventListener('click', function () {
                 activate(t.getAttribute('data-tab'));
                 notice('');
             });
         });
-        activate('users');
+        activate(isAdmin ? 'users' : 'members');
 
         // ---------------- 账号 ----------------
         async function loadUsers() {
@@ -459,7 +439,10 @@
                         return '<tr>' +
                             '<td>' + CCR.escape(r.username) + '</td>' +
                             '<td>' + CCR.escape(r.displayName || '—') + '</td>' +
-                            '<td>' + CCR.escape(r.roleLabel || r.role) + '</td>' +
+                            '<td><select data-user-role="' + CCR.escape(r.username) + '" aria-label="账号角色">' +
+                            roleDefinitions.map(function (role) {
+                                return '<option value="' + CCR.escape(role.role) + '"' + (role.role === r.role ? ' selected' : '') + '>' + CCR.escape(role.label) + '</option>';
+                            }).join('') + '</select></td>' +
                             '<td>' + CCR.tag(disabled ? '已停用' : '启用', disabled ? 'gray' : 'green') + '</td>' +
                             '<td>' + CCR.time(r.createTime) + '</td>' +
                             '<td>' +
@@ -495,6 +478,19 @@
             } catch (e) {
                 notice(e.detail || e.message, true);
             }
+        });
+
+        document.getElementById('userTable').addEventListener('change', async function (event) {
+            var select = event.target.closest('[data-user-role]');
+            if (!select) return;
+            select.disabled = true;
+            try {
+                var result = await CCR.api('/api/users/' + encodeURIComponent(select.getAttribute('data-user-role')), {
+                    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ role: select.value })
+                });
+                notice(result.message, !result.ok);
+            } catch (error) { notice(error.detail || error.message, true); }
+            finally { await loadUsers(); }
         });
 
         document.getElementById('userTable').addEventListener('click', async function (ev) {
@@ -540,14 +536,17 @@
                 var d = await CCR.api('/api/projects/' + encodeURIComponent(currentProject) + '/members');
                 document.getElementById('mAddCard').hidden = false;
                 if (!d.configured) {
-                    notice('该课题尚未配置成员，按现有规则对所有登录用户可见。添加第一条成员后即切换为「仅成员可见」。');
+                    notice('该课题尚未配置成员，存量兼容仅允许只读。请先添加负责人。配置后即使移除全部成员也不会重新公开。');
                 }
                 table('memberTable', ['登录名', '显示名', '项目角色', '加入时间', '操作'],
                     d.rows || [], function (r) {
                         return '<tr>' +
                             '<td>' + CCR.escape(r.username) + '</td>' +
                             '<td>' + CCR.escape(r.displayName || '—') + '</td>' +
-                            '<td>' + CCR.escape(r.memberRole) + '</td>' +
+                            '<td><select data-member-role="' + CCR.escape(r.username) + '" aria-label="项目角色">' +
+                            ['PI', 'CO_PI', 'RA', 'ANALYST', 'VIEWER', 'ENTERER'].map(function (role) {
+                                return '<option value="' + role + '"' + (role === r.memberRole ? ' selected' : '') + '>' + role + '</option>';
+                            }).join('') + '</select></td>' +
                             '<td>' + CCR.time(r.createTime) + '</td>' +
                             '<td><button class="btn" data-rm="' + CCR.escape(r.username) + '" type="button">移除</button></td>' +
                             '</tr>';
@@ -561,6 +560,24 @@
             currentProject = document.getElementById('mProject').value.trim();
             if (!currentProject) { notice('请先填课题编码', true); return; }
             loadMembers();
+        });
+
+        document.getElementById('mProject').addEventListener('input', function () {
+            currentProject = '';
+            document.getElementById('mAddCard').hidden = true;
+            document.getElementById('memberTable').textContent = '';
+        });
+        document.getElementById('memberTable').addEventListener('change', async function (event) {
+            var select = event.target.closest('[data-member-role]');
+            if (!select || !currentProject) return;
+            select.disabled = true;
+            try {
+                var result = await CCR.api('/api/projects/' + encodeURIComponent(currentProject) + '/members/' + encodeURIComponent(select.getAttribute('data-member-role')), {
+                    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ memberRole: select.value })
+                });
+                notice(result.message, !result.ok);
+            } catch (error) { notice(error.detail || error.message, true); }
+            finally { await loadMembers(); }
         });
 
         document.getElementById('mForm').addEventListener('submit', async function (ev) {
@@ -626,6 +643,11 @@
             currentDataset = document.getElementById('aDataset').value.trim();
             if (!currentDataset) { notice('请先填数据集编码', true); return; }
             loadAcl();
+        });
+        document.getElementById('aDataset').addEventListener('input', function () {
+            currentDataset = '';
+            document.getElementById('aAddCard').hidden = true;
+            document.getElementById('aclTable').textContent = '';
         });
 
         document.getElementById('aForm').addEventListener('submit', async function (ev) {
@@ -1083,7 +1105,7 @@
             }
         });
 
-        await loadUsers();
+        if (isAdmin) await loadUsers();
     })();
 </script>
 </body>

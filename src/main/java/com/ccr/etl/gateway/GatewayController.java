@@ -37,9 +37,21 @@ public class GatewayController {
     }
 
     @PostMapping("/preview")
-    public Map<String, Object> preview(@RequestBody ObservationMapping mapping, HttpServletRequest request) {
+    public ObservationGateway.Preview preview(@RequestBody ObservationMapping mapping, HttpServletRequest request) {
         requireAdmin(request);
         return gateway.preview(mapping);
+    }
+
+    @GetMapping("/sources/{source}/tables/{table}/columns")
+    public Map<String, Object> columns(@PathVariable String source, @PathVariable String table, HttpServletRequest request) {
+        requireAdmin(request);
+        return Map.of("columns", gateway.columns(source, table));
+    }
+
+    @PostMapping("/query")
+    public Map<String, GatewaySource.QueryPlan> query(@RequestBody ObservationMapping mapping, HttpServletRequest request) {
+        requireAdmin(request);
+        return gateway.queries(mapping);
     }
 
     @PostMapping("/draft")

@@ -317,14 +317,19 @@ public class FactObservationLoader {
      */
     private Map<Long, List<FactScoreMapper.StayWindow>> readStays(Connection c)
             throws SQLException {
+        return readStays(c, db, List.of());
+    }
+
+    private static Map<Long, List<FactScoreMapper.StayWindow>> readStays(
+            Connection c, String db, List<String> patientKeys) throws SQLException {
         Map<Long, List<FactScoreMapper.StayWindow>> stays = new LinkedHashMap<>();
         String sql = "SELECT s.id AS stay_id, s.patient_id, s.encounter_id,"
                 + " s.in_depart_time, s.out_depart_time, s.src_stay_id"
                 + " FROM " + db + ".dim_stay s"
-                + " WHERE s.del_flag = '0' AND s.in_depart_time IS NOT NULL";
+                + " WHERE s.del_flag = '0' AND s.in_depart_time IS NOT NULL"
+                + selectedKeys("s.src_stay_id", patientKeys);
 
-        try (PreparedStatement ps = c.prepareStatement(sql);
-             ResultSet rs = ps.executeQuery()) {
+        try (PreparedStatement ps = selectKeys(c, sql, patientKeys); ResultSet rs = ps.executeQuery()) {
             while (rs.next()) {
                 Long key = FactScoreMapper.parseStayKey(rs.getString("src_stay_id"));
                 if (key == null) {
@@ -341,11 +346,15 @@ public class FactObservationLoader {
     }
 
     private Map<String, Long> readItems(Connection c) throws SQLException {
+        return readItems(c, db, List.of());
+    }
+
+    private static Map<String, Long> readItems(Connection c, String db, List<String> codes) throws SQLException {
         Map<String, Long> items = new LinkedHashMap<>();
         String sql = "SELECT item_code, id FROM " + db + ".dim_item"
-                + " WHERE source_module = '" + ITEM_SOURCE_MODULE + "' AND del_flag = '0'";
-        try (PreparedStatement ps = c.prepareStatement(sql);
-             ResultSet rs = ps.executeQuery()) {
+                + " WHERE source_module = '" + ITEM_SOURCE_MODULE + "' AND del_flag = '0'"
+                + selectedKeys("item_code", codes);
+        try (PreparedStatement ps = selectKeys(c, sql, codes); ResultSet rs = ps.executeQuery()) {
             while (rs.next()) {
                 String code = rs.getString("item_code");
                 if (code == null || code.isBlank()) {
@@ -355,6 +364,36 @@ public class FactObservationLoader {
             }
         }
         return items;
+    }
+
+    /** Evaluate gateway samples using exactly the same clinical mapping as the fact loader. */
+    public static Map<FactObservationMapper.Status, Long> inspectSamples(
+            Connection c, String db, List<FactObservationMapper.SourceRow> rows) throws SQLException {
+        if (rows.isEmpty()) return Map.of();
+        List<String> keys = rows.stream().map(FactObservationMapper.SourceRow::patientId).map(String::trim).distinct().toList();
+        List<String> codes = rows.stream().map(FactObservationMapper.SourceRow::itemCode).map(String::trim).distinct().toList();
+        var mapper = new FactObservationMapper(readStays(c, db, keys), readItems(c, db, codes), "preview");
+        Map<FactObservationMapper.Status, Long> totals = new java.util.EnumMap<>(FactObservationMapper.Status.class);
+        Instant now = Instant.now();
+        for (var row : rows) totals.merge(mapper.map(row, now).status(), 1L, Long::sum);
+        return totals;
+    }
+
+    private static String selectedKeys(String column, List<String> keys) {
+        return keys.isEmpty() ? "" : " AND " + column + " IN ("
+                + String.join(",", java.util.Collections.nCopies(keys.size(), "?")) + ")";
+    }
+
+    private static PreparedStatement selectKeys(Connection c, String sql, List<String> keys) throws SQLException {
+        PreparedStatement ps = c.prepareStatement(sql);
+        try {
+            if (!keys.isEmpty()) ps.setQueryTimeout(10);
+            for (int i = 0; i < keys.size(); i++) ps.setString(i + 1, keys.get(i));
+            return ps;
+        } catch (SQLException e) {
+            try { ps.close(); } catch (SQLException closeFailure) { e.addSuppressed(closeFailure); }
+            throw e;
+        }
     }
 
     private long deleteBatch(Connection c, String loadBatch) throws SQLException {

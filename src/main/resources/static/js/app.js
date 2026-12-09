@@ -55,6 +55,7 @@
         // 概览：坐标轴 + 折线。单画折线在小尺寸下太轻，加轴才有"图"的量感
         dashboard: '<path d="M3.5 3.5v17h17"/><path d="M7 15.5l3.6-3.6 3.2 2.6 5.2-6.4"/>',
         cohort: '<path d="M3.5 4.5h17l-6.5 7.8v6.4l-4 2.3v-8.7z"/>',
+        entry: '<path d="M5 3.5h14v17H5z"/><path d="M8 8h8M8 12h8M8 16h5"/>',
         datasets: '<path d="M12 3.5 20.5 8l-8.5 4.5L3.5 8z"/><path d="M3.5 12.2 12 16.7l8.5-4.5"/>' +
             '<path d="M3.5 16.4 12 20.9l8.5-4.5"/>',
         // 变量字典：三行「项目名 + 值」的键值行。
@@ -201,10 +202,10 @@
                 // 血缘紧跟 ETL：排障的人看完「任务为什么没跑」，
                 // 下一问就是「这条链路的数据从哪来」。
                 ['etl', 'ETL 任务', '抽取通道执行与补跑', 'etl'],
-                ['gateway', '抽取通道', '配置跨库观测映射与试抽', 'gateway'],
-                ['lineage', '血缘视图', '数据从源系统到变量的全链路', 'lineage'],
+                ['gateway', '数据接入', '数据源、抽取映射与血缘', 'gateway'],
                 ['quality', '数据质量', 'DQ 规则执行结果', 'quality'],
                 ['admin', '用户与权限', '账号、成员、授权与审计', 'admin'],
+                ['entry', '研究录入', '维护授权课题的研究记录', 'cohort'],
                 ['settings', '系统设置', '运行态、部署约束与数据源', 'settings']
             ]
         }
@@ -316,11 +317,21 @@
         // 否则换页时会先出现一屏没有菜单的内容。
         if ((session.role || '') !== 'ADMIN') {
             const adminLink = side.querySelector('a[href="/app/admin"]');
-            if (adminLink) {
+            if (adminLink && !session.capabilities?.ACL_MANAGE) {
                 adminLink.remove();
             }
             side.querySelector('a[href="/app/gateway"]')?.remove();
         }
+        if (!session.capabilities?.DATA_ENTRY) side.querySelector('a[href="/app/entry"]')?.remove();
+        if (session.role === 'ENTERER') {
+            ['dashboard', 'cohort', 'datasets', 'variables', 'baseline', 'charts', 'visualize', 'pack', 'etl', 'quality', 'lineage', 'settings']
+                .forEach(key => side.querySelector('a[href="/app/' + key + '"]')?.remove());
+            if (activeKey === 'dashboard') window.location.replace('/app/entry');
+        }
+        side.querySelectorAll('.grp').forEach(group => {
+            let next = group.nextElementSibling;
+            if (!next || next.classList.contains('grp')) group.remove();
+        });
 
         return session;
     };

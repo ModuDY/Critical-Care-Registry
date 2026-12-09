@@ -1,211 +1,4 @@
-<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>血缘视图 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=6.9">
-</head>
-<body>
-
-<div class="shell">
-    <main class="main">
-        <div class="page-head">
-            <div>
-                <div class="eyebrow">平台运维</div>
-                <h1 class="page-title">血缘视图</h1>
-                <p class="page-desc">数据从源系统到研究变量的全链路。与
-                    <a href="/app/etl">ETL 任务页</a>的依赖视图互补：依赖讲执行顺序，血缘讲数据流向。</p>
-            </div>
-        </div>
-
-        <div id="noticeSlot"></div>
-
-        <!-- 工具条：搜索定位节点。血缘图五十个节点起，肉眼找不如直接查 -->
-        <div class="lg-toolbar">
-            <input id="lgSearch" type="search" maxlength="64"
-                   placeholder="搜节点（表名 / 模块名，回车定位第一个命中）"
-                   aria-label="搜索血缘节点">
-            <button class="btn btn-sm" type="button" id="lgClear" hidden>清除选中</button>
-            <span class="lg-hint">点节点看上下游，点边看加工说明与逐列映射</span>
-        </div>
-
-        <div class="lg-layout">
-            <!-- 左：分层 DAG。源→STG→核心→派生→研究视图五层，图层顺序即数据流向 -->
-            <section class="card lg-graph-card">
-                <h2 class="card-title">
-                    全链路血缘
-                    <span class="count" id="lgCount"></span>
-                </h2>
-                <div id="graphSlot"></div>
-                <div class="lg-legend" id="graphLegend"></div>
-            </section>
-
-            <!-- 右：详情面板。空态提示操作，选中后显示节点/边明细 -->
-            <aside class="card lg-detail" id="detailCard">
-                <h2 class="card-title">详情</h2>
-                <div id="detailSlot">
-                    <div class="lg-empty">
-                        <p>点图中的<b>节点</b>看它的上下游链路；点<b>连线</b>看加工说明。</p>
-                        <p>源→STG 的连线带逐列映射明细；STG→事实的连线带装载口径。</p>
-                    </div>
-                </div>
-            </aside>
-        </div>
-    </main>
-</div>
-
-<style>
-    /* 工具条：搜索框吃掉剩余宽度 */
-    .lg-toolbar {
-        display: flex;
-        align-items: center;
-        gap: 10px;
-        margin-top: 24px;
-    }
-    .lg-toolbar input[type="search"] {
-        flex: 1 1 auto;
-        max-width: 420px;
-    }
-    .lg-hint {
-        font-size: 12px;
-        color: var(--sub);
-    }
-
-    /* 左右布局：图占大头，详情面板钉在右侧 */
-    .lg-layout {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr) 340px;
-        gap: 16px;
-        margin-top: 20px;
-        align-items: start;
-    }
-    .lg-graph-card { overflow: hidden; }
-    .lg-detail {
-        position: sticky;
-        top: 20px;
-    }
-    @media (max-width: 1180px) {
-        .lg-layout { grid-template-columns: 1fr; }
-        .lg-detail { position: static; }
-    }
-
-    /* DAG 本体 */
-    .lg-wrap { overflow-x: auto; padding: 6px 0 2px; }
-    .lg-node { cursor: pointer; }
-    .lg-node rect { transition: filter .12s ease; }
-    /* 暗底上 hover 要提亮而不是压暗：brightness(.97) 是把黑再压黑一档，
-       十个人里有九个看不出差别，剩下的那个会以为没反应。 */
-    .lg-node:hover rect { filter: brightness(1.34); }
-    .lg-edge { cursor: pointer; }
-    .lg-edge:hover path { stroke-width: 2.4 !important; }
-
-    /* 选中态：链路全亮，其余压暗——五十个节点里一眼读出「它的上下游」。
-       0.18 在亮底上等于"淡出"，在暗底上等于"彻底消失"，
-       所以下限提到 0.28：要能看出那里还有东西，只是不在当前链路上。 */
-    .lg-dim { opacity: .28; }
-    .lg-hit rect {
-        stroke: var(--a1) !important;
-        stroke-width: 2.2;
-    }
-
-    /* 图例：与边色一一对应 */
-    .lg-legend {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 6px 16px;
-        padding-top: 10px;
-        border-top: 1px solid var(--line);
-        margin-top: 6px;
-    }
-    .lg-legend .li {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        font-size: 12px;
-        color: var(--sub);
-    }
-    .lg-legend .sw {
-        width: 18px;
-        height: 3px;
-        border-radius: 2px;
-        display: inline-block;
-    }
-
-    /* 详情面板内容 */
-    .lg-empty {
-        padding: 18px 0;
-        font-size: 13px;
-        line-height: 1.9;
-        color: var(--sub);
-    }
-    .lg-d-title {
-        font-family: var(--mono);
-        font-size: 14px;
-        word-break: break-all;
-    }
-    .lg-d-sub {
-        font-size: 12px;
-        color: var(--sub);
-        margin-top: 4px;
-    }
-    .lg-d-sec {
-        margin-top: 16px;
-        padding-top: 12px;
-        border-top: 1px solid var(--line);
-    }
-    .lg-d-sec-t {
-        font-size: 12px;
-        font-weight: 600;
-        color: var(--sub);
-        margin-bottom: 8px;
-    }
-    .lg-note {
-        font-size: 13px;
-        line-height: 1.8;
-    }
-    .lg-kv {
-        display: grid;
-        grid-template-columns: 88px 1fr;
-        gap: 4px 12px;
-        font-size: 12px;
-        line-height: 1.7;
-    }
-    .lg-kv .k { color: var(--sub); }
-    .lg-kv .v {
-        font-family: var(--mono);
-        word-break: break-all;
-    }
-    /* 列映射表：源→STG 边的逐列明细 */
-    .lg-cols {
-        width: 100%;
-        border-collapse: collapse;
-        font-size: 12px;
-    }
-    .lg-cols th, .lg-cols td {
-        text-align: left;
-        padding: 5px 8px;
-        border-bottom: 1px solid var(--line);
-    }
-    .lg-cols th {
-        color: var(--sub);
-        font-weight: 600;
-    }
-    .lg-cols td {
-        font-family: var(--mono);
-        word-break: break-all;
-    }
-    .lg-io {
-        font-size: 12px;
-        line-height: 1.8;
-    }
-    .lg-io .dir { color: var(--sub); }
-    .lg-io a { cursor: pointer; }
-</style>
-
-<script src="/js/app.js?v=6.9"></script>
-<script>
-    (function () {
+(function () {
         'use strict';
 
         // 图层与边色：与后端 layers 顺序一致；色值与整站令牌同族。
@@ -542,14 +335,17 @@
                     + '<div class="lg-note">' + CCR.escape(d.note) + '</div></div>';
             }
             if (n.gatewayChannel) {
-                html += '<p><a href="/app/gateway?channel=' + encodeURIComponent(n.gatewayChannel)
-                    + '">查看通道配置和批次记录</a></p>';
+                html += '<p><button class="btn btn-sm" id="lineageChannelJump" type="button">打开对应通道</button></p>';
             }
 
             html += ioSection('上游（数据来源）', t.up, id, ADJ_IN, 'from');
             html += ioSection('下游（数据去向）', t.down, id, ADJ_OUT, 'to');
             document.getElementById('detailSlot').innerHTML = html;
             bindIoLinks();
+            var jump = document.getElementById('lineageChannelJump');
+            if (jump) jump.addEventListener('click', function () {
+                document.dispatchEvent(new CustomEvent('gateway:channel', {detail: n.gatewayChannel}));
+            });
         }
 
         /** 边详情：加工说明 + 逐列映射（抽取边才有 columns） */
@@ -616,7 +412,8 @@
         function kvLabel(k) {
             var m = { channel: '通道', cursor: '游标', chunkSize: '批量', scope: '取数范围',
                 shards: '分片数', tables: '包含表', revision: '当前映射版本', schedule: '调度',
-                batch: '最近批次', runRevision: '运行使用版本', runStatus: '运行结果', rowCount: '落地行数' };
+                batch: '最近批次', runRevision: '运行使用版本', runStatus: 'STG 抽取',
+                rowCount: '落地行数', factStatus: '观测事实任务', backlog: '取数积压' };
             return m[k] || k;
         }
 
@@ -653,28 +450,25 @@
         });
         document.getElementById('lgClear').addEventListener('click', clearSelection);
 
-        // ---------------- 首屏 ----------------
-        (async function () {
-            await CCR.shell('lineage');
+        var refreshRequest = 0;
+        async function refreshLineage(node) {
+            var request = ++refreshRequest;
+            var slot = document.getElementById('lineageNotice');
+            slot.replaceChildren();
             try {
                 var g = await CCR.api('/api/lineage');
-                if (g.gatewayWarning) document.getElementById('noticeSlot').appendChild(CCR.warnNotice(g.gatewayWarning));
-                render(g);
-                // 深链恢复：/app/lineage#<节点id> 打开即选中——
-                // 与 selectNode 写入 hash 是一对，链接即上下文
+                if (request !== refreshRequest) return;
+                if (g.gatewayWarning) slot.appendChild(CCR.warnNotice(g.gatewayWarning));
                 var hash = '';
-                try { hash = decodeURIComponent(location.hash.replace(/^#/, '')); } catch (e2) { /* 忽略 */ }
-                if (hash && BY_ID[hash]) {
-                    selectNode(hash);
-                } else if (/^edge:\d+$/.test(hash) && EDGES[Number(hash.substring(5))]) {
-                    selectEdge(Number(hash.substring(5)));
-                }
+                try { hash = decodeURIComponent(location.hash.slice(1)); } catch (_) {}
+                var preferred = node || selectedNode || hash;
+                render(g);
+                if (BY_ID[preferred]) selectNode(preferred);
+                else if (/^edge:\d+$/.test(preferred) && EDGES[Number(preferred.slice(5))]) selectEdge(Number(preferred.slice(5)));
             } catch (e) {
-                document.getElementById('noticeSlot').appendChild(
-                    CCR.errorNotice('血缘数据加载失败：' + (e.detail || e.message)));
+                if (request !== refreshRequest) return;
+                slot.appendChild(CCR.errorNotice('血缘数据加载失败：' + (e.detail || e.message)));
             }
-        })();
+        }
+        document.addEventListener('gateway:lineage', function (event) { refreshLineage(event.detail); });
     })();
-</script>
-</body>
-</html>

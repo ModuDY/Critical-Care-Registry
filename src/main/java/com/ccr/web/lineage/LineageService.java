@@ -117,6 +117,16 @@ public class LineageService {
                 detail.put("runRevision", last.revision());
                 detail.put("runStatus", "SUCCESS".equals(last.status()) ? "成功" : "失败");
                 if (last.count() != null) detail.put("rowCount", last.count());
+                detail.put("factStatus", switch (last.factStatus()) {
+                    case "success" -> "成功";
+                    case "failed" -> "失败";
+                    case "ready" -> "待执行";
+                    case "running" -> "执行中";
+                    case "paused" -> "暂停";
+                    case "skipped" -> "跳过";
+                    case null, default -> "无同批任务状态";
+                });
+                if (last.more()) detail.put("backlog", "本批未抽完，下一批续抽");
             }
             source.put("detail", detail);
             source.put("gatewayChannel", m.channelCode());

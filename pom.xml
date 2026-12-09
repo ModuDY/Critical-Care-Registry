@@ -351,7 +351,41 @@
          tools/pack.js:1338 是 rmSync(zipPath, {force:true})，**不会拦同名包**，
          直接用 1.7.0 出包会把那个包静默覆盖成内容不同的另一份 ——
          同号两套行为，排障时无法区分。故升 MINOR。 -->
-    <version>1.8.0</version>
+    <!--
+         v1.8.1（PATCH）：修「部分菜单点进去画面闪一下白」。
+
+         【根因】菜单是 <a href="/app/xxx"> 整页跳转，每次重新解析文档并重新取
+         app.css。浏览器拿到 HTML 就能画第一帧，而此刻 app.css 往往还没到；
+         底色 background-color 就写在 app.css 里，于是这一帧退回 UA 默认白。
+         等文件到达底色才被铺成品牌底色（变量 canvas 的值），看起来就是
+         "白了一下又变暗"。
+         窗口长短取决于页面体积（cohort 189KB / pack 88KB / notify 79KB 明显，
+         settings 20KB 察觉不到），这就是现场说的"有些菜单"。
+
+         【修法】兜底必须随 HTML 首包到达，不能放在外部样式表里：
+           ① 20 页 <head> 各加 <meta name="color-scheme" content="dark">；
+           ② 20 页 <head> 各加内联 <style>html{background-color:#0B1118;
+              color-scheme:dark}</style>，位置在 <link rel=stylesheet> 之前，
+              色值写字面量（变量 canvas 定义在 app.css 的 :root 里，文件没到时不存在）。
+         ① 让 UA 把画布初始化成深色，② 让这一帧的颜色就是品牌底色。
+         只做 ① 首帧停在 #121212，仍有一次轻微色差跳动；加上 ② 首帧与最终态
+         同色，肉眼零跳动。
+
+         app.css 里 html 持背景、body 保持透明；同时在注释中写明「把 background
+         从 body 挪到 html 在白闪那一帧上没有区别」——这一条被实测证伪过
+         （让 app.css 404，两种写法首帧都是 #FFFFFF），避免后来者误以为是搬家
+         起的作用。
+
+         【为什么升 PATCH 而不是 MINOR】只是渲染时序修复，无接口/数据/行为变更。
+         v1.8.0 已进现场，按 §1.5 不得同号覆盖，故升 PATCH。
+
+         新增门禁 tools/check-inline-canvas.js：比对 20 页内联兜底色与 app.css
+         里 canvas 变量的值，并要求内联块排在样式表之前。这个失效只影响第一帧、
+         稳定后完全看不出，截图回归抓不到，只能静态比对。
+
+         app.css ?v= 7.0→7.1（20 处）。门禁 10/10。
+         实测（app.css 全部 404，取屏幕像素）：20/20 页首帧 #0B1118，白点 0/4。 -->
+    <version>1.8.1</version>
     <name>zing-ccr-platform</name>
     <description>重症医学临床科研数据平台（CCR）· 单容器应用（配置驱动多库）</description>
 

@@ -175,11 +175,38 @@ html, body {
     height: 100%;
 }
 
-body {
-    font-family: var(--sans);
-    font-size: 14px;
-    line-height: 1.62;
-    color: var(--text-2);
+/* 画布底色与网格挂在 html 上（不是 body）。
+ *
+ * 【为什么是 html】
+ * 根元素的背景会传播到画布（canvas），由画布铺满整个可滚动视口，包括
+ * body 盒子之外的区域。画布就是 html，写在这里语义最直接，也不必依赖
+ * "body 背景向画布传播"这条容易记错的规则。body 保持透明：整页只有一层
+ * 背景，日后调色不会看错改的是哪一层。
+ *
+ * 【重要：这条规则修不了白闪，别指望它】
+ * 菜单是 <a href="/app/xxx"> 整页跳转，每次重新解析文档、重新取本文件。
+ * 浏览器拿到 HTML 就能画第一帧，而此刻本文件往往还没到 —— 本文件里的
+ * background-color 自然也不生效，画布退回 UA 默认白。所以**在白闪那一帧
+ * 上，把 background 从 body 挪到 html 是没有任何区别的**，两种写法都还
+ * 没被解析到。实测（让本文件 404，再取屏幕像素）：
+ *     无任何兜底   #FFFFFF 整屏白
+ *     仅 meta      #121212        浏览器深色底，仍与品牌色差一档
+ *     仅内联       #0B1118        准确落在品牌底色上
+ * 真正的兜底在 HTML 侧，20 个页面 <head> 里各有一份，缺一不可：
+ *   ① <meta name="color-scheme" content="dark">
+ *      被解析器同步读取，早于任何样式表请求，让 UA 直接把画布初始化成深色；
+ *   ② <style>html{background-color:#0B1118}</style>
+ *      内联品牌底色。必须是**字面量**，不能写 var(--canvas) —— 变量定义在
+ *      本文件里，本文件没到时它不存在。只靠 ① 首帧停在 UA 的 #121212，
+ *      仍有一次轻微色差跳动；加上 ② 才与最终渲染同色，肉眼零跳动。
+ * 两条的分工：① 管"没有本文件时画布不白"，② 管"这一帧的颜色就是品牌色"。
+ *
+ * 【维护要求】改 --canvas 必须同步改全部 20 个页面内联块里的 #0B1118。
+ * tools/check-inline-canvas.js 会比对两处，不一致即阻断。
+ *
+ * color-scheme 是继承属性，写在 html 上即可被 body 与全部后代继承；
+ * 不要在两处都声明，重复声明会让后来者以为其中一处有什么特殊用意。 */
+html {
     /* 画布底色 + 极淡网格：这张网格只让大面积暗底不"死"，
        强度压到 1.5%，在面板之间能感觉到"精密仪器"的底纹，
        面板落下时被遮住，不干扰读数。 */
@@ -188,9 +215,16 @@ body {
         linear-gradient(rgba(140, 175, 200, .016) 1px, transparent 1px),
         linear-gradient(90deg, rgba(140, 175, 200, .016) 1px, transparent 1px);
     background-size: 24px 24px;
+    color-scheme: dark;
+}
+
+body {
+    font-family: var(--sans);
+    font-size: 14px;
+    line-height: 1.62;
+    color: var(--text-2);
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
-    color-scheme: dark;
 }
 
 /* 数字：表格里纵向比对靠等宽，标题区靠比例字。两处分别声明，

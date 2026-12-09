@@ -2,6 +2,8 @@ package com.ccr.etl.gateway;
 
 import com.ccr.config.DataSourceProperties;
 import com.ccr.config.GatewayProperties;
+import com.ccr.core.FactObservationLoader;
+import com.ccr.core.FactObservationMapper;
 import com.ccr.db.DataSourceRegistry;
 import com.ccr.etl.EtlTask;
 import com.ccr.etl.Reconciliation;
@@ -14,7 +16,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.sql.SQLException;
 import java.sql.Timestamp;
+import java.time.Duration;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -22,7 +26,8 @@ import java.util.UUID;
 
 @Service
 public class ObservationGateway {
-    static final int RUN_LIMIT = 2_000;
+    static final int PAGE_SIZE = 2_000;
+    private static final Duration READ_BUDGET = Duration.ofSeconds(60);
     private static final int PREVIEW_LIMIT = 20;
     private static final String VERSION_COLUMNS = "channel_code, revision_no, ds_code, source_table, record_col,"
             + " patient_col, code_col, value_col, unit_col, time_col, auto_col, cursor_col, start_time,"
@@ -30,9 +35,11 @@ public class ObservationGateway {
 
     public record Version(int revision, String status, ObservationMapping mapping, String endpointHash) { }
     public record Run(String batch, String channel, int revision, String status, LocalDateTime started,
-                      Integer count, boolean more, String error) { }
+                      Integer count, boolean more, String error, String factStatus) { }
     public record Channel(String sourceName, ObservationMapping mapping, int revision, boolean scheduled, Run latestRun) { }
     public record Details(ObservationMapping mapping, int revision, String status) { }
+    public record Preview(int sampleRows, boolean more, long accepted, long filtered, long quarantined,
+                          List<Map<String, String>> fields) { }
 
     private static final RowMapper<Version> VERSION = (rs, i) -> new Version(rs.getInt("revision_no"),
             rs.getString("config_status"), new ObservationMapping(rs.getString("channel_code"),
@@ -45,7 +52,7 @@ public class ObservationGateway {
         Integer loaded = rs.wasNull() ? null : count;
         return new Run(rs.getString("load_batch"), rs.getString("channel_code"), rs.getInt("revision_no"),
                 rs.getString("run_status"), rs.getTimestamp("start_time").toLocalDateTime(), loaded,
-                "1".equals(rs.getString("has_more")), rs.getString("last_error"));
+                "1".equals(rs.getString("has_more")), rs.getString("last_error"), rs.getString("fact_status"));
     };
 
     private final DataSourceRegistry registry;
@@ -75,7 +82,7 @@ public class ObservationGateway {
 
     private TransactionTemplate transaction() {
         TransactionTemplate tx = new TransactionTemplate(new DataSourceTransactionManager(registry.getResearch()));
-        tx.setTimeout(60);
+        tx.setTimeout(120);
         return tx;
     }
 
@@ -83,10 +90,43 @@ public class ObservationGateway {
     private String runs() { return core + ".job_etl_gateway_run"; }
 
     public List<Map<String, Object>> sources() {
-        return jdbc().query("SELECT ds_code, ds_name, db_type FROM " + core
-                        + ".job_datasource WHERE db_role = 'SOURCE' AND enabled = '1' AND del_flag = '0' ORDER BY ds_code",
-                (rs, i) -> Map.of("code", rs.getString(1), "name", rs.getString(2), "type", rs.getString(3),
-                        "available", source.configured(rs.getString(1), rs.getString(3)), "tables", source.tables(rs.getString(1))));
+        List<Map<String, Object>> sources = new ArrayList<>();
+        String builtin = source.builtinType();
+        if (builtin != null && source.configured(GatewaySource.BUILTIN, builtin)) {
+            sources.add(sourceOption(GatewaySource.BUILTIN, "当前重症源库", builtin, "PREVIEW_ONLY"));
+        }
+        sources.addAll(jdbc().query("SELECT ds_code, ds_name, db_type, enabled FROM " + core
+                        + ".job_datasource WHERE db_role = 'SOURCE' AND del_flag = '0' ORDER BY ds_code",
+                (rs, i) -> {
+                    String code = rs.getString(1);
+                    String type = rs.getString(3);
+                    String state = !"1".equals(rs.getString(4)) ? "DISABLED"
+                            : source.configured(code, type) ? "READY"
+                            : List.of("DM8", "MYSQL", "MARIADB").contains(type) ? "UNBOUND" : "UNSUPPORTED";
+                    return sourceOption(code, rs.getString(2), type, state);
+                }));
+        return sources;
+    }
+
+    private Map<String, Object> sourceOption(String code, String name, String type, String state) {
+        boolean available = "READY".equals(state) || "PREVIEW_ONLY".equals(state);
+        return Map.of("code", code, "name", name, "type", type, "state", state,
+                "available", available, "tables", available ? source.tables(code) : List.of());
+    }
+
+    public List<GatewaySource.Column> columns(String code, String table) {
+        requireReadableSource(code);
+        try {
+            return source.columns(code, table);
+        } catch (SQLException e) {
+            throw new IllegalArgumentException(sqlFailure("无法读取字段，请检查只读连接、授权和对象名称", e));
+        }
+    }
+
+    public Map<String, GatewaySource.QueryPlan> queries(ObservationMapping mapping) {
+        requireReadableSource(mapping.sourceCode());
+        return Map.of("preview", source.queryPlan(mapping, PREVIEW_LIMIT),
+                "run", source.queryPlan(mapping, Math.min(PAGE_SIZE, properties.batchRows())));
     }
 
     public List<Details> mappings() {
@@ -99,19 +139,31 @@ public class ObservationGateway {
         return details(get(jdbc(), channel, revision));
     }
 
-    public Map<String, Object> preview(ObservationMapping mapping) {
-        requireSource(mapping.sourceCode());
+    public Preview preview(ObservationMapping mapping) {
+        requireReadableSource(mapping.sourceCode());
+        GatewaySource.Page page;
         try {
-            var page = source.read(mapping, new GatewaySource.Cursor(mapping.startTime(), null), PREVIEW_LIMIT);
-            validateMappedKeys(mapping, page.rows());
-            return Map.of("sampleRows", page.rows().size(), "more", page.more(), "fields", mapping.fields());
+            page = source.read(mapping, new GatewaySource.Cursor(mapping.startTime(), null), PREVIEW_LIMIT);
         } catch (SQLException e) {
             throw new IllegalArgumentException(sqlFailure("源库试抽失败，请检查网络、授权、视图及字段类型", e));
+        }
+        validateMappedKeys(page.rows());
+        var samples = page.rows().stream().map(row -> new FactObservationMapper.SourceRow(
+                recordKey(mapping.channelCode(), row.key()), row.patient(), row.code(), row.value(), null,
+                row.unit(), Timestamp.valueOf(row.observed()).toInstant(), row.automatic())).toList();
+        try (var connection = registry.getResearch().getConnection()) {
+            var counts = FactObservationLoader.inspectSamples(connection, core, samples);
+            return new Preview(samples.size(), page.more(), counts.getOrDefault(FactObservationMapper.Status.ACCEPTED, 0L),
+                    counts.getOrDefault(FactObservationMapper.Status.FILTERED, 0L),
+                    counts.getOrDefault(FactObservationMapper.Status.QUARANTINED, 0L), mapping.fields());
+        } catch (SQLException e) {
+            throw new IllegalStateException(sqlFailure("科研库匹配检查失败，请核对观测字典和 ICU 停留数据", e));
         }
     }
 
     public Details save(ObservationMapping mapping, String actor) {
         requireSource(mapping.sourceCode());
+        source.queryPlan(mapping, PREVIEW_LIMIT);
         return transaction().execute(status -> {
             JdbcTemplate j = jdbc();
             lockChannel(j, mapping.channelCode());
@@ -134,7 +186,11 @@ public class ObservationGateway {
         JdbcTemplate j = jdbc();
         Version draft = get(j, channel, revision);
         String endpoint = requireSource(draft.mapping().sourceCode());
-        preview(draft.mapping());
+        Preview check = preview(draft.mapping());
+        if (check.accepted() == 0 || check.quarantined() > 0) {
+            throw new IllegalArgumentException("发布前需用可匹配的样本验证。当前可入仓 " + check.accepted()
+                    + " 条、待隔离 " + check.quarantined() + " 条，请检查起点、患者键、字典和字段映射");
+        }
         return transaction().execute(status -> {
             lockChannel(j, channel);
             Version newest = latest(j, channel, false);
@@ -173,8 +229,12 @@ public class ObservationGateway {
     public List<Run> history(String channel, int limit) {
         JdbcTemplate j = jdbc();
         j.setMaxRows(limit);
-        return j.query("SELECT load_batch, channel_code, revision_no, run_status, start_time, row_count, has_more, last_error"
-                        + " FROM " + runs() + " WHERE channel_code = ? ORDER BY start_time DESC, id DESC", RUN, channel);
+        return j.query("SELECT r.load_batch, r.channel_code, r.revision_no, r.run_status, r.start_time, r.row_count,"
+                        + " r.has_more, r.last_error, f.run_status AS fact_status FROM " + runs() + " r"
+                        + " LEFT JOIN " + stg + ".job_etl_task f ON f.load_batch = r.load_batch"
+                        + " AND f.task_code = ? AND f.del_flag = '0'"
+                        + " WHERE r.channel_code = ? ORDER BY r.start_time DESC, r.id DESC",
+                RUN, FactObservationLoader.TASK_CODE, channel);
     }
 
     public Reconciliation execute(EtlTask task) {
@@ -188,7 +248,8 @@ public class ObservationGateway {
                 Version v = latest(j, channel, true);
                 if (v == null) throw new IllegalStateException("部署选定的观测抽取通道尚未发布：" + channel);
                 attempted[0] = v;
-                var sealed = j.query("SELECT load_batch, channel_code, revision_no, run_status, start_time, row_count, has_more, last_error"
+                var sealed = j.query("SELECT load_batch, channel_code, revision_no, run_status, start_time, row_count,"
+                                + " has_more, last_error, NULL AS fact_status"
                                 + " FROM " + runs() + " WHERE run_key = ?", RUN, "S:" + task.loadBatch());
                 String target = stg + "." + ObservationMapping.TARGET;
                 Integer existing = j.queryForObject("SELECT COUNT(*) FROM " + target + " WHERE load_batch = ?",
@@ -206,41 +267,26 @@ public class ObservationGateway {
                     throw new IllegalStateException("目标批次已经存在观测落地数据，需使用新批次切换抽取来源");
                 }
                 var cursor = checkpoint(v.mapping());
-                GatewaySource.Page page;
-                try {
-                    page = source.read(v.mapping(), cursor, RUN_LIMIT);
-                } catch (SQLException e) {
-                    throw new IllegalStateException(sqlFailure("源库抽取失败", e));
-                }
-                validateMappedKeys(v.mapping(), page.rows());
-                if (!page.rows().isEmpty()) {
-                    int[][] counts = j.batchUpdate("INSERT INTO " + target
-                            + " (src_record_id, src_patient_id, item_code, item_value, item_unit, item_time, is_auto,"
-                            + " src_del_flag, del_flag, load_batch, create_time) VALUES (?,?,?,?,?,?,?,'0','0',?,?)",
-                            page.rows(), 250, (ps, row) -> {
-                                ps.setString(1, recordKey(channel, row.key()));
-                                ps.setString(2, row.patient());
-                                ps.setString(3, row.code());
-                                ps.setString(4, row.value());
-                                ps.setString(5, row.unit());
-                                ps.setTimestamp(6, Timestamp.valueOf(row.observed()));
-                                ps.setString(7, row.automatic());
-                                ps.setString(8, task.loadBatch());
-                                ps.setTimestamp(9, Timestamp.valueOf(started));
-                            });
-                    for (int[] chunk : counts) for (int count : chunk) {
-                        if (count != 1 && count != java.sql.Statement.SUCCESS_NO_INFO) {
-                            throw new IllegalStateException("目标库批量写入返回异常行数");
-                        }
+                int read = 0;
+                boolean more;
+                long startedReading = System.nanoTime();
+                do {
+                    int limit = Math.min(PAGE_SIZE, properties.batchRows() - read);
+                    GatewaySource.Page page = readPage(v.mapping(), cursor, limit);
+                    validateMappedKeys(page.rows());
+                    if (!page.rows().isEmpty()) {
+                        writePage(j, target, task.loadBatch(), channel, started, page.rows());
+                        read += page.rows().size();
+                        cursor = page.rows().getLast().cursor();
                     }
-                    cursor = page.rows().getLast().cursor();
-                }
-                int read = page.rows().size();
+                    more = page.more();
+                } while (more && read < properties.batchRows()
+                        && System.nanoTime() - startedReading < READ_BUDGET.toNanos());
                 Integer stored = j.queryForObject("SELECT COUNT(*) FROM " + target + " WHERE load_batch = ?",
                         Integer.class, task.loadBatch());
                 if (!Objects.equals(stored, read)) throw new IllegalStateException("抽取与落地行数不一致，水位未推进");
-                insertRun(j, task, v, started, "SUCCESS", read, page.more(), cursor, null);
-                return result(task, read, page.more());
+                insertRun(j, task, v, started, "SUCCESS", read, more, cursor, null);
+                return result(task, read, more);
             });
         } catch (RuntimeException e) {
             String reason = e instanceof DataAccessException ? "科研库写入或事务失败，水位未推进" : e.getMessage();
@@ -249,6 +295,38 @@ public class ObservationGateway {
                 catch (RuntimeException loggingFailure) { e.addSuppressed(loggingFailure); }
             }
             throw new IllegalStateException(reason);
+        }
+    }
+
+    private GatewaySource.Page readPage(ObservationMapping mapping, GatewaySource.Cursor cursor, int limit) {
+        try {
+            return source.read(mapping, cursor, limit);
+        } catch (SQLException e) {
+            throw new IllegalStateException(sqlFailure("源库抽取失败", e));
+        }
+    }
+
+    private static void writePage(JdbcTemplate j, String target, String batch, String channel,
+                                  LocalDateTime started, List<GatewaySource.Row> rows) {
+        int[][] counts = j.batchUpdate("INSERT INTO " + target
+                + " (src_record_id, src_patient_id, item_code, item_value, item_unit, item_time, is_auto,"
+                + " src_del_flag, del_flag, load_batch, create_time, gateway_record_key) VALUES (?,?,?,?,?,?,?,'0','0',?,?,?)",
+                rows, 250, (ps, row) -> {
+                    ps.setString(1, recordKey(channel, row.key()));
+                    ps.setString(2, row.patient());
+                    ps.setString(3, row.code());
+                    ps.setString(4, row.value());
+                    ps.setString(5, row.unit());
+                    ps.setTimestamp(6, Timestamp.valueOf(row.observed()));
+                    ps.setString(7, row.automatic());
+                    ps.setString(8, batch);
+                    ps.setTimestamp(9, Timestamp.valueOf(started));
+                    ps.setString(10, row.key());
+                });
+        for (int[] chunk : counts) for (int count : chunk) {
+            if (count != 1 && count != java.sql.Statement.SUCCESS_NO_INFO) {
+                throw new IllegalStateException("目标库批量写入返回异常行数");
+            }
         }
     }
 
@@ -273,18 +351,18 @@ public class ObservationGateway {
 
     private static Reconciliation result(EtlTask task, int read, boolean more) {
         return new Reconciliation(task.taskCode(), task.loadBatch(), read, read, 0, 0,
-                more ? List.of("已达到本轮行数上限，剩余数据从当前水位在下一轮继续") : List.of());
+                more ? List.of("本轮尚有积压，剩余数据从已提交水位在下一批继续") : List.of());
     }
 
-    private static String recordKey(String channel, String original) {
-        return "gw:" + channel + ":" + original;
+    static String recordKey(String channel, String original) {
+        String qualified = "gw:" + channel + ":" + original;
+        if (qualified.length() <= FactObservationMapper.MAX_SRC_RECORD_ID_LENGTH) return qualified;
+        // Retain already supported IDs. Long IDs have never fit the fact-table key before this change.
+        return "gw#" + GatewaySource.digest(qualified).substring(0, 28);
     }
 
-    private static void validateMappedKeys(ObservationMapping m, List<GatewaySource.Row> rows) {
+    private static void validateMappedKeys(List<GatewaySource.Row> rows) {
         for (var row : rows) {
-            if (recordKey(m.channelCode(), row.key()).length() > 96) {
-                throw new IllegalArgumentException("带通道前缀的记录键超过 96 字符，请在源视图提供更短的稳定键");
-            }
             if (!row.patient().matches("[0-9]{1,18}")) {
                 throw new IllegalArgumentException("患者字段必须是已完成院内映射的 ICU 数值键");
             }
@@ -292,6 +370,18 @@ public class ObservationGateway {
     }
 
     private String requireSource(String code) {
+        if (GatewaySource.BUILTIN.equals(code)) {
+            throw new IllegalArgumentException("当前重症源库用于查看和试抽，发布请绑定独立授权的数据源");
+        }
+        return requireReadableSource(code);
+    }
+
+    private String requireReadableSource(String code) {
+        if (GatewaySource.BUILTIN.equals(code)) {
+            String type = source.builtinType();
+            if (type == null || !source.configured(code, type)) throw new IllegalArgumentException("当前重症源库不可用");
+            return source.endpointIdentity(code);
+        }
         var types = jdbc().query("SELECT db_type FROM " + core + ".job_datasource"
                         + " WHERE ds_code = ? AND db_role = 'SOURCE' AND enabled = '1' AND del_flag = '0'",
                 (rs, i) -> rs.getString(1), code);

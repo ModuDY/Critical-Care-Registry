@@ -35,7 +35,7 @@ public class FactObservationMapper {
     public static final String SOURCE_DEVICE = "device";
     public static final String SOURCE_NURSE = "nurse";
 
-    private static final int MAX_SRC_RECORD_ID_LENGTH = 32;
+    public static final int MAX_SRC_RECORD_ID_LENGTH = 32;
     private static final int MAX_RAW_VALUE_LENGTH = 500;
     private static final int MAX_JSON_VALUE_LENGTH = 255;
     private static final int MAX_ITEM_UNIT_LENGTH = 32;

@@ -1,7 +1,11 @@
 package com.ccr.etl.gateway;
 
 import com.ccr.config.GatewayProperties;
+import com.ccr.config.DataSourceProperties;
+import com.ccr.config.DeploymentProperties;
 import com.ccr.db.SourceReadOnlyGuard;
+import com.ccr.etl.stg.StgMappings;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.nio.charset.StandardCharsets;
@@ -25,17 +29,44 @@ import java.util.Set;
 
 @Component
 class GatewaySource {
+    static final String BUILTIN = "builtin-icu-observation";
+    record Column(String name, String type, String role) { }
+    record QueryPlan(String initialSql, String continuationSql, String initialParameter) { }
     record Cursor(LocalDateTime time, String key) { }
     record Row(String key, String patient, String code, String value, String unit,
                LocalDateTime observed, String automatic, Cursor cursor) { }
     record Page(List<Row> rows, boolean more) { }
 
     private final GatewayProperties properties;
+    private final GatewayProperties.Source builtin;
 
-    GatewaySource(GatewayProperties properties) { this.properties = properties; }
+    @Autowired
+    GatewaySource(GatewayProperties properties, DataSourceProperties dataSources, DeploymentProperties deployment) {
+        this.properties = properties;
+        var icu = dataSources.getIcu();
+        builtin = deployment.isSkipDbChecks() || icu == null || !icu.isReadonly() ? null
+                : new GatewayProperties.Source(icu.getUrl(), icu.getUsername(), icu.getPassword(), icu.getSchema(),
+                        Set.of(StgMappings.observe().srcTable()));
+    }
+
+    GatewaySource(GatewayProperties properties) {
+        this.properties = properties;
+        this.builtin = null;
+    }
+
+    private GatewayProperties.Source source(String code) {
+        return BUILTIN.equals(code) ? builtin : properties.sources().get(code);
+    }
+
+    String builtinType() {
+        if (builtin == null || builtin.url() == null) return null;
+        if (builtin.url().startsWith("jdbc:dm://")) return "DM8";
+        if (builtin.url().startsWith("jdbc:mariadb://")) return "MARIADB";
+        return null;
+    }
 
     boolean configured(String sourceCode, String dbType) {
-        var source = properties.sources().get(sourceCode);
+        var source = source(sourceCode);
         if (source == null || source.url() == null || source.username() == null || source.username().isBlank()
                 || source.password() == null || source.password().isEmpty() || source.schema() == null
                 || source.tables().isEmpty()) return false;
@@ -47,12 +78,12 @@ class GatewaySource {
     }
 
     List<String> tables(String code) {
-        var source = properties.sources().get(code);
+        var source = source(code);
         return source == null ? List.of() : source.tables().stream().sorted().toList();
     }
 
     String endpointIdentity(String sourceCode) {
-        var source = properties.sources().get(sourceCode);
+        var source = source(sourceCode);
         return digest(source.url() + '\0' + source.schema());
     }
 
@@ -66,17 +97,10 @@ class GatewaySource {
     }
 
     Page read(ObservationMapping m, Cursor after, int limit) throws SQLException {
-        var source = properties.sources().get(m.sourceCode());
-        if (!source.tables().contains(m.sourceTable())) throw new IllegalArgumentException("所选表或视图未获部署配置授权");
+        String table = qualifiedTable(m.sourceCode(), m.sourceTable());
+        var source = source(m.sourceCode());
         boolean dm = source.url().startsWith("jdbc:dm://");
-        String table = ObservationMapping.identifier(source.schema()) + "." + m.sourceTable();
-        Properties credentials = new Properties();
-        credentials.setProperty("user", source.username());
-        credentials.setProperty("password", source.password());
-        credentials.setProperty("connectTimeout", "5000");
-        credentials.setProperty("socketTimeout", "25000");
-        try (Connection c = connect(source.url(), credentials)) {
-            setAndVerifyReadOnly(c, source.url(), dm);
+        try (Connection c = openReadOnly(source)) {
             int idType = validateProjection(c, table, m);
             String query = select(table, m, after.key() != null, dm, limit + 1);
             try (PreparedStatement ps = c.prepareStatement(query)) {
@@ -93,6 +117,58 @@ class GatewaySource {
                     return readRows(rs, limit);
                 }
             }
+        }
+    }
+
+    List<Column> columns(String code, String object) throws SQLException {
+        String table = qualifiedTable(code, object);
+        try (Connection connection = openReadOnly(source(code));
+             PreparedStatement statement = connection.prepareStatement("SELECT * FROM " + table + " WHERE 1 = 0")) {
+            statement.setQueryTimeout(5);
+            try (ResultSet result = statement.executeQuery()) {
+                var metadata = result.getMetaData();
+                List<Column> columns = new ArrayList<>();
+                for (int i = 1; i <= metadata.getColumnCount(); i++) {
+                    String name = metadata.getColumnLabel(i);
+                    if (!name.matches("[A-Za-z_][A-Za-z0-9_]{0,62}")) continue;
+                    int type = metadata.getColumnType(i);
+                    String role = type == Types.TIMESTAMP ? "time" : (isRecordKey(type) ? "key" : "value");
+                    columns.add(new Column(name, metadata.getColumnTypeName(i), role));
+                }
+                return columns;
+            }
+        }
+    }
+
+    QueryPlan queryPlan(ObservationMapping mapping, int limit) {
+        var code = mapping.sourceCode();
+        String table = qualifiedTable(code, mapping.sourceTable());
+        boolean dm = source(code).url().startsWith("jdbc:dm://");
+        return new QueryPlan(select(table, mapping, false, dm, limit + 1),
+                select(table, mapping, true, dm, limit + 1), mapping.startTime().toString());
+    }
+
+    private String qualifiedTable(String code, String object) {
+        var source = source(code);
+        if (source == null || !source.tables().contains(object)) {
+            throw new IllegalArgumentException("所选表或视图未获部署配置授权");
+        }
+        return ObservationMapping.identifier(source.schema()) + "." + ObservationMapping.identifier(object);
+    }
+
+    private Connection openReadOnly(GatewayProperties.Source source) throws SQLException {
+        Properties credentials = new Properties();
+        credentials.setProperty("user", source.username());
+        credentials.setProperty("password", source.password());
+        credentials.setProperty("connectTimeout", "5000");
+        credentials.setProperty("socketTimeout", "25000");
+        Connection c = connect(source.url(), credentials);
+        try {
+            setAndVerifyReadOnly(c, source.url(), source.url().startsWith("jdbc:dm://"));
+            return c;
+        } catch (SQLException | RuntimeException e) {
+            try { c.close(); } catch (SQLException closeFailure) { e.addSuppressed(closeFailure); }
+            throw e;
         }
     }
 
@@ -137,10 +213,19 @@ class GatewaySource {
         if (columnType != Types.TIMESTAMP) throw new IllegalArgumentException("观测时间和增量时间必须为 TIMESTAMP / DATETIME");
     }
 
+    private static boolean isRecordKey(int type) {
+        return switch (type) {
+            case Types.BIGINT, Types.INTEGER, Types.SMALLINT, Types.TINYINT,
+                    Types.CHAR, Types.VARCHAR, Types.NCHAR, Types.NVARCHAR -> true;
+            default -> false;
+        };
+    }
+
     static String select(String table, ObservationMapping m, boolean hasKey, boolean dm, int limit) {
         String time = m.cursorTime();
         String id = m.recordId();
         String filter = hasKey ? "(" + time + " > ? OR (" + time + " = ? AND " + id + " > ?))" : time + " >= ?";
+        if (BUILTIN.equals(m.sourceCode())) filter += " AND del_flag = 0";
         String ordered = "SELECT " + projection(m) + " FROM " + table + " WHERE " + filter
                 + " ORDER BY " + time + ", " + id;
         return dm ? ordered + " FETCH FIRST " + limit + " ROWS ONLY" : ordered + " LIMIT " + limit;

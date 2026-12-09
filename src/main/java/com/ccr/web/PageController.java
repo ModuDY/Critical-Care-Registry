@@ -14,6 +14,11 @@ import org.springframework.web.bind.annotation.GetMapping;
 @Controller
 public class PageController {
 
+    @GetMapping("/app/entry")
+    public String entry() {
+        return "forward:/app/entry.html";
+    }
+
     @GetMapping({"/", "/index.html"})
     public String root() {
         return "redirect:/app/dashboard";
@@ -128,7 +133,7 @@ public class PageController {
      */
     @GetMapping("/app/lineage")
     public String lineage() {
-        return "forward:/app/lineage.html";
+        return "redirect:/app/gateway?view=lineage";
     }
 
     @GetMapping("/app/settings")

@@ -90,6 +90,16 @@ const CHECKS = [
         why: '改了 css/js 却没升 ?v= 会让现场新旧样式混杂，且清缓存未必管用',
     },
     {
+        name: '首帧底色一致',
+        cmd: 'check-inline-canvas.js',
+        args: [],
+        // app.css 里的 background-color 只在文件到达后才生效，而白闪正好发生在
+        // 它到达之前那一帧。真正兜底的是每个页面 <head> 里的内联块，那份色值
+        // 与 app.css 的 --canvas 必须逐字相同，否则每次进页面先闪一下另一种深色。
+        // 这个失效只影响第一帧，稳定后完全看不出，截图回归抓不到，只能静态比对。
+        why: 'HTML 内联兜底色与 app.css 的 --canvas 必须一致，且必须排在样式表之前',
+    },
+    {
         name: '现场指引与包一致',
         cmd: 'check-install-hints.js',
         args: [],

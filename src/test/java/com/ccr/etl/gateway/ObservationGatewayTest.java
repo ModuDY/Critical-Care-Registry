@@ -47,10 +47,18 @@ class ObservationGatewayTest {
         target.execute("CREATE TABLE " + STG + " (src_record_id VARCHAR(96) NOT NULL, src_patient_id VARCHAR(96),"
                 + " item_code VARCHAR(96), item_value VARCHAR(1500), item_unit VARCHAR(96), item_time TIMESTAMP(6),"
                 + " is_auto CHAR(1), src_del_flag CHAR(1), del_flag CHAR(1), load_batch VARCHAR(96), create_time TIMESTAMP,"
+                + " gateway_record_key VARCHAR(96),"
                 + " UNIQUE (src_record_id, load_batch))");
+        target.execute("CREATE TABLE labtest.dim_stay (id BIGINT, patient_id BIGINT, encounter_id BIGINT,"
+                + " src_stay_id VARCHAR(96), in_depart_time TIMESTAMP, out_depart_time TIMESTAMP, del_flag CHAR(1))");
+        target.update("INSERT INTO labtest.dim_stay VALUES (1,1,1,'103',?,NULL,'0'), (2,2,2,'205',?,NULL,'0')", START, START);
+        target.execute("CREATE TABLE labtest.dim_item (id BIGINT, item_code VARCHAR(96), source_module VARCHAR(32), del_flag CHAR(1))");
+        target.update("INSERT INTO labtest.dim_item VALUES (1,'HR','observe','0')");
         target.execute("CREATE TABLE labtest.job_datasource (ds_code VARCHAR(64), ds_name VARCHAR(64), db_type VARCHAR(32),"
                 + " db_role VARCHAR(20), enabled CHAR(1), del_flag CHAR(1))");
         target.update("INSERT INTO labtest.job_datasource VALUES ('test-source','模拟源库','MARIADB','SOURCE','1','0')");
+        target.execute("CREATE TABLE labtest.job_etl_task (load_batch VARCHAR(32), task_code VARCHAR(64),"
+                + " run_status VARCHAR(16), del_flag CHAR(1))");
         input.execute("CREATE SCHEMA vendor");
         input.execute("CREATE TABLE vendor.observations_a (id INTEGER, patient INTEGER, metric VARCHAR(20),"
                 + " reading VARCHAR(20), unit VARCHAR(20), measured TIMESTAMP(6), auto CHAR(1), updated TIMESTAMP(6))");
@@ -64,9 +72,11 @@ class ObservationGatewayTest {
         gateway = selectChannel("first");
     }
 
-    private ObservationGateway selectChannel(String channel) {
+    private ObservationGateway selectChannel(String channel) { return selectChannel(channel, 20_000); }
+
+    private ObservationGateway selectChannel(String channel, int rows) {
         var props = new GatewayProperties(channel, Map.of("test-source", new GatewayProperties.Source(
-                "jdbc:mariadb://test.invalid:3306/test", "fake-user", "test-value", "vendor", Set.of("observations_a", "observations_b"))));
+                "jdbc:mariadb://test.invalid:3306/test", "fake-user", "test-value", "vendor", Set.of("observations_a", "observations_b"))), rows);
         var connection = new GatewaySource(props) {
             @Override Connection connect(String url, Properties credentials) throws SQLException {
                 return sourceDb.getConnection();
@@ -85,7 +95,7 @@ class ObservationGatewayTest {
         var first = mappingA();
         var other = new ObservationMapping("second", "test-source", "observations_b", "record_no", "encounter_key",
                 "metric_code", "value_text", "unit_code", "event_time", "input_type", "changed", START);
-        assertEquals(1, gateway.preview(other).get("sampleRows"));
+        assertEquals(1, gateway.preview(other).accepted());
         gateway.save(other, "tester");
         gateway.publish("second", 1, "tester");
         assertEquals(1, selectChannel("second").execute(task("20261207")).loadedCount());
@@ -95,6 +105,7 @@ class ObservationGatewayTest {
         assertTrue(gateway.lineage().stream().noneMatch(row -> row.mapping().channelCode().equals("first")));
         gateway.publish("first", 1, "tester");
         assertTrue(gateway.execute(task("20261208")).balanced());
+        target.update("INSERT INTO labtest.job_etl_task VALUES ('20261208','etl_fact_observation','failed','0')");
         gateway.save(first, "tester");
         gateway.publish("first", 2, "tester");
 
@@ -108,6 +119,7 @@ class ObservationGatewayTest {
         assertEquals(2, detail.get("revision"));
         assertEquals(1, detail.get("runRevision"));
         assertEquals("20261208", detail.get("batch"));
+        assertEquals("失败", detail.get("factStatus"));
         assertFalse(nodes.stream().anyMatch(n -> "src:patient_observe_module_item_record".equals(n.get("id"))));
         @SuppressWarnings("unchecked")
         var edges = (List<Map<String,Object>>) payload.get("edges");
@@ -153,6 +165,28 @@ class ObservationGatewayTest {
     }
 
     @Test
+    void sourceChoicesExplainWhyUnavailableAndExposeActualQueryColumns() {
+        target.update("INSERT INTO labtest.job_datasource VALUES ('registered','未绑定','DM8','SOURCE','1','0'),"
+                + " ('disabled','已停用','DM8','SOURCE','0','0'),"
+                + " ('oracle','Oracle 登记','ORACLE','SOURCE','1','0'),"
+                + " ('research','科研目标','DM8','RESEARCH','1','0')");
+        assertEquals(Map.of("test-source", "READY", "registered", "UNBOUND", "disabled", "DISABLED",
+                        "oracle", "UNSUPPORTED"), gateway.sources().stream().collect(java.util.stream.Collectors.toMap(
+                row -> row.get("code"), row -> row.get("state"))));
+
+        var columns = gateway.columns("test-source", "observations_a");
+        assertTrue(columns.stream().anyMatch(c -> "updated".equalsIgnoreCase(c.name()) && "time".equals(c.role())));
+        assertTrue(columns.stream().anyMatch(c -> "id".equalsIgnoreCase(c.name()) && "key".equals(c.role())));
+        assertThrows(IllegalArgumentException.class, () -> gateway.columns("test-source", "not_approved"));
+        assertThrows(IllegalArgumentException.class, () -> gateway.columns("disabled", "observations_a"));
+        var queries = gateway.queries(mappingA());
+        assertTrue(queries.get("preview").initialSql().contains("FROM vendor.observations_a WHERE updated >= ?"));
+        assertTrue(queries.get("preview").initialSql().endsWith("LIMIT 21"));
+        assertTrue(queries.get("run").continuationSql().contains("updated = ? AND id > ?"));
+        assertEquals(START.toString(), queries.get("run").initialParameter());
+    }
+
+    @Test
     void rollsBackStageRowsWhenRunAndCursorCannotCommit() {
         fixtureA(1, "1");
         gateway.save(mappingA(), "tester");
@@ -164,6 +198,54 @@ class ObservationGatewayTest {
         assertEquals(0, target.queryForObject("SELECT COUNT(*) FROM " + STG, Integer.class));
         assertEquals("FAILED", gateway.history("first", 10).getFirst().status());
         assertEquals(1, gateway.execute(task("20261209")).loadedCount());
+    }
+
+    @Test
+    void diagnosesEmptyFilteredAndAmbiguousSamplesBeforePublishing() {
+        gateway.save(mappingA(), "tester");
+        assertEquals(0, gateway.preview(mappingA()).sampleRows());
+        assertThrows(IllegalArgumentException.class, () -> gateway.publish("first", 1, "tester"));
+
+        fixtureA(1, "1");
+        input.update("UPDATE vendor.observations_a SET metric = 'WRONG_CODE'");
+        assertEquals(1, gateway.preview(mappingA()).filtered());
+        assertThrows(IllegalArgumentException.class, () -> gateway.publish("first", 1, "tester"));
+
+        input.update("UPDATE vendor.observations_a SET metric = 'HR'");
+        target.update("INSERT INTO labtest.dim_stay VALUES (3,1,3,'103',?,NULL,'0')", START);
+        assertEquals(1, gateway.preview(mappingA()).quarantined());
+        assertThrows(IllegalArgumentException.class, () -> gateway.publish("first", 1, "tester"));
+    }
+
+    @Test
+    void preservesUuidSourceKeyAndProducesFactCompatibleRecordKey() {
+        String rawKey = "b3f3096e-6bc9-41f8-ac1a-4173ad7bcf93";
+        input.execute("ALTER TABLE vendor.observations_b ALTER COLUMN record_no VARCHAR(96)");
+        input.update("INSERT INTO vendor.observations_b VALUES (?,205,'HR','91','bpm',?, '0', ?)", rawKey, START, START);
+        var mapping = new ObservationMapping("first", "test-source", "observations_b", "record_no", "encounter_key",
+                "metric_code", "value_text", "unit_code", "event_time", "input_type", "changed", START);
+        assertEquals(1, gateway.preview(mapping).accepted());
+        gateway.save(mapping, "tester");
+        gateway.publish("first", 1, "tester");
+        assertEquals(1, gateway.execute(task("20261208")).loadedCount());
+        assertEquals(rawKey, target.queryForObject("SELECT gateway_record_key FROM " + STG, String.class));
+        assertEquals(ObservationGateway.recordKey("first", rawKey),
+                target.queryForObject("SELECT src_record_id FROM " + STG, String.class));
+        assertNotEquals(ObservationGateway.recordKey("second", rawKey), ObservationGateway.recordKey("first", rawKey));
+    }
+
+    @Test
+    void readsMultiplePagesAndResumesAtTheExactCommittedCursor() {
+        gateway = selectChannel("first", ObservationGateway.PAGE_SIZE + 5);
+        input.update("INSERT INTO vendor.observations_a SELECT X,103,'HR','80','bpm',?,'1',? FROM SYSTEM_RANGE(1,2010)",
+                START, START.plusNanos(123_456_000));
+        gateway.save(mappingA(), "tester");
+        gateway.publish("first", 1, "tester");
+        assertEquals(2005, gateway.execute(task("20261208")).loadedCount());
+        assertTrue(gateway.history("first", 1).getFirst().more());
+        assertEquals(5, gateway.execute(task("20261209")).loadedCount());
+        assertFalse(gateway.history("first", 1).getFirst().more());
+        assertEquals(2010, target.queryForObject("SELECT COUNT(DISTINCT src_record_id) FROM " + STG, Integer.class));
     }
 
     private static ObservationMapping mappingA() {
