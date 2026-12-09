@@ -29,7 +29,7 @@ import java.util.Map;
  * <ul>
  *   <li>账号与审计 —— 仅 ADMIN；</li>
  *   <li>课题成员 —— ADMIN 或该课题的 PI/CO_PI（不能管别人的课题）；</li>
- *   <li>数据集授权 —— ADMIN，或对它有 EDIT 级别的人（即课题 PI）。</li>
+ *   <li>数据集授权 —— ADMIN 或所属课题负责人；EDIT 本身不允许管理授权。</li>
  * </ul>
  * 只判「是不是 PI」是不够的：任意 PI 能给对方课题加成员，等于项目级授权形同虚设。
  */
@@ -77,7 +77,9 @@ public class UserController {
                                              @RequestBody Map<String, Object> body,
                                              HttpServletRequest req) {
         AuthService.Session s = requireAdmin(req);
-        return users.resetPassword(username, str(body, "password"), s.user(), clientIp(req));
+        Map<String, Object> result = users.resetPassword(username, str(body, "password"), s.user(), clientIp(req));
+        if (Boolean.TRUE.equals(result.get("ok"))) auth.invalidateUser(username);
+        return result;
     }
 
     // ---------------- 课题成员 ----------------
@@ -105,6 +107,21 @@ public class UserController {
                                             HttpServletRequest req) {
         AuthService.Session s = requireProjectManager(req, code);
         return users.removeMember(code, username, s.user(), clientIp(req));
+    }
+
+    @PutMapping("/projects/{code}/members/{username}")
+    public Map<String, Object> updateMember(@PathVariable String code, @PathVariable String username,
+                                           @RequestBody Map<String, Object> body, HttpServletRequest req) {
+        AuthService.Session s = requireProjectManager(req, code);
+        return users.updateMember(code, username, str(body, "memberRole"), s.user(), clientIp(req));
+    }
+
+    @GetMapping("/roles")
+    public Map<String, Object> roles(HttpServletRequest req) {
+        requireAdmin(req);
+        return Map.of("rows", RolePolicy.ROLES.stream().map(role -> Map.of(
+                "role", role, "label", RolePolicy.label(role),
+                "capabilities", RolePolicy.capabilities(role))).toList());
     }
 
     // ---------------- 数据集授权 ----------------
@@ -205,26 +222,11 @@ public class UserController {
         if ("ADMIN".equals(RolePolicy.normalize(s.role()))) {
             return s;
         }
-        if (!RolePolicy.can(s.role(), RolePolicy.Capability.ACL_MANAGE)) {
+        if (!users.canManageProject(projectCode, s.user(), s.role())) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN,
                     "只有管理员或本课题负责人可以管理成员与授权");
         }
-        Map<String, Object> members = users.listMembers(projectCode);
-        @SuppressWarnings("unchecked")
-        java.util.List<Map<String, Object>> rows =
-                (java.util.List<Map<String, Object>>) members.get("rows");
-        if (rows != null) {
-            for (Map<String, Object> r : rows) {
-                if (s.user().equals(r.get("username"))) {
-                    Object mr = r.get("memberRole");
-                    if ("PI".equals(mr) || "CO_PI".equals(mr)) {
-                        return s;
-                    }
-                }
-            }
-        }
-        throw new ResponseStatusException(HttpStatus.FORBIDDEN,
-                "只有本课题负责人可以管理成员与授权");
+        return s;
     }
 
     private void requireProjectVisible(HttpServletRequest req, String projectCode) {
@@ -232,28 +234,18 @@ public class UserController {
         if ("ADMIN".equals(RolePolicy.normalize(s.role()))) {
             return;
         }
-        java.util.Set<String> visible = users.visibleProjects(s.user(), s.role());
-        if (visible == null) {
-            return;
-        }
-        // visible 为空表示「没有配置成员的课题对全员可见」，此时不做限制：
-        // 与 datasetAccess 的第 4 条保持同一口径，避免「列表能看见、成员看不了」
-        if (!visible.isEmpty() && !visible.contains(projectCode)) {
-            Map<String, Object> members = users.listMembers(projectCode);
-            if (Boolean.TRUE.equals(members.get("configured"))) {
-                throw new ResponseStatusException(HttpStatus.FORBIDDEN, "无权查看该课题");
-            }
+        if (!UserService.atLeast(users.projectAccess(projectCode, s.user(), s.role()), "READ")) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "无权查看该课题");
         }
     }
 
-    /** 对数据集有 EDIT 级别的人才能改它的授权；ADMIN 直接放行 */
+    /** 仅管理员或所属课题负责人可管理授权，编辑者不能据此扩权。 */
     private AuthService.Session requireDatasetManager(HttpServletRequest req, String datasetCode) {
         AuthService.Session s = session(req);
         if ("ADMIN".equals(RolePolicy.normalize(s.role()))) {
             return s;
         }
-        String level = users.datasetAccess(datasetCode, s.user(), s.role());
-        if (!UserService.atLeast(level, "EDIT")) {
+        if (!users.canManageDataset(datasetCode, s.user(), s.role())) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN,
                     "只有管理员或数据集所属课题的负责人可以管理授权");
         }

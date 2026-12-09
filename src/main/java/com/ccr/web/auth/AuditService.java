@@ -21,14 +21,9 @@ import java.util.Map;
 /**
  * 操作审计。
  *
- * <p><b>为什么写失败不抛异常：</b>审计是旁路证据，不是业务前置条件。
- * 若 INSERT 审计失败就让「建账号」失败，结果是一条审计记录丢失时，
- * 管理员连账号都建不出来 —— 而真正的原因（表空间满、锁超时）反而被
- * 业务错误盖住。故这里记 ERROR 日志后继续，由运维从日志补齐。
- *
- * <p><b>例外是导出：</b>{@code ExportService} 采用「审计写不进去就不导」，
- * 因为「导了但没记录」正是事后无法追溯的那种情况。两者的差别在于：
- * 导出是数据出站，必须留痕；账号管理失败可以重试且日志里有痕迹。
+ * <p>权限变更和研究录入调用 writeRequired，与业务共享事务，审计失败即回滚。
+ * 登录、拒绝访问等旁路事件使用 write；写入失败记 ERROR，不改变原本的拒绝结果。
+ * 导出另由 ExportService 强制留痕。
  *
  * <p><b>为什么不复用 research_export：</b>那张表的粒度是「一次数据出站」，
  * 有导出码、接收方、用途、脱敏说明。账号、成员、授权这些动作没有文件产出，
@@ -100,6 +95,33 @@ public class AuditService {
         }
     }
 
+    /** 与业务写入共享事务；审计失败时不允许研究录入成功而没有追溯记录。 */
+    public void writeRequired(Connection c, String actor, String role, String action,
+                               String kind, String target, String detail, String ip) throws SQLException {
+        if (role == null) {
+            try (PreparedStatement lookup = c.prepareStatement("SELECT role FROM " + db
+                    + ".job_sys_user WHERE username = ? AND del_flag = '0'")) {
+                lookup.setString(1, actor);
+                try (ResultSet rs = lookup.executeQuery()) { if (rs.next()) role = rs.getString(1); }
+            }
+        }
+        String sql = "INSERT INTO " + db + ".job_audit_log"
+                + " (actor,actor_role,action,target_type,target_code,detail,client_ip,result,del_flag,create_by,create_time)"
+                + " VALUES (?,?,?,?,?,?,?,'SUCCESS','0',?,?)";
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, truncate(actor, 64));
+            ps.setString(2, truncate(role, 32));
+            ps.setString(3, truncate(action, 64));
+            ps.setString(4, truncate(kind, 32));
+            ps.setString(5, truncate(target, 128));
+            ps.setString(6, truncate(detail, 2000));
+            ps.setString(7, truncate(ip, 64));
+            ps.setString(8, truncate(actor, 32));
+            ps.setString(9, LocalDateTime.now().format(TS));
+            ps.executeUpdate();
+        }
+    }
+
     /** 审计列表。仅 ADMIN 可调，鉴权在 Controller 层 */
     public Map<String, Object> list(String actor, String action, String result, int limit) {
         StringBuilder sql = new StringBuilder(
@@ -158,16 +180,16 @@ public class AuditService {
     /** 最近动作码去重，供前端筛选下拉。固定清单即可，不必查库 */
     public List<String> actions() {
         return List.of("USER_CREATE", "USER_UPDATE", "USER_DISABLE", "PASSWORD_RESET",
-                "MEMBER_ADD", "MEMBER_REMOVE", "ACL_GRANT", "ACL_REVOKE",
+                "MEMBER_ADD", "MEMBER_UPDATE", "MEMBER_REMOVE", "ACL_GRANT", "ACL_REVOKE",
                 "PROJECT_UPDATE", "PROJECT_DELETE", "DATASET_DELETE",
-                "EXPORT", "PACK_CREATE", "LOGIN", "LOGIN_FAIL",
+                "EXPORT", "PACK_CREATE", "LOGIN", "LOGIN_FAIL", "LOGOUT",
                 // 伦理与方案（2026-12-08）。这两个码与 PROJECT_UPDATE 的分工：
                 // PROJECT_UPDATE 记「课题的日常字段变了」，
                 // ETHICS_UPDATE 记「合规凭据变了」——批件号与伦理状态是
                 // 课题能否对外发数据的依据，它们变了意味着合规状态变了，
                 // 不能只混在「改了个课题名」里，否则审计要逐条读 detail 才知道
                 // 有没有动过伦理。
-                "ETHICS_UPDATE", "ETHICS_REVISION_ADD");
+                "ETHICS_UPDATE", "ETHICS_REVISION_ADD", "ACCESS_DENIED", "ENTRY_CREATE", "ENTRY_UPDATE");
     }
 
     /**

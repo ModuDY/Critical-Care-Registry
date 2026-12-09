@@ -28,6 +28,9 @@ public class WebConfig implements WebMvcConfigurer {
 
     private final AuthInterceptor authInterceptor;
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.ccr.web.auth.ResourceAccessInterceptor resourceAccess;
+
     public WebConfig(AuthInterceptor authInterceptor) {
         this.authInterceptor = authInterceptor;
     }
@@ -37,6 +40,7 @@ public class WebConfig implements WebMvcConfigurer {
         registry.addInterceptor(authInterceptor)
                 .addPathPatterns("/**")
                 .excludePathPatterns("/css/**", "/js/**", "/img/**");
+        if (resourceAccess != null) registry.addInterceptor(resourceAccess).addPathPatterns("/**");
     }
 
     /**

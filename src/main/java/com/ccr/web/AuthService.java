@@ -183,6 +183,17 @@ public class AuthService {
             sessions.remove(token);
             return null;
         }
+        // 每次请求读取账号现值：停用、降权和删除不能等待八小时会话到期。
+        if (registry != null) {
+            Account current = loadAccount(s.user());
+            if (current == null) {
+                sessions.remove(token);
+                return null;
+            }
+            Session refreshed = new Session(s.user(), current.displayName(), current.role(), s.expireAt());
+            // 若查询期间发生退出或重置口令，不得用旧请求把已撤销会话重新放回。
+            return sessions.computeIfPresent(token, (key, existing) -> refreshed);
+        }
         return s;
     }
 
@@ -190,6 +201,10 @@ public class AuthService {
         if (token != null) {
             sessions.remove(token);
         }
+    }
+
+    public void invalidateUser(String username) {
+        sessions.entrySet().removeIf(entry -> entry.getValue().user().equals(username));
     }
 
     /** 当前有效会话数，供 /api/auth/status 自检用 */

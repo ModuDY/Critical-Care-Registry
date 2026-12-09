@@ -123,10 +123,10 @@ public class UserService {
         if (password == null || password.length() < MIN_PWD) {
             return err("口令至少 " + MIN_PWD + " 位");
         }
-        String r = RolePolicy.normalize(role);
-        if (!RolePolicy.ROLES.contains(r)) {
+        if (!validRole(role)) {
             return err("角色不合法：" + role);
         }
+        String r = RolePolicy.normalize(role);
         if (exists(name)) {
             return err("账号已存在（若为已停用账号，请改为启用而不是重建）：" + name);
         }
@@ -142,13 +142,12 @@ public class UserService {
             ps.setString(4, r);
             ps.setString(5, actor);
             ps.setString(6, LocalDateTime.now().format(TS));
-            ps.executeUpdate();
+            change(c, ps::executeUpdate, actor, "USER_CREATE", "USER", name,
+                    "角色=" + r, ip);
         } catch (SQLException | IllegalStateException e) {
             log.error("建账号失败 {}：{}", name, e.getMessage());
             return err("写入失败：" + e.getMessage());
         }
-        audit.write(actor, null, "USER_CREATE", "USER", name,
-                "角色=" + r + " 显示名=" + displayName, ip, AuditService.SUCCESS);
         return ok("已创建账号 " + name);
     }
 
@@ -164,6 +163,9 @@ public class UserService {
         Map<String, Object> current = loadUser(name);
         if (current == null) {
             return err("账号不存在：" + name);
+        }
+        if (role != null && !role.isBlank() && !validRole(role)) {
+            return err("角色不合法：" + role);
         }
         String newRole = role == null || role.isBlank()
                 ? String.valueOf(current.get("role")) : RolePolicy.normalize(role);
@@ -197,15 +199,12 @@ public class UserService {
             ps.setString(4, actor);
             ps.setString(5, LocalDateTime.now().format(TS));
             ps.setString(6, name);
-            ps.executeUpdate();
+            change(c, ps::executeUpdate, actor, "ACTIVE".equals(newStatus) ? "USER_UPDATE" : "USER_DISABLE",
+                    "USER", name, "角色 " + current.get("role") + " -> " + newRole
+                            + "，状态 " + current.get("status") + " -> " + newStatus, ip);
         } catch (SQLException | IllegalStateException e) {
             return err("更新失败：" + e.getMessage());
         }
-        String action = "ACTIVE".equals(newStatus) ? "USER_UPDATE" : "USER_DISABLE";
-        audit.write(actor, null, action, "USER", name,
-                "角色 " + current.get("role") + " -> " + newRole
-                        + "，状态 " + current.get("status") + " -> " + newStatus, ip,
-                AuditService.SUCCESS);
         return ok("已更新 " + name);
     }
 
@@ -227,11 +226,10 @@ public class UserService {
             ps.setString(2, actor);
             ps.setString(3, LocalDateTime.now().format(TS));
             ps.setString(4, name);
-            ps.executeUpdate();
+            change(c, ps::executeUpdate, actor, "PASSWORD_RESET", "USER", name, null, ip);
         } catch (SQLException | IllegalStateException e) {
             return err("重置失败：" + e.getMessage());
         }
-        audit.write(actor, null, "PASSWORD_RESET", "USER", name, null, ip, AuditService.SUCCESS);
         return ok("已重置 " + name + " 的口令");
     }
 
@@ -264,16 +262,16 @@ public class UserService {
             m.put("note", e.getMessage());
         }
         m.put("rows", rows);
-        // 前端要据此提示「未配置 = 全员可见」。不返回这个布尔，
-        // 管理员会以为自己已经把课题锁住了，实际一条成员都没有
-        m.put("configured", !rows.isEmpty());
+        // 包含已移除成员的历史；撤销全部成员不等于从未配置过权限。
+        m.put("configured", configuredProjects().contains(projectCode));
         return m;
     }
 
     public Map<String, Object> addMember(String projectCode, String username, String memberRole,
                                          String actor, String ip) {
+        if (!resourceExists("research_project", "project_code", projectCode)) return err("课题不存在或已删除");
         String role = memberRole == null || memberRole.isBlank() ? "RA" : memberRole.trim().toUpperCase();
-        if (!List.of("PI", "CO_PI", "RA", "ANALYST", "VIEWER").contains(role)) {
+        if (!List.of("PI", "CO_PI", "RA", "ANALYST", "VIEWER", "ENTERER").contains(role)) {
             return err("项目角色不合法：" + memberRole);
         }
         // 前后空白一律在入口去掉：下面既要按它做唯一键查找，又要把它写进
@@ -335,7 +333,8 @@ public class UserService {
                     ps.setString(3, when);
                     ps.setString(4, projectCode);
                     ps.setString(5, who);
-                    ps.executeUpdate();
+                    change(c, ps::executeUpdate, actor, "MEMBER_ADD", "PROJECT", projectCode,
+                            "成员=" + who + " 项目角色=" + role, ip);
                 }
             } else {
                 try (PreparedStatement ps = c.prepareStatement(sql)) {
@@ -344,7 +343,8 @@ public class UserService {
                     ps.setString(3, role);
                     ps.setString(4, actor);
                     ps.setString(5, when);
-                    ps.executeUpdate();
+                    change(c, ps::executeUpdate, actor, "MEMBER_ADD", "PROJECT", projectCode,
+                            "成员=" + who + " 项目角色=" + role, ip);
                 }
             }
         } catch (SQLException e) {
@@ -355,8 +355,6 @@ public class UserService {
             }
             return err("写入失败：" + e.getMessage());
         }
-        audit.write(actor, null, "MEMBER_ADD", "PROJECT", projectCode,
-                "成员=" + who + " 项目角色=" + role, ip, AuditService.SUCCESS);
         // 成员新增 → 通知。接收人由规则决定（030 里没有为此事件种规则，
         // 需要"新人进组告诉 PI"的院方在页面上加一条即可，不必改代码）。
         // bizCode 用「课题+成员」：同一个人被移除再加回来应当再通知一次，
@@ -397,15 +395,14 @@ public class UserService {
             ps.setString(2, LocalDateTime.now().format(TS));
             ps.setString(3, projectCode);
             ps.setString(4, username);
-            n = ps.executeUpdate();
+            n = change(c, ps::executeUpdate, actor, "MEMBER_REMOVE", "PROJECT", projectCode,
+                    "成员=" + username, ip);
         } catch (SQLException | IllegalStateException e) {
             return err("移除失败：" + e.getMessage());
         }
         if (n == 0) {
             return err("该账号不是本项目成员");
         }
-        audit.write(actor, null, "MEMBER_REMOVE", "PROJECT", projectCode, "成员=" + username,
-                ip, AuditService.SUCCESS);
         return ok("已移除成员 " + username);
     }
 
@@ -443,6 +440,7 @@ public class UserService {
 
     public Map<String, Object> grantAcl(String datasetCode, String granteeType, String grantee,
                                         String accessLevel, String actor, String ip) {
+        if (!resourceExists("research_dataset", "dataset_code", datasetCode)) return err("数据集不存在或已删除");
         String type = granteeType == null ? "USER" : granteeType.trim().toUpperCase();
         if (!"USER".equals(type) && !"ROLE".equals(type)) {
             return err("授权对象类型只能是 USER 或 ROLE");
@@ -457,6 +455,10 @@ public class UserService {
         }
         if ("USER".equals(type) && loadUser(who) == null) {
             return err("账号不存在：" + who);
+        }
+        if ("ROLE".equals(type)) {
+            if (!validRole(who)) return err("角色不合法：" + who);
+            who = RolePolicy.normalize(who);
         }
         // 唯一键 uq_research_dataset_acl(dataset_code, grantee_type, grantee) **不含 del_flag**，
         // 所以不能「先软删再插入」：连接未关自动提交，UPDATE 一提交，旧行仍占着
@@ -509,7 +511,8 @@ public class UserService {
                     ps.setString(6, datasetCode);
                     ps.setString(7, type);
                     ps.setString(8, who);
-                    ps.executeUpdate();
+                    change(c, ps::executeUpdate, actor, "ACL_GRANT", "DATASET", datasetCode,
+                            type + "=" + who + " 级别=" + level, ip);
                 }
             } else {
                 // 走到这里说明这个键从来没被授予过。两个实例同时首次授予同一个键
@@ -524,19 +527,22 @@ public class UserService {
                     ps.setString(6, now);
                     ps.setString(7, actor);
                     ps.setString(8, now);
-                    ps.executeUpdate();
+                    change(c, ps::executeUpdate, actor, "ACL_GRANT", "DATASET", datasetCode,
+                            type + "=" + who + " 级别=" + level, ip);
                 }
             }
         } catch (SQLException | IllegalStateException e) {
             return err("授权失败：" + e.getMessage());
         }
-        audit.write(actor, null, "ACL_GRANT", "DATASET", datasetCode,
-                type + "=" + who + " 级别=" + level, ip, AuditService.SUCCESS);
         return ok("已授权 " + who + " 为 " + level);
     }
 
     public Map<String, Object> revokeAcl(String datasetCode, String granteeType, String grantee,
                                          String actor, String ip) {
+        String type = granteeType == null ? "" : granteeType.trim().toUpperCase(java.util.Locale.ROOT);
+        if (!List.of("USER", "ROLE").contains(type)) return err("授权对象类型只能是 USER 或 ROLE");
+        if (grantee == null || grantee.isBlank()) return err("授权对象不能为空");
+        String who = "ROLE".equals(type) ? RolePolicy.normalize(grantee) : grantee.trim();
         String sql = "UPDATE " + db + ".research_dataset_acl SET del_flag = '1',"
                 + " del_by = ?, del_time = ? WHERE dataset_code = ?"
                 + " AND grantee_type = ? AND grantee = ? AND del_flag = '0'";
@@ -546,17 +552,16 @@ public class UserService {
             ps.setString(1, actor);
             ps.setString(2, LocalDateTime.now().format(TS));
             ps.setString(3, datasetCode);
-            ps.setString(4, granteeType);
-            ps.setString(5, grantee);
-            n = ps.executeUpdate();
+            ps.setString(4, type);
+            ps.setString(5, who);
+            n = change(c, ps::executeUpdate, actor, "ACL_REVOKE", "DATASET", datasetCode,
+                    type + "=" + who, ip);
         } catch (SQLException | IllegalStateException e) {
             return err("撤销失败：" + e.getMessage());
         }
         if (n == 0) {
             return err("没有这条授权记录");
         }
-        audit.write(actor, null, "ACL_REVOKE", "DATASET", datasetCode,
-                granteeType + "=" + grantee, ip, AuditService.SUCCESS);
         return ok("已撤销授权");
     }
 
@@ -565,70 +570,57 @@ public class UserService {
     // ================================================================
 
     /**
-     * 某账号对某数据集的访问级别。
-     *
-     * @return EDIT / EXPORT / READ，无权限返回 null
-     *
-     * <p><b>判定顺序（三层，后层只在前层没有结论时才生效）：</b>
-     * <ol>
-     *   <li>ADMIN 直接 EDIT；</li>
-     *   <li>数据集显式授权（先 USER 后 ROLE）—— 授权是加法，不会被下层覆盖；</li>
-     *   <li>按所属课题的成员角色继承：PI/CO_PI→EDIT，RA/ANALYST→EXPORT，VIEWER→READ；</li>
-     *   <li>课题已删（{@code del_flag='1'}）或课题行不存在 → 拒绝（null），
-     *       <b>不落到第 5 条</b>；</li>
-     *   <li>数据集无所属课题、或课题尚未配置成员 → 对已登录用户开放 READ。</li>
-     * </ol>
-     * 第 5 条是存量兼容：升级前所有数据集都没有 ACL，也没有成员表。
-     * 若默认拒绝，升级当天全部数据集对所有人消失。
-     *
-     * <p><b>第 4 条为什么必须单列</b>：课题删除时会把成员行一并软删
-     * （见 {@code ProjectService.delete}），软删之后该课题的
-     * {@code research_project_member} 一条有效记录都不剩 —— 若不做这一条，
-     * 第 5 条「还没配成员的课题对全员开放」就会命中，于是
-     * <b>删课题这个收权动作反而把它的数据集从「仅成员可见」放大成「全员可读」</b>。
-     * 这个方向与 {@link #datasetAccess} 的降级原则（读不到就放行读）不同：
-     * 那里是「判不了」，这里是「判得很清楚 —— 依据已经被删掉了」。
-     * 显式 ACL（第 2 条）仍然优先：管理员给某人的授权是加法，不会因课题删除失效。
+     * 显式 ACL 优先；有 ACL 历史但无有效匹配即拒绝。
+     * 无 ACL 历史时按所属项目继承。独立数据集默认私有，权限库异常拒绝访问。
+     * 录入员不能读取分析资产；角色能力还需由调用入口独立校验。
      */
     public String datasetAccess(String datasetCode, String username, String role) {
+        if (datasetCode == null || datasetCode.isBlank()) return null;
         if ("ADMIN".equals(RolePolicy.normalize(role))) {
             return "EDIT";
         }
+        // 录入能力与读取分析资产分离，ACL 也不能提升角色的操作上限。
+        if ("ENTERER".equals(RolePolicy.normalize(role))) return null;
         try (Connection c = registry.getResearch().getConnection()) {
+            String projectCode;
+            try (PreparedStatement ps = c.prepareStatement("SELECT project_code FROM " + db
+                    + ".research_dataset WHERE dataset_code = ? AND del_flag = '0'")) {
+                ps.setString(1, datasetCode);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (!rs.next()) return null;
+                    projectCode = rs.getString(1);
+                }
+            }
             String acl = "SELECT grantee_type, grantee, access_level FROM "
                     + db + ".research_dataset_acl WHERE dataset_code = ? AND del_flag = '0'";
-            String best = null;
+            String userLevel = null;
+            String roleLevel = null;
             try (PreparedStatement ps = c.prepareStatement(acl)) {
                 ps.setString(1, datasetCode);
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) {
                         String type = rs.getString("grantee_type");
                         String who = rs.getString("grantee");
-                        boolean hit = ("USER".equals(type) && username != null && username.equals(who))
-                                || ("ROLE".equals(type) && RolePolicy.normalize(role).equals(who));
-                        if (hit) {
-                            best = maxLevel(best, rs.getString("access_level"));
+                        if ("USER".equals(type) && username != null && username.equals(who)) {
+                            userLevel = maxLevel(userLevel, rs.getString("access_level"));
+                        } else if ("ROLE".equals(type) && RolePolicy.normalize(role).equals(who)) {
+                            roleLevel = maxLevel(roleLevel, rs.getString("access_level"));
                         }
                     }
                 }
             }
-            if (best != null) {
-                return best;
-            }
-
-            String prj = "SELECT project_code FROM " + db + ".research_dataset"
-                    + " WHERE dataset_code = ? AND del_flag = '0'";
-            String projectCode = null;
-            try (PreparedStatement ps = c.prepareStatement(prj)) {
+            if (userLevel != null) return userLevel;
+            if (roleLevel != null) return roleLevel;
+            // 配置过 ACL 即进入显式授权模式；撤销最后一条也不能恢复继承。
+            try (PreparedStatement ps = c.prepareStatement("SELECT 1 FROM " + db
+                    + ".research_dataset_acl WHERE dataset_code = ?")) {
                 ps.setString(1, datasetCode);
                 try (ResultSet rs = ps.executeQuery()) {
-                    if (rs.next()) {
-                        projectCode = rs.getString(1);
-                    }
+                    if (rs.next()) return null;
                 }
             }
             if (projectCode == null || projectCode.isBlank()) {
-                return "READ";
+                return null;
             }
             // 第 4 条：课题已删就直接拒绝，不往第 5 条「未配置成员即开放只读」落。
             // 判据是「数据集挂着的那个课题还在不在」——课题目录是这张表的
@@ -667,7 +659,7 @@ public class UserService {
                 }
             }
             String any = "SELECT COUNT(*) FROM " + db + ".research_project_member"
-                    + " WHERE project_code = ? AND del_flag = '0'";
+                    + " WHERE project_code = ?";
             try (PreparedStatement ps = c.prepareStatement(any)) {
                 ps.setString(1, projectCode);
                 try (ResultSet rs = ps.executeQuery()) {
@@ -679,16 +671,14 @@ public class UserService {
             }
             return null;
         } catch (SQLException | IllegalStateException e) {
-            // 判定不了就放行读、拒绝写：读不到是「页面空白」，判错方向是「数据外泄」，
-            // 两者的代价不对等
-            log.warn("数据集访问判定失败，降级为只读（dataset={}）：{}", datasetCode, e.getMessage());
-            return "READ";
+            log.warn("数据集访问判定失败，拒绝访问（dataset={}）：{}", datasetCode, e.getMessage());
+            return null;
         }
     }
 
     /** 是否至少具备某级别。EDIT > EXPORT > READ */
     public static boolean atLeast(String actual, String required) {
-        return rank(actual) >= rank(required) && rank(actual) > 0;
+        return rank(required) > 0 && rank(actual) >= rank(required);
     }
 
     private static int rank(String level) {
@@ -801,7 +791,7 @@ public class UserService {
     public Set<String> configuredProjects() {
         Set<String> codes = new LinkedHashSet<>();
         String sql = "SELECT DISTINCT project_code FROM " + db + ".research_project_member"
-                + " WHERE del_flag = '0'";
+                + " WHERE project_code IS NOT NULL";
         try (Connection c = registry.getResearch().getConnection();
              Statement st = c.createStatement();
              ResultSet rs = st.executeQuery(sql)) {
@@ -809,9 +799,8 @@ public class UserService {
                 codes.add(rs.getString(1));
             }
         } catch (SQLException | IllegalStateException e) {
-            // 查不到就当作「全部未配置」：宁可多给可见性，也不要一次查询失败
-            // 让所有课题对所有人消失
-            return new LinkedHashSet<>();
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE, "权限配置暂不可用，请稍后重试");
         }
         return codes;
     }
@@ -833,8 +822,146 @@ public class UserService {
                 }
             }
         } catch (SQLException | IllegalStateException e) {
-            return null;
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE, "权限配置暂不可用，请稍后重试");
         }
         return codes;
+    }
+
+    private static boolean validRole(String role) {
+        if (role == null) return false;
+        String value = role.trim().toUpperCase(java.util.Locale.ROOT);
+        return RolePolicy.ROLES.contains(value) || "RESEARCHER".equals(value);
+    }
+
+    private boolean resourceExists(String table, String key, String code) {
+        // 表名和列名仅来自本类两个固定调用点，用户输入只进入绑定参数。
+        try (Connection c = registry.getResearch().getConnection();
+             PreparedStatement ps = c.prepareStatement("SELECT 1 FROM " + db + "." + table
+                     + " WHERE " + key + " = ? AND del_flag = '0'")) {
+            ps.setString(1, code);
+            try (ResultSet rs = ps.executeQuery()) { return rs.next(); }
+        } catch (SQLException | IllegalStateException e) {
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE, "权限配置暂不可用，请稍后重试");
+        }
+    }
+
+    /** 项目读兼容存量；写入必须为成员或尚未配置成员的新建项目创建者。 */
+    public String projectAccess(String code, String username, String role) {
+        if ("ADMIN".equals(RolePolicy.normalize(role))) return "EDIT";
+        String sql = "SELECT create_by FROM " + db
+                + ".research_project WHERE project_code = ? AND del_flag = '0'";
+        try (Connection c = registry.getResearch().getConnection()) {
+            String creator;
+            try (PreparedStatement ps = c.prepareStatement(sql)) {
+                ps.setString(1, code);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (!rs.next()) return null;
+                    creator = rs.getString(1);
+                }
+            }
+            try (PreparedStatement ps = c.prepareStatement("SELECT member_role FROM " + db
+                    + ".research_project_member WHERE project_code = ? AND username = ? AND del_flag = '0'")) {
+                ps.setString(1, code);
+                ps.setString(2, username);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) return switch (rs.getString(1)) {
+                        case "PI", "CO_PI", "RA" -> "EDIT";
+                        case "ANALYST" -> "EXPORT";
+                        default -> "READ";
+                    };
+                }
+            }
+            try (PreparedStatement ps = c.prepareStatement("SELECT 1 FROM " + db
+                    + ".research_project_member WHERE project_code = ?")) {
+                ps.setString(1, code);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) return null;
+                }
+            }
+            return username != null && username.equals(creator) ? "EDIT" : "READ";
+        } catch (SQLException | IllegalStateException e) {
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE, "权限配置暂不可用，请稍后重试");
+        }
+    }
+
+    public boolean canManageProject(String code, String username, String role) {
+        if ("ADMIN".equals(RolePolicy.normalize(role))) return true;
+        if (!RolePolicy.can(role, RolePolicy.Capability.ACL_MANAGE)) return false;
+        Map<String, Object> members = listMembers(code);
+        if (Boolean.TRUE.equals(members.get("degraded"))) return false;
+        Object raw = members.get("rows");
+        if (raw instanceof List<?> rows) {
+            for (Object item : rows) {
+                if (item instanceof Map<?, ?> row && username.equals(row.get("username"))) {
+                    return List.of("PI", "CO_PI").contains(row.get("memberRole"));
+                }
+            }
+        }
+        // 无任何成员历史的创建者可完成首次配置。
+        return !Boolean.TRUE.equals(members.get("configured"))
+                && atLeast(projectAccess(code, username, role), "EDIT");
+    }
+
+    public boolean canManageDataset(String code, String username, String role) {
+        if ("ADMIN".equals(RolePolicy.normalize(role))) return true;
+        String project;
+        try (Connection c = registry.getResearch().getConnection();
+             PreparedStatement ps = c.prepareStatement("SELECT project_code FROM " + db
+                     + ".research_dataset WHERE dataset_code = ? AND del_flag = '0'")) {
+            ps.setString(1, code);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) return false;
+                project = rs.getString(1);
+            }
+        } catch (SQLException | IllegalStateException e) {
+            return false;
+        }
+        return project != null && canManageProject(project, username, role);
+    }
+
+    /** 原地降权，不需要先移除成员，因此不会出现临时重新公开或失去管理者的窗口。 */
+    public Map<String, Object> updateMember(String code, String username, String memberRole,
+                                           String actor, String ip) {
+        String role = memberRole == null ? "" : memberRole.trim().toUpperCase(java.util.Locale.ROOT);
+        if (!List.of("PI", "CO_PI", "RA", "ANALYST", "VIEWER", "ENTERER").contains(role)) {
+            return err("项目角色不合法");
+        }
+        try (Connection c = registry.getResearch().getConnection();
+             PreparedStatement ps = c.prepareStatement("UPDATE " + db
+                     + ".research_project_member SET member_role = ?, update_by = ?, update_time = ?"
+                     + " WHERE project_code = ? AND username = ? AND del_flag = '0'")) {
+            ps.setString(1, role);
+            ps.setString(2, actor);
+            ps.setString(3, LocalDateTime.now().format(TS));
+            ps.setString(4, code);
+            ps.setString(5, username);
+            if (change(c, ps::executeUpdate, actor, "MEMBER_UPDATE", "PROJECT", code,
+                    "成员=" + username + " 项目角色=" + role, ip) == 0) return err("该账号不是本项目成员");
+        } catch (SQLException | IllegalStateException e) {
+            return err("成员权限更新失败");
+        }
+        return ok("已更新成员权限");
+    }
+
+    @FunctionalInterface
+    private interface SqlChange { int execute() throws SQLException; }
+
+    /** 权限变更与审计同事务，审计不可写时保留原有授权。 */
+    private int change(Connection c, SqlChange mutation, String actor, String action,
+                       String kind, String target, String detail, String ip) throws SQLException {
+        boolean autoCommit = c.getAutoCommit();
+        c.setAutoCommit(false);
+        try {
+            int count = mutation.execute();
+            if (count > 0) audit.writeRequired(c, actor, null, action, kind, target, detail, ip);
+            c.commit();
+            return count;
+        } catch (SQLException | RuntimeException e) {
+            c.rollback();
+            throw e;
+        } finally { c.setAutoCommit(autoCommit); }
     }
 }

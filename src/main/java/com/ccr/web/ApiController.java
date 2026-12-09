@@ -716,6 +716,17 @@ public class ApiController {
         String name = body.get("datasetName") instanceof String s ? s : null;
         String projectCode = body.get("projectCode") instanceof String p ? p : null;
         String description = body.get("description") instanceof String d ? d : null;
+        if (access != null) {
+            AuthService.Session current = session(req);
+            if (projectCode == null || projectCode.isBlank()) {
+                if (!"ADMIN".equals(RolePolicy.normalize(current.role()))) {
+                    throw new ResponseStatusException(HttpStatus.FORBIDDEN, "构建数据集必须选择有权限的课题");
+                }
+            } else if (!com.ccr.web.auth.UserService.atLeast(
+                    access.projectAccess(projectCode, current.user(), current.role()), "EXPORT")) {
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN, "无权为该课题构建数据集");
+            }
+        }
 
         com.ccr.web.cohort.CohortFilter filter =
                 com.ccr.web.cohort.CohortFilterParser.fromBody(body.get("filter"));

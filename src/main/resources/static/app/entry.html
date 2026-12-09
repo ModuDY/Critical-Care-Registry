@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="color-scheme" content="dark">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <!-- 首帧底色兜底：app.css 未到达时，浏览器要能凭这一条把画布直接画成品牌深色。
+         位置必须在 <link rel=stylesheet> 之前。颜色写死为字面量 #0B1118：
+         :root{--canvas} 定义在 app.css 里，文件没到时变量根本不存在，写 var() 无意义。
+         改色时须同步 app.css 的 --canvas 与此处全部页面，tools/check-inline-canvas.js 会拦住不一致。 -->
+    <style>html{background-color:#0B1118;color-scheme:dark}</style>
+    <title>研究录入 · 重症科研数据平台</title>
+    <link rel="stylesheet" href="/css/app.css?v=7.1">
+</head>
+<body>
+<div class="shell"><main class="main">
+    <div class="page-head"><div><div class="eyebrow">研究管理</div>
+        <h1 class="page-title">研究录入</h1>
+        <p class="page-desc">维护授权课题的研究记录。请使用去标识化研究编号，不填写姓名、证件号或联系电话。</p>
+    </div></div>
+    <div id="notice" role="status"></div>
+    <section class="card">
+        <div class="fgrid"><div class="field w6"><label for="project">课题编码</label>
+            <input id="project" type="text" maxlength="64" required></div>
+            <div class="acts"><button id="load" type="button" class="btn">载入记录</button></div></div>
+    </section>
+    <section class="card">
+        <h2 class="card-title" id="formTitle">新增研究记录</h2>
+        <form id="entryForm" class="fgrid">
+            <div class="field w6"><label for="record">记录编号</label><input id="record" type="text" maxlength="64" required></div>
+            <div class="field w6"><label for="subject">研究对象编号</label><input id="subject" type="text" maxlength="64" required></div>
+            <div class="field w12"><label>研究字段</label>
+                <div id="fields"></div>
+                <button id="addField" class="btn" type="button">添加字段</button>
+                <div class="cell-sub">字段编码以研究方案为准。最多 50 项，每项最多 128 字符；此处不修改临床事实数据。</div>
+            </div>
+            <div class="acts"><button class="btn btn-primary" type="submit" id="save">保存记录</button>
+                <button class="btn" type="button" id="new">新增记录</button></div>
+        </form>
+    </section>
+    <section class="card"><h2 class="card-title">最近记录 <span class="count">最多显示 100 条</span></h2>
+        <div class="table-wrap" id="records"></div></section>
+</main></div>
+<script src="/js/app.js?v=7.2"></script>
+<script>
+(async function () {
+    var session = await CCR.shell('entry');
+    var project = document.getElementById('project');
+    project.value = new URLSearchParams(location.search).get('projectCode') || '';
+    var currentProject = '';
+    var editing = null;
+    var rows = [];
+    var save = document.getElementById('save');
+    function addField(key, value) {
+        var host = document.getElementById('fields');
+        if (host.children.length >= 50) { notice('最多添加 50 个研究字段', true); return; }
+        var row = document.createElement('div');
+        row.className = 'fgrid';
+        row.innerHTML = '<div class="field w4"><label>字段编码</label><input type="text" data-key maxlength="64" required></div>' +
+            '<div class="field w4"><label>值类型</label><select data-type><option value="number">数值</option><option value="text">文字</option><option value="boolean">是 / 否</option><option value="empty">未记录</option></select></div>' +
+            '<div class="field w4"><label>字段值</label><input type="text" data-value maxlength="128"></div>' +
+            '<div class="acts"><button type="button" class="btn" data-remove>移除字段</button></div>';
+        row.querySelector('[data-key]').value = key || '';
+        row.querySelector('[data-type]').value = value === null ? 'empty' : typeof value === 'string' ? 'text' : typeof value === 'boolean' ? 'boolean' : 'number';
+        row.querySelector('[data-value]').value = value == null ? '' : String(value);
+        row.querySelector('[data-remove]').addEventListener('click', function () { row.remove(); });
+        host.appendChild(row);
+    }
+    function fieldValues() {
+        var values = Object.create(null);
+        document.querySelectorAll('#fields > div').forEach(function (row) {
+            var key = row.querySelector('[data-key]').value.trim();
+            var value = row.querySelector('[data-value]').value;
+            var type = row.querySelector('[data-type]').value;
+            if (Object.prototype.hasOwnProperty.call(values, key)) throw new Error('字段编码不能重复：' + key);
+            if (type === 'number') {
+                if (!value.trim() || !Number.isFinite(Number(value))) throw new Error('请填写有效数值：' + key);
+                value = Number(value);
+            } else if (type === 'boolean') {
+                if (!['true', 'false', '是', '否'].includes(value.trim())) throw new Error('是 / 否字段请填写 true、false、是或否');
+                value = ['true', '是'].includes(value.trim());
+            } else if (type === 'empty') value = null;
+            values[key] = value;
+        });
+        return values;
+    }
+    function notice(message, bad) {
+        document.getElementById('notice').innerHTML = '<div class="notice' + (bad ? ' n-bad' : '') + '"><span class="b">' + CCR.escape(message) + '</span></div>';
+    }
+    function reset() {
+        editing = null;
+        document.getElementById('entryForm').reset();
+        document.getElementById('record').disabled = false;
+        document.getElementById('fields').textContent = '';
+        addField('', undefined);
+        document.getElementById('formTitle').textContent = '新增研究记录';
+    }
+    async function load() {
+        currentProject = '';
+        rows = [];
+        document.getElementById('records').textContent = '';
+        reset();
+        if (!project.value.trim()) { notice('请填写课题编码', true); return; }
+        try {
+            var data = await CCR.api('/api/projects/' + encodeURIComponent(project.value.trim()) + '/entries?limit=100');
+            currentProject = project.value.trim();
+            rows = data.rows || [];
+            document.getElementById('records').innerHTML = rows.length ? '<table><thead><tr><th>记录编号</th><th>研究对象</th><th>版本</th><th>修改人</th><th>操作</th></tr></thead><tbody>' + rows.map(function (row, index) {
+                return '<tr><td>' + CCR.escape(row.recordCode) + '</td><td>' + CCR.escape(row.subjectCode) + '</td><td>' + CCR.escape(String(row.revision)) + '</td><td>' + CCR.escape(row.updateBy) + '</td><td><button class="btn" data-edit="' + index + '" type="button">编辑</button></td></tr>';
+            }).join('') + '</tbody></table>' : '<div class="empty">暂无研究记录</div>';
+        } catch (error) { notice(error.detail || error.message, true); }
+    }
+    project.addEventListener('input', function () { currentProject = ''; reset(); document.getElementById('records').textContent = ''; });
+    document.getElementById('load').addEventListener('click', load);
+    document.getElementById('new').addEventListener('click', reset);
+    document.getElementById('records').addEventListener('click', function (event) {
+        var button = event.target.closest('[data-edit]');
+        if (!button) return;
+        editing = rows[Number(button.dataset.edit)];
+        document.getElementById('record').value = editing.recordCode;
+        document.getElementById('record').disabled = true;
+        document.getElementById('subject').value = editing.subjectCode;
+        document.getElementById('fields').textContent = '';
+        Object.keys(editing.values).forEach(function (key) { addField(key, editing.values[key]); });
+        document.getElementById('formTitle').textContent = '修改研究记录 · 版本 ' + editing.revision;
+    });
+    document.getElementById('entryForm').addEventListener('submit', async function (event) {
+        event.preventDefault();
+        if (!currentProject || currentProject !== project.value.trim()) { notice('请先载入当前课题', true); return; }
+        save.disabled = true;
+        try {
+            var values = fieldValues();
+            var result = await CCR.api('/api/projects/' + encodeURIComponent(currentProject) + '/entries/' + encodeURIComponent(document.getElementById('record').value.trim()), {
+                method: editing ? 'PUT' : 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ subjectCode: document.getElementById('subject').value.trim(), values: values, revision: editing ? editing.revision : 0 })
+            });
+            if (result.ok) { await load(); notice('记录已保存，版本 ' + result.revision); }
+        } catch (error) { notice(error.detail || error.message, true); }
+        finally { save.disabled = false; }
+    });
+    document.getElementById('addField').addEventListener('click', function () { addField('', undefined); });
+    reset();
+    if (!session.capabilities || !session.capabilities.DATA_ENTRY) {
+        save.disabled = true;
+        notice('当前角色没有研究录入权限', true);
+    } else if (project.value) await load();
+})();
+</script>
+</body>
+</html>

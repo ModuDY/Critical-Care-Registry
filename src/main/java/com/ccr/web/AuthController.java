@@ -22,6 +22,9 @@ public class AuthController {
 
     private final AuthService auth;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.ccr.web.auth.AuditService audit;
+
     public AuthController(AuthService auth) {
         this.auth = auth;
     }
@@ -29,19 +32,24 @@ public class AuthController {
     public record LoginRequest(String username, String password) { }
 
     @PostMapping("/login")
-    public ResponseEntity<?> login(@RequestBody LoginRequest req) {
+    public ResponseEntity<?> login(@RequestBody LoginRequest req, jakarta.servlet.http.HttpServletRequest request) {
         AuthService.LoginResult r = auth.login(req.username(), req.password());
         if (r == null) {
+            if (audit != null) audit.write(req.username(), "UNKNOWN", "LOGIN_FAIL", "AUTH", null,
+                    "登录失败", request.getRemoteAddr(), com.ccr.web.auth.AuditService.FAILED);
             // 不区分「用户不存在」与「密码错误」，避免账号枚举
             return ResponseEntity.status(401).body(Map.of("message", "账号或密码不正确"));
         }
         ResponseCookie cookie = ResponseCookie.from(COOKIE, r.token())
                 .httpOnly(true)
+                .secure(request.isSecure())
                 .path("/")
                 .maxAge(Duration.ofHours(8))
                 .sameSite("Lax")
                 .build();
         AuthService.Session s = r.session();
+        if (audit != null) audit.write(s.user(), s.role(), "LOGIN", "AUTH", null,
+                "登录成功", request.getRemoteAddr(), com.ccr.web.auth.AuditService.SUCCESS);
         return ResponseEntity.ok()
                 .header(HttpHeaders.SET_COOKIE, cookie.toString())
                 .body(Map.of(
@@ -51,8 +59,12 @@ public class AuthController {
     }
 
     @PostMapping("/logout")
-    public ResponseEntity<?> logout(@CookieValue(name = COOKIE, required = false) String token) {
+    public ResponseEntity<?> logout(@CookieValue(name = COOKIE, required = false) String token,
+                                    jakarta.servlet.http.HttpServletRequest request) {
+        AuthService.Session session = auth.verify(token);
         auth.logout(token);
+        if (session != null && audit != null) audit.write(session.user(), session.role(), "LOGOUT", "AUTH", null,
+                "退出登录", request.getRemoteAddr(), com.ccr.web.auth.AuditService.SUCCESS);
         ResponseCookie clear = ResponseCookie.from(COOKIE, "")
                 .httpOnly(true).path("/").maxAge(0).sameSite("Lax").build();
         return ResponseEntity.ok()

@@ -73,6 +73,8 @@ import java.util.Optional;
 @RestController
 @RequestMapping("/api/packs")
 public class PackController {
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.ccr.web.auth.ResourceAccessInterceptor resourceAccess;
 
     private static final Logger log = LoggerFactory.getLogger(PackController.class);
 
@@ -532,6 +534,13 @@ public class PackController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "请指定数据集编码：没有它就无从确定要出哪一份数据。");
         }
+        if (resourceAccess != null) {
+            resourceAccess.requireDataset(s, datasetCode, "EXPORT");
+            String projectCode = str(b.get("projectCode"));
+            if (projectCode != null && !projectCode.isBlank()) {
+                resourceAccess.requireProject(s, projectCode, "READ");
+            }
+        }
         Object rawFilter = b.get("filter");
         String filterJson = filterJsonOf(rawFilter);
         CohortFilter filter;
@@ -774,8 +783,10 @@ public class PackController {
     private PackTaskRow requireOwned(long id, HttpServletRequest req) {
         AuthService.Session s = session(req);
         Optional<PackTaskRow> row = service.find(id, s.user(), "ADMIN".equals(s.role()));
-        return row.orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND,
+        PackTaskRow owned = row.orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND,
                 "任务不存在，或不属于当前账号。"));
+        if (resourceAccess != null) resourceAccess.requireDataset(s, owned.datasetCode(), "EXPORT");
+        return owned;
     }
 
     /**

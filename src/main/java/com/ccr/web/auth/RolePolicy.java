@@ -66,10 +66,8 @@ public final class RolePolicy {
          * 把 DATA_ENTRY 等同于 WRITE 会让数据录入员拿到建表与导出的能力，
          * 那正好是甲方最不想要的那个组合。
          *
-         * <p><b>当前没有端点消费它</b>（录入范围与字段尚未确认）。它只通过
-         * {@code GET /api/auth/status} 的 {@code capabilities} 下发，
-         * 供前端决定是否显示「数据录入」入口；接口侧仍逐个用
-         * {@link #can} 校验，隐藏按钮不等于鉴权。
+         * <p>由研究录入端点消费，研究数据与临床事实表隔离。
+         * 前端通过 capabilities 决定入口，后端同时校验角色和项目成员身份。
          */
         DATA_ENTRY,
         /**

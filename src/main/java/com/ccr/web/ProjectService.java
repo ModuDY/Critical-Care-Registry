@@ -859,7 +859,26 @@ public class ProjectService {
             ps.setString(19, ef.protocol());
             ps.setString(20, ef.pi());
             ps.setString(21, ef.scope());
-            ps.executeUpdate();
+            // 项目和负责人同事务创建，首位成员不能被后续添加的人取代。
+            c.setAutoCommit(false);
+            try {
+                ps.executeUpdate();
+                if (actor != null && !actor.isBlank()) {
+                    try (PreparedStatement member = c.prepareStatement("INSERT INTO " + db
+                            + ".research_project_member (project_code, username, member_role, del_flag,"
+                            + " create_by, create_time) VALUES (?,?,'PI','0',?,?)")) {
+                        member.setString(1, code);
+                        member.setString(2, actor);
+                        member.setString(3, actor);
+                        member.setTimestamp(4, Timestamp.valueOf(now));
+                        member.executeUpdate();
+                    }
+                }
+                c.commit();
+            } catch (SQLException e) {
+                c.rollback();
+                throw e;
+            }
 
             Map<String, Object> ok = new LinkedHashMap<>();
             ok.put("projectCode", code);
