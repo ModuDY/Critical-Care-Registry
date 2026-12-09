@@ -10,7 +10,7 @@
          改色时须同步 app.css 的 --canvas 与此处全部页面，tools/check-inline-canvas.js 会拦住不一致。 -->
     <style>html{background-color:#0B1118;color-scheme:dark}</style>
     <title>基线表 Table 1 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=7.1">
+    <link rel="stylesheet" href="/css/app.css?v=7.2">
 </head>
 <body>
 
@@ -83,6 +83,10 @@
         </h2>
         <div class="b-charts" id="compareCharts"></div>
     </section>
+
+    <!-- 下一步出口：出表之后是出图。放在组间对比图之后，
+         因为「这张表能不能一眼看出差异」正是该不该出图、出什么图的依据。 -->
+    <div id="nextSlot"></div>
 </main>
 </div>
 
@@ -316,7 +320,7 @@
 </style>
 
 <script src="/js/vendor/chart.umd.js?v=4.7"></script>
-<script src="/js/app.js?v=7.2"></script>
+<script src="/js/app.js?v=7.4"></script>
 <script>
     (function () {
         // 当前生效的筛选条件。
@@ -349,6 +353,12 @@
                 // 在给哪个课题框人，筛完的队列存不回来。同一条上下文断了两次。
                 document.getElementById('adjustCohort').href =
                     '/app/cohort?code=' + encodeURIComponent(st.code);
+                // 底部下一步条：出表之后是出图。done 传 undefined——
+                // 表能出来就说明这一步有产物，但「表能用」仍需人判断。
+                var ns = document.getElementById('nextSlot');
+                if (ns) {
+                    CCR.nextStepBar({ slot: ns, code: st.code, stepKey: 'table' });
+                }
             }
             CCR.ctx.mountBar(document.getElementById('projLine'), {
                 verb: '出表',
@@ -946,8 +956,8 @@
         /**
          * 「记下这一步」：把这一版表的口径与规模写进课题进度。
          *
-         * <p>只在真的出表之后出现：出错或空表时也给按钮，等于把第 4 步的判据
-         * 从「Table 1 已出表」换成「点过按钮」，那正是五步工作台要避免的事。
+         * <p>只在真的出表之后出现：出错或空表时也给按钮，等于把出表这一步的判据
+         * 从「Table 1 已出表」换成「点过按钮」，那正是工作台要避免的事。
          *
          * <p>这里不做幂等：每次点都是用户主动重记一次当时的口径，重记属于正常操作。
          * 真正会无意识重复触发的是出包页的轮询，那边用 taskId 去重。
@@ -989,11 +999,12 @@
                         throw new Error(r.error);
                     }
                     btn.textContent = '已记下';
-                    // 同上一步：第 5 步「出包」的入口在工作台上，不在这里。
+                    // 出表之后是出图：链路上表里的每个数都要能在图里对上，
+                    // 顺序反过来（先图后表）会让图注写不出 n 与口径。
                     var back = document.createElement('a');
                     back.className = 'btn btn-sm';
                     back.href = '/app/workspace?code=' + encodeURIComponent(projectCode);
-                    back.textContent = '回工作台，继续第 5 步';
+                    back.textContent = '回工作台，继续第 ' + CCR.stepNo('fig') + ' 步';
                     btn.parentNode.appendChild(back);
                 } catch (e) {
                     btn.disabled = false;

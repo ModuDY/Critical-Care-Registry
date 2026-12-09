@@ -95,19 +95,27 @@ public class MilestoneScanner {
     /**
      * 步骤键 → 中文名。
      *
-     * <p>与 {@code ProjectService.STEP_KEYS}（pico/cohort/vars/table/pack）
-     * 一一对应。<b>这里有一份副本是刻意的</b>：那个常量是包内可见的
+     * <p>与 {@code ProjectService.STEP_KEYS}
+     * （literature/pico/cohort/vars/table/fig/pack）一一对应。
+     * <b>这里有一份副本是刻意的</b>：那个常量是包内可见的
      * （{@code com.ccr.web}），为了一句通知正文去放宽它的可见性，
      * 会让「步骤键的真相源」从一个类扩散到两个包。
-     * 代价是加步骤时要改两处 —— 已在 029 的步骤契约里注明。
+     * 代价是加步骤时要改两处 —— 已在 029 的步骤契约里注明，
+     * 并由 {@code StepCaliberConsistencyTest} 守着两处不得分叉。
+     *
+     * <p>文案用「做了什么事」而不是步骤短名（「队列快照」而非「定队列」）：
+     * 通知正文是「…的队列快照计划完成日期…」，短名读起来会变成
+     * 「…的定队列计划完成日期…」。
      */
     private static final Map<String, String> STEP_NAMES = new LinkedHashMap<>();
 
     static {
+        STEP_NAMES.put("literature", "文献检索与差异对照");
         STEP_NAMES.put("pico", "立题三项");
         STEP_NAMES.put("cohort", "队列快照");
         STEP_NAMES.put("vars", "变量与口径");
         STEP_NAMES.put("table", "表 1 与基线");
+        STEP_NAMES.put("fig", "论文图件");
         STEP_NAMES.put("pack", "研究包");
     }
 
@@ -392,7 +400,7 @@ public class MilestoneScanner {
             Map<String, Object> ctx = new LinkedHashMap<>();
             ctx.put("bizType", "MILESTONE");
             // bizCode 必须「一步骤一天一条」地去重：用 project+step 而不是 project，
-            // 否则同一课题的五步里只有第一步会真正发出去（后四步被当成重复触发）
+            // 否则同一课题的七步里只有第一步会真正发出去（后六步被当成重复触发）
             ctx.put("bizCode", projectCode + ":" + stepKey);
             ctx.put("projectCode", projectCode);
             ctx.put("actor", "system");

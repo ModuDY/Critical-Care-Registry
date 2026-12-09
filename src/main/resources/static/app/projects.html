@@ -10,7 +10,7 @@
          改色时须同步 app.css 的 --canvas 与此处全部页面，tools/check-inline-canvas.js 会拦住不一致。 -->
     <style>html{background-color:#0B1118;color-scheme:dark}</style>
     <title>科研课题 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=7.1">
+    <link rel="stylesheet" href="/css/app.css?v=7.2">
 </head>
 <body>
 
@@ -35,6 +35,22 @@
         </div>
 
         <div id="noticeSlot"></div>
+
+        <!-- 第一次进来、还没有任何课题时，先把路径摆出来。
+             文案只说一件事：路径上的每一步都归属一个课题，所以先建一个。
+             这一块由脚本按 rows.length === 0 控制显隐，静态 HTML 默认隐藏，
+             避免加载瞬间闪一下「你还没有课题」。 -->
+        <div class="card" id="firstRun" hidden style="margin-top:24px">
+            <h2 class="card-title">先从一条路径开始</h2>
+            <p class="page-desc" style="margin:0 0 12px">
+                路径上的每一步都归属一个课题。没有课题，队列筛完也存不回来，
+                下游页面也不知道分母是谁。名字可以先随便取，后面能改。
+            </p>
+            <div class="acts">
+                <a class="btn primary" href="/app/guide">看七步路径</a>
+                <button class="btn" type="button" id="firstRunNew">直接新建课题</button>
+            </div>
+        </div>
 
         <!-- 扫描结果单独一块：noticeSlot 每次 load() 都会被清空，
              把扫描结论放进去会「刷新一下就不见了」——而用户刚点完扫描
@@ -190,7 +206,7 @@
     .due-filter:focus { outline: none; border-color: var(--navy); }
 </style>
 
-<script src="/js/app.js?v=7.2"></script>
+<script src="/js/app.js?v=7.4"></script>
 <script>
     (function () {
         'use strict';
@@ -313,19 +329,32 @@
             var rows = data.rows || [];
             var byStatus = data.byStatus || {};
 
+            // 空列表且确实是「一个课题都没有」时才出首次引导。
+            // 不用 !rows.length 一处判断：筛选后为零（例如按标签筛出一个空集）
+            // 不是「没有课题」，此时提示「先建一个」会让用户以为自己的课题丢了。
+            // due/tag 都为空 = 未加筛选，才是真实的「一个都没有」。
+            var firstRun = document.getElementById('firstRun');
+            if (firstRun) {
+                var noFilter = !document.getElementById('dueFilter').value
+                    && !document.getElementById('projectTagFilter').value;
+                firstRun.hidden = !(noFilter && rows.length === 0);
+            }
+
             // 度量：只放三件事——总数、在研、结题。
             // 第四格是管理者真正要看的「落后」。
             //
             // 判据必须是客观的。原先这里是 p.progress < 50，而 progress 是
             // 用户自己在新建/编辑表单里填的 0–100：用它算「谁落后」，等于让
-            // 被考核的人自己填是否落后。五步 n/5 不同——每完成一步要留下
+            // 被考核的人自己填是否落后。步骤 n/7 不同——每完成一步要留下
             // 一行证据（029 表），改不了，也换台机器照样在。
-            // 阈值取 3 是「过半」，与五步流程的最小可比口径一致。
+            // 阈值 = 步数的一半（向上取整）：七步时是 4，凑够四步才算「过半」。
+            // 写死 3 在七步下就是「不足一半」，标签会和判据对不上。
+            var half = Math.ceil(CCR.STEP_ORDER.length / 2);
             var lagging = rows.filter(function (p) {
                 if (p.projectStatus !== 'active') {
                     return false;
                 }
-                return CCR.stepProgress(p, p.stepKeys || [], null).done < 3;
+                return CCR.stepProgress(p, p.stepKeys || [], null).done < half;
             }).length;
 
             CCR.renderKpiBand(document.getElementById('kpis'), [
@@ -335,7 +364,7 @@
                 {
                     label: '进度不足一半',
                     value: CCR.n(lagging),
-                    note: lagging > 0 ? '在研且已确认 < 3/5 步' : '无',
+                    note: lagging > 0 ? '在研且已确认 < ' + half + '/' + CCR.STEP_ORDER.length + ' 步' : '无',
                     tone: lagging > 0 ? 'down' : ''
                 }
             ]);
@@ -554,6 +583,12 @@
             }
 
             document.getElementById('newBtn').addEventListener('click', openForm);
+            // 首次引导里的「直接新建」与页头那个是同一个动作，绑同一个处理函数，
+            // 不另写一份——两份实现迟早一份会被改漏，表现是其中一个按钮点了没反应。
+            var firstRunNew = document.getElementById('firstRunNew');
+            if (firstRunNew) {
+                firstRunNew.addEventListener('click', openForm);
+            }
             document.getElementById('cancelBtn').addEventListener('click', closeForm);
 
             // 里程碑筛选：change 即重新取数（服务端过滤，不在前端筛已取回的页）

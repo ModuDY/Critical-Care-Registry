@@ -82,19 +82,20 @@ function run(project, search, steps) {
     if (!cond) fail++;
   };
 
-  // 场景 A：已存队列 1807 例，第 1 步未填，服务器无步骤记录
+  // 场景 A：已存队列 1807 例，立题未填，服务器无步骤记录
   const a = (await run({
     projectCode: 'PRJ-TEST', projectName: '测试课题', stage: 'draft',
     ownerName: '张三', cohortSize: 1807, ethicNo: null,
   }, '?code=PRJ-TEST', [])).els;
   const A = a.bodySlot.innerHTML;
-  console.log('场景 A：已存队列、第 1 步未填、无步骤记录');
+  console.log('场景 A：已存队列、立题未填、无步骤记录');
   check('头部显示队列 1,807 例', a.wsHead.innerHTML.includes('1,807 例'));
-  check('第 2 步显示「已存队列 1,807 例（以服务器记录为准…）」', A.includes('已存队列 1,807 例（以服务器记录为准'));
-  check('第 2 步不再提供「标记完成」按钮', !A.includes('data-toggle="cohort"'));
+  check('队列那步显示「已存队列 1,807 例（以服务器记录为准…）」', A.includes('已存队列 1,807 例（以服务器记录为准'));
+  check('队列那步不再提供「标记完成」按钮', !A.includes('data-toggle="cohort"'));
   check('队列链接带上课题编码', A.includes('href="/app/cohort?code=PRJ-TEST"'));
-  check('已完成计数为 1/5', A.includes('已完成 1/5 步'));
-  check('当前步指向第 1 步「立题」', A.includes('下一步：第 1 步「立题」'));
+  check('已完成计数为 1/7', A.includes('已完成 1/7 步'));
+  // 第一步现在是「看文献」：它未确认时，当前步就停在它，不应跳过直接指向立题。
+  check('当前步指向第 1 步「看文献」', A.includes('下一步：第 1 步「看文献」'));
   check('第 3 步链接带上课题编码', A.includes('href="/app/variables?code=PRJ-TEST"'));
 
   // 场景 B：未存队列
@@ -104,9 +105,9 @@ function run(project, search, steps) {
   }, '?code=PRJ-TEST', [])).els;
   console.log('场景 B：未存队列');
   check('头部显示「未定」', b.wsHead.innerHTML.includes('未定'));
-  check('第 2 步仍提供「标记完成」按钮', b.bodySlot.innerHTML.includes('data-toggle="cohort"'));
-  check('已完成计数为 0/5（第 1 步未填）',
-    b.bodySlot.innerHTML.includes('已完成 0/5 步'));
+  check('队列那步仍提供「标记完成」按钮', b.bodySlot.innerHTML.includes('data-toggle="cohort"'));
+  check('已完成计数为 0/7（第一步未填）',
+    b.bodySlot.innerHTML.includes('已完成 0/7 步'));
 
   // 场景 C：队列 0 例 —— 存过，但不该算完成
   const c = (await run({
@@ -115,9 +116,9 @@ function run(project, search, steps) {
   }, '?code=PRJ-TEST', [])).els;
   console.log('场景 C：队列 0 例');
   check('标签如实显示「已存队列 0 例」', c.bodySlot.innerHTML.includes('已存队列 0 例'));
-  check('但不计入已完成（仍是 0/5）', c.bodySlot.innerHTML.includes('已完成 0/5 步'));
-  check('当前步仍是第 1 步「立题」（第 2 步并未完成，不会跳过去）',
-    c.bodySlot.innerHTML.includes('下一步：第 1 步「立题」'));
+  check('但不计入已完成（仍是 0/7）', c.bodySlot.innerHTML.includes('已完成 0/7 步'));
+  check('当前步仍是第 1 步「看文献」（队列那步并未完成，不会跳过去）',
+    c.bodySlot.innerHTML.includes('下一步：第 1 步「看文献」'));
 
   // 场景 D：服务器上已有 vars 证据行 —— 必须算完成，且不再是「标记为完成」按钮
   const d = (await run({
@@ -128,12 +129,14 @@ function run(project, search, steps) {
   ])).els;
   const D = d.bodySlot.innerHTML;
   console.log('场景 D：服务器已有 vars 证据');
-  check('已完成计数变成 2/5（队列 + 定变量）', D.includes('已完成 2/5 步'));
+  check('已完成计数变成 2/7（队列 + 定变量）', D.includes('已完成 2/7 步'));
   check('第 3 步的三条判据全部点亮（class="on"）', D.includes('<li class="on">每个关键变量都有实测覆盖率'));
   check('第 3 步按钮变成「撤销完成」而不是「标记为完成」',
     D.includes('data-toggle="vars">撤销完成'));
-  check('当前步推进到第 1 步之后仍以「立题」为准（pico 未填）',
-    D.includes('下一步：第 1 步「立题」'));
+  // 定变量有证据，但「看文献」「立题」都还没有 —— 当前步必须停在第一个未完成的，
+  // 不能因为后面的步骤有证据就跳过去，否则用户会以为前面不用做了。
+  check('当前步停在第一个未完成的「看文献」，不因后面有证据而跳过',
+    D.includes('下一步：第 1 步「看文献」'));
 
   // 场景 E：steps 返回 degraded（表未建）—— 页面不能白，也不能假装完成
   const eRun = await run({
@@ -143,7 +146,7 @@ function run(project, search, steps) {
   const E = eRun.els.bodySlot.innerHTML;
   console.log('场景 E：步骤表未建（degraded）');
   check('页面主体照常渲染（不是空白）', E.includes('研究流程') && E.includes('已完成'));
-  check('不把降级当成三步已完成', E.includes('已完成 1/5 步'));
+  check('不把降级当成完成', E.includes('已完成 1/7 步'));
   check('确实请求了 /steps 接口（说明不是压根没接）',
     eRun.calls.some((p) => /\/steps$/.test(p)));
   check('提示了降级原因', (eRun.els.noticeSlot.children.length > 0)
@@ -161,7 +164,7 @@ function run(project, search, steps) {
   ]);
   const F = fRun.els.bodySlot.innerHTML;
   console.log('场景 F：服务器已有 pico 证据');
-  check('立题计入已完成（队列 + 立题 = 2/5）', F.includes('已完成 2/5 步'));
+  check('立题计入已完成（队列 + 立题 = 2/7）', F.includes('已完成 2/7 步'));
   check('第 1 步的三条判据全部点亮', F.includes('<li class="on">主终点已写明'));
   check('主终点输入框被回填', F.includes('value="差异的可加分解量表"'));
   check('「不做」输入框被回填', F.includes('value="不得报两院 AKI 发生率差异"'));
@@ -182,7 +185,7 @@ function run(project, search, steps) {
   console.log('场景 G：组合证据层级 E1 + E3');
   check('下拉选中「E1 + E3」而不是「— 请选择 —」', G.includes('<option value="E1 + E3" selected'));
   check('没有被截成单项 E1', !G.includes('<option value="E1" selected'));
-  check('立题仍计入完成（队列 + 立题 = 2/5）', G.includes('已完成 2/5 步'));
+  check('立题仍计入完成（队列 + 立题 = 2/7）', G.includes('已完成 2/7 步'));
 
   // 场景 H：取值域外的层级（历史数据/API 直接写入的自由文本）—— 必须补成临时选项
   const h = (await run({

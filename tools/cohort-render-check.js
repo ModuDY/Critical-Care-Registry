@@ -246,7 +246,17 @@ function build(payloads, pageHtml, search, patch) {
     };
     sandbox.window = sandbox;
 
-    sandbox.CCR = {
+    // 【先跑真的 app.js，再覆盖 IO 入口】
+    // 手写一个最小 CCR 桩的做法在这里是错的：页面脚本会调用 app.js 里
+    // 越来越具体的函数（ctx / stepNo / nextStepBar），桩一漏就会
+    // 「TypeError: xxx is not a function」——而这个失败既不说明产品有 bug，
+    // 也不说明页面坏了，只说明桩追不上产品。工作台断言早就改成这个顺序了。
+    // 顺序不能反：内联脚本一执行就要调这些函数，必须先存在。
+    sandbox.window = sandbox;
+    vm.createContext(sandbox);
+    vm.runInContext(fs.readFileSync('src/main/resources/static/js/app.js', 'utf8'), sandbox);
+
+    Object.assign(sandbox.CCR, {
         shell: async () => { },
         escape: (s) => String(s == null ? '' : s),
         n: (x) => Number(x).toLocaleString('en-US'),
@@ -280,8 +290,7 @@ function build(payloads, pageHtml, search, patch) {
             if (clean === '/api/cohort') return payloads.cohort;
             throw new Error('桩未定义的接口：' + path);
         }
-    };
-    vm.createContext(sandbox);
+    });
     let src = script;
     if (patch) {
         // 找不到锚点就抛：桩若悄悄没打上，断言会白过，比测不到更糟

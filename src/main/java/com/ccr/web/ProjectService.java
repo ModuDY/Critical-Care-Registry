@@ -18,6 +18,7 @@ import java.sql.Timestamp;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -48,12 +49,55 @@ public class ProjectService {
     static final List<String> STAGES = List.of("draft", "data_prep", "analysis", "writing", "closed");
 
     /**
-     * 五步工作流的步骤键。与 {@code workspace.html} 的 {@code STEPS[].key} 字面一致。
+     * 研究流程的步骤键（七步）。与 {@code workspace.html} 的 {@code STEPS[].key}
+     * 及 {@code app.js} 的 {@code CCR.STEP_ORDER} 字面一致。
+     *
+     * <p><b>为什么从五步扩到七步：</b>五步（立题/定队列/定变量/出表/出包）是
+     * 「数据流水线」，不是「一次研究」。它把看文献、出图两件必做的事挡在流程之外——
+     * 用户走完 5/5，手上仍然没有一张能放进论文的图、也说不清自己的问题新在哪。
+     * 现在把 {@code literature} 放在最前、{@code fig} 放在出包之前：
+     * 前者回答「别人做到哪了」，后者是「这个结论怎么用一张图说清」。
+     *
+     * <p><b>为什么顺序是 literature 打头：</b>真实的研究动作是先看文献再立题，
+     * 而原五步以立题开头——那是把「已经想好了题目」当成默认起点，
+     * 恰恰跳过了最该被检查的一步。
+     *
+     * <p><b>为什么不加「统计分析」和「写作」：</b>这两件事在系统里没有可核的落点
+     * （回归/生存分析要导出去 SPSS/R，写作不在平台内）。给一步「做了」却没有
+     * 证据可查，就是造一个假进度格。它们在 {@code guide.html} 里明确标为系统外。
+     *
      * <p>刻意放在服务端也留一份：前端传来的键必须在这里校验过才能落库，
      * 否则一个拼错的键（{@code var} 少个 s）会安静地存进去，
      * 而页面上那一步永远显示未完成——查起来要翻浏览器存储。
      */
-    static final List<String> STEP_KEYS = List.of("pico", "cohort", "vars", "table", "pack");
+    static final List<String> STEP_KEYS = List.of(
+            "literature", "pico", "cohort", "vars", "table", "fig", "pack");
+
+    /**
+     * 步骤键 → 在一句话里用的中文名。
+     *
+     * <p>放在这里而不是让调用方各写一份：工作台、课题列表、降级提示、
+     * 里程碑通知四处都要说「第 3 步「定队列」」，各写一份必然有一处写成「建队列」。
+     */
+    static final Map<String, String> STEP_LABELS = stepLabels();
+
+    private static Map<String, String> stepLabels() {
+        Map<String, String> m = new LinkedHashMap<>();
+        m.put("literature", "看文献");
+        m.put("pico", "立题");
+        m.put("cohort", "定队列");
+        m.put("vars", "定变量");
+        m.put("table", "出表");
+        m.put("fig", "出图");
+        m.put("pack", "出包");
+        return Collections.unmodifiableMap(m);
+    }
+
+    /** 步骤键的序号（从 1 开始）；未知键返回 0，调用方据此退回「某步」而不是编个号。 */
+    static int stepNo(String key) {
+        int i = STEP_KEYS.indexOf(key);
+        return i < 0 ? 0 : i + 1;
+    }
 
     /** 合法状态。 */
     static final List<String> STATUSES = List.of("active", "paused", "closed");

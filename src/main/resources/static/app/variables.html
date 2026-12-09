@@ -10,7 +10,7 @@
          改色时须同步 app.css 的 --canvas 与此处全部页面，tools/check-inline-canvas.js 会拦住不一致。 -->
     <style>html{background-color:#0B1118;color-scheme:dark}</style>
     <title>变量字典 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=7.1">
+    <link rel="stylesheet" href="/css/app.css?v=7.2">
 </head>
 <body>
 
@@ -150,6 +150,9 @@
 
             <div id="defTable" style="margin-top:24px"></div>
         </section>
+
+        <!-- 下一步出口：核完覆盖率就该去出表。没有 ?code= 时组件自己不渲染。 -->
+        <div id="nextSlot"></div>
     </main>
 </div>
 
@@ -336,7 +339,7 @@
 </style>
 
 <script src="/js/vendor/chart.umd.js?v=4.7"></script>
-<script src="/js/app.js?v=7.2"></script>
+<script src="/js/app.js?v=7.4"></script>
 <script>
     (function () {
         /** 全量数据。前端本地筛选，不再发请求 —— dim_item 只有几百到两千行 */
@@ -373,6 +376,13 @@
                 link.href = '/app/workspace?code=' + encodeURIComponent(st.code);
                 link.textContent = '回工作台';
                 document.getElementById('pageActions').appendChild(link);
+                // 底部的下一步条：done 传 undefined 而不是 false——
+                // 这一页进来就自动算了覆盖率，但「看过一遍」不等于「核过」，
+                // 所以既不声称已完成，也不指责没完成，只说下一步去哪。
+                var ns = document.getElementById('nextSlot');
+                if (ns) {
+                    CCR.nextStepBar({ slot: ns, code: st.code, stepKey: 'vars' });
+                }
             }
             CCR.ctx.mountBar(document.getElementById('projLine'), {
                 verb: '核对覆盖率',
@@ -1071,7 +1081,7 @@
          *
          * <p>为什么挂在渲染之后而不是页面一进来就有：这一步的判据是「每个关键
          * 变量都有实测覆盖率」。统计失败、或该模块没有对应事实表（unsupported）
-         * 时点一下就能「完成第 3 步」，等于把判据换成了「点没点过」。
+         * 时点一下就能「完成定变量这一步」，等于把判据换成了「点没点过」。
          * 故只有 items 非空、且不是 unsupported 时才出现这个按钮。
          */
         function offerMarkStep(module, data) {
@@ -1116,14 +1126,22 @@
                         throw new Error(r.error);
                     }
                     btn.textContent = '已记下';
-                    // 记完就该回工作台：第 4 步「出表」的入口在工作台那张卡上，
-                    // 不引导的话用户会停在这个字典页，以为下一步还得在这里点。
-                    // 标签写「继续第 4 步」而不是「返回」——回退是动作，前进是目的。
+                    // 记完之后就地给出下一步：出表。链路上「表」是「变量」的
+                    // 直接下游——覆盖率核不清就出表，表里那些「—」没法解释。
+                    // 页面底部另有一条同源的「下一步」条，这里只是让刚点完按钮的
+                    // 人不必滚到页底才发现出口在哪。
+                    var next = CCR.STEP_TARGET.table || {};
                     var back = document.createElement('a');
-                    back.className = 'btn btn-sm';
-                    back.href = '/app/workspace?code=' + encodeURIComponent(projectCode);
-                    back.textContent = '回工作台，继续第 4 步';
+                    back.className = 'btn btn-sm btn-primary';
+                    back.href = (next.href || '/app/baseline')
+                        + '?code=' + encodeURIComponent(projectCode);
+                    back.textContent = '第 ' + CCR.stepNo('table') + ' 步：' + (next.cta || '去出基线表');
                     btn.parentNode.appendChild(back);
+                    var toWs = document.createElement('a');
+                    toWs.className = 'btn btn-sm';
+                    toWs.href = '/app/workspace?code=' + encodeURIComponent(projectCode);
+                    toWs.textContent = '回工作台';
+                    btn.parentNode.appendChild(toWs);
                 } catch (e) {
                     btn.disabled = false;
                     btn.textContent = '记下这一步';

@@ -156,26 +156,27 @@ function fullProj(x) {
     if (!cond) fail++;
   };
 
-  // 场景 A：一个在研课题，只确认了立题
+  // 场景 A：一个在研课题，只确认了看文献
   const A = (await run(
     { rows: [homeProj()] },
-    { rows: [fullProj({ stepKeys: ['pico'] })] })).els;
+    { rows: [fullProj({ stepKeys: ['literature'] })] })).els;
   console.log('场景 A：在研，1 步已确认');
   check('区块显示出来', A.myWork.hidden === false);
-  check('写明已确认 1/5 步', A.myWorkList.innerHTML.includes('已确认 1/5 步'));
+  check('写明已确认 1/7 步', A.myWorkList.innerHTML.includes('已确认 1/7 步'));
   check('下一步指向第 2 步', A.myWorkList.innerHTML.includes('下一步：第 2 步'));
   check('给出「继续」入口', A.myWorkList.innerHTML.includes('>继续</a>'));
   check('链接带上课题编码', A.myWorkList.innerHTML.includes('/app/workspace?code=PRJ-X'));
   check('计数写明共 1 个', A.myWorkMeta.textContent === '共 1 个', A.myWorkMeta.textContent);
 
-  // 场景 B：五步已齐（队列那一步要靠 cohortSize 才成立，见 app.js 的 stepProgress）
+  // 场景 B：七步已齐（队列那一步要靠 cohortSize 才成立，见 app.js 的 stepProgress）
   const B = (await run(
     { rows: [homeProj()] },
-    { rows: [fullProj({ cohortSize: 1807, stepKeys: ['pico', 'cohort', 'vars', 'table', 'pack'] })] })).els;
-  console.log('场景 B：五步已齐');
-  check('显示 5/5', B.myWorkList.innerHTML.includes('已确认 5/5 步'));
-  check('说「可以出包交付」', B.myWorkList.innerHTML.includes('五步已齐，可以出包交付'));
-  check('不出现「第 6 步」这种越界编号', !B.myWorkList.innerHTML.includes('第 6 步'));
+    { rows: [fullProj({ cohortSize: 1807,
+      stepKeys: ['literature', 'pico', 'cohort', 'vars', 'table', 'fig', 'pack'] })] })).els;
+  console.log('场景 B：七步已齐');
+  check('显示 7/7', B.myWorkList.innerHTML.includes('已确认 7/7 步'));
+  check('说「可以出包交付」', B.myWorkList.innerHTML.includes('7 步已齐，可以出包交付'));
+  check('不出现「第 8 步」这种越界编号', !B.myWorkList.innerHTML.includes('第 8 步'));
   check('按钮改成「查看」', B.myWorkList.innerHTML.includes('>查看</a>'));
 
   // 场景 C：只有已结题的课题（会话给 PI，带上 WRITE 能力）

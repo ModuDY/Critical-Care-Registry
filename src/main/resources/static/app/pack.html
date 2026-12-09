@@ -10,7 +10,7 @@
          改色时须同步 app.css 的 --canvas 与此处全部页面，tools/check-inline-canvas.js 会拦住不一致。 -->
     <style>html{background-color:#0B1118;color-scheme:dark}</style>
     <title>研究包 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=7.1">
+    <link rel="stylesheet" href="/css/app.css?v=7.2">
 </head>
 <body>
 
@@ -223,6 +223,11 @@
         </h2>
         <div id="limitSlot"></div>
     </section>
+
+    <!-- 终点出口：出包是流程最后一步，这里没有「下一步」，
+         只有「回工作台核对整条链路」。放在最底部，因为判断该不该交付
+         要看完上面「本次不能证明什么」那一块。 -->
+    <div id="nextSlot"></div>
 </main>
 </div>
 
@@ -401,7 +406,7 @@
     .pk-cap { margin-top: 14px; }
 </style>
 
-<script src="/js/app.js?v=7.2"></script>
+<script src="/js/app.js?v=7.4"></script>
 <script>
     (function () {
         'use strict';
@@ -458,7 +463,7 @@
          *
          * <p><b>为什么必须去重：</b>ready 分支会被反复进入——轮询的最后一轮、
          * 409 复用已有任务后的重新接续、刷新页面后 resumeTask 接上的那一件。
-         * 每进一次追加一行，且 done_time 会刷新成不同时刻，于是「第 5 步是什么
+         * 每进一次追加一行，且 done_time 会刷新成不同时刻，于是「出包这一步是什么
          * 时候确认的」变成一个随刷新而变的数。用 taskId 做键，同一件只报一次。
          */
         var packStepReported = new Set();
@@ -544,6 +549,10 @@
                 var toDs = el('toDatasets');
                 if (toDs) {
                     toDs.href = '/app/datasets?code=' + encodeURIComponent(st.code);
+                }
+                // 终点出口：出包之后没有下一步，只有「回工作台核对七步」。
+                if (el('nextSlot')) {
+                    CCR.nextStepBar({ slot: el('nextSlot'), code: st.code, stepKey: 'pack' });
                 }
             }
             CCR.ctx.mountBar(document.getElementById('projLine'), {
@@ -754,7 +763,7 @@
          * 从 URL 预填表单。
          *
          * <p>datasetCode 只认 URL：它天然是「这一份数据集」的标识，课题快照里没有它。
-         * filter 则要兜底到课题快照——从工作台第 5 步进来时 URL 里往往只有一个
+         * filter 则要兜底到课题快照——从工作台出包步进来时 URL 里往往只有一个
          * `?code=`，条件在课题里存着；不兜底就等于让用户把 JSON 从别处再粘一遍。
          *
          * <p>预填之后界面上必须有说明（见 renderPrefillNote），否则用户看到框里
@@ -1394,7 +1403,7 @@
         }
 
         /**
-         * 出包成功后把第 5 步记到课题上。
+         * 出包成功后把「出包」这一步记到课题上。
          *
          * <p>上报失败不阻断下载：包已经在磁盘上，步骤记录只是附属信息，
          * 不该因为它取不到而让用户拿不到产物。失败时把 taskId 从已报集合

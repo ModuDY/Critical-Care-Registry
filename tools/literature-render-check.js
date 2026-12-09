@@ -110,7 +110,15 @@ async function run() {
         }
     };
     sandbox.window = sandbox;
-    sandbox.CCR = {
+    // 【先跑真的 app.js】文献页现在读课题上下文（CCR.ctx），并用
+    // stepNo / nextStepBar 画「下一步」出口。手写桩必须跟着产品改，
+    // 漏一个就是 TypeError——那既不说明产品坏了，也不说明页面坏了。
+    // 先加载真实现，再用下面的桩覆盖必须被控制的 IO 与 shell。
+    // fetch 已在上面被桩掉，所以 ctx.load 不会真的发请求。
+    vm.createContext(sandbox);
+    vm.runInContext(fs.readFileSync('src/main/resources/static/js/app.js', 'utf8'), sandbox);
+
+    Object.assign(sandbox.CCR, {
         escape: (s) => String(s == null ? '' : s)
             .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'),
         n: (x) => (x == null || x === '' ? '—' : Number(x).toLocaleString('en-US')),
@@ -144,10 +152,9 @@ async function run() {
                 pages: 3
             });
         }
-    };
+    });
     sandbox.URLSearchParams = URLSearchParams;
 
-    vm.createContext(sandbox);
     vm.runInContext(script, sandbox);
     // 启动链：shell → run('') → render。多轮 setImmediate 把微任务排空。
     for (let i = 0; i < 10; i++) { await new Promise((r) => setImmediate(r)); }

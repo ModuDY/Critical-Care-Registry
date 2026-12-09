@@ -100,30 +100,30 @@ function proj(o) {
   })).els;
   const ah = A.tableSlot.innerHTML;
   console.log('场景 A：自报 80% / 客观 1 步');
-  check('主行显示客观进度 1/5', ah.includes('<b>1/5</b>'), ah.slice(0, 200));
+  check('主行显示客观进度 1/7', ah.includes('<b>1/7</b>'), ah.slice(0, 200));
   check('自报百分比降为副行并标明「自报」', ah.includes('自报 80%'));
   check('不再出现自报进度条（.prog / .pct）',
     !ah.includes('class="prog"') && !ah.includes('class="pct'));
   check('点状条只填 1 格', (ah.match(/<i class="on"><\/i>/g) || []).length === 1);
-  check('点状条共 5 格（空格 4 个）', (ah.match(/<i><\/i>/g) || []).length === 4);
+  check('点状条共 7 格（空格 6 个）', (ah.match(/<i><\/i>/g) || []).length === 6);
 
   const akpi = byLabel(A.kpis.kpis, '进度不足一半');
-  check('KPI 第四格按「不足 3/5 步」计数为 1', akpi.value === '1', JSON.stringify(akpi));
-  check('KPI 说明写明判据是步数而不是自评', /3\/5 步/.test(akpi.note || ''), akpi.note);
+  check('KPI 第四格按「不足 4/7 步」计数为 1', akpi.value === '1', JSON.stringify(akpi));
+  check('KPI 说明写明判据是步数而不是自评', /4\/7 步/.test(akpi.note || ''), akpi.note);
 
-  // 场景 B：自报 0%（从不拖进度条），五步全确认。
+  // 场景 B：自报 0%（从不拖进度条），七步全确认。
   // 若判据还挂在 progress 上，这里会被算成「落后」——那正是改动的理由。
   // 注意 cohortSize 必须给真值：队列那一步的判据是「末步例数已记录」，
-  // 而例数就是 cohort_size，所以「五步全完成」的真实形态必然带一个正数。
+  // 而例数就是 cohort_size，所以「七步全完成」的真实形态必然带一个正数。
   const B = (await run({
     rows: [proj({
       progress: 0, cohortSize: 1807,
-      stepKeys: ['pico', 'cohort', 'vars', 'table', 'pack'],
+      stepKeys: ['literature', 'pico', 'cohort', 'vars', 'table', 'fig', 'pack'],
     })],
     total: 1, byStatus: { active: 1, closed: 0 },
   })).els;
-  console.log('场景 B：自报 0% / 五步全完成');
-  check('主行显示 5/5', B.tableSlot.innerHTML.includes('<b>5/5</b>'),
+  console.log('场景 B：自报 0% / 七步全完成');
+  check('主行显示 7/7', B.tableSlot.innerHTML.includes('<b>7/7</b>'),
     (B.tableSlot.innerHTML.match(/<div class="stepdots">[\s\S]{0,80}/) || [''])[0]);
   check('KPI 不算落后', byLabel(B.kpis.kpis, '进度不足一半').value === '0',
     JSON.stringify(byLabel(B.kpis.kpis, '进度不足一半')));
@@ -136,12 +136,12 @@ function proj(o) {
   const B2 = (await run({
     rows: [proj({
       progress: 0, cohortSize: null,
-      stepKeys: ['pico', 'cohort', 'vars', 'table', 'pack'],
+      stepKeys: ['literature', 'pico', 'cohort', 'vars', 'table', 'fig', 'pack'],
     })],
     total: 1, byStatus: { active: 1, closed: 0 },
   })).els;
   console.log('场景 B2：有 cohort 步骤行但没有队列快照');
-  check('不算完成，显示 4/5', B2.tableSlot.innerHTML.includes('<b>4/5</b>'),
+  check('不算完成，显示 6/7', B2.tableSlot.innerHTML.includes('<b>6/7</b>'),
     (B2.tableSlot.innerHTML.match(/<div class="stepdots">[\s\S]{0,80}/) || [''])[0]);
 
   // 场景 C：已结题且一步没确认。结题课题不该进「落后」计数——
@@ -152,17 +152,17 @@ function proj(o) {
   })).els;
   console.log('场景 C：已结题 / 0 步');
   check('KPI 为 0', byLabel(C.kpis.kpis, '进度不足一半').value === '0');
-  check('行显示 0/5', C.tableSlot.innerHTML.includes('<b>0/5</b>'));
+  check('行显示 0/7', C.tableSlot.innerHTML.includes('<b>0/7</b>'));
 
   // 场景 D：后端未附 stepKeys（旧版本 / 字段缺失）。
-  // 不能抛错，也不能把 undefined 当前缀拼进 HTML——退化成 0/5 是正确行为：
+  // 不能抛错，也不能把 undefined 当前缀拼进 HTML——退化成 0/7 是正确行为：
   // 没有证据行就是没确认过。
   const D = (await run({
     rows: [proj({ progress: 40 })],
     total: 1, byStatus: { active: 1, closed: 0 },
   })).els;
   console.log('场景 D：stepKeys 缺失');
-  check('降级为 0/5 而不是 undefined', D.tableSlot.innerHTML.includes('<b>0/5</b>'));
+  check('降级为 0/7 而不是 undefined', D.tableSlot.innerHTML.includes('<b>0/7</b>'));
   check('页面上不出现 undefined', !D.tableSlot.innerHTML.includes('undefined'));
 
   // 场景 E：空列表

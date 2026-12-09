@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="color-scheme" content="dark">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <!-- 首帧底色兜底：app.css 未到达时，浏览器要能凭这一条把画布直接画成品牌深色。
+         位置必须在 <link rel=stylesheet> 之前。颜色写死为字面量 #0B1118：
+         :root{--canvas} 定义在 app.css 里，文件没到时变量根本不存在，写 var() 无意义。
+         改色时须同步 app.css 的 --canvas 与此处全部页面，tools/check-inline-canvas.js 会拦住不一致。 -->
+    <style>html{background-color:#0B1118;color-scheme:dark}</style>
+    <title>研究路径 · 重症科研数据平台</title>
+    <link rel="stylesheet" href="/css/app.css?v=7.2">
+    <style>
+        .route { display: flex; flex-direction: column; }
+
+        /* 每一步一块：左侧序号轨 + 右侧正文。竖线只在步与步之间画，首尾不画。 */
+        .rt { display: grid; grid-template-columns: 56px 1fr; position: relative; }
+        .rt:not(:last-child) .rt-rail::after {
+            content: ''; position: absolute; left: 27px; top: 44px; bottom: -6px;
+            width: 1px; background: var(--line);
+        }
+        .rt-rail { position: relative; }
+        .rt-n {
+            width: 28px; height: 28px; border-radius: 50%; margin-top: 12px;
+            display: flex; align-items: center; justify-content: center;
+            font: 600 12px/1 var(--mono, ui-monospace, monospace);
+            border: 1px solid var(--line); background: var(--surface-3); color: var(--sub);
+        }
+        .rt.is-core .rt-n { background: var(--navy); border-color: var(--navy); color: var(--accent-ink); }
+        .rt-body { border-top: 1px solid var(--line-2); padding: 14px 0 18px; }
+        .rt-h { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+        .rt-t { font-size: 15px; font-weight: 600; color: var(--ink); }
+        .rt-q { font-size: 13px; color: var(--sub); }
+
+        /* 「留下什么」比「做什么」更重要：一列产出、一列判据，两列都短。 */
+        .rt-io { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 28px; margin: 10px 0 0; }
+        @media (max-width: 900px) { .rt-io { grid-template-columns: 1fr; } }
+        .rt-io dt { font-size: 12px; color: var(--sub); margin-top: 6px; }
+        .rt-io dd { font-size: 13px; color: var(--text-2); line-height: 1.65; margin: 0; }
+        .rt-act { margin-top: 12px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+
+        .gap-note {
+            border-left: 2px solid var(--warn-text); padding: 2px 0 2px 12px;
+            margin-top: 10px; font-size: 13px; color: var(--text-2); line-height: 1.65;
+        }
+        .lim { margin: 0; padding: 0; list-style: none; }
+        .lim li {
+            font-size: 13px; color: var(--text-2); line-height: 1.75;
+            padding-left: 16px; position: relative;
+        }
+        .lim li::before {
+            content: ''; position: absolute; left: 3px; top: 10px;
+            width: 4px; height: 4px; border-radius: 50%; background: var(--sub);
+        }
+    </style>
+</head>
+<body>
+
+<div class="shell">
+    <main class="main">
+        <div class="page-head">
+            <div>
+                <div class="eyebrow">研究路径</div>
+                <h1 class="page-title">一次研究要走完的七步</h1>
+                <p class="page-desc">
+                    一条完整路径。每一步都写清「要留下什么」，因为流程靠产出物衔接，
+                    不靠你记住自己在第几步。
+                </p>
+            </div>
+            <div class="page-actions">
+                <a class="btn" href="/app/projects">我的课题</a>
+                <a class="btn btn-primary" href="/app/projects" id="startBtn">新建课题</a>
+            </div>
+        </div>
+
+        <div id="resumeSlot"></div>
+
+        <div class="card" style="margin-top:24px">
+            <h2 class="card-title">七步路径
+                <span class="count">七步都有对应页面；每步的完成状态以工作台证据为准</span></h2>
+            <div class="route" id="route"></div>
+        </div>
+
+        <div class="card" style="margin-top:24px">
+            <h2 class="card-title">系统不替你做的事</h2>
+            <p class="page-desc" style="margin:0 0 10px">
+                这四条是边界，提前知道比走到一半才发现省时间。写在上面，是因为
+                「流程不清晰」有一半来自「不知道系统到哪一步就结束了」。
+            </p>
+            <ul class="lim">
+                <li><b>统计推断只到描述性。</b>系统给描述统计、t 检验、秩和、卡方、Fisher 与 SMD，
+                    不做多因素 logistic、Cox 回归、Kaplan-Meier。回归与生存分析要导出 CSV 到 SPSS/R。</li>
+                <li><b>文献只有题录快照，离线。</b>不含全文，引用数是导入时的快照。内网打不开原文时，
+                    仍需自己按 DOI 去取。</li>
+                <li><b>写作不在系统内。</b>研究包提供 STROBE 清单、表图与校验和，但不生成正文。</li>
+                <li><b>「看文献 / 立题 / 定变量 / 出表 / 出图 / 出包」的完成状态靠人工确认。</b>
+                    系统不校验你是否真的核过覆盖率、是否真的读过关键那三篇文献、图能不能进论文。
+                    这些绿勾只代表你点过，不代表内容合格——这是刻意的，因为「合格」需要人判断。
+                    唯一有客观信号的是「定队列」：它以服务器上保存的队列快照人数为准，
+                    不认人工勾选。</li>
+            </ul>
+        </div>
+
+        <div class="card" style="margin-top:24px">
+            <h2 class="card-title">只有一条规则值得记住</h2>
+            <p class="page-desc" style="margin:0">
+                所有页面都从<strong>课题工作台</strong>进入，不要从左侧导航直接点。
+                同一个「队列检索」页，带课题编码进去筛的人会存进课题、下游页面知道分母是谁；
+                从导航直接进去，它就只是一个临时筛选器，筛完关掉什么都不剩。
+            </p>
+        </div>
+    </main>
+</div>
+
+<script src="/js/app.js?v=7.4"></script>
+<script>
+    (function () {
+        'use strict';
+
+        /* 七步定义。
+           每一项都必须能在界面上落到一个真实页面（href），或者明确标注「系统外」。
+           判据写的是"可核对的东西"，不是"你要认真做"这类话——
+           判据不可核对，就等于没有流程。 */
+        var ROUTE = [
+            {
+                // 键名与工作台、app.js、后端 STEP_KEYS 逐字一致（literature，不用 lit）：
+                // 这几处各写一个别名，守卫就无法逐项比对，只能比长度，等于没守。
+                key: 'literature', name: '看文献', core: true,
+                q: '别人做到哪了？我的问题还剩什么空白？',
+                out: '一句话说清「已有研究做到了 X，本课题补的是 Y」。',
+                crit: '至少能指出 3 篇最接近的论文，并说明它们与本课题的差别。',
+                href: '/app/literature', cta: '去文献检索',
+                gap: '文献库是离线快照，只有题录；不足以支撑系统综述的全文筛选。'
+            },
+            {
+                key: 'pico', name: '立题', core: true,
+                q: '这个课题要回答什么？主终点是什么？',
+                out: '主终点、证据层级、以及一条「本课题不做」。',
+                crit: '主终点是一个可测的量；写了「不做」，评审第一问才撑得住。',
+                href: '/app/projects', cta: '新建或打开课题',
+                gap: null
+            },
+            {
+                key: 'cohort', name: '定队列', core: true,
+                q: '哪些 ICU 停留进了队列？纳排每一步各掉了谁？',
+                out: '一份存进课题的队列快照，带例数。',
+                crit: '纳排漏斗四类自洽，末步例数就是后面所有分母。',
+                href: '/app/cohort', cta: '去筛队列',
+                gap: null
+            },
+            {
+                key: 'vars', name: '定变量', core: true,
+                q: '关键变量覆盖率够不够？缺的是哪一种缺？',
+                out: '关键变量的实测覆盖率，以及缺项归类。',
+                crit: '每个关键变量都有实测覆盖率；缺项区分「源里没有」与「未装载」。',
+                href: '/app/variables', cta: '去查变量',
+                gap: null
+            },
+            {
+                key: 'table', name: '出表', core: true,
+                q: '这批人长什么样？组间有没有差异？',
+                out: 'Table 1，含各变量的 n 与缺失。',
+                crit: '分组变量与主终点一致；小样本格显示「拒算」而不是静默给 p 值。',
+                href: '/app/baseline', cta: '去出基线表',
+                gap: null
+            },
+            {
+                key: 'fig', name: '出图', core: true,
+                q: '这个结论用一张图说清，长什么样？',
+                out: '一张能放进论文的图，300dpi。',
+                crit: '图注写清 n、口径与时间窗，脱离正文也能读懂。',
+                href: '/app/charts', cta: '去出图',
+                gap: null
+            },
+            {
+                key: 'pack', name: '出包', core: true,
+                q: '别人拿到这个包，能不能复现出同一张表？',
+                out: '研究包，含批号、算法版本与校验和。',
+                crit: '包内每个数都能追到具体一次取数；STROBE 清单已勾完。',
+                href: '/app/pack', cta: '去出研究包',
+                gap: null
+            }
+        ];
+
+        function rtHtml(s, i) {
+            var num = String(i + 1);
+            return '<div class="rt' + (s.core ? ' is-core' : '') + '">' +
+                '<div class="rt-rail"><div class="rt-n">' + num + '</div></div>' +
+                '<div class="rt-body">' +
+                    '<div class="rt-h">' +
+                        '<span class="rt-t">' + num + '. ' + CCR.escape(s.name) + '</span>' +
+                        '<span class="rt-q">' + CCR.escape(s.q) + '</span>' +
+                        (!s.core ? '<span class="tag tag-amber">系统外或半自动</span>' : '') +
+                    '</div>' +
+                    '<dl class="rt-io">' +
+                        '<dt>这一步要留下什么</dt>' +
+                        '<dt>怎样算做完（可核对）</dt>' +
+                        '<dd>' + CCR.escape(s.out) + '</dd>' +
+                        '<dd>' + CCR.escape(s.crit) + '</dd>' +
+                    '</dl>' +
+                    (s.gap ? '<div class="gap-note">' + CCR.escape(s.gap) + '</div>' : '') +
+                    '<div class="rt-act">' +
+                        '<a class="btn btn-sm' + (s.core ? ' btn-primary' : '') + '" href="' + s.href + '">' +
+                            CCR.escape(s.cta) + '</a>' +
+                    '</div>' +
+                '</div>' +
+            '</div>';
+        }
+
+        /**
+         * 「继续手上的课题」。
+         *
+         * <p>放在路径之前而不是之后：进来的人多数不是空手，而是手里有一个做到一半的课题。
+         * 先给路径、再让他自己找是哪一个，等于先讲道理再给工具。
+         *
+         * <p>接口失败时整块不渲染，不弹错误：这一页的主内容是路径，
+         * 课题列表读不到不该把路径也顶掉。
+         */
+        async function renderResume() {
+            var slot = document.getElementById('resumeSlot');
+            var rows = [];
+            try {
+                var r = await CCR.api('/api/projects');
+                rows = (r && r.rows) || [];
+            } catch (e) {
+                return;
+            }
+            if (!rows.length) {
+                slot.innerHTML = '<div class="card" style="margin-top:24px">' +
+                    '<h2 class="card-title">你还没有课题</h2>' +
+                    '<p class="page-desc" style="margin:0 0 12px">' +
+                        '路径上的每一步都归属一个课题。没有课题，队列筛完也存不回来——' +
+                        '所以第一件事是建一个，名字可以先随便取，后面能改。' +
+                    '</p>' +
+                    '<a class="btn btn-primary" href="/app/projects">新建第一个课题</a>' +
+                    '</div>';
+                return;
+            }
+
+            /* 只取前三个：这一屏是"继续做哪一个"，不是完整的课题管理器。
+               完整列表在「科研课题」页。 */
+            var show = rows.slice(0, 3);
+            slot.innerHTML = '<div class="card" style="margin-top:24px">' +
+                '<h2 class="card-title">继续手上的课题' +
+                    '<span class="count">共 ' + CCR.n(rows.length) + ' 个</span></h2>' +
+                '<div class="route">' + show.map(function (p) {
+                    var keys = p.stepKeys || [];
+                    /* 进度必须调 CCR.stepProgress，不能在这里自己数 keys。
+                       这段此前是「done = cohortSize>0 ? 1 : 0」再拼 '/5 步'——
+                       于是同一个课题在工作台显示 4/7、在这一页显示 2/5，
+                       两处各自看都「有依据」。分母与判据都只允许有一份实现。 */
+                    var prog = !keys.length
+                        ? '进度未知（步骤表未建）'
+                        : CCR.stepProgress(p, keys, null).done
+                            + '/' + CCR.STEP_ORDER.length + ' 步';
+                    return '<div class="rt" style="grid-template-columns:1fr">' +
+                        '<div class="rt-body" style="border-top:0;padding:10px 0">' +
+                            '<div class="rt-h">' +
+                                '<a class="rt-t" href="/app/workspace?code=' +
+                                    encodeURIComponent(p.projectCode) + '">' +
+                                    CCR.escape(p.projectName || p.projectCode) + '</a>' +
+                                '<span class="tag tag-gray">' + CCR.escape(prog) + '</span>' +
+                                (typeof p.cohortSize === 'number'
+                                    ? '<span class="rt-q">队列 ' + CCR.n(p.cohortSize) + ' 例</span>'
+                                    : '') +
+                            '</div>' +
+                        '</div>' +
+                    '</div>';
+                }).join('') + '</div>' +
+                '<div style="margin-top:6px">' +
+                    '<a class="btn" href="/app/projects">查看全部课题</a>' +
+                '</div>' +
+                '</div>';
+        }
+
+        (async function () {
+            await CCR.shell('guide');
+            document.getElementById('route').innerHTML = ROUTE.map(rtHtml).join('');
+            await renderResume();
+        })();
+    })();
+</script>
+</body>
+</html>

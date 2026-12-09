@@ -10,7 +10,7 @@
          改色时须同步 app.css 的 --canvas 与此处全部页面，tools/check-inline-canvas.js 会拦住不一致。 -->
     <style>html{background-color:#0B1118;color-scheme:dark}</style>
     <title>队列检索 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=7.1">
+    <link rel="stylesheet" href="/css/app.css?v=7.2">
 </head>
 <body>
 
@@ -430,6 +430,10 @@
     </section>
     </div><!-- /.co-main -->
     </div><!-- /.co-split -->
+
+    <!-- 下一步出口。放在结果之后而不是页头：页头是「先筛人」，
+         这一步的下游（出表）要等筛完才有意义，放前面等于催人跳过筛选。 -->
+    <div id="nextSlot"></div>
 </main>
 </div>
 
@@ -870,14 +874,14 @@
 
 
 <script src="/js/vendor/chart.umd.js?v=4.7"></script>
-<script src="/js/app.js?v=7.2"></script>
+<script src="/js/app.js?v=7.4"></script>
 <script>
     (function () {
         /**
          * 绑定的课题编码（来自 ?code=）。
          *
          * <b>为什么需要这个绑定</b>：队列页原本是一个与课题零关联的独立工具。
-         * 研究者从课题工作台第 2 步点「去筛队列」进来、筛完一批人、退回工作台，
+         * 研究者从课题工作台「去筛队列」进来、筛完一批人、退回工作台，
          * 工作台完全不知道他筛过——这一步永远停在「未完成」，而唯一能标记完成的
          * 办法是自己点一下「标记为完成」。那样得到的只是自报进度。
          *
@@ -912,6 +916,16 @@
          * 中间只要有一次派生装载提交完，重新问到的就是另一批。
          */
         var lastSnapshotBatch = '';
+
+        /**
+         * 本页是否已经把这批人存进课题，以及存的是多少人。
+         *
+         * <p><b>为什么单独一个变量，而不是用 lastTotal 判断：</b>{@code lastTotal}
+         * 是「刚查出来多少人」，筛完没存也照样有值。用它判完成，会让页面在
+         * 「筛了 300 人但一个都没归属课题」时显示「已记下」——那正是这次要修的静默。
+         * 只有保存接口返回成功、且拿到服务器记录的人数，才置位。
+         */
+        var savedSnapshotSize = null;
 
         var num = function (id) {
             var v = document.getElementById(id).value.trim();
@@ -2841,6 +2855,10 @@
                     })
                 });
                 if (r && r.error) { throw new Error(r.error); }
+                // 服务器已接受：这一步才真正成立。置位后「下一步」条会把
+                // 「还没记下」翻成「已记下」，并带上服务器记录的人数。
+                savedSnapshotSize = lastTotal;
+                renderNextBar();
                 slot.innerHTML = '';
                 var n = CCR.notice('info', '已存为本课题队列',
                     '课题 ' + boundCode + ' 记下了这组条件与 ' + CCR.n(lastTotal)
@@ -2851,11 +2869,9 @@
                         + '课题会记成「批次未记录」，重跑时按当前批次取数。）'));
                 // CCR.notice 只造元素、不负责挂载，必须自己 append。
                 slot.appendChild(n);
-                var back = document.createElement('a');
-                back.className = 'btn btn-sm';
-                back.href = '/app/workspace?code=' + encodeURIComponent(boundCode);
-                back.textContent = '回工作台，继续第 3 步';
-                slot.appendChild(back);
+                // 这里不再放「回工作台，继续第 N 步」：紧接着的下方
+                // 就是「下一步」条，它给的是向前的那一步（去查变量），
+                // 比「回工作台」更直接。两个出口并排只会让人犹豫走哪个。
             } catch (e) {
                 slot.innerHTML = '';
                 slot.appendChild(CCR.errorNotice('保存失败：' + (e.detail || e.message)));
@@ -3274,8 +3290,36 @@
             // 表注解释的是「为什么命中行的主要诊断不是所筛的词」「命中的数在哪一列」，
             // 没有对应条件时它没有对象。故整份条件传进去，由它自己判断说哪几句。
             renderTableNote(f);
+            // 结果算完之后才给「下一步」：没有结果时给出口，等于催人
+            // 在还没看清这批人是谁的时候就走。
+            renderNextBar();
             // 正常算完：调用方（提交处理）据此决定要不要收起表单。
             return true;
+        }
+
+        /**
+         * 结果区之后的「下一步」条。
+         *
+         * <p>「本步是否已成立」只有一种可核信号：这次保存是否真的写回了课题
+         * （{@code savedSnapshotSize} 由保存接口成功后置位）。筛出 300 人但没点
+         * 「存为本课题队列」，下游拿不到分母，这一页看起来却完全正常
+         * ——正是要防的那种静默。
+         */
+        function renderNextBar() {
+            var slot = document.getElementById('nextSlot');
+            if (!slot) { return; }
+            slot.innerHTML = '';
+            if (!boundCode) { return; }       // 独立工具模式：不凭空造上下文
+            var saved = typeof savedSnapshotSize === 'number';
+            CCR.nextStepBar({
+                slot: slot,
+                code: boundCode,
+                stepKey: 'cohort',
+                done: saved && savedSnapshotSize > 0,
+                note: saved
+                    ? '已存队列 ' + CCR.n(savedSnapshotSize) + ' 例（以服务器记录为准）'
+                    : '这次的筛选条件还没存进课题——不存，下游页面不知道分母是谁'
+            });
         }
 
         /**
@@ -3644,6 +3688,20 @@
                 bar.innerHTML = '<div class="chip">正在为课题 <b class="mono">'
                     + CCR.escape(boundCode) + '</b> 框队列</div>';
                 document.getElementById('bindCohort').addEventListener('click', bindCohort);
+            } else {
+                /* 没有课题时，必须说清「这批人现在还无处可归」。
+                   此前这一页在没有 code 时静默地当一个独立筛选器：按钮消失、
+                   页面看起来完全正常，筛出来的条件只要不点「保存为数据集」就
+                   什么都不会留下。用户会以为筛过就算做了，回头在工作台看到
+                   「第 2 步未完成」，只能重新筛一遍。
+                   这一条不改变「没有课题也能筛」这个正当用法——只是把后果
+                   写在脸上，并给一个就地建课题的出口。 */
+                var idle = document.getElementById('boundBar');
+                idle.hidden = false;
+                idle.appendChild(CCR.notice('warn', '这批人还没有归属课题',
+                    '存不进任何课题，下游页面也不知道分母是谁。' +
+                    '<a class="link-btn" href="/app/guide">看研究路径</a>' +
+                    '<a class="link-btn" href="/app/projects">先建一个课题</a>'));
             }
             document.getElementById('saveSearchBtn').addEventListener('click', saveCurrentSearch);
 

@@ -83,6 +83,13 @@
         // 折角文档：折角放大到 5.5px，小尺寸下才看得出是"翻角"而非缺角
         projects: '<path d="M14 3.5h-6.5v17h13V9.5z"/><path d="M14 3.5V9.5h6.5"/>' +
             '<path d="M10 14h6M10 17h4"/>',
+        // 研究路径：一条竖线上挂三个节点，自上而下。
+        // 与「血缘」的三个斜向散点区分：那是数据流向、无起点；这是流程，
+        // 有明确的「从哪开始」——所以用竖线串起来，而不是斜连线。
+        // 也不与「ETL」的两条平行通道混：那是一组任务，这是一条路。
+        guide: '<path d="M6 4v16"/><circle cx="6" cy="7.5" r="1.7"/>' +
+            '<circle cx="6" cy="13" r="1.7"/><circle cx="6" cy="18.5" r="1.7"/>' +
+            '<path d="M10.5 7.5h9M10.5 13h7M10.5 18.5h9"/>',
         // 研究包：带斜切顶边的箱体。与「数据集」的三层叠片、与「科研课题」的
         // 折角文档都不同形——箱体是"已封好的外发件"，那两个是"内容"与"文件"。
         // 主形状必须占满画框，故只留顶边一条斜线作细节，不再画锁扣或封条。
@@ -159,6 +166,12 @@
         {
             group: '选题',
             items: [
+                // 路径放组内首位：它是<b>底层流程的起点</b>。放在末尾的话，
+                // 用户要先经过三页能力入口才看到「一次研究分几步」，等于把
+                // 说明书放在书架最后一格。副标题里写「七步」而不是「流程」，
+                // 是因为「流程」在这个系统里已经被五步工作台占用了语义：
+                // 那个是某个课题内部五步，这个是跨页面的完整路径，两者不是一回事。
+                ['guide', '研究路径', '七步流程、每步留下什么', 'guide'],
                 // 组内顺序 = 真实动作顺序：先看文献，再看方向，然后立题。
                 // 副标题里必须带「离线」：这一页的数据是导入的快照，
                 // 不是实时检索，读者在点进来之前就应该知道这件事。
@@ -166,7 +179,7 @@
                 ['topics', '科研主题', '主题树、标签与跨项目成果', 'topics'],
                 // 名称与页面 H1 统一为「科研课题」。真正「我的」是首页那张
                 // 「我的在研课题」卡片，两处不再撞名。
-                ['projects', '科研课题', '新建课题 → 五步研究流程', 'projects']
+                ['projects', '科研课题', '新建课题 → 七步研究流程', 'projects']
             ]
         },
         {
@@ -856,11 +869,18 @@
         return { outcome: outcome, level: level, avoid: avoid };
     };
 
-    /** 五步流程的固定顺序。判据只认这五个键，分母恒为 5。 */
-    CCR.STEP_ORDER = ['pico', 'cohort', 'vars', 'table', 'pack'];
+    /**
+     * 研究流程的固定顺序（七步）。判据只认这七个键，分母恒为 7。
+     *
+     * <p><b>为什么是七步而不是五步：</b>原五步（立题/定队列/定变量/出表/出包）
+     * 只管「数据怎么变成表」，把「问题新在哪」和「结论长什么样」漏在外面。
+     * 补上 {@code literature}（前）与 {@code fig}（后）之后，链条才闭合到
+     * 「能支撑一篇文章」。顺序与后端 {@code ProjectService.STEP_KEYS} 逐字一致。
+     */
+    CCR.STEP_ORDER = ['literature', 'pico', 'cohort', 'vars', 'table', 'fig', 'pack'];
 
     /**
-     * 五步键 → 中文名。
+     * 步骤键 → 中文名。
      *
      * <p>里程碑提示里只有步骤键（{@code plan_date} 存在
      * {@code research_project_step.step_key}），而人要看的是「立题」。
@@ -868,10 +888,12 @@
      * 各写一份就一定会有一处把「定队列」写成「建队列」。
      */
     CCR.STEP_NAME = {
+        literature: '看文献',
         pico: '立题',
         cohort: '定队列',
         vars: '定变量',
         table: '出表',
+        fig: '出图',
         pack: '出包'
     };
 
@@ -882,15 +904,39 @@
     };
 
     /**
-     * 五步完成度的<b>唯一实现</b>。工作台与课题列表页都调它。
+     * 步骤键 → 序号（从 1 开始）。未知键返回 0。
      *
-     * <p><b>为什么不放后端算：</b>五步的判据不是「有没有行」这么简单——
+     * <p>各处文案里的「继续第 3 步」必须调它，不能写死数字：分母从五步改成七步时，
+     * 写死的数字全部错位一格，而页面看起来仍然「有依据」——这类错没人会主动发现。
+     */
+    CCR.stepNo = function (key) {
+        const i = CCR.STEP_ORDER.indexOf(key);
+        return i < 0 ? 0 : i + 1;
+    };
+
+    /** 下一步的步骤键；已是最后一步或未知时返回空串。 */
+    CCR.nextStepKey = function (key) {
+        const i = CCR.STEP_ORDER.indexOf(key);
+        return (i < 0 || i >= CCR.STEP_ORDER.length - 1) ? '' : CCR.STEP_ORDER[i + 1];
+    };
+
+    /**
+     * 七步完成度的<b>唯一实现</b>。工作台与课题列表页都调它。
+     *
+     * <p><b>为什么不放后端算：</b>步骤判据不是「有没有行」这么简单——
      * pico 要三项内容齐、cohort 要看队列快照人数，SQL 的 COUNT(*) 数不出来。
-     * 后端若再数一遍，就是两套判据，迟早出现列表 2/5、工作台 3/5。
+     * 后端若再数一遍，就是两套判据，迟早出现列表 2/7、工作台 3/7。
      * 所以后端只给原始信号 {@code stepKeys}，判定留在这里。
      *
-     * <p>逐条与工作台原有行为保持一致：
+     * <p><b>新增两步的判据刻意保守：</b>{@code literature} 与 {@code fig}
+     * 只认服务器上的证据行（人工确认），<b>不</b>回落本机标记、也不看「页面访问过没有」。
+     * 理由是这两件事没有可自动核验的信号：看过文献不等于读过关键那三篇，
+     * 出过图不等于图能放进论文。既然无法复核，宁可不给它们「自动点亮」的路径——
+     * 否则又是「点一下就算做完」，正是这次要消灭的东西。
+     *
+     * <p>逐条：
      * <ul>
+     *   <li>literature / fig：有证据行 → 完成</li>
      *   <li>pico：有证据行 → 完成；否则看说明里的旧串（只读兼容）；否则看本机标记</li>
      *   <li>cohort：有队列快照就以 {@code cohortSize > 0} 为准（0 例不算开得了课题），
      *       没快照才回落本机标记</li>
@@ -900,7 +946,7 @@
      * @param proj     课题行（至少含 description / cohortSize，可为空对象）
      * @param stepKeys 服务端已有的步骤键数组；degraded 时传空数组
      * @param state    本机草稿 {done:{...}}；列表页没有草稿，传 null
-     * @return {done: 已完成数, total: 5, keys: 已完成的键（按流程顺序）}
+     * @return {done: 已完成数, total: 7, keys: 已完成的键（按流程顺序）}
      */
     CCR.stepProgress = function (proj, stepKeys, state) {
         const p = proj || {};
@@ -909,6 +955,9 @@
         const has = function (k) { return keys.indexOf(k) > -1; };
 
         const out = [];
+        if (has('literature')) {
+            out.push('literature');
+        }
         if (has('pico') || CCR.picoFromDescription(p.description) || done.pico === true) {
             out.push('pico');
         }
@@ -918,9 +967,17 @@
             ? p.cohortSize > 0
             : done.cohort === true;
         if (cohort) out.push('cohort');
-        ['vars', 'table', 'pack'].forEach(function (k) {
+        ['vars', 'table'].forEach(function (k) {
             if (has(k) || done[k] === true) out.push(k);
         });
+        // 出图：只认服务器证据行，不给本机标记的「或」。
+        // 与 literature 同理——「出过一张图」与「这张图能进论文」之间没有可自动核对的关系。
+        if (has('fig')) {
+            out.push('fig');
+        }
+        if (has('pack') || done.pack === true) {
+            out.push('pack');
+        }
         return { done: out.length, total: CCR.STEP_ORDER.length, keys: out };
     };
 
@@ -947,6 +1004,115 @@
      * 打开成原来的独立工具。异常向上抛的结果是整页白屏——那是把「上下文缺一块」
      * 升级成「页面坏了」。
      */
+    /**
+     * 「下一步」条：每个环节页面向前的唯一出口。
+     *
+     * <p><b>为什么要有它：</b>改造前各页的出口是「回工作台，继续第 N 步」，
+     * 一个回退式文案。它在逻辑上正确（下一步的入口确实在工作台），
+     * 但在体验上把「前进」写成了「回去」——用户做完表之后得到的第一句提示
+     * 是「回去」，于是很自然地以为这一轮到此结束。
+     * 真实的链路应该是：在这一页做完 → 这一页直接告诉你下一步去哪、做什么。
+     *
+     * <p><b>三种状态必须分开写，不能都叫「下一步」：</b>
+     * <ol>
+     *   <li>没有课题编码：不渲染。这时页面是独立工具，硬塞一个「下一步」
+     *       等于凭空造出一个不存在的课题上下文；</li>
+     *   <li>有课题且本步已完成：给出下一步的<b>具体页面与理由</b>；</li>
+     *   <li>有课题但本步未完成：先说「当前这步还没记下」，再给下一步——
+     *       否则用户会跳过必做的一步，而工作台显示 3/7 却不知道为什么。</li>
+     * </ol>
+     *
+     * <p><b>为什么不查后端确认完成状态：</b>本页刚做的动作（存队列、记表、出包）
+     * 是不是成功，页面自己最清楚；再发一次请求既慢又会与刚才的返回打架。
+     * 完成状态由调用方用自己的判据传进来（{@code done}），这正是各页已有的信息。
+     *
+     * @param {Object} opt
+     *   - slot       挂载容器（DOM 元素），为空时静默返回
+     *   - code       课题编码；为空时不渲染
+     *   - stepKey    当前页对应的步骤键（用于取下一步）
+     *   - done       当前步是否已成立（boolean 或 undefined=未知）
+     *   - note       当前步的补充说明（如「已存 1,807 例」）
+     * @return {Element|null} 生成的容器
+     */
+    CCR.nextStepBar = function (opt) {
+        const o = opt || {};
+        const slot = o.slot;
+        if (!slot || !o.code) {
+            return null;
+        }
+        const nextKey = CCR.nextStepKey(o.stepKey);
+        const curName = CCR.stepName(o.stepKey);
+
+        // 最后一步（出包）之后没有下一步：此时的正确指引是回工作台确认整条链路，
+        // 硬编一个「下一步」会指向空的 /app/。
+        if (!nextKey) {
+            const wrap = document.createElement('div');
+            wrap.className = 'card next-step';
+            wrap.innerHTML = '<div class="ns-h">' + CCR.escape(curName) + '已完成</div>'
+                + '<div class="ns-b">这是流程最后一步。回工作台确认七步是否都留下了证据，'
+                + '再决定这一轮是否可以交付。</div>';
+            const a = document.createElement('a');
+            a.className = 'btn btn-sm';
+            a.href = '/app/workspace?code=' + encodeURIComponent(o.code);
+            a.textContent = '回工作台核对整条链路';
+            wrap.appendChild(a);
+            slot.appendChild(wrap);
+            return wrap;
+        }
+
+        const tgt = (CCR.STEP_TARGET || {})[nextKey] || {};
+        const no = CCR.stepNo(nextKey);
+        const wrap = document.createElement('div');
+        wrap.className = 'card next-step' + (o.done === false ? ' is-pending' : '');
+        const head = o.done === false
+            ? '<span class="ns-warn">这一步还没记下</span>'
+            : '<span class="ns-ok">' + CCR.escape(curName) + '已记下</span>';
+        wrap.innerHTML = '<div class="ns-h">' + head + '，下一步：第 ' + no + ' 步「'
+            + CCR.escape(CCR.stepName(nextKey)) + '」</div>'
+            + '<div class="ns-b">' + CCR.escape(tgt.why || '') + '</div>'
+            + (o.note ? '<div class="ns-note">' + CCR.escape(o.note) + '</div>' : '');
+
+        if (tgt.href) {
+            const a = document.createElement('a');
+            a.className = 'btn btn-primary btn-sm';
+            a.href = tgt.href + '?code=' + encodeURIComponent(o.code);
+            a.textContent = tgt.cta || ('去第 ' + no + ' 步');
+            wrap.appendChild(a);
+        }
+        const back = document.createElement('a');
+        back.className = 'btn btn-sm';
+        back.href = '/app/workspace?code=' + encodeURIComponent(o.code);
+        back.textContent = '回工作台';
+        wrap.appendChild(back);
+
+        slot.appendChild(wrap);
+        return wrap;
+    };
+
+    /**
+     * 步骤键 → 该步落在哪个页面、为什么是它。
+     *
+     * <p>与 {@code workspace.html} 的 {@code STEPS[].href/cta} 同源含义，
+     * 但不共用常量：工作台要渲染「问什么、三条判据」，这里只要一句去向理由。
+     * 两处若分叉，守卫（{@code StepCaliberConsistencyTest}）会报出来。
+     */
+    CCR.STEP_TARGET = {
+        literature: { href: '/app/literature', cta: '去看文献',
+            why: '先确认这个问题别人做到哪、还剩什么空白，再决定主终点怎么写。' },
+        pico: { href: '', cta: '在下面填写',
+            why: '主终点、证据层级、「本课题不做」三项，在工作台里填。' },
+        cohort: { href: '/app/cohort', cta: '去筛队列',
+            why: '把纳入排除条件落成一份带例数的队列快照，后面所有分母都以它为准。' },
+        vars: { href: '/app/variables', cta: '去查变量',
+            why: '核关键变量的实测覆盖率，并把缺项分成「源里没有」与「未装载」两类。' },
+        table: { href: '/app/baseline', cta: '去出基线表',
+            why: '出 Table 1，让这批人长什么样、组间有没有差异有个可核的底稿。' },
+        fig: { href: '/app/charts', cta: '去出图',
+            why: '用一张图把结论说清，图注要能脱离正文读懂（n、口径、时间窗）。' },
+        pack: { href: '/app/pack', cta: '去出研究包',
+            why: '出研究包，让这个结果能被别人复现到同一张表。' }
+    };
+
     CCR.ctx = (function () {
         'use strict';
 

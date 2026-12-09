@@ -10,7 +10,7 @@
          改色时须同步 app.css 的 --canvas 与此处全部页面，tools/check-inline-canvas.js 会拦住不一致。 -->
     <style>html{background-color:#0B1118;color-scheme:dark}</style>
     <title>课题工作台 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=7.1">
+    <link rel="stylesheet" href="/css/app.css?v=7.2">
     <style>
         .flow { display: flex; flex-direction: column; gap: 0; }
 
@@ -77,7 +77,7 @@
            这两样在本站只留给浮层（--shadow-pop）。选择态靠边色与底纹表达，
            不靠把方块磨圆。 */
         .tpls { display: grid; grid-template-columns: repeat(auto-fill, minmax(258px, 1fr)); gap: 10px; }
-        /* 第 1 步的 PICO 表单（主终点 / 证据层级 / 不做的是什么）：与上面的方向卡之间留一档。
+        /* 立题步的 PICO 表单（主终点 / 证据层级 / 不做的是什么）：与上面的方向卡之间留一档。
            这条间距原本写成内联 style="margin-top:20px"，改成类是为了让"这一块的所有视觉
            都在本页样式表里"这句话成立——内联一旦开了口子，下一步就会有人在同一块里再补一句。 */
         .pico-form { margin-top: 20px; }
@@ -132,21 +132,38 @@
     </main>
 </div>
 
-<script src="/js/app.js?v=7.2"></script>
+<script src="/js/app.js?v=7.4"></script>
 <script>
     (function () {
         'use strict';
 
         /**
-         * 五步工作流。
+         * 研究流程七步。
          *
          * 每一步都对应平台里一个真实页面，且判据都是二值的、当场可核的。
          * 刻意不设「进度 %」：本项目自己有一条禁令——不得把质量做成一
          * 个可排序的单一分数。百分比与它同型：0–100 这个数没有任何定义，
          * 填 60 的人和填 80 的人指的是两件事，但报表上看起来可比。
-         * 所以这里只报「已完成 n/5 步」与「当前卡在第几步」。
+         * 所以这里只报「已完成 n/7 步」与「当前卡在第几步」。
+         *
+         * 为什么从五步扩到七步：原来的五步只管「数据怎么变成表」，
+         * 把「问题新在哪」和「结论长什么样」漏在流程之外——走完 5/5
+         * 手上仍然没有一张能放进论文的图。补上看文献与出图，链条才闭合
+         * 到「能支撑一篇文章」。顺序与 app.js 的 CCR.STEP_ORDER 逐字一致。
          */
         var STEPS = [
+            {
+                key: 'literature',
+                name: '看文献',
+                q: '别人做到哪了？我的问题还剩什么空白？',
+                crit: [
+                    '至少能指出 3 篇最接近的论文，并说明它们与本课题的差别',
+                    '说清本课题补的是哪一处空白，而不是「没人做过」',
+                    '知道这个方向的样本量上限——文献里报了多大，我们手上只有多少'
+                ],
+                href: '/app/literature',
+                cta: '去文献检索'
+            },
             {
                 key: 'pico',
                 name: '立题',
@@ -194,6 +211,18 @@
                 ],
                 href: '/app/baseline',
                 cta: '去出 Table 1'
+            },
+            {
+                key: 'fig',
+                name: '出图',
+                q: '这个结论用一张图说清，长什么样？',
+                crit: [
+                    '图注写清 n、口径与时间窗，脱离正文也能读懂',
+                    '导出是 300dpi 矢量图，不是屏幕截图',
+                    '图里的每个数都能对上 Table 1 或研究包里的同一列'
+                ],
+                href: '/app/charts',
+                cta: '去出图'
             },
             {
                 key: 'pack',
@@ -584,7 +613,8 @@
 
                 var action;
                 if (s.key === 'pico') {
-                    action = '<span class="muted" style="font-size:13px">填齐三项后点「保存第 1 步」</span>';
+                    action = '<span class="muted" style="font-size:13px">填齐三项后点「保存第 '
+                        + CCR.stepNo('pico') + ' 步」</span>';
                 } else if (s.key === 'cohort' && hasCohortSnapshot()) {
                     action = '<span class="muted" style="font-size:13px">已存队列 '
                         + CCR.n(currentProj.cohortSize) + ' 例（以服务器记录为准，不可手改）</span>';
@@ -654,7 +684,7 @@
             }).join('') + '</div>';
 
             return '<div class="card" style="margin-top:28px">' +
-                '<h2 class="card-title">第 1 步 · 研究问题' +
+                '<h2 class="card-title">第 ' + CCR.stepNo('pico') + ' 步 · 研究问题' +
                 '<span class="count">从已验证方向起步，或自己写</span></h2>' +
                 '<p class="page-desc" style="margin:0 0 14px">' +
                     '下面七条是本项目已经验过数据可得的真实方向（出自《科研方向总纲 v5》§1）。' +
@@ -676,7 +706,8 @@
                     '</div>' +
                 '</div>' +
                 '<div class="form-actions">' +
-                    '<button class="btn" id="savePico" type="button">保存第 1 步</button>' +
+                    '<button class="btn" id="savePico" type="button">保存第 '
+                        + CCR.stepNo('pico') + ' 步</button>' +
                     '<button class="btn" id="pushDesc" type="button">同步到课题说明（列表页展示）</button>' +
                 '</div>' +
                 '<div class="filter-error" id="picoErr" hidden></div>' +
@@ -687,7 +718,7 @@
             var doneCount = STEPS.filter(function (s) { return stepDone(state, s.key); }).length;
             if (doneCount === STEPS.length) {
                 return '<div class="verdict ok" style="margin-top:24px">' +
-                    '<b>五步已齐。</b>可以出包对外交付了。' +
+                    '<b>七步已齐。</b>可以出包对外交付了。' +
                     '出包前请确认：图是 300dpi、包里含批号与算法版本、' +
                     '任何一个数都能追到具体某一次取数。</div>';
             }
@@ -885,7 +916,7 @@
                         err.textContent = '保存失败：' + (e.detail || e.message);
                     } finally {
                         sp.disabled = false;
-                        sp.textContent = '保存第 1 步';
+                        sp.textContent = '保存第 ' + CCR.stepNo('pico') + ' 步';
                     }
                 });
             }
@@ -921,8 +952,8 @@
                         var slot = el('noticeSlot');
                         slot.innerHTML = '';
                         slot.appendChild(CCR.notice('info', '已同步',
-                            '课题说明已更新（列表页展示用）。这一步是否完成，以「保存第 1 步」'
-                            + '写入的课题证据为准，与这句说明无关。'));
+                            '课题说明已更新（列表页展示用）。这一步是否完成，以「保存第 '
+                            + CCR.stepNo('pico') + ' 步」写入的课题证据为准，与这句说明无关。'));
                     } catch (err) {
                         el('picoErr').hidden = false;
                         el('picoErr').textContent = '同步失败：' + (err.message || err);

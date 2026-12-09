@@ -10,7 +10,7 @@
          改色时须同步 app.css 的 --canvas 与此处全部页面，tools/check-inline-canvas.js 会拦住不一致。 -->
     <style>html{background-color:#0B1118;color-scheme:dark}</style>
     <title>科研图表 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=7.1">
+    <link rel="stylesheet" href="/css/app.css?v=7.2">
 </head>
 <body>
 
@@ -126,6 +126,10 @@
         </h2>
         <div id="layerSlots"></div>
     </section>
+
+    <!-- 下一步出口：出图之后是出包。放在完整度分层之后，
+         因为「这张图能代表谁」正是决定它能否进包的最后一道判断。 -->
+    <div id="nextSlot"></div>
 </main>
 </div>
 
@@ -289,7 +293,7 @@
 </style>
 
 <script src="/js/vendor/chart.umd.js?v=4.7"></script>
-<script src="/js/app.js?v=7.2"></script>
+<script src="/js/app.js?v=7.4"></script>
 <script>
     (function () {
         'use strict';
@@ -1132,6 +1136,16 @@
                 if (st.code) { qs.push('code=' + encodeURIComponent(st.code)); }
                 if (queueFilter) { qs.push('filter=' + encodeURIComponent(queueFilter)); }
                 toBase.href = '/app/baseline' + (qs.length ? '?' + qs.join('&') : '');
+            }
+            // 底部下一步条：出图之后是出包。done 传 undefined——
+            // 图渲染出来不等于「这张图能进论文」，那个判断只能由人做，
+            // 所以既不声称完成，也不指责没完成，只把下一站指清楚。
+            if (st.code) {
+                CCR.nextStepBar({
+                    slot: document.getElementById('nextSlot'),
+                    code: st.code,
+                    stepKey: 'fig'
+                });
             }
             CCR.ctx.mountBar(document.getElementById('ctxBar'), {
                 verb: '出图',

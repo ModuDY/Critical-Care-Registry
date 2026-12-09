@@ -1,16 +1,16 @@
 {
   "assets": {
     "/css/app.css": {
-      "version": "7.1",
-      "hash": "a002ccf0dbdc"
+      "version": "7.2",
+      "hash": "a506122fbb3d"
     },
     "/css/gateway.css": {
       "version": "1.0",
       "hash": "a3e84b10f274"
     },
     "/js/app.js": {
-      "version": "7.2",
-      "hash": "01f6ad1613ab"
+      "version": "7.4",
+      "hash": "8efcf6665eb2"
     },
     "/js/gateway-lineage.js": {
       "version": "1.1",

@@ -10,7 +10,7 @@
          改色时须同步 app.css 的 --canvas 与此处全部页面，tools/check-inline-canvas.js 会拦住不一致。 -->
     <style>html{background-color:#0B1118;color-scheme:dark}</style>
     <title>首页 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=7.1">
+    <link rel="stylesheet" href="/css/app.css?v=7.2">
 </head>
 <body>
 
@@ -411,7 +411,7 @@
 </style>
 
 <script src="/js/vendor/chart.umd.js?v=4.7"></script>
-<script src="/js/app.js?v=7.2"></script>
+<script src="/js/app.js?v=7.4"></script>
 <script>
     (function () {
         'use strict';
@@ -1486,7 +1486,9 @@
                         ? '阶段：' + CCR.escape(String(st))
                         : '步骤进度暂不可读';
                 } else if (next < 0) {
-                    stepText = '五步已齐，可以出包交付';
+                    // 分母不写死：步数从五步改成七步过一次，写死的「五步已齐」
+                    // 在七步下会让已做完六步的课题被说成「全齐了」。
+                    stepText = CCR.STEP_ORDER.length + ' 步已齐，可以出包交付';
                 } else {
                     stepPrefix = '下一步：第 ' + (next + 1) + ' 步 · ';
                     stepText = CCR.stepName(CCR.STEP_ORDER[next]);

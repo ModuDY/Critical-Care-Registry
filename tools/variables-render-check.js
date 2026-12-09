@@ -114,9 +114,17 @@ async function boot(dict, opt) {
     setTimeout, JSON, Math, Number, String, Object, Array
   };
   sandbox.window = sandbox;
+  // 【先跑真的 app.js】页面脚本会调 stepNo / nextStepBar / stepName 这些
+  // 随流程变化的具体函数。手写桩必须跟着产品改，漏一个就是
+  // 「TypeError: xxx is not a function」——那种失败既不说明产品坏了，
+  // 也不说明页面坏了，只说明桩追不上产品。所以先加载真实现，再用
+  // 下面的桩覆盖「必须被控制」的 IO 与 ctx（ctx 的返回是这些断言的前提）。
+  vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync('src/main/resources/static/js/app.js', 'utf8'), sandbox);
+
   // 页面与外部的唯一契约。ctx 返回「条件来自课题快照」，
   // 于是 scopeProjectCode() 返回课题编码——正是最容易写错的那条分支。
-  sandbox.CCR = {
+  Object.assign(sandbox.CCR, {
     escape: (s) => String(s == null ? '' : s),
     n: (x) => Number(x).toLocaleString('en-US'),
     dash: '—',
@@ -147,9 +155,8 @@ async function boot(dict, opt) {
       }
       return dict;
     }
-  };
+  });
 
-  vm.createContext(sandbox);
   vm.runInContext(script, sandbox);
   // 启动流程是 async IIFE：shell → ctx.load → 字典 → renderGroups
   for (let i = 0; i < 8; i++) { await new Promise((r) => setImmediate(r)); }

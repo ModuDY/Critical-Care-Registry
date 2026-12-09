@@ -4082,3 +4082,38 @@ a.tl-title:hover { color: var(--accent); text-decoration: underline; text-underl
 }
 
 
+
+/* ---------- 「下一步」条（CCR.nextStepBar） ----------
+   每个环节页面底部的向前出口。左侧用 2px 竖条区分「已记下 / 未记下」，
+   不新造色相：两种状态都用既有的 --ok / --warn。
+   刻意不做成可点击的大卡片——它是提示与出口，不是一个需要被探索的组件。 */
+.next-step {
+    border-left: 2px solid var(--ok);
+    padding: 14px 16px 14px 16px;
+}
+.next-step .ns-h {
+    font-size: 14px;
+    line-height: 1.5;
+    font-weight: 600;
+    color: var(--ink);
+    margin: 0 0 6px;
+}
+.next-step .ns-b {
+    font-size: 13px;
+    line-height: 1.65;
+    color: var(--ink-2);
+    margin: 0 0 10px;
+}
+.next-step .ns-note {
+    font-family: var(--mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 12px;
+    color: var(--sub);
+    margin: 0 0 10px;
+}
+.next-step .ns-ok { color: var(--ok-text); }
+.next-step .ns-warn { color: var(--warn-text); }
+/* 未记下时整条竖线跟着变：扫描时不必读字就知道这一步还欠着 */
+.next-step.is-pending { border-left-color: var(--warn); }
+/* 两个出口并排：主按钮在前，回工作台在后，间距靠 gap 统一给 */
+.next-step .btn + .btn { margin-left: 8px; }

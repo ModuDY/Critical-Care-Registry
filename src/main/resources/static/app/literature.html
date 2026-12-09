@@ -10,7 +10,7 @@
          改色时须同步 app.css 的 --canvas 与此处全部页面，tools/check-inline-canvas.js 会拦住不一致。 -->
     <style>html{background-color:#0B1118;color-scheme:dark}</style>
     <title>文献检索 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=7.1">
+    <link rel="stylesheet" href="/css/app.css?v=7.2">
 </head>
 <body>
 
@@ -114,6 +114,10 @@
             <div class="lit-sorts" id="sorts" role="tablist" aria-label="排序方式"></div>
 
             <div id="resultSlot"></div>
+
+            <!-- 下一步出口：看文献之后是立题。
+                 放在结果之后：读完这一屏文献，正是要回去改主终点的时候。 -->
+            <div id="nextSlot"></div>
             <div class="pager" id="pager" hidden></div>
         </section>
 
@@ -543,7 +547,7 @@
 </style>
 
 <script src="/js/vendor/chart.umd.js?v=4.7"></script>
-<script src="/js/app.js?v=7.2"></script>
+<script src="/js/app.js?v=7.4"></script>
 <script>
     (async function () {
         var session = await CCR.shell('literature');
@@ -588,6 +592,29 @@
         renderKpisEmpty();
         await run(q0);
         renderLibStats();
+
+        /* 课题上下文与「下一步」出口。
+           文献页此前完全不认 ?code=，于是从工作台第 1 步点「去文献检索」
+           进来之后，这一页不知道自己在为哪个课题找文献，也回不去——
+           链路在这里断了第一次。CCR.ctx 失败不抛（课题表未建时返回空），
+           所以从导航直接进来仍然是一个可用的独立检索工具。 */
+        await CCR.ctx.load();
+        var ctxState = CCR.ctx.get();
+        if (ctxState.code) {
+            var act = document.getElementById('pageActions');
+            if (act) {
+                var back = document.createElement('a');
+                back.className = 'btn';
+                back.href = '/app/workspace?code=' + encodeURIComponent(ctxState.code);
+                back.textContent = '回工作台';
+                act.appendChild(back);
+            }
+            CCR.nextStepBar({
+                slot: document.getElementById('nextSlot'),
+                code: ctxState.code,
+                stepKey: 'literature'
+            });
+        }
 
         // ---------------- 库概览图表 ----------------
         // 配色与 quality/cohort 同一套令牌值：十七页看起来是一个系统
