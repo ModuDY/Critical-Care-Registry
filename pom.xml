@@ -385,7 +385,69 @@
 
          app.css ?v= 7.0→7.1（20 处）。门禁 10/10。
          实测（app.css 全部 404，取屏幕像素）：20/20 页首帧 #0B1118，白点 0/4。 -->
-    <version>1.8.1</version>
+    <!--
+         v1.9.0（MINOR）：权限体系落地 + 通知规则补齐 + 数据接入工作台合并。
+
+         【为什么是 MINOR 而不是沿用 1.8.1】
+         含**生产库结构变更**（045 加列、046 建新表）与**权限模型变更**，
+         已超出 PATCH 的「无接口/数据/行为变更」界定。且 1.8.1 这个号已被
+         「只含白闪修复」的那一版占用（12-08 18:20，sha256 29f8ee6d…），
+         按 §1.5 同号不得对应两份二进制，故升 MINOR。
+         ⚠️ tools/pack.js 的 rmSync(zipPath,{force:true}) **不拦同名包**，
+         12-09 09:32 试出包时曾静默覆盖掉 1.8.1 那一版 —— 升号是唯一可靠的防线。
+
+         ① 权限体系（f984b88）：此前权限判定只是前端隐藏按钮，后端接口不拦。
+            新增 ResourceAccessInterceptor（113 行）统一校验资源入口；
+            ResearchEntryService.requireAccess 逐行核对成员表 memberRole
+            必须是 PI/CO_PI/RA/ENTERER 之一，且 projectCode 来自服务端会话
+            而非请求参数 —— 横向越权被拦住；判不了时 fail-closed（拒绝）。
+            ResearchEntry 的写操作带乐观锁（WHERE revision_no=?，影响行数
+            不为 1 即抛 409），并发改同一记录不会互相覆盖。
+            AuditService 补齐敏感操作审计。
+
+         ② 通知规则（8e0a61d / 56eb054 / 3c89f26）：
+            · DQ_ALERT 收件人 @owner→@admins（全局质控扫描无 projectCode，
+              配 @owner 永远解析为空、静默丢弃）；030 种子与 047 存量修正双轨。
+            · 新增 EthicScanner（361 行）：伦理批件到期提醒。批件过期后继续
+              做研究属违规，是合规红线而非进度问题。
+            · 里程碑临期分三档：≤0 天 DUE_TODAY、1-3 天 DUE_SOON、≥4 天 DUE。
+              分档靠 eventType 隔离（去重键是 eventType+bizCode），不改 dedup。
+            ★ 三个 Scanner 的 ctx 必须把 projectCode 放**顶层**：
+              NotifyEngine.resolveReceivers(:451) 只从顶层取，放进 vars 等于没放，
+              会解析为空、unroutable++、通知静默全部丢弃（无异常）。已逐个核对。
+
+         ③ 数据接入工作台（806d77f）：血缘视图并入数据接入页，
+            此前数据源配置与血缘分散在两页。
+
+         ④ 白闪修复（v1.8.1 那版的内容，本版一并携带）：20 页内联首帧底色。
+
+         【升级要求】045/046 是对生产库的结构变更（加列 + 建新表），
+         已进 install.sh 自动执行清单；幂等由 DbInit 的列存在检查保证。
+         047/048/049 各带「种子 INSERT + 存量 UPDATE」双轨：INSERT ... WHERE
+         NOT EXISTS 只对全新库生效，已部署的库靠 UPDATE 修正，WHERE 带旧值条件
+         保证可重复执行。tools/pack.js 有强制清单，缺任一脚本直接阻断出包。
+
+         全套 2232 例 0 失败 0 错误 10 跳过；出包门禁 10/10。
+
+         v1.10.0（MINOR）：研究流程从五步扩到七步 —— 补上看文献与出图。
+
+         【为什么是 MINOR】
+         这是**流程语义变更**，不是修 bug：进度分母从 5 变 7，已经存在的课题
+         在新版本里会显示成 n/7，历史 research_project_step 行的 step_key
+         全部仍然合法（literature/fig 只是新增的取值，不是改名），故不需要 DDL、
+         不需要迁移脚本 —— 029 的 step_key 是 VARCHAR(16) 且无 CHECK 约束。
+
+         【为什么不是 PATCH】
+         用户可见的工作流变了：工作台从五张卡变成七张卡，课题列表的「落后」
+         判据从 <3 步改成 <4 步（七步的一半），首页从「五步已齐」改成「7 步已齐」。
+
+         【为什么不加「统计分析」「写作」】
+         这两件事在系统内没有可核验的落点（回归/生存分析要导出到 SPSS/R，
+         写作不在平台内）。登记一步却拿不出证据，等于造一个假进度格 ——
+         与本项目「不得把质量做成一个可排序的分数」是同一条禁令。
+
+         本次无新增 SQL 脚本、无表结构变更。 -->
+    <version>1.10.0</version>
     <name>zing-ccr-platform</name>
     <description>重症医学临床科研数据平台（CCR）· 单容器应用（配置驱动多库）</description>
 
