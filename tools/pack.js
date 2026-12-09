@@ -1224,6 +1224,12 @@ for (const dialect of ['mysql', 'dm']) {
     // 内网抓不了数据，不带就等于「装完是个空库」；但各院学科范围不同，
     // 自动灌一遍只会让「先清掉再导自己的」成为第一步。见 install.sh 同项注释。
     '041_literature_seed.sql',
+    // 050 是 ETL 搁浅的只读诊断（6 条判据，纯 SELECT）。不自动执行——
+    // 装机时没有搁浅数据，跑完只会印一堆 0 行，被当成「已检查、没问题」。
+    // 用途是故障时手工执行；内网传不进文件，包里没有就得凭记忆手写 SQL，
+    // 而每条判据的口径（判据 4 只数非 stg_ 通道、判据 6 看值不看 type）
+    // 都是踩过坑才定下来的。见 install.sh 同项注释。
+    '050_stranded_check.sql',
   ];
   if (dialect === 'dm') {
     optional.push('039_v148_full_reload_prep.sql');

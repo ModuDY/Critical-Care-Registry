@@ -230,15 +230,21 @@ public class EtlService {
                      "UPDATE " + db + ".job_etl_task "
                      + "SET run_status = 'ready', lease_owner = NULL, lease_expire_time = NULL, "
                      + "    last_error = NULL, start_time = NULL, end_time = NULL, "
+                     // 【人工补跑标记】重置一个旧批任务，必须同时给它一个豁免，
+                     // 否则下一次 tick 的 skipStaleBatch 会立刻把它重新置 skipped ——
+                     // 「点重跑，状态又变回 skipped」就是这么来的。
+                     // 豁免只在补跑完成前有效：markSuccess / markFailed 会清掉它。
+                     + "    status = ?, "
                      + "    attempt_count = 0, update_by = ?, update_time = ? "
                     + "WHERE id = ? AND run_status IN ('success', 'failed', 'skipped')"
                      + " AND del_flag = '0'"
                      // 成功的 STG 已推进通道水位线；从新水位线重抽同批会先清掉原 STG 行。
                      + " AND NOT (run_status = 'success' AND task_code LIKE ? ESCAPE '!')")) {
-            ps.setString(1, "web");
-            ps.setTimestamp(2, java.sql.Timestamp.from(Instant.now()));
-            ps.setLong(3, id);
-            ps.setString(4, "etl!_stg!_%");
+            ps.setString(1, com.ccr.etl.JdbcEtlTaskStore.MANUAL_RERUN_MARK);
+            ps.setString(2, "web");
+            ps.setTimestamp(3, java.sql.Timestamp.from(Instant.now()));
+            ps.setLong(4, id);
+            ps.setString(5, "etl!_stg!_%");
             int n = ps.executeUpdate();
             if (n == 0) {
                 m.put("error", "任务 " + id + " 未能重置。请刷新确认当前状态。"

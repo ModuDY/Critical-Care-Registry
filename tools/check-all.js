@@ -100,6 +100,17 @@ const CHECKS = [
         why: 'HTML 内联兜底色与 app.css 的 --canvas 必须一致，且必须排在样式表之前',
     },
     {
+        name: 'STG 批次取数区间',
+        cmd: 'check-batch-interval.js',
+        args: [],
+        // 2026-12-09 现场：12-08 批 STG 抽取成功，跨天后下游任务被 skipStaleBatch
+        // 置 skipped，而 CORE 装载器读 STG 用 `WHERE load_batch = ?`（只读本批）
+        // → 那 4,197 行患者永久搁浅在 STG，dim_patient 只剩 8 行，页面显示"7 个患者"。
+        // 失效形态是**两侧对账都通过**：STG 侧只对本批、事实侧只对本批，
+        // 没有异常、没有告警，只是样本量悄悄变小 —— 运行期抓不到，只能静态比对。
+        why: 'CORE 读 STG 必须按区间取数；裸等值只读本批，跨批数据会永久搁浅',
+    },
+    {
         name: '现场指引与包一致',
         cmd: 'check-install-hints.js',
         args: [],

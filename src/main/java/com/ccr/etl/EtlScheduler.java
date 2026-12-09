@@ -311,10 +311,21 @@ public class EtlScheduler {
         // 「旧于当前批」集合是完整的，跳得没错；但一旦登记失败（如库抖动），
         // 旧批已被跳过、本批也没登记，这一刻队列里什么都没有，调度器会空转一轮。
         // 先登记保证「至少有一批能跑」，再清理更旧的，语义更稳。
+        //
+        // 【两类跳过必须给不同原因，不能共用一句话】
+        // STG 层跳过是安全的：表级水位线（EtlWatermark，键 task_code+src_table，
+        // 不含批号）不前进，下次抽取从同一位置重捞。
+        // 下游层跳过会让数据永久搁浅：CORE/FACT 装载器读 STG 用 load_batch = ?，
+        // 只读本批；而 deleteBatch 只删本批、历史批次不清理。于是这批 STG 行
+        // 留在表里、永远没有任务会来消费它 —— 2026-12-09 现场 4,197 行患者
+        // 就是这样丢的，dim_patient 只剩 8 行，页面显示「7 个患者」，
+        // 而两侧对账都显示通过、无任何告警。
+        // 以前两类写同一句"批号早于当前批，按只领当前批策略不执行"，
+        // 24 条 skipped 里 19 条是危险的下游跳过，看起来与安全的 5 条毫无区别。
         String currentBatch = LocalDate.ofInstant(now, zone).format(BATCH_FORMAT);
         int skippedStale = store.skipStaleBatch(currentBatch,
-                "批号早于当前批 " + currentBatch + "，按「只领当前批」策略不执行；"
-                        + "如需补跑，请单独核对该批数据范围与水位线",
+                JdbcEtlTaskStore.defaultStgReason(currentBatch),
+                JdbcEtlTaskStore.defaultDownstreamReason(currentBatch),
                 now);
 
         int claimed = 0;

@@ -122,14 +122,20 @@ class InMemoryEtlTaskStore implements EtlTaskStore {
     }
 
     /**
-     * 等价于 {@code UPDATE ... SET run_status='skipped' WHERE run_status='ready' AND load_batch < ?}。
+     * 等价于 {@code UPDATE ... SET run_status='skipped',
+     * last_error = CASE WHEN task_code LIKE 'etl!_stg!_%' THEN ? ELSE ? END
+     * WHERE run_status='ready' AND load_batch < ?}。
      * <p>
      * 语义严格对齐 SQL：只动 <b>ready</b> 的行（running/success/failed 一律不碰），
      * 只动严格早于当前批的批次。这两条少一条，替身就会把不该跳的任务跳掉，
      * 测试反而掩盖生产问题。
+     * <p>
+     * <b>CASE 分支必须一起对齐</b>：替身若给两类都写同一个原因，就测不出
+     * "下游跳过被标成安全"这类回归 —— 而那正是本次事故里没人警觉的原因。
      */
     @Override
-    public synchronized int skipStaleBatch(String currentBatch, String reason, Instant now) {
+    public synchronized int skipStaleBatch(String currentBatch, String stgReason,
+                                           String downstreamReason, Instant now) {
         int n = 0;
         for (Row r : rows.values()) {
             if (r.status != EtlTaskStatus.READY) {
@@ -140,7 +146,8 @@ class InMemoryEtlTaskStore implements EtlTaskStore {
                 continue;
             }
             r.status = EtlTaskStatus.SKIPPED;
-            r.lastError = reason;
+            // 与 SQL 的 `task_code LIKE 'etl!_stg!_%' ESCAPE '!'` 等价
+            r.lastError = r.taskCode.startsWith("etl_stg_") ? stgReason : downstreamReason;
             n++;
         }
         return n;

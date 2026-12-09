@@ -3,6 +3,7 @@ package com.ccr.startup;
 import com.ccr.config.DeploymentProperties;
 import com.ccr.db.DataSourceRegistry;
 import com.ccr.etl.EtlScheduler;
+import com.ccr.etl.JdbcEtlTaskStore;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.actuate.health.Health;
@@ -34,6 +35,22 @@ import java.sql.Statement;
  *
  * <p><b>不在这里做只读校验或 schema 校验：</b>那些是启动自检（{@link StartupVerifier}）
  * 的职责，一次性、失败即拒绝启动。健康检查是高频轮询，必须轻量。
+ *
+ * <p><b>【2026-12-09 事故后】新增 {@code strandedBatches}：</b>
+ * 现场出现「7 个患者」时，容器的健康状态是 <b>UP</b> —— 库可达、调度在跑、
+ * 所有 32 个任务都有终态（8 成功 + 24 skipped），从可用性角度看一切正常。
+ * 但 4,197 行患者数据正躺在 STG 里无人消费，下游永远读不到。
+ * 这是「系统健康但数据不对」的典型：只看 UP/DOWN 的探针永远发现不了，
+ * 而它造成的后果（研究样本量从 4,205 掉到 7）比宕机更隐蔽。
+ *
+ * <p><b>为什么它<b>不</b>参与 UP/DOWN 判定：</b>
+ * 搁浅是<b>数据问题</b>，不是<b>可用性问题</b>。把它算成 DOWN 会让容器被反复重启，
+ * 而重启不会让搁浅的数据自己跑起来 —— 只会让调度多跑几轮空转，
+ * 期间还在写库。所以这里只把它作为明细暴露出去（{@code /actuator/health} 可读），
+ * 并打 WARN 日志，由运维或外部告警按明细判定。
+ *
+ * <p><b>查询失败也不判 DOWN：</b>与上面同理，且这一项是"附加信息"。
+ * 若因为它把整体拉成 DOWN，就变成了「多了一个观测手段反而更容易误报宕机」。
  */
 @Component("ccrHealth")
 public class CcrHealthIndicator implements HealthIndicator {
@@ -46,12 +63,14 @@ public class CcrHealthIndicator implements HealthIndicator {
     private final DataSourceRegistry registry;
     private final EtlScheduler scheduler;
     private final DeploymentProperties deploy;
+    private final JdbcEtlTaskStore taskStore;
 
     public CcrHealthIndicator(DataSourceRegistry registry, EtlScheduler scheduler,
-                              DeploymentProperties deploy) {
+                              DeploymentProperties deploy, JdbcEtlTaskStore taskStore) {
         this.registry = registry;
         this.scheduler = scheduler;
         this.deploy = deploy;
+        this.taskStore = taskStore;
     }
 
     @Override
@@ -68,10 +87,42 @@ public class CcrHealthIndicator implements HealthIndicator {
         Health.Builder b = Health.up();
         boolean dbOk = checkDb(b);
         boolean etlOk = checkScheduler(b);
+        // 搁浅检查只写明细，不参与 UP/DOWN —— 理由见类注释
+        if (dbOk) {
+            checkStranded(b);
+        }
         if (!dbOk || !etlOk) {
             b.down();
         }
         return b.build();
+    }
+
+    /**
+     * 把「下游被跳过」的批次作为明细暴露出来。不参与 UP/DOWN 判定。
+     *
+     * <p>只在库可达时调用（{@code dbOk}）：库不可达时这一段必然失败，
+     * 再试一次没有意义，且会让 unreachable 的日志翻倍。
+     */
+    private void checkStranded(Health.Builder b) {
+        try {
+            var stranded = taskStore.strandedBatches();
+            if (stranded.isEmpty()) {
+                b.withDetail("strandedBatches", 0);
+                return;
+            }
+            int total = stranded.values().stream().mapToInt(Integer::intValue).sum();
+            b.withDetail("strandedBatches", total);
+            b.withDetail("strandedDetail", stranded);
+            // 只打一次摘要，不打全量 —— 容器日志被高频轮询刷满就没人看了
+            log.warn("健康检查：{} 个批次存在「下游被跳过」通道（共 {} 条），"
+                            + "这些批次的 STG 数据正在搁浅，下游不会消费。"
+                            + "明细 {}。核对方式：deploy/sql/*/050_stranded_check.sql 判据 4",
+                    stranded.size(), total, stranded);
+        } catch (RuntimeException e) {
+            // 附加信息查不到不该影响可用性判定；但要留下痕迹，否则"没报"会被当成"没问题"
+            log.warn("健康检查：搁浅批次查询失败（不影响 UP/DOWN）：{}", one(e));
+            b.withDetail("strandedBatches", "unknown: " + one(e));
+        }
     }
 
     /** 目标库能否执行一条最轻的语句 */

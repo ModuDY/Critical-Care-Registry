@@ -148,8 +148,15 @@ class JdbcEtlTaskStoreTest {
         assertTrue(sql.contains("'skipped'"), "旧批要置为独立状态 skipped：" + sql);
         assertTrue(sql.contains("run_status = 'ready'"),
                 "只能动 ready 行；动 running 会与正在执行的任务抢状态：" + sql);
-        assertTrue(sql.contains("last_error = ?"),
+        // 【2026-12-09 事故后】原因从单一 ? 改为 CASE ... THEN ? ELSE ? END，
+        // 断言随之收紧：不但要"写明原因"，还要"按层分开写"。
+        assertTrue(sql.contains("last_error = CASE"),
                 "跳过必须写明原因，否则运维只能翻日志猜「为什么这批没跑」：" + sql);
+        assertTrue(sql.contains("task_code LIKE 'etl!_stg!_%' ESCAPE '!'"),
+                "原因必须按 STG / 下游分开：STG 跳过是安全的（水位线不前进、下次重捞），"
+                        + "下游跳过会让该批 STG 数据永久搁浅。两类写同一句话，"
+                        + "危险的那一半就被藏起来了 —— 现场 24 条 skipped 里 19 条是下游，"
+                        + "看起来却与安全的 5 条毫无区别：" + sql);
         assertTrue(sql.contains("del_flag = '0'"), "不得动已软删除的行：" + sql);
     }
 
@@ -188,5 +195,48 @@ class JdbcEtlTaskStoreTest {
                 "LIMIT 是 MySQL 专有语法，DM 上会报错：" + sql);
         assertFalse(sql.toUpperCase().contains("ROW_NUMBER"),
                 "窗口函数在 DM 老版本不可靠，统一用聚合保两方言同构：" + sql);
+    }
+
+    /**
+     * 人工补跑旧批是<b>两个</b>条件共同失效才做得到的事，缺任何一个都补不动，
+     * 而两种残缺的表现不同、都极难查：
+     * <ol>
+     *   <li>只修「领取」不修「清理」：重置后下一次 tick 立刻被重新跳过。
+     *       现象是「点重跑，状态又变回 skipped」，看起来像按钮坏了。</li>
+     *   <li>只修「清理」不修「领取」：状态稳稳停在 ready、永远不被领取。
+     *       现象是「点了重跑，一直显示待执行」，比上一种更安静。</li>
+     * </ol>
+     * 故必须两条 SQL 同时带标记判据，且用同一个常量。
+     */
+    @Test
+    @DisplayName("人工补跑必须同时豁免『只领最新批』与『旧批自动跳过』")
+    void manualRerunIsExemptFromBothGuards() {
+        String claim = JdbcEtlTaskStore.SQL_NEXT_READY_ID;
+        String skip = JdbcEtlTaskStore.SQL_SKIP_STALE;
+        String mark = JdbcEtlTaskStore.MANUAL_RERUN_MARK;
+
+        assertTrue(claim.contains(mark),
+                "领取语句没有补跑豁免：人工重置的旧批会被 MAX(load_batch) 挡在候选之外，"
+                        + "状态 ready 却永远不被领取：" + claim);
+        assertTrue(skip.contains(mark),
+                "跳过语句没有补跑豁免：人工重置的旧批会被下一次 tick 立刻重新跳过，"
+                        + "补跑永远跑不起来（点了重跑，状态又变回 skipped）：" + skip);
+    }
+
+    @Test
+    @DisplayName("补跑豁免用 status 列承载，不得放宽 run_status 判据")
+    void manualRerunKeepsStatusInvariants() {
+        // 豁免用 status 列，绝不能把 run_status 的判断放宽成「skipped 也能领」——
+        // 那会让所有被系统主动放弃的旧批任务在下一轮集体复活。
+        assertTrue(JdbcEtlTaskStore.SQL_NEXT_READY_ID.contains("run_status = 'ready'"),
+                "领取仍必须只认 ready：" + JdbcEtlTaskStore.SQL_NEXT_READY_ID);
+        assertTrue(JdbcEtlTaskStore.SQL_SKIP_STALE.contains("run_status = 'ready'"),
+                "清理仍必须只动 ready：" + JdbcEtlTaskStore.SQL_SKIP_STALE);
+        // 豁免是一次性的：完成回写必须清掉标记，否则该批永久免于清理。
+        assertTrue(JdbcEtlTaskStore.SQL_MARK_SUCCESS.contains("status = NULL"),
+                "成功回写必须清除补跑标记，否则「放行一次」变成「永久免于清理」："
+                        + JdbcEtlTaskStore.SQL_MARK_SUCCESS);
+        assertTrue(JdbcEtlTaskStore.SQL_MARK_FAILED.contains("status = NULL"),
+                "失败回写同样必须清除标记：" + JdbcEtlTaskStore.SQL_MARK_FAILED);
     }
 }

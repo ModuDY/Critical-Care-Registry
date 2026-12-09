@@ -66,7 +66,28 @@ public interface EtlTaskStore {
      * <p>判据是「早于当前批」，手工全量批（{@code full-*}/{@code prod-*}）
      * 字典序更大、不会被误跳。
      *
+     * <p><b>【2026-12-09 事故后】必须能区分 STG 与下游两类跳过：</b>
+     * STG 通道跳过是安全的（水位线不前进，下次重捞）；下游通道跳过会让
+     * 该批 STG 数据永久搁浅（下游只读 {@code load_batch = ?}，且历史批次不清理）。
+     * 两类写同一句话，危险的那一半就被藏起来了 —— 现场 24 条 skipped 中
+     * 19 条是下游，看起来却与安全的 5 条毫无区别。
+     *
+     * @param currentBatch   当前批次
+     * @param stgReason      STG 层（{@code etl_stg_*}）的跳过原因
+     * @param downstreamReason 下游层（CORE/FACT/derived）的跳过原因
      * @return 被跳过的条数
      */
-    int skipStaleBatch(String currentBatch, String reason, Instant now);
+    int skipStaleBatch(String currentBatch, String stgReason, String downstreamReason,
+                       Instant now);
+
+    /**
+     * 兼容重载：两类原因完全相同。
+     *
+     * <p>保留它是为了让既有调用方与测试不必立刻改签名；但<b>生产代码不该用它</b>
+     * —— 它正是"用一个说法掩盖两类后果"的老写法。{@code JdbcEtlTaskStore}
+     * 覆盖的是上面的三参版本，本方法会退化成两类同文。
+     */
+    default int skipStaleBatch(String currentBatch, String reason, Instant now) {
+        return skipStaleBatch(currentBatch, reason, reason, now);
+    }
 }

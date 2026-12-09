@@ -482,6 +482,53 @@ class EtlSchedulerTest {
                 "当天通道必须正常执行完成");
     }
 
+    /**
+     * 【2026-12-09 现场事故的直接回归】旧批被跳过时，STG 与下游必须拿到<b>不同</b>的原因。
+     *
+     * <p>事故现场：12-08 批 32 个任务，8 成功、24 skipped。其中 5 条是 STG 通道
+     * （跳过安全：水位线不前进，下次重捞），19 条是下游通道
+     * （跳过<b>危险</b>：那 4,197 行患者 STG 数据永久搁浅，dim_patient 只剩 8 行）。
+     *
+     * <p>但库里 24 条 last_error 写的是同一句话
+     * 「批号早于当前批 20261209，按「只领当前批」策略不执行」——
+     * 于是 19 条真问题与 5 条正常现象看起来毫无区别，没有任何人警觉。
+     *
+     * <p>本用例锁定的就是这个区分：若有人把两类原因改回同一句（或替身忘了 CASE 分支），
+     * 断言立刻失败。判据必须能<b>在修复被回退时失败</b>，否则等于没测。
+     */
+    @Test
+    @DisplayName("旧批跳过时 STG 与下游必须拿到不同原因——否则危险的那一半被藏起来")
+    void skippedReasonMustDistinguishStgFromDownstream() {
+        // 同一旧批次下各放一个 STG 通道与一个下游通道
+        store.enqueue("etl_stg_observe_module_item_record", "20261029",
+                IN_WINDOW, IN_WINDOW, IN_WINDOW);
+        store.enqueue("etl_core_dims", "20261029", IN_WINDOW, IN_WINDOW, IN_WINDOW);
+
+        EtlScheduler s = scheduler(new EtlProperties(), new DeploymentProperties());
+        s.runOnce(IN_WINDOW);
+
+        String stgReason = store.lastErrorOf("etl_stg_observe_module_item_record");
+        String downReason = store.lastErrorOf("etl_core_dims");
+
+        assertEquals(EtlTaskStatus.SKIPPED, store.statusOf("etl_stg_observe_module_item_record"),
+                "STG 通道的旧批任务应被跳过：" + stgReason);
+        assertEquals(EtlTaskStatus.SKIPPED, store.statusOf("etl_core_dims"),
+                "下游通道的旧批任务应被跳过：" + downReason);
+
+        assertTrue(stgReason.contains("【安全】"),
+                "STG 跳过必须标为安全：水位线不前进、下次抽取会重捞，数据不会丢。"
+                        + "不标出来，运维会把安全的跳过也当事故排查，"
+                        + "久而久之对告警脱敏，真出问题时也不看了：" + stgReason);
+        assertTrue(downReason.contains("【搁浅风险】"),
+                "下游跳过必须标出搁浅风险：下游只读本批（load_batch = ?）且历史批次不清理，"
+                        + "这批 STG 行不会再有任务消费。现场就是因此丢了 4,197 个患者，"
+                        + "而两侧对账全部通过、零告警：" + downReason);
+
+        assertNotEquals(stgReason, downReason,
+                "两类跳过绝不能共用一句话 —— 这正是 2026-12-09 事故里 24 条 skipped "
+                        + "看起来全都一样、没人警觉的原因");
+    }
+
     @Test
     @DisplayName("手工全量批字典序更大，属于人工显式发起，绝不能被「跳旧批」误跳")
     void manualFullBatchNotSkipped() {
