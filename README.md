@@ -48,6 +48,11 @@ node tools/check-install-hints.js        # install.sh 印给现场的话与包�
 `pack.js` 的 `rmSync(zipPath,{force:true})` **不拦同名包**，同号重打会静默覆盖上一版，
 版本号是唯一可靠的防线；因此**改过 `pom.xml` 就先提交再出包**，别拿未提交的版本号打包。
 
+⚠️ **1.10.0 包是 `--no-image` 产物**（打包机无 Docker）：`VERSION.txt` 里 `image_sha256=not-included`，
+**只能宿主机直连部署**（解压后 `bash install.sh --direct`），容器模式装不上。需要容器交付时，
+必须在有 Docker 的机器上重跑 `node tools/pack.js`（不带 `--no-image`），不要用同号覆盖——
+重打前先把现有的 `--no-image` 包移到 `dist/_revoked/`，否则同名会被静默替换、两份包无从区分。
+
 ## 当前进度
 
 | 模块 | 状态 | 实测证据 |
