@@ -521,7 +521,63 @@ SELECT COUNT(*) AS 批1208行数,
 
 | 项 | 状态 |
 |---|---|
-| 无真库写权限 | 所有 SQL 改动**只在只读环境验证过语法**，未在真库执行。`load_batch` 区间取数的索引命中情况未测 —— 实测 `stg_observe_module_item_record` 上**没有 `load_batch` 单列索引**（只有 `idx_stg_observe_item_time`、`idx_stg_observe_patient`、`uq_stg_observe_src(src_record_id, load_batch)`）。区间取数会退化为全表扫，**这是方向 C 必须评估的性能风险，可能需要在维护窗口内加索引** |
+| 无真库写权限 | 所有 SQL 改动**只在只读环境验证过语法**，未在真库执行。`load_batch` 区间取数的**实际索引命中率仍未在真库测**（见下条，已按 DDL 结构给出结论）。 |
+
+### 索引风险：已定位到根因，并给出補丁脚本（`051_etl_batch_index.sql`）
+
+**这是本轮最应该被运维看到的一条。**
+
+13 张 STG 表里，只有 `stg_patient_info_lis_item` 有 `idx_stg_lis_batch (load_batch, id)`。
+其余 12 张的唯一键都是 `uq_stg_*_src (src_record_id, load_batch)` ——
+**`load_batch` 在第二列**，复合索引只能从最左列开始用，所以
+`WHERE load_batch > ? AND load_batch <= ?` 用不上它。
+
+**这不是理论推断，LIS 表当年就是踩出来的**（`008_stg_pipeline_lab.sql`）：
+
+> `uq_stg_lis_src` 把 `load_batch` 放在第二列，因此 `WHERE load_batch = ?` 用不上它。
+> ……实测：缺此索引时分片抽取第一批就 **Socket error**。
+
+也就是说**连等值查询**在没有这个索引时都会超时，区间不会例外。
+
+方向 C 让每个装载器每批多出 **3 次**按 `load_batch` 的查询
+（`countSource` / `deleteBatch` / `readChunk`）。观测表 1,753 万行上，
+3 次全表扫叠加会顶穿 JDBC 的 `socketTimeout=15000`——现场表现是
+**「通道装不进数据」，不是「慢」**。
+
+補丁脚本：`deploy/sql/{mysql,dm}/051_etl_batch_index.sql`，给 12 张表各补一个
+`(load_batch, id)`。**默认不执行**（与 017 同一取向：大表 `CREATE INDEX`
+本身是一次全表扫 + 排序，且是否划算取决于该院查询/装载频率比，须运维在低峰期
+逐条执行并对比吞吐），但已登记进 `install.sh` 的 `OPTIONAL_SQL_FILES`
+与 `pack.js` 的 optional 清单，**随包交付**。
+
+> **与 017 的关键差别**：017 是「可选优化」，051 是「方向 C 生效的前提」。
+> 不跑 051 功能仍正确（数据对），但每次装载都会全表扫，现场表现为超时失败。
+> **升级到 1.10.0 的现场，051 应视为必做项，而不是可选项。**
+
+**为什么改索引而不改唯一键顺序**：`uq_stg_*_src (src_record_id, load_batch)`
+的顺序不是随意的——跨批重复自检（`dupProbeSql`）与 050 判据 5 都用
+`src_record_id` 做前导列探测。改序会让这些探测退化为全表扫，
+且是一次重写大表唯一键的 DDL，风险远大于新增二级索引。
+
+### 一个必须记下的教训：H2 不能用来验证这件事
+
+给索引风险写守卫时，最初用 H2 的 `EXPLAIN` 断言「唯一键支撑不了
+`load_batch` 区间查询，计划里不应出现该索引名」。**实测结论是反的**：
+
+```
+/* PUBLIC.UQ_S_INDEX_5: LOAD_BATCH > '20261207' AND LOAD_BATCH <= '20261209' */
+```
+
+**H2 会做索引跳跃扫描（index skip scan）**，所以它能用这个索引。
+而 MySQL（8.0 常规路径）与达梦都不做 skip scan。
+
+于是在 H2 上验证这件事，会得到「索引可用」的假象，**恰好掩盖真实风险**。
+**一个在错误平台上得出相反结论的判据，比没有判据更危险。**
+
+已改为守 DDL 能确定的事实（与数据库无关的 B+ 树最左列性质）：
+`StgBatchIndexReachabilityTest` 断言「只有 LIS 的 `load_batch` 是最左列」、
+「051 覆盖每张缺索引的表」、「两份方言补丁逐条对应」。
+反向验证过：从 051 删一条 → 红；让 dm/mysql 不同步 → 红。
 | 无 Docker | 无法起达梦/MySQL 双实例跑端到端。`DerivedLoadTemplate` 的改动只有单测覆盖 |
 | 1,003 万行观测的补齐耗时 | 按历史实测推算 2–4 小时，**未实测**。需在维护窗口内先小批量试跑 |
 | STG 跨批重复（1.7 节） | 成因**已查明**（同一段数据被两批各写一遍）。但「12-08 批第一次是怎么写进去的」仍无代码解释 —— 需要时单独追，不阻塞本方案 |

@@ -1230,6 +1230,11 @@ for (const dialect of ['mysql', 'dm']) {
     // 而每条判据的口径（判据 4 只数非 stg_ 通道、判据 6 看值不看 type）
     // 都是踩过坑才定下来的。见 install.sh 同项注释。
     '050_stranded_check.sql',
+    // 051 是方向 C（区间取数）配套的 STG 批号索引补丁。随包交付但不自动执行，
+    // 与 017 同一处理。watch：017 是「可选优化」，051 是「方向 C 生效的前提」——
+    // 不跑它功能正确但每次装载 3 次全表扫，观测表 1,753 万行会顶穿
+    // socketTimeout=15000。见 install.sh 同项注释。
+    '051_etl_batch_index.sql',
   ];
   if (dialect === 'dm') {
     optional.push('039_v148_full_reload_prep.sql');

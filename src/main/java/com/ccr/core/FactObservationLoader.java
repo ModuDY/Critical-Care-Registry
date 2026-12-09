@@ -317,7 +317,21 @@ public class FactObservationLoader {
     private long countSource(Connection c, String fromBatch, String loadBatch)
             throws SQLException {
         // 分母按区间算，与 readChunk 一致（见 ConsumeStart）。
-        // 这是 1,812 万行的表，count 走 load_batch 索引前缀，不是全表扫。
+        //
+        // 【曾在这里写「count 走 load_batch 索引前缀，不是全表扫」—— 那句话是错的】
+        // 本表唯一键是 uq_stg_observe_src (src_record_id, load_batch)，
+        // load_batch 在【第二列】，复合索引只能从最左列开始用，
+        // 所以 WHERE load_batch > ? 用不上它，规划器只能全表扫。
+        // 13 张 STG 表里只有 stg_patient_info_lis_item 有
+        // idx_stg_lis_batch (load_batch, id)，其余 12 张都没有。
+        //
+        // LIS 表当年就是缺这个索引导致「分片抽取第一批就 Socket error」
+        // —— 连等值查询都会超时，区间更不会例外。
+        //
+        // 补索引的脚本是 deploy/sql/{mysql,dm}/051_etl_batch_index.sql，
+        // 默认不执行（与 017 同一取向：必须先测量装载吞吐再决定）。
+        // 在这里写明，是因为「注释声称走了索引、实际没走」比没有注释更危险：
+        // 它会让人不再去查这件事。
         String sql = "SELECT COUNT(*) FROM " + db + ".stg_observe_module_item_record"
                 + " WHERE load_batch > ? AND load_batch <= ?";
         try (PreparedStatement ps = c.prepareStatement(sql)) {

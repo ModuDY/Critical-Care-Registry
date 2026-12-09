@@ -70,7 +70,13 @@ class SqlManifestTest {
             // 041 是文献种子数据。不是「危险」，而是「该由管理员决定导不导」：
             // 自动灌进去，页面第一次打开就是 722 条通用文献，而管理员会以为
             // 那是本院数据。数据的内容决策不该发生在装机器的时候。
-            "041_literature_seed.sql"));
+            "041_literature_seed.sql",
+            // 051 是方向 C 配套的 STG 批号索引。与 017 同类（大表建索引），
+            // 但原因更强：不跑它功能仍正确，只是每次装载要做 3 次全表扫，
+            // 观测表 1,753 万行上会顶穿 socketTimeout=15000，
+            // 现场表现为「通道装不进数据」而不是「慢」。所以它必须随包、
+            // 必须由运维在低峰期显式执行并对比装载吞吐。
+            "051_etl_batch_index.sql"));
 
     /** 从 shell 的 {@code NAME=( "a" "b" )} 块里取出带引号的 .sql 文件名 */
     private static Set<String> shArray(String script, String varName) {
