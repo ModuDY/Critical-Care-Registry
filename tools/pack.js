@@ -1189,6 +1189,9 @@ for (const dialect of ['mysql', 'dm']) {
     // 047 把 RULE-DQ-ALERT 的收件人从 @owner 改成 @admins。
     // 缺了它，老库上这条规则仍然发不出去（030 种子用 WHERE NOT EXISTS 不会重跑）。
     '047_notify_fix_dq_receivers.sql',
+    // 048 伦理批件到期提醒规则。缺了它，EthicScanner 扫到的到期批件没人收到通知
+    // —— 批件过期后继续做研究属于违规，这是合规红线。
+    '048_ethic_notify_rules.sql',
   ];
   const miss = expected.filter((f) => !files.includes(f));
   if (miss.length) die(`sql/${dialect} 缺脚本: ${miss.join(', ')}`);
