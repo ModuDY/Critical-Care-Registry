@@ -1192,6 +1192,9 @@ for (const dialect of ['mysql', 'dm']) {
     // 048 伦理批件到期提醒规则。缺了它，EthicScanner 扫到的到期批件没人收到通知
     // —— 批件过期后继续做研究属于违规，这是合规红线。
     '048_ethic_notify_rules.sql',
+    // 049 里程碑临期提醒分三档。缺了它，MilestoneScanner emit 的
+    // MILESTONE_DUE_SOON / MILESTONE_DUE_TODAY 没有规则命中 = 提醒发不出去。
+    '049_milestone_tiers.sql',
   ];
   const miss = expected.filter((f) => !files.includes(f));
   if (miss.length) die(`sql/${dialect} 缺脚本: ${miss.join(', ')}`);

@@ -66,6 +66,27 @@ public class MilestoneScanner {
      */
     static final int DUE_WINDOW_DAYS = 7;
 
+    /**
+     * 「本周内要做」的上界（天）。
+     *
+     * <p>{@code daysLeft ≤ 3} 归 {@link #EVENT_DUE_SOON}（WARN），
+     * 其上归 {@link #EVENT_DUE}（INFO）。3 天的含义是「这周内」——
+     * 一周以上的事用 WARN 天天提醒，两周后没人再看。
+     */
+    static final int SOON_THRESHOLD_DAYS = 3;
+
+    /** 临期提醒（4-7 天）：INFO 级，不兜底收件人 */
+    static final String EVENT_DUE = "MILESTONE_DUE";
+
+    /** 临期提醒（1-3 天）：WARN 级，不兜底收件人 */
+    static final String EVENT_DUE_SOON = "MILESTONE_DUE_SOON";
+
+    /** 今天到期：WARN 级 + 兜底收件人 —— 「今天不做」明天就是逾期 */
+    static final String EVENT_DUE_TODAY = "MILESTONE_DUE_TODAY";
+
+    /** 逾期：URGENT 级 + 兜底收件人（既有行为，不变） */
+    static final String EVENT_OVERDUE = "MILESTONE_OVERDUE";
+
     /** 每日扫描时刻（本地时区） */
     static final LocalTime SCAN_AT = LocalTime.of(8, 0);
 
@@ -188,14 +209,21 @@ public class MilestoneScanner {
             overdue = scan(day, null, true);
             due = scan(day, day.plusDays(DUE_WINDOW_DAYS), false);
             for (Map<String, Object> row : overdue) {
-                EmitOutcome o = emit("MILESTONE_OVERDUE", row, day);
+                EmitOutcome o = emit(EVENT_OVERDUE, row, day);
                 if (o.delivered()) {
                     emitted++;
                 }
                 unroutable += o.unroutable();
             }
             for (Map<String, Object> row : due) {
-                EmitOutcome o = emit("MILESTONE_DUE", row, day);
+                // 【为什么按 daysLeft 分档 emit 不同 eventType】
+                // 分档前「还有 7 天」与「明天到期」都是 MILESTONE_DUE + WARN，
+                // 紧迫度没有梯度 —— 用户对前者不会动作，对后者必须动作。
+                // 用不同 eventType 而不是同 eventType 配不同 dedup：
+                // 去重键是 eventType + bizCode（NotifyEngine:363-385），
+                // 换 eventType 天然互相隔离，不会被 1440 分钟窗口互相吞掉；
+                // 而「用去重窗口表达提醒频率」是概念混用，后患无穷。
+                EmitOutcome o = emit(tierOf(row, day), row, day);
                 if (o.delivered()) {
                     emitted++;
                 }
@@ -287,6 +315,45 @@ public class MilestoneScanner {
     }
 
     /**
+     * 按剩余天数决定临期提醒的档位。
+     *
+     * <p><b>三档而不是一档</b>：分档前「还有 7 天」与「明天到期」是同一个事件同一级别，
+     * 紧迫度没有梯度 —— 用户对前者不会动作，对后者必须动作，却看不出区别。
+     *
+     * <p><b>档位边界为什么是 3 和 0</b>：
+     * <ul>
+     *   <li>{@code > 3} 天：还有一周以上，INFO 就够 —— 天天 WARN 会被无视；</li>
+     *   <li>{@code 1..3} 天：本周内要做，WARN；</li>
+     *   <li>{@code 0} 天：今天到期，WARN + 兜底收件人（与逾期同级对待，
+     *       因为「今天不做」明天就是逾期）。</li>
+     * </ul>
+     *
+     * <p><b>日期解析不出来归哪一档</b>：归 DUE（最弱档）。解析失败时 daysLeft 会是 0
+     * 的反面 —— 这里显式按「解析失败」处理而不是让异常冒出去，
+     * 与 {@link #emit} 里「解析失败不影响发提醒」的既有判断保持一致。
+     *
+     * @return 事件类型：{@code MILESTONE_DUE} / {@code MILESTONE_DUE_SOON} / {@code MILESTONE_DUE_TODAY}
+     */
+    static String tierOf(Map<String, Object> row, LocalDate today) {
+        Object planDateObj = row == null ? null : row.get("planDate");
+        String planDate = planDateObj == null ? "" : String.valueOf(planDateObj);
+        long daysLeft;
+        try {
+            daysLeft = ChronoUnit.DAYS.between(today, LocalDate.parse(planDate));
+        } catch (Exception e) {
+            log.warn("里程碑分档：planDate 解析失败，按最弱档处理 planDate={}", planDate);
+            return EVENT_DUE;
+        }
+        if (daysLeft <= 0) {
+            return EVENT_DUE_TODAY;
+        }
+        if (daysLeft <= SOON_THRESHOLD_DAYS) {
+            return EVENT_DUE_SOON;
+        }
+        return EVENT_DUE;
+    }
+
+    /**
      * 发一条里程碑提醒。
      *
      * <p>整块 try/catch：通知失败不许让扫描变成失败。与 ETL/成果登记处的处理一致 ——
@@ -296,9 +363,10 @@ public class MilestoneScanner {
      * 「逾期没人管会一直烂下去、临期没提醒到最多晚一天」是<b>里程碑的业务判断</b>，
      * 通知引擎不知道 MILESTONE_OVERDUE 与 MILESTONE_DUE 的区别。
      * 引擎只提供机制（{@code receiverFallback}），策略由这里给：
-     * <b>只有逾期退到 {@code @admins}，临期不退</b>。
+     * <b>只有逾期与今天到期退到 {@code @admins}，还有 1 天以上的临期不退</b>。
      * 临期也退的话，一个没配成员的课题每周都会给全体管理员发一轮临期提醒 ——
      * 两周之后管理员就不再点开这个通知了，那才是真正的失效。
+     * 而「今天到期」要退：今天不做明天就是逾期，等于已经进入「没人管会烂下去」的区间。
      *
      * @return 「有没有人真的收到」+「有几条 @owner 解析为空」两件事。
      *         退回 {@code boolean} 会丢掉后半段，而验收要看那个数。
@@ -313,7 +381,7 @@ public class MilestoneScanner {
         long days = 0;
         try {
             LocalDate plan = LocalDate.parse(planDate);
-            days = "MILESTONE_OVERDUE".equals(eventType)
+            days = EVENT_OVERDUE.equals(eventType)
                     ? ChronoUnit.DAYS.between(plan, today)
                     : ChronoUnit.DAYS.between(today, plan);
         } catch (Exception ignored) {
@@ -328,8 +396,10 @@ public class MilestoneScanner {
             ctx.put("bizCode", projectCode + ":" + stepKey);
             ctx.put("projectCode", projectCode);
             ctx.put("actor", "system");
-            if ("MILESTONE_OVERDUE".equals(eventType)) {
-                // 只对逾期兜底。DUE 不放这个键：临期是提醒，发不出去不该升级成全员打扰
+            if (EVENT_OVERDUE.equals(eventType) || EVENT_DUE_TODAY.equals(eventType)) {
+                // 只对逾期与今天到期兜底。还有 1 天以上的临期不放这个键：
+                // 临期是提醒，发不出去不该升级成全员打扰（否则两周后没人再点开）。
+                // 今天到期要放：「今天不做」明天就是逾期，已进入「没人管会烂下去」的区间。
                 ctx.put("receiverFallback", "@admins");
             }
             Map<String, Object> vars = new LinkedHashMap<>();

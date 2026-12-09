@@ -166,11 +166,11 @@ ctx.put("receiverFallback", "@admins");                    // ★ 与 MilestoneS
 1. `scan` 返回的行带上 `daysLeft` 计算结果（或在 emit 处按 `plan_date` 现算）；
 2. emit 前按 daysLeft 决定 `eventType`（三档 + 逾期）；
 3. `DUE_WINDOW_DAYS` **保持 7**（窗口不变，只是窗口内分档）；
-4. `bizCode` **必须带上档位**，否则三个档位的去重会互相吞：
-   - 现在是 `projectCode + ":" + stepKey`
-   - 改成 `projectCode + ":" + stepKey + ":" + tier`
-   - **理由**：同一步骤在 7 天档发过、明天进 1 天档时若 bizCode 不变，会被 1440 分钟去重吞掉。
-     （这个坑与 `:385` 注释里「用 project+step 而不是 project」同源。）
+4. `bizCode` **不需要带档位**（2026-12-09 实现前核实，修正了本节原先的判断）：
+   - 去重键是 `eventType + bizCode`（`NotifyEngine:363-385`），三个档位用**不同 eventType**
+     本身就已经互相隔离，不会被 1440 分钟窗口吞掉；
+   - `bizCode` 保持 `projectCode + ":" + stepKey`（`:328` 既有写法）即可，
+     加 tier 后缀反而让「同一课题同一阶段的提醒」在库里散成多行、查重时看不出是同一件事。
 5. `receiverFallback` 只给 `DUE_TODAY` 与 `OVERDUE`（临期 4-7 天不该升级成全员打扰，
    照 `:332-334` 既有注释的判断）。
 

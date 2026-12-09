@@ -469,7 +469,7 @@ fi
 #    只改其中一处会出现「脚本执行了但复核不查」或「打包时判定缺脚本」两种不一致。
 KEY_TABLES="map_patient,job_etl_task,dim_stay,fact_observation,derived_sofa,stg_observe_module_item_record,stg_patient_info_lis_item,stg_advice_execute,stg_doc_record_score,job_etl_checkpoint,job_table_stat,fact_medication,job_sys_user,fact_observation_revision,research_project,research_dataset,research_export,job_etl_watermark,derived_fluid,research_dataset_manifest,research_pack_task,research_project_member,research_dataset_acl,job_audit_log,stg_diagnosis,fact_diagnosis,research_project_step,research_topic,research_topic_tag,research_topic_tag_rel,research_topic_project,research_topic_achievement,job_notify_message,job_notify_rule,job_notify_channel,job_datasource,job_home_pref,job_home_saved_search,job_home_content,job_notify_pref,research_tag_bind,research_topic_dataset,job_etl_task_ctrl,research_variable_def,research_literature,research_project_ethic_revision,job_etl_gateway_mapping,job_etl_gateway_run,research_data_entry"
 KEY_TOTAL=49
-# 42 份建表脚本，按编号顺序执行（顺序 = 依赖顺序，不要随意调整）
+# 43 份建表脚本，按编号顺序执行（顺序 = 依赖顺序，不要随意调整）
 # ⚠️ 这个数字由 SqlManifestTest 断言与数组实际长度一致——新增脚本时忘了改它就会红。
 #    写死数字而不是让它只存在于 ${#SQL_FILES[@]} 里，是因为现场断电中断后运维要靠
 #    「应该跑了 20 份」和日志里「已跑 12 份」对账；文档里搜不到的数字没法对账。
@@ -646,6 +646,11 @@ SQL_FILES=(
   # 扫描器看 ethic_expire_date —— 过期了没人知道。EthicScanner 每日 08:00 扫。
   # 纯 INSERT + UPDATE（幂等），不建表。
   "048_ethic_notify_rules.sql"
+  # 049 把里程碑临期提醒按剩余天数分三档（4-7 天 INFO / 1-3 天 WARN / 今天到期 WARN+兜底）。
+  # **必须自动执行**：分档前「还有 7 天」与「明天到期」同级同事件，紧迫度没有梯度；
+  # 而 030/034 的种子对已部署库不生效，不执行这条老库仍是单档。
+  # 纯 INSERT + UPDATE（幂等），不建表。
+  "049_milestone_tiers.sql"
 )
 # 可选脚本：**刻意不放进 SQL_FILES**，部署时绝不自动执行。
 #
