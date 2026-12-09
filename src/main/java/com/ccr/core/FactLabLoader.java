@@ -1,6 +1,7 @@
 package com.ccr.core;
 
 import com.ccr.etl.EtlCheckpoint;
+import com.ccr.etl.EtlWatermark;
 import com.ccr.etl.Reconciliation;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -23,6 +24,9 @@ import java.util.function.Supplier;
 public class FactLabLoader {
 
     public static final String TASK_CODE = "etl_fact_lab";
+
+    /** 本装载器读的 STG 表；消费水位线的键与它绑定 */
+    private static final String STG_TABLE = "stg_patient_info_lis_item";
     static final int CHUNK_SIZE = 5_000;
     private static final int MAX_REASON_KINDS = 20;
     private static final Logger log = LoggerFactory.getLogger(FactLabLoader.class);
@@ -57,7 +61,10 @@ public class FactLabLoader {
         try (Connection c = researchProvider.get().getConnection()) {
             c.setAutoCommit(false);
             try {
-                long source = countSource(c, loadBatch);
+                // 区间下界：> 已消费、<= 本批（见 ConsumeStart）
+                String from = ConsumeStart.resolve(c, new EtlWatermark(db), TASK_CODE,
+                        List.of(STG_TABLE), db);
+                long source = countSource(c, from, loadBatch);
                 if (source == 0) {
                     return new Reconciliation(TASK_CODE, loadBatch, 0, 0, 0, 0,
                             List.of("源批次为空"));
@@ -79,7 +86,7 @@ public class FactLabLoader {
                 if (resumeFrom > 0) {
                     log.info("fact_lab 断点续跑：批次 {} 从源 id > {} 继续", loadBatch, resumeFrom);
                 } else {
-                    long deleted = deleteBatch(c, loadBatch);
+                    long deleted = deleteBatch(c, from, loadBatch);
                     if (deleted > 0) {
                         log.info("fact_lab 清理批次 {} 的旧数据 {} 行", loadBatch, deleted);
                     }
@@ -88,7 +95,7 @@ public class FactLabLoader {
                 Tally tally = new Tally();
                 long cursor = resumeFrom;
                 while (true) {
-                    List<SourceRow> rows = readChunk(c, loadBatch, cursor);
+                    List<SourceRow> rows = readChunk(c, from, loadBatch, cursor);
                     if (rows.isEmpty()) {
                         break;
                     }
@@ -102,7 +109,7 @@ public class FactLabLoader {
 
                 // 源侧逻辑删除的行必须计入「明确过滤」，否则对账永远差这一截。
                 // 它们是 STG 里有、但读取时被 src_del_flag='0' 排除掉的行。
-                long srcDeleted = countSrcDeleted(c, loadBatch);
+                long srcDeleted = countSrcDeleted(c, from, loadBatch);
                 List<String> reasons = new java.util.ArrayList<>(tally.reasons());
                 if (srcDeleted > 0) {
                     reasons.add(srcDeleted + " 行：源侧已逻辑删除（src_del_flag<>0），"
@@ -114,6 +121,14 @@ public class FactLabLoader {
                     log.info("fact_lab 加载完成：{}", rec.describeImbalance());
                 } else {
                     log.error(rec.describeImbalance());
+                }
+
+                // 消费水位线只在对账平衡时推进。fact_lab 的 STG 源 206 万行，
+                // 推进早了会让漏掉的那段永远不再被读。
+                if (rec.balanced()) {
+                    new EtlWatermark(db).advanceConsumed(c, TASK_CODE, STG_TABLE, loadBatch);
+                } else {
+                    log.warn("fact_lab 对账未通过，消费水位线不推进");
                 }
                 // 【清理旧批次，需在 commit 前】理由与三前提详见 {@link BatchRetention}：
                 // 批号按日期生成，而装载只删本批，换批号重跑会让新旧批次
@@ -145,12 +160,13 @@ public class FactLabLoader {
         }
     }
 
-    /** STG 本批全部行数（对账分母，含源侧已逻辑删除的行） */
-    private long countSource(Connection c, String loadBatch) throws SQLException {
+    /** STG 待消费区间全部行数（对账分母，含源侧已逻辑删除的行） */
+    private long countSource(Connection c, String fromBatch, String loadBatch)
+            throws SQLException {
         String sql = "SELECT COUNT(*) FROM " + db + ".stg_patient_info_lis_item"
-                + " WHERE " + batchPredicate();
+                + " WHERE " + batchRangePredicate();
         try (PreparedStatement ps = c.prepareStatement(sql)) {
-            bindBatch(ps, loadBatch);
+            bindBatchRange(ps, 1, fromBatch, loadBatch);
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next() ? rs.getLong(1) : 0;
             }
@@ -180,6 +196,49 @@ public class FactLabLoader {
      */
     private static String batchPredicate() {
         return "(load_batch = ? OR load_batch LIKE ?)";
+    }
+
+    /**
+     * 区间 + 分片后缀的批号条件（消费水位线版）。
+     *
+     * <p><b>为什么不能直接把 {@code batchPredicate()} 换成 {@code load_batch > ? AND <= ?}：</b>
+     * 分片批号带 {@code @s<i>} 后缀，而 {@code '@'}(0x40) 小于任何数字，
+     * 于是字典序下 {@code 20261208@s0} 排在 {@code 20261208} 与 {@code 20261209} 之间 ——
+     * 但 {@code 20261207@s0} 会大于 {@code 20261207}，被误纳入下界之上；
+     * 反之 {@code 20261209@s0} 会大于 {@code 20261209}，被上界漏掉。
+     * 这两侧各错一次，实测推演已确认（{@code 20261207@s0} 误纳、{@code 20261209@s0} 漏读）。
+     *
+     * <p>故写成「基础批号落在开区间内」<b>或</b>「恰好是本批的分片」：
+     * <pre>
+     *   (load_batch > ?  AND load_batch NOT LIKE ?)      -- 严格大于下界基础批号，且不是它的分片
+     *   AND (load_batch &lt; ? OR load_batch = ? OR load_batch LIKE ?)  -- 小于上界，或是上界本身/其分片
+     * </pre>
+     * 第一个 {@code NOT LIKE ?} 是关键：它把「下界那一批的分片」排除掉，
+     * 因为那一批已经消费过了（水位线记的是基础批号，分片属于同一批）。
+     *
+     * @return 含 5 个占位符的条件
+     */
+    private static String batchRangePredicate() {
+        return "(load_batch > ? AND load_batch NOT LIKE ?)"
+                + " AND (load_batch < ? OR load_batch = ? OR load_batch LIKE ?)";
+    }
+
+    /**
+     * 绑定 {@link #batchRangePredicate()} 的五个参数。
+     *
+     * @param fromBatch 已消费到的批号（不含）；空串表示不限下界
+     */
+    private static void bindBatchRange(PreparedStatement ps, int startIndex,
+                                       String fromBatch, String loadBatch) throws SQLException {
+        String baseFrom = baseBatch(fromBatch);
+        String baseTo = baseBatch(loadBatch);
+        ps.setString(startIndex, baseFrom == null ? "" : baseFrom);
+        // 下界那一批的分片要排除（它属于已消费的批次）
+        ps.setString(startIndex + 1, (baseFrom == null ? "" : baseFrom) + "@s%");
+        ps.setString(startIndex + 2, baseTo);
+        ps.setString(startIndex + 3, baseTo);
+        // 上界那一批的分片（可多层后缀，见 batchPredicate 注释）
+        ps.setString(startIndex + 4, baseTo + "@s%");
     }
 
     /** 绑定 {@link #batchPredicate()} 的两个参数 */
@@ -231,11 +290,12 @@ public class FactLabLoader {
      * 它们不会进 fact_lab，但对账必须能指认它们去哪了——
      * 否则每次都会报「N 行去向不明」，而对账一旦有常态差额，就再也发现不了真问题。
      */
-    private long countSrcDeleted(Connection c, String loadBatch) throws SQLException {
+    private long countSrcDeleted(Connection c, String fromBatch, String loadBatch)
+            throws SQLException {
         String sql = "SELECT COUNT(*) FROM " + db + ".stg_patient_info_lis_item"
-                + " WHERE " + batchPredicate() + " AND src_del_flag <> '0'";
+                + " WHERE " + batchRangePredicate() + " AND src_del_flag <> '0'";
         try (PreparedStatement ps = c.prepareStatement(sql)) {
-            bindBatch(ps, loadBatch);
+            bindBatchRange(ps, 1, fromBatch, loadBatch);
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next() ? rs.getLong(1) : 0;
             }
@@ -272,10 +332,12 @@ public class FactLabLoader {
         return new Context(encounters, items);
     }
 
-    private long deleteBatch(Connection c, String loadBatch) throws SQLException {
+    private long deleteBatch(Connection c, String fromBatch, String loadBatch)
+            throws SQLException {
+        // 区间 + 分片后缀，与读取范围严格对齐
         try (PreparedStatement ps = c.prepareStatement(
-                "DELETE FROM " + db + ".fact_lab WHERE load_batch = ?")) {
-            ps.setString(1, loadBatch);
+                "DELETE FROM " + db + ".fact_lab WHERE " + batchRangePredicate())) {
+            bindBatchRange(ps, 1, fromBatch, loadBatch);
             return ps.executeUpdate();
         }
     }
@@ -298,12 +360,13 @@ public class FactLabLoader {
      * 若这里写死 {@code load_batch = ?}，事实层在分片抽取下一行都读不到——
      * 表现为「抽取成功、事实层 0 行」且不报错。
      */
-    private List<SourceRow> readChunk(Connection c, String loadBatch, long cursor)
-            throws SQLException {
+    private List<SourceRow> readChunk(Connection c, String fromBatch, String loadBatch,
+                                      long cursor) throws SQLException {
         String select = "SELECT id, src_record_id, in_hospital_serial_no, lis_item_code,"
                 + " lis_item_result, lis_item_unit, check_time"
                 + " FROM " + db + ".stg_patient_info_lis_item"
-                + " WHERE " + batchPredicate() + " AND id > ? AND src_del_flag = '0'"
+                // 区间 + 分片后缀，见 batchRangePredicate 的注释
+                + " WHERE " + batchRangePredicate() + " AND id > ? AND src_del_flag = '0'"
                 + " ORDER BY id";
         String sql = mysqlDialect
                 ? select + " LIMIT " + CHUNK_SIZE
@@ -311,9 +374,9 @@ public class FactLabLoader {
 
         List<SourceRow> rows = new ArrayList<>();
         try (PreparedStatement ps = c.prepareStatement(sql)) {
-            bindBatch(ps, loadBatch);
-            // 批号条件占两个占位符（等值 + 分片后缀），游标是第 3 个
-            ps.setLong(3, cursor);
+            // 批号区间条件占 5 个占位符，游标是第 6 个
+            bindBatchRange(ps, 1, fromBatch, loadBatch);
+            ps.setLong(6, cursor);
             ps.setFetchSize(CHUNK_SIZE);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {

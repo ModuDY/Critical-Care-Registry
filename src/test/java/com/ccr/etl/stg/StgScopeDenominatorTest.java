@@ -43,10 +43,19 @@ class StgScopeDenominatorTest {
     @DisplayName("分母不得写成 loaded+filtered+quarantined")
     void denominatorNotSumOfParts() throws Exception {
         String src = Files.readString(EXTRACTOR);
-        String noComment = src.replaceAll("(?m)^\\s*//.*$", "");
 
-        // 目标写法会让人以为「自洽」，实际是恒等式。注释里提到它没关系，
-        // 所以先剥注释再查。
+        // 目标写法会让人以为「自洽」，实际是恒等式。注释里提到它没关系
+        // （甚至是好事：反面教材要留在代码旁边），所以先剥注释再查。
+        //
+        // 【必须同时剥块注释，否则守卫会误报】
+        // 初版只剥 `//`，结果 checkCrossBatchDuplication 的 JavaDoc 里
+        // 引用了这个错误写法作反面教材，守卫就把注释当成了真实代码并报红。
+        // 一个会把「标注反面教材」判成缺陷的守卫，会逼着人删掉解释——
+        // 最后留下的是一段没人懂为什么不能那么写的代码。
+        String noComment = src
+                .replaceAll("(?s)/\\*.*?\\*/", "")   // 块注释（含 JavaDoc）
+                .replaceAll("(?m)^\\s*//.*$", "");    // 行注释
+
         assertFalse(noComment.contains("sourceTotal = loaded + filtered + quarantined"),
                 "分母等于分子之和会让 unexplained 恒为 0，对账失去检测能力");
     }

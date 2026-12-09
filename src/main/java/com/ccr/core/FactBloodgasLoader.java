@@ -1,5 +1,6 @@
 package com.ccr.core;
 
+import com.ccr.etl.EtlWatermark;
 import com.ccr.etl.Reconciliation;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -35,6 +36,9 @@ import java.util.function.Supplier;
 public class FactBloodgasLoader {
 
     public static final String TASK_CODE = "etl_fact_bloodgas";
+
+    /** 本装载器读的 STG 表；消费水位线的键与它绑定 */
+    private static final String STG_TABLE = "stg_abs_record_item";
 
     /** dim_item 里血气字典的模块名，与 {@code DimAbsItemLoader.SOURCE_MODULE} 必须一致 */
     public static final String ITEM_SOURCE_MODULE = "abs";
@@ -73,7 +77,9 @@ public class FactBloodgasLoader {
         try (Connection c = researchProvider.get().getConnection()) {
             c.setAutoCommit(true);
             try {
-                long source = countSource(c, loadBatch, null);
+                String from = ConsumeStart.resolve(c, new EtlWatermark(db), TASK_CODE,
+                        List.of(STG_TABLE), db);
+                long source = countSource(c, from, loadBatch, null);
                 if (source == 0) {
                     return new Reconciliation(TASK_CODE, loadBatch, 0, 0, 0, 0,
                             List.of("源批次为空"));
@@ -115,7 +121,7 @@ public class FactBloodgasLoader {
                 FactBloodgasMapper mapper = new FactBloodgasMapper(stays, items, resolution,
                         loadBatch);
 
-                long deleted = deleteBatch(c, loadBatch);
+                long deleted = deleteBatch(c, from, loadBatch);
                 if (deleted > 0) {
                     log.info("fact_bloodgas 清理批次 {} 的旧数据 {} 行", loadBatch, deleted);
                 }
@@ -125,7 +131,7 @@ public class FactBloodgasLoader {
                 // 用解析出的真实编码集合统计，而不是 A 院硬编码——
                 // 否则在 B 院会把「面板外项」永远算成整批，等式虽平衡但过滤口径是错的。
                 List<String> panelCodes = new ArrayList<>(resolution.panelCodes());
-                long outOfPanel = source - countSource(c, loadBatch, panelCodes);
+                long outOfPanel = source - countSource(c, from, loadBatch, panelCodes);
                 if (outOfPanel > 0) {
                     tally.filtered += outOfPanel;
                     tally.note("过滤", "血气面板其余项不在本层取数范围（只收 "
@@ -134,7 +140,7 @@ public class FactBloodgasLoader {
 
                 long cursor = 0;
                 while (true) {
-                    List<SourceRow> rows = readChunkFresh(cursor, loadBatch, panelCodes);
+                    List<SourceRow> rows = readChunkFresh(cursor, from, loadBatch, panelCodes);
                     if (rows.isEmpty()) {
                         break;
                     }
@@ -148,6 +154,13 @@ public class FactBloodgasLoader {
                     log.info("fact_bloodgas 加载完成：{}", rec.describeImbalance());
                 } else {
                     log.error(rec.describeImbalance());
+                }
+
+                // 消费水位线只在对账平衡时推进（推进早了会把没搬完的批次永久标成已消费）
+                if (rec.balanced()) {
+                    new EtlWatermark(db).advanceConsumed(c, TASK_CODE, STG_TABLE, loadBatch);
+                } else {
+                    log.warn("fact_bloodgas 对账未通过，消费水位线不推进");
                 }
 
                 // 【清理旧批次】理由与三前提详见 {@link BatchRetention} 与
@@ -176,13 +189,16 @@ public class FactBloodgasLoader {
      *
      * @param panelCodes 为 {@code null} 表示整批；否则只统计这些编码
      */
-    private long countSource(Connection c, String loadBatch, List<String> panelCodes)
-            throws SQLException {
-        String sql = "SELECT COUNT(*) FROM " + db + ".stg_abs_record_item WHERE load_batch = ?"
+    private long countSource(Connection c, String fromBatch, String loadBatch,
+                             List<String> panelCodes) throws SQLException {
+        // 分母按区间算，与 readChunk 的取数范围一致（见 ConsumeStart）
+        String sql = "SELECT COUNT(*) FROM " + db + ".stg_abs_record_item"
+                + " WHERE load_batch > ? AND load_batch <= ?"
                 + (panelCodes == null ? ""
                 : " AND item_code IN ('" + String.join("','", panelCodes) + "')");
         try (PreparedStatement ps = c.prepareStatement(sql)) {
-            ps.setString(1, loadBatch);
+            ps.setString(1, fromBatch);
+            ps.setString(2, loadBatch);
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next() ? rs.getLong(1) : 0;
             }
@@ -256,10 +272,10 @@ public class FactBloodgasLoader {
     }
 
     /** 用新连接读一批，避免单连接跨批存活 */
-    private List<SourceRow> readChunkFresh(long cursor, String loadBatch,
+    private List<SourceRow> readChunkFresh(long cursor, String fromBatch, String loadBatch,
                                            List<String> panelCodes) throws SQLException {
         try (Connection c = researchProvider.get().getConnection()) {
-            return readChunk(c, loadBatch, cursor, panelCodes);
+            return readChunk(c, fromBatch, loadBatch, cursor, panelCodes);
         }
     }
 
@@ -283,14 +299,17 @@ public class FactBloodgasLoader {
      * 分批清理本批旧数据，理由同 {@code FactScoreLoader.deleteBatch()}：
      * 重跑时本批可能有数十万行，单条 DELETE 会撞 A 院约 15 秒的单语句窗口。
      */
-    private long deleteBatch(Connection c, String loadBatch) throws SQLException {
+    private long deleteBatch(Connection c, String fromBatch, String loadBatch)
+            throws SQLException {
         long total = 0;
-        String sql = "DELETE FROM " + db + ".fact_bloodgas WHERE load_batch = ? LIMIT "
-                + DELETE_CHUNK;
+        // 区间删除，与读取范围对齐（不动已消费的历史批次）
+        String sql = "DELETE FROM " + db + ".fact_bloodgas"
+                + " WHERE load_batch > ? AND load_batch <= ? LIMIT " + DELETE_CHUNK;
         while (true) {
             int n;
             try (PreparedStatement ps = c.prepareStatement(sql)) {
-                ps.setString(1, loadBatch);
+                ps.setString(1, fromBatch);
+                ps.setString(2, loadBatch);
                 n = ps.executeUpdate();
             }
             total += n;
@@ -313,12 +332,13 @@ public class FactBloodgasLoader {
      * 若 STG 没有铺平这一列，本层就只能再关联一次源库，而那条关联键
      * 在源侧没有索引——实测 200 行要 8 秒。
      */
-    private List<SourceRow> readChunk(Connection c, String loadBatch, long cursor,
-                                      List<String> panelCodes) throws SQLException {
+    private List<SourceRow> readChunk(Connection c, String fromBatch, String loadBatch,
+                                      long cursor, List<String> panelCodes) throws SQLException {
         String select = "SELECT id, src_record_id, src_patient_id, abs_patient_count,"
                 + " src_abs_record_id, sample_time, item_code, item_value, item_unit"
                 + " FROM " + db + ".stg_abs_record_item"
-                + " WHERE load_batch = ? AND id > ? AND item_code IN ('"
+                // 区间取数：> 已消费、<= 本批（见 ConsumeStart）
+                + " WHERE load_batch > ? AND load_batch <= ? AND id > ? AND item_code IN ('"
                 + String.join("','", panelCodes) + "') ORDER BY id";
         String sql = mysqlDialect
                 ? select + " LIMIT " + CHUNK_SIZE
@@ -326,8 +346,9 @@ public class FactBloodgasLoader {
 
         List<SourceRow> rows = new ArrayList<>();
         try (PreparedStatement ps = c.prepareStatement(sql)) {
-            ps.setString(1, loadBatch);
-            ps.setLong(2, cursor);
+            ps.setString(1, fromBatch);
+            ps.setString(2, loadBatch);
+            ps.setLong(3, cursor);
             ps.setFetchSize(CHUNK_SIZE);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {

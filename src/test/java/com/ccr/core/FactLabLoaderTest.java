@@ -74,6 +74,25 @@ class FactLabLoaderTest {
     }
 
     /** 小型 JDBC 替身：验证 SQL 流程，不冒充真实数据库兼容性或性能测试。 */
+    /**
+     * SQL 里的 {@code load_batch} 谓词是不是「区间」——识别两种正确写法。
+     *
+     * <p>普通表：{@code load_batch > ? AND load_batch <= ?}
+     * <br>分片表：{@code (load_batch > ? AND load_batch NOT LIKE ?)
+     *             AND (load_batch < ? OR load_batch = ? OR load_batch LIKE ?)}
+     *
+     * <p>两种都必须有「下界严格大于」与「上界含本批」两个半边。
+     * 裸等值 {@code load_batch = ?} 只有上界、没有下界，所以过不了。
+     */
+    private static boolean isBatchInterval(String sql) {
+        boolean strictLower = sql.contains("load_batch > ?");
+        boolean upperBound = sql.contains("load_batch <= ?")
+                || sql.contains("load_batch < ?")
+                || sql.contains("load_batch = ? AND")
+                || sql.contains("OR load_batch = ?");
+        return strictLower && upperBound;
+    }
+
     private static final class Fixture {
         private final Connection connection = mock(Connection.class);
         private final PreparedStatement count = mock(PreparedStatement.class);
@@ -140,6 +159,24 @@ class FactLabLoaderTest {
                     when(p.executeQuery()).thenReturn(noneDeleted);
                     return p;
                 }
+                // 消费水位线读取：空结果集 = 「从未消费过」。
+                // 必须精确匹配（不是所有 SELECT 都放行），否则遗漏的查询再也暴露不出来。
+                // ConsumeStart 推导首次起点时查「STG 最早现存批次」。
+                // 返回空结果 = 视为无数据，从 OF_FIRST 起（本测试不关心该值）。
+                if (statement.contains("MIN(load_batch)")) {
+                    PreparedStatement p2 = mock(PreparedStatement.class);
+                    ResultSet noMin = mock(ResultSet.class);
+                    when(noMin.next()).thenReturn(false);
+                    when(p2.executeQuery()).thenReturn(noMin);
+                    return p2;
+                }
+                if (statement.contains("job_etl_watermark")) {
+                    PreparedStatement p = mock(PreparedStatement.class);
+                    ResultSet noWatermark = mock(ResultSet.class);
+                    when(noWatermark.next()).thenReturn(false);
+                    when(p.executeQuery()).thenReturn(noWatermark);
+                    return p;
+                }
                 if (statement.startsWith("SELECT COUNT(*)")) {
                     return count;
                 }
@@ -167,6 +204,22 @@ class FactLabLoaderTest {
                 }
                 if (statement.contains("stg_patient_info_lis_item")
                         && statement.contains("id > ?")) {
+                    // 【必须对 load_batch 谓词敏感】原判据只看表名与 id 游标，
+                    // 把区间取数改回裸等值时桩照样放行、测试全绿（实测确认过的盲区）。
+                    // 详见 FactScoreLoaderTest 同一位置的说明。
+                    //
+                    // 【但 LIS 这一条不能要求出现 `load_batch <= ?` 的字面量】
+                    // 它走的是分片特例 batchRangePredicate()：
+                    //   (load_batch > ? AND load_batch NOT LIKE ?)
+                    //   AND (load_batch < ? OR load_batch = ? OR load_batch LIKE ?)
+                    // 用五个占位符处理 @s<i> 后缀，本来就写不出简单的 `<= ?`。
+                    // 初版断言按字面量匹配，结果在这条完全正确的 SQL 上直接失败——
+                    // 判据必须认「语义是区间」，不能认「长得像区间」。
+                    if (!isBatchInterval(statement)) {
+                        return fail("读 STG 必须按区间取数（普通表用 load_batch > ? AND <= ?，"
+                                + "分片表用 batchRangePredicate 的五占位符形式），"
+                                + "裸等值只读本批。实际 SQL: " + statement);
+                    }
                     return source;
                 }
                 // 主键改为只含业务键后，装载器用按业务键的 DELETE+INSERT 做幂等覆盖

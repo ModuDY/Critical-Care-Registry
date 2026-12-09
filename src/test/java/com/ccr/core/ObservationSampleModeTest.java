@@ -71,7 +71,9 @@ class ObservationSampleModeTest {
     void sampleModeNeverDeletesData() throws IOException {
         String src = source();
 
-        int delCall = src.indexOf("deleteBatch(c, loadBatch)");
+        // 消费水位线后签名变为 deleteBatch(c, from, loadBatch)，
+        // 守的仍是「样本模式不得清理」这一条。
+        int delCall = src.indexOf("deleteBatch(c, from, loadBatch)");
         assertTrue(delCall > 0, "全量模式仍需清理本批旧数据");
         // 该调用必须落在 else（非样本）分支里
         String before = src.substring(Math.max(0, delCall - 400), delCall);
@@ -117,7 +119,12 @@ class ObservationSampleModeTest {
     void sampleModeSkipsFullCount() throws IOException {
         String src = source();
 
-        assertTrue(src.contains("sampleMode ? -1 : countSource(c, loadBatch)"),
+        // 参数从 (c, loadBatch) 变成 (c, from, loadBatch) 是消费水位线引入的区间取数，
+        // 但「样本模式跳过全表 COUNT」这条约束没变 —— 断言跟着新写法走，
+        // 守的东西不变。写成正则而不是整串，避免下次参数再调整时又假红。
+        assertTrue(java.util.regex.Pattern
+                        .compile("sampleMode\\s*\\?\\s*-1\\s*:\\s*countSource\\(c,\\s*from,\\s*loadBatch\\)")
+                        .matcher(src).find(),
                 "样本模式必须跳过 countSource 的全表 COUNT(*)。"
                         + "院方实例 buffer pool 仅 128MB，千万行计数本身就会占满 IO");
     }

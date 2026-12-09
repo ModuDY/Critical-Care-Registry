@@ -399,6 +399,9 @@ public class StgExtractor {
                 String cursorType = mapping.cursorType();
                 String startAfter = null;
                 String watermarkHigh = null;
+                // 跨批重复自检的下界，必须在抽取前取（见下面赋值处的说明）。
+                // 声明在外层：自检在对账之后执行，那时 wmConn 已经关闭。
+                String consumedBefore = null;
                 try (Connection wmConn = researchProvider.get().getConnection()) {
                     wmConn.setAutoCommit(true);
                     EtlWatermark wm = new EtlWatermark(researchDb);
@@ -439,7 +442,15 @@ public class StgExtractor {
                     // → 分母按 scope 口径自洽给出 0，于是「对账通过：0 = 0」。
                     // 结果是 84 万行被清空、任务却报成功——比原来丢 19 行严重得多。
                     long existingRows = countTargetAnyBatch(wmConn, target, shardIndex, batch);
-                    if (existingRows == 0 && startAfter != null) {
+
+                    // 【跨批重复判据的下界，必须在<b>抽取前</b>取】
+                    //
+                    // 本批的数据马上就要写进来，之后再读「已消费到哪批」
+                    // 会被下游并发推进干扰；更重要的是：判据要把
+                    // 「水位线之后、本批之前」这段定性为「某下游已声明读过的范围」。
+                    // 这个范围只取决于抽取开始时的状态，写完之后再取就已不是同一个基准。
+                    consumedBefore = new EtlWatermark(researchDb)
+                            .readMinConsumed(wmConn, mapping.stgTable());                    if (existingRows == 0 && startAfter != null) {
                         log.warn("{} 水位线={} 但本{}表 0 行：该位置的数据并不在表里"
                                         + "（历史被跳过的典型形态）。本次忽略该水位线、从零全量重搬；"
                                         + "水位线随后按本次真实进度重写",
@@ -820,6 +831,21 @@ public class StgExtractor {
                     log.warn("{} 对账未通过，水位线不推进（差额中的行会被永久跳过）",
                             mapping.stgTable());
                 }
+
+                // ============================================================
+                // 【跨批重复自检：方向 C 的前置条件】
+                // ============================================================
+                //
+                // 事实层改成「区间取数」后，同一段 STG 若在多个批次里各存一份，
+                // 会被双倍搬进事实表。而 STG 的唯一键是 (src_record_id, load_batch)
+                // —— 含批号，所以跨批重复不报错也不冲突，只是行数悄悄膨胀。
+                //
+                // 2026-12-09 实测：观测表抽样 1,000 个 src_record_id，
+                // 1,000 个在 12-08 与 12-09 两批里都存在。1,753 万行里约 750 万是重复。
+                //
+                // 判据用「存在性」而不是「行数算术」—— 后者恒为假，见
+                // checkCrossBatchDuplication 的 JavaDoc（那里记了写错的过程）。
+                checkCrossBatchDuplication(mapping, target, batch, loaded, consumedBefore);
                 return rec;
             } catch (SQLException e) {
                 // 无法整体回滚：每批用独立连接、独立事务，失败的批次由内层自行回滚，
@@ -1266,6 +1292,146 @@ public class StgExtractor {
      *               它们下面就要被 {@link #deleteBatch} 删掉，不能当作「历史已搬完」的证据
      * @return 是否有可用的行；{@code false} 表示这份数据从未搬入（或已被清空）
      */
+    /**
+     * 跨批重复自检：本批写入的 {@code src_record_id} 中，有多少在<b>别的批次</b>里也有一份。
+     *
+     * <p><b>为什么必须是「存在性」而不是「行数算术」——这条写错过一次，留作警示：</b>
+     * 初版写的是 {@code total > (total - countThisBatch) + loaded}。
+     * 看着合理，实际<b>恒为假</b>：本方法在 {@link #deleteBatch} 之后、
+     * {@code insertInChunksDetailed} 之后被调用，此刻本批在表里的行
+     * = 刚删完（0）+ 刚插入（loaded），即 {@code countThisBatch ≡ loaded}。
+     * 代入后不等式化作 {@code total > total}，永远不成立。
+     *
+     * <p>这与对账里 {@code sourceTotal = loaded + filtered + quarantined}
+     * 那个错误是同一类：<b>判据追的是存在性，分母却来自分子</b>。
+     * 那次的教训写在 {@code extractShard} 的注释里，这里是它的第二次现形。
+     * 因此改用 SQL 的 {@code EXISTS} 直接回答「这一行的 id 在别批有没有」。
+     *
+     * <p><b>为什么用水位线而不是「全表任意别的批次」：</b>
+     * 本批之前的历史批次里有一份，是<b>正常</b>的——搁浅批被补搬时，
+     * 同一段源数据本来就会出现在两个批里（12-08 的 4,197 行 + 12-09 的补搬）。
+     * 真正有害的是<b>同一 id 出现在消费水位线之后还能再被抽一次</b>，
+     * 那意味着「已消费的数据又写了一遍」，事实层按区间取数会双倍搬入。
+     *
+     * <p><b>为什么用抽样而不是全表：</b>观测表 1,812 万行，
+     * {@code EXISTS} 若走不到索引就是逐行子查询。抽样 {@value #DUP_SAMPLE_LIMIT}
+     * 条（{@code src_record_id} 是各表唯一键 {@code uq_stg_*_src} 的首列，
+     * 探测能命中索引前缀），把代价压在单批一次索引查找的量级。
+     *
+     * <p><b>为什么只 WARN 不改对账结论：</b>重复是<b>数据质量问题</b>，
+     * 不是本次抽取的对账错误——本次的 {@code source = loaded + filtered + quarantined}
+     * 可能完全平衡（它算的是本批范围）。把重复塞进对账差额会让
+     * 「本次搬得对不对」和「历史脏不脏」两件事混在一起，反而更难判读。
+     *
+     * <p><b>为什么不能简单 DELETE 掉旧批：</b>见 {@code docs/ETL跨批搁浅-根治方案.md}
+     * §4.4 —— 观测表 12-08 批的 750 万行在 12-09 批里有等价副本（可删），
+     * 但 {@code stg_patient_info} 的 4,197 行是<b>唯一</b>一份（删了患者就真丢了）。
+     * 必须逐表判断，不能一刀切。
+     *
+     * @param consumedBefore 本批抽取<b>之前</b>该表的消费水位线值；
+     *                       为 {@code null} 表示升级后首次运行、尚无消费水位线
+     */
+    private void checkCrossBatchDuplication(StgMapping mapping, String target, String batch,
+                                            long loaded, String consumedBefore) {
+        if (loaded <= 0) {
+            return;
+        }
+        // 升级首跑没有消费水位线：此刻「水位线之后」无从定义。
+        // 此时判据退化为「本批和任何别的批次重叠」——它会因搁浅补搬而必然命中，
+        // 报出来只是噪音。宁可这次不判（并在 debug 里留痕），也不制造一条必然误报的告警，
+        // 因为一旦这条告警「每天都有」，它就再也不会被人看了。
+        if (consumedBefore == null || consumedBefore.isEmpty()) {
+            log.debug("{} 跨批重复自检跳过：尚无消费水位线（升级首跑），"
+                    + "本次补搬可能与历史批次重叠，无法区分「补搬」与「重复抽取」",
+                    mapping.stgTable());
+            return;
+        }
+        try (Connection c = researchProvider.get().getConnection()) {
+            c.setAutoCommit(true);
+            long sampled = 0;
+            long dup = 0;
+            try (PreparedStatement ps = c.prepareStatement(
+                    "SELECT src_record_id FROM " + target
+                            + " WHERE load_batch = ? OR load_batch LIKE ?"
+                            + " LIMIT " + DUP_SAMPLE_LIMIT)) {
+                ps.setString(1, batch);
+                ps.setString(2, batch + "@s%");
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        sampled++;
+                        if (existsInConsumedRange(c, target,
+                                rs.getString(1), batch, consumedBefore)) {
+                            dup++;
+                        }
+                    }
+                }
+            }
+            if (dup > 0) {
+                log.warn("{} 跨批重复自检未通过：抽样 {} 行中有 {} 行的 src_record_id "
+                                + "在消费水位线 {} 之后的历史批次里也存在。"
+                                + "说明已消费过的数据又被抽了一遍——"
+                                + "事实层改区间取数后，这部分会被双倍搬入。"
+                                + "核对：deploy/sql/*/050_stranded_check.sql 判据 5；"
+                                + "处置须逐表判断能否删旧批（见 docs/ETL跨批搁浅-根治方案.md §4.4，"
+                                + "stg_patient_info 的旧批可能是唯一来源，删了就真丢）",
+                        mapping.stgTable(), sampled, dup, consumedBefore);
+            }
+        } catch (SQLException e) {
+            // 【算不出来也要留下痕迹】静默跳过等于「没报 = 没问题」，
+            // 而这里恰恰是最需要知道「检查没做成」的地方。
+            log.warn("{} 跨批重复自检未执行（不影响本次抽取结论）：{}",
+                    mapping.stgTable(), e.toString());
+        }
+    }
+
+    /** 自检抽样条数上限。见 {@link #checkCrossBatchDuplication} 里「为什么用抽样」 */
+    private static final int DUP_SAMPLE_LIMIT = 1000;
+
+    /**
+     * 跨批重复探测的 SQL。抽成包私有静态方法，<b>为的是让测试直接调它</b>——
+     * 若测试里另抄一份 SQL，主代码写错了测试照样绿，那等于没守。
+     *
+     * <p>与 {@code reconcileDenominator}、{@code shardBatch} 同一惯例：
+     * 判据逻辑独立成方法，测试钉住文本与语义。
+     *
+     * <p><b>三个条件缺一不可，各自对应一种失效形态：</b>
+     * <ul>
+     *   <li>{@code src_record_id = ?} —— 问的是「这一行的来源行号」，
+     *       不是行数。见 {@link #checkCrossBatchDuplication} 里「为什么必须是存在性」。</li>
+     *   <li>{@code load_batch > ?} —— 只看消费水位线<b>之后</b>。
+     *       水位线那一批本身是消费者已读过的边界，算进去会让每次补搬都误报。</li>
+     *   <li>{@code NOT (load_batch = ? OR load_batch LIKE ?)} —— 排除本批（含分片后缀）。
+     *       不排除则本批每一行都匹配到自己，100% 误报。</li>
+     * </ul>
+     *
+     * @param target 含库名的完整表名或表名
+     */
+    static String dupProbeSql(String target) {
+        return "SELECT 1 FROM " + target
+                + " WHERE src_record_id = ?"
+                + "   AND load_batch > ?"
+                + "   AND NOT (load_batch = ? OR load_batch LIKE ?)"
+                + " LIMIT 1";
+    }
+
+    /**
+     * 该 {@code src_record_id} 是否在「别的批次、且在消费水位线之后」也有一份。
+     *
+     * <p>SQL 见 {@link #dupProbeSql}。
+     */
+    private boolean existsInConsumedRange(Connection c, String target, String srcRecordId,
+                                         String batch, String consumedBefore) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement(dupProbeSql(target))) {
+            ps.setString(1, srcRecordId);
+            ps.setString(2, consumedBefore);
+            ps.setString(3, batch);
+            ps.setString(4, batch + "@s%");
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
+            }
+        }
+    }
+
     private long countTargetAnyBatch(Connection c, String target, int shardIndex, String batch)
             throws SQLException {
         // 【排除本批是本方法的正确性前提，不是优化】

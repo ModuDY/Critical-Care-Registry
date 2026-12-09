@@ -1,6 +1,7 @@
 package com.ccr.core;
 
 import com.ccr.etl.EtlCheckpoint;
+import com.ccr.etl.EtlWatermark;
 import com.ccr.etl.Reconciliation;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -40,6 +41,9 @@ import java.util.function.Supplier;
 public class FactObservationLoader {
 
     public static final String TASK_CODE = "etl_fact_observation";
+
+    /** 本装载器读的 STG 表；消费水位线的键与它绑定 */
+    private static final String STG_TABLE = "stg_observe_module_item_record";
 
     /** 游标分页大小 */
     /**
@@ -125,9 +129,12 @@ public class FactObservationLoader {
         try (Connection c = researchProvider.get().getConnection()) {
             c.setAutoCommit(true);
             try {
+                // 区间下界：> 已消费、<= 本批（见 ConsumeStart）
+                String from = ConsumeStart.resolve(c, new EtlWatermark(db), TASK_CODE,
+                        List.of(STG_TABLE), db);
                 // 样本模式不做全表 COUNT(*)：那一次就是千万行扫描，
                 // 白天跑它对院方实例的伤害不比装载小
-                long source = sampleMode ? -1 : countSource(c, loadBatch);
+                long source = sampleMode ? -1 : countSource(c, from, loadBatch);
                 if (!sampleMode && source == 0) {
                     return new Reconciliation(TASK_CODE, loadBatch, 0, 0, 0, 0,
                             List.of("源批次为空"));
@@ -180,7 +187,7 @@ public class FactObservationLoader {
                         log.info("fact_observation 断点续跑：批次 {} 从源 id > {} 继续"
                                         + "（不重跑已提交部分）", loadBatch, resumeFrom);
                     } else {
-                        long deleted = deleteBatch(c, loadBatch);
+                        long deleted = deleteBatch(c, from, loadBatch);
                         if (deleted > 0) {
                             log.info("fact_observation 清理批次 {} 的旧数据 {} 行",
                                     loadBatch, deleted);
@@ -196,7 +203,7 @@ public class FactObservationLoader {
                         log.info("样本模式：已处理 {} 块，停止（未跑全量）", chunkNo);
                         break;
                     }
-                    List<SourceRow> rows = readChunkFresh(cursor, loadBatch);
+                    List<SourceRow> rows = readChunkFresh(cursor, from, loadBatch);
                     if (rows.isEmpty()) {
                         break;
                     }
@@ -229,6 +236,14 @@ public class FactObservationLoader {
                     log.info("fact_observation 加载完成：{}", rec.describeImbalance());
                 } else {
                     log.error(rec.describeImbalance());
+                }
+
+                // 消费水位线只在对账平衡时推进。这张表 1,812 万行，
+                // 一旦推进早了，被漏掉的那段永远不会再被读——正是本版要修的失效形态。
+                if (rec.balanced()) {
+                    new EtlWatermark(db).advanceConsumed(c, TASK_CODE, STG_TABLE, loadBatch);
+                } else {
+                    log.warn("fact_observation 对账未通过，消费水位线不推进");
                 }
                 // 【清理旧批次】理由与三前提详见 {@link BatchRetention}。
                 //
@@ -299,11 +314,15 @@ public class FactObservationLoader {
     }
 
     /** 统计本批行数；观测没有面板，因此整批即取数范围。 */
-    private long countSource(Connection c, String loadBatch) throws SQLException {
+    private long countSource(Connection c, String fromBatch, String loadBatch)
+            throws SQLException {
+        // 分母按区间算，与 readChunk 一致（见 ConsumeStart）。
+        // 这是 1,812 万行的表，count 走 load_batch 索引前缀，不是全表扫。
         String sql = "SELECT COUNT(*) FROM " + db + ".stg_observe_module_item_record"
-                + " WHERE load_batch = ?";
+                + " WHERE load_batch > ? AND load_batch <= ?";
         try (PreparedStatement ps = c.prepareStatement(sql)) {
-            ps.setString(1, loadBatch);
+            ps.setString(1, fromBatch);
+            ps.setString(2, loadBatch);
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next() ? rs.getLong(1) : 0;
             }
@@ -396,14 +415,17 @@ public class FactObservationLoader {
         }
     }
 
-    private long deleteBatch(Connection c, String loadBatch) throws SQLException {
+    private long deleteBatch(Connection c, String fromBatch, String loadBatch)
+            throws SQLException {
         long total = 0;
-        String sql = "DELETE FROM " + db + ".fact_observation WHERE load_batch = ? LIMIT "
-                + DELETE_CHUNK;
+        // 区间删除，与读取范围对齐（不动已消费的历史批次）
+        String sql = "DELETE FROM " + db + ".fact_observation"
+                + " WHERE load_batch > ? AND load_batch <= ? LIMIT " + DELETE_CHUNK;
         while (true) {
             int n;
             try (PreparedStatement ps = c.prepareStatement(sql)) {
-                ps.setString(1, loadBatch);
+                ps.setString(1, fromBatch);
+                ps.setString(2, loadBatch);
                 n = ps.executeUpdate();
             }
             total += n;
@@ -415,9 +437,10 @@ public class FactObservationLoader {
     }
 
     /** 用新连接读一批，避免单连接跨批存活 */
-    private List<SourceRow> readChunkFresh(long cursor, String loadBatch) throws SQLException {
+    private List<SourceRow> readChunkFresh(long cursor, String fromBatch, String loadBatch)
+            throws SQLException {
         try (Connection c = researchProvider.get().getConnection()) {
-            return readChunk(c, loadBatch, cursor);
+            return readChunk(c, fromBatch, loadBatch, cursor);
         }
     }
 
@@ -429,20 +452,22 @@ public class FactObservationLoader {
      * 却几乎筛不掉任何行。非白名单项在 Java 里判 FILTERED 并计入对账，
      * 反而能如实报出「哪些编码没进白名单」，这正是排查字典没同步的证据。
      */
-    private List<SourceRow> readChunk(Connection c, String loadBatch, long cursor)
-            throws SQLException {
+    private List<SourceRow> readChunk(Connection c, String fromBatch, String loadBatch,
+                                      long cursor) throws SQLException {
         String select = "SELECT id, src_record_id, src_patient_id, item_code, item_value,"
                 + " item_json_value, item_unit, item_time, is_auto"
                 + " FROM " + db + ".stg_observe_module_item_record"
-                + " WHERE load_batch = ? AND id > ? ORDER BY id";
+                // 区间取数：> 已消费、<= 本批（见 ConsumeStart）
+                + " WHERE load_batch > ? AND load_batch <= ? AND id > ? ORDER BY id";
         String sql = mysqlDialect
                 ? select + " LIMIT " + CHUNK_SIZE
                 : "SELECT * FROM (" + select + ") WHERE ROWNUM <= " + CHUNK_SIZE;
 
         List<SourceRow> rows = new ArrayList<>();
         try (PreparedStatement ps = c.prepareStatement(sql)) {
-            ps.setString(1, loadBatch);
-            ps.setLong(2, cursor);
+            ps.setString(1, fromBatch);
+            ps.setString(2, loadBatch);
+            ps.setLong(3, cursor);
             ps.setFetchSize(CHUNK_SIZE);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {

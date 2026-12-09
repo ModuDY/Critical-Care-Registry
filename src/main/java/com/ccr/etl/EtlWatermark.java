@@ -72,6 +72,30 @@ public class EtlWatermark {
      */
     public static final String TYPE_TIME_ID = "time_id";
 
+    /**
+     * 游标类型：<b>已消费到哪一批</b>，值是批号（{@code yyyyMMdd} 或手工批号）。
+     *
+     * <p><b>它记的不是「抽到哪」，而是「下游读到哪」。</b>本类原有三种类型都描述
+     * 抽取侧（源表游标），这一种描述装载侧：{@code etl_core_dims} 已经把 STG
+     * 的哪些批次搬进事实层了。两者必须分开记，否则跨批数据会永久搁浅
+     * （2026-12-09 事故：4,197 行患者留在 STG，而两侧对账都显示通过）。
+     *
+     * <p><b>为什么可以和抽取水位线放在同一张表：</b>{@code job_etl_watermark}
+     * 的唯一键是 {@code (task_code, src_table)}，装载侧的 {@code task_code} 是
+     * 下游任务（{@code etl_core_dims} 等）、抽取侧是 STG 任务（{@code etl_stg_*}），
+     * 天然不冲突。靠 {@code watermark_type} 区分语义，<b>无需任何 DDL</b> ——
+     * 与 {@link #SHARD_SEP} 复用同一张表的理由完全一致。
+     *
+     * <p><b>为什么按字符串比较而不是解析成日期</b>：批号不只有 {@code yyyyMMdd}，
+     * 还有手工批号 {@code full-20261101} / {@code prod-*}（见
+     * {@code JdbcEtlTaskStore.SQL_SKIP_STALE} 对「手工批号字典序更大」的说明）。
+     * 而下游取数的 SQL 写的是 {@code load_batch > ?}，数据库对 {@code varchar}
+     * 做的就是字符串比较 —— Java 侧若改成日期解析，两侧口径就不一致，
+     * 边界会落在不同位置（与 UUID 那条是同一个道理，见 {@link #compare}）。
+     * {@code yyyyMMdd} 定长，字符串序即时间序，这也是调度器敢用字典序的原因。
+     */
+    public static final String TYPE_LOAD_BATCH = "load_batch";
+
     private static final String TABLE = "job_etl_watermark";
     private static final Logger log = LoggerFactory.getLogger(EtlWatermark.class);
 
@@ -273,6 +297,124 @@ public class EtlWatermark {
     }
 
     /**
+     * 读「下游已消费到哪一批」。
+     *
+     * <p>返回 {@code null} 表示<b>从未消费过</b>。调用方不能把它当成「从零开始」，
+     * 也不能当成「全部已消费」—— 前者会把 1,753 万行重搬一遍，后者正是
+     * 2026-12-09 事故的形态。正确做法见 {@code ConsumeStart.resolve}。
+     *
+     * <p>与 {@link #read} 同源，只是类型固定为 {@link #TYPE_LOAD_BATCH}：
+     * 类型不符会抛异常而不是静默转换，理由见 {@link #read}。
+     */
+    public String readConsumed(Connection c, String taskCode, String srcTable)
+            throws SQLException {
+        return read(c, taskCode, srcTable, TYPE_LOAD_BATCH);
+    }
+
+    /**
+     * 该 STG 表上<b>最落后</b>的那条消费水位线——不区分是哪个下游任务读的。
+     *
+     * <p><b>为什么需要「跨任务取最小」，而不是查某个任务的：</b>
+     * 一张 STG 表可能被多个下游装载器消费（例如 {@code stg_patient_info}
+     * 同时被 {@code etl_core_dims} 和别的任务读）。各任务各自推进自己的水位线，
+     * 于是同一张表会有多条 {@code watermark_type='load_batch'} 记录。
+     * 「这张表还有没有没被消费的区间」这个问题，答案是<b>由最落后的那个消费者决定</b>：
+     * 只要还有一个任务没读到，这段数据就仍然算未消费完。
+     *
+     * <p><b>为什么用这个值当跨批重复的判据下界：</b>在「最小已消费批」之后、
+     * 本批之前的那些批次，都是<b>某个下游已声明读过</b>的范围。
+     * 本批的 {@code src_record_id} 若在那里也出现，就不是补搬，而是重复抽取——
+     * 这正是事实层改成区间取数之后会被双倍搬入的那种数据。
+     *
+     * <p>返回 {@code null} 表示该表还没有任何消费记录（升级首跑）。
+     *
+     * <p><b>为什么按字符串比较取最小而不是 SQL 的 {@code MIN()}：</b>
+     * MySQL 与达梦对 {@code VARCHAR} 的排序规则（collation / 大小写敏感）
+     * 不完全一致，而批号是纯数字串与 {@code @s<i>} 后缀，字典序即正确次序。
+     * 在 Java 侧用同一个 {@link #compare} 口径挑最小，避免「Java 认为 A 小、
+     * SQL 认为 B 小」这类两边不一致——本类已经在游标比较上踩过同样的坑。
+     */
+    public String readMinConsumed(Connection c, String srcTable) throws SQLException {
+        String sql = "SELECT watermark FROM " + db + "." + TABLE
+                + " WHERE src_table = ? AND watermark_type = ? AND del_flag = '0'";
+        String min = null;
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, srcTable);
+            ps.setString(2, TYPE_LOAD_BATCH);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    String v = rs.getString(1);
+                    if (v == null) {
+                        continue;
+                    }
+                    if (min == null || compare(TYPE_LOAD_BATCH, v, min) < 0) {
+                        min = v;
+                    }
+                }
+            }
+        } catch (SQLException e) {
+            if (isMissingTable(e)) {
+                // 与 read 同一取向：没跑 019 脚本不该让整条通道不能用。
+                // 这里返回 null（= 未消费过），后果只是自检跳过，是安全侧。
+                log.warn("水位线表 {}.{} 不存在，跨批重复自检将跳过", db, TABLE);
+                return null;
+            }
+            throw e;
+        }
+        return min;
+    }
+
+    /**
+     * 推进「已消费到哪一批」，<b>只前进不后退</b>（与 {@link #advance} 同一取向）。
+     *
+     * <p><b>为什么不能后退：</b>这一条被多个装载器共用，其中任何一个跑完都会推进它。
+     * 若允许后退，某个只处理了部分区间的装载器（样本模式、手工补跑单块）
+     * 会把已经消费完的批次重新标成未消费，下次别的装载器就会重搬一遍。
+     * 与抽取水位线「回滚需人工介入、不该由自动流程决定」是同一条判断。
+     *
+     * @return 是否真的推进了（用于日志与断言）
+     */
+    public boolean advanceConsumed(Connection c, String taskCode, String srcTable,
+                                   String batch) throws SQLException {
+        if (batch == null || batch.isBlank()) {
+            return false;
+        }
+        String current = readConsumed(c, taskCode, srcTable);
+        if (current != null && compare(TYPE_LOAD_BATCH, batch, current) <= 0) {
+            log.debug("消费水位线未前进（{} 现值={} 本次={}），跳过", taskCode, current, batch);
+            return false;
+        }
+        advance(c, taskCode, srcTable, TYPE_LOAD_BATCH, batch, 0);
+        return true;
+    }
+
+    /**
+     * 把消费水位线<b>回退</b>到指定批次，仅供人工干预（补跑单批 / 重建）使用。
+     *
+     * <p><b>为什么不提供自动回退：</b>回退意味着「已消费的批次要重新消费」，
+     * 而事实层的 {@code deleteBatch} 只删本批。自动回退会让同一段 STG 数据
+     * 被两个批号各搬一次，重复行靠事实表主键才勉强挡住 —— 那是掩盖而不是修复。
+     *
+     * <p>传 {@code null} 表示清空（下一次按「首次升级」判据重新决定起点）。
+     */
+    public void resetConsumed(Connection c, String taskCode, String srcTable, String batch)
+            throws SQLException {
+        String sql = "UPDATE " + db + "." + TABLE
+                + " SET watermark = ?, update_time = ?"
+                + " WHERE task_code = ? AND src_table = ? AND watermark_type = ?";
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, batch);
+            ps.setTimestamp(2, Timestamp.from(Instant.now()));
+            ps.setString(3, taskCode);
+            ps.setString(4, srcTable);
+            ps.setString(5, TYPE_LOAD_BATCH);
+            int n = ps.executeUpdate();
+            log.warn("消费水位线已人工回退：{} / {} → {}（影响 {} 行）",
+                    taskCode, srcTable, batch == null ? "(清空)" : batch, n);
+        }
+    }
+
+    /**
      * 比较两个游标值。
      *
      * <p><b>为什么时间类型不能直接字符串比较：</b>{@code '2026-11-5 9:00'} 与
@@ -314,6 +456,12 @@ public class EtlWatermark {
         }
         if (TYPE_TIME_ID.equals(type)) {
             return compareTimeId(a, b);
+        }
+        if (TYPE_LOAD_BATCH.equals(type)) {
+            // 批号按字典序比，与 SQL 的 `load_batch > ?` 口径一致。
+            // 不能落到下面按时间解析：`20261208` 不是合法 Timestamp，
+            // 会抛「水位线值无法按 load_batch 解析」，把整条通道卡在旧起点。
+            return a.compareTo(b);
         }
         try {
             return Timestamp.valueOf(normalizeTime(a)).compareTo(Timestamp.valueOf(normalizeTime(b)));

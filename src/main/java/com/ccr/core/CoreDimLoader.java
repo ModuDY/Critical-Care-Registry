@@ -1,5 +1,6 @@
 package com.ccr.core;
 
+import com.ccr.etl.EtlWatermark;
 import com.ccr.etl.Reconciliation;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -82,11 +83,23 @@ public class CoreDimLoader {
     private final String db;
     private final HmacHasher hasher;
 
+    /**
+     * 本装载器写入的消费水位线所归属的 {@code src_table}。
+     *
+     * <p>用它当键而不是任务编码，是为了与 STG 通道的水位线键空间一致；
+     * {@code task_code} 用的是 {@link #TASK_CODE}，抽取侧用的是 {@code etl_stg_*}，
+     * 两者不会撞。
+     */
+    private static final String CONSUME_KEY = "stg_patient_info";
+
     public CoreDimLoader(Supplier<DataSource> researchProvider, String db, HmacHasher hasher) {
         this.researchProvider = researchProvider;
         this.db = db;
         this.hasher = hasher;
     }
+
+    /** 消费水位线的任务编码；需与 {@code CoreDimHandler.taskCode()} 一致 */
+    static final String TASK_CODE = "etl_core_dims";
 
     /**
      * 执行一次加载。
@@ -97,8 +110,13 @@ public class CoreDimLoader {
     public Reconciliation load(String loadBatch) throws SQLException {
         List<CoreDimPlanner.StgRow> rows;
         long anyRows;
+        String from;
         try (Connection c = researchProvider.get().getConnection()) {
-            rows = readStg(c, loadBatch);
+            // 区间下界：> 已消费、<= 本批。首次升级时为 FROM_EARLIEST（见 ConsumeStart），
+            // 这样被跳过的历史批次会在下一个成功批次里被顺带消费，而不是永久搁浅。
+            from = ConsumeStart.resolve(c, new EtlWatermark(db), TASK_CODE,
+                    List.of(CONSUME_KEY), db);
+            rows = readStg(c, from, loadBatch);
             // 探测必须在这条连接关闭前做：它和 readStg 是同一次「问上游有没有数据」
             anyRows = countAnyStgRow(c);
         }
@@ -150,6 +168,17 @@ public class CoreDimLoader {
                 } else {
                     log.error(rec.describeImbalance());
                 }
+                // 【消费水位线只在对账平衡时推进】
+                // 不平衡意味着这批数据没搬全（源行数 ≠ 入仓 + 隔离），
+                // 此时若推进，下次就会把这批当成「已消费」，剩下的永不再来——
+                // 那正是本版本要修的那个失效形态，换个位置复发。
+                // 与 BatchRetention 只在对账平衡时清理旧批次是同一条判断。
+                if (rec.balanced()) {
+                    new EtlWatermark(db).advanceConsumed(c, TASK_CODE, CONSUME_KEY, loadBatch);
+                } else {
+                    log.warn("CORE 对账未通过，消费水位线不推进（本批下次重新消费）：{}",
+                            rec.describeImbalance());
+                }
                 return rec;
             } catch (SQLException e) {
                 // 回滚不能覆盖主因（连接断掉时回滚也会失败），详见 SafeRollback
@@ -180,17 +209,24 @@ public class CoreDimLoader {
         }
     }
 
-    /** 读取 STG 本批数据。字符串 → 时间/整数的转换在这里做，规划器只处理强类型 */
-    private List<CoreDimPlanner.StgRow> readStg(Connection c, String loadBatch) throws SQLException {
+    /** 读取 STG 待消费区间。字符串 → 时间/整数的转换在这里做，规划器只处理强类型 */
+    private List<CoreDimPlanner.StgRow> readStg(Connection c, String fromBatch, String loadBatch)
+            throws SQLException {
         String sql = "SELECT src_record_id, in_hospital_no, in_hospital_serial_no,"
                 + " in_hospital_his_no, gender, age, age_unit, birth_time,"
                 + " ward_code, ward_name, in_hospital_time, out_hospital_time,"
                 + " in_depart_time, out_depart_time, out_vest_type"
-                + " FROM " + db + ".stg_patient_info WHERE load_batch = ?"
+                + " FROM " + db + ".stg_patient_info"
+                // 【区间取数，不是裸等值】2026-12-09 事故：某批下游被 skipped 后，
+                // 只读本批 = 那批 STG 行永远没有任务来消费。改成「已消费之后、本批之内」，
+                // 搁浅从「永久丢失」变成「延迟一天」。
+                // 用 <= 而不是 <：本批自己必须被读到。
+                + " WHERE load_batch > ? AND load_batch <= ?"
                 + " ORDER BY src_record_id";
         List<CoreDimPlanner.StgRow> out = new ArrayList<>();
         try (PreparedStatement ps = c.prepareStatement(sql)) {
-            ps.setString(1, loadBatch);
+            ps.setString(1, fromBatch);
+            ps.setString(2, loadBatch);
             ps.setFetchSize(2000);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {

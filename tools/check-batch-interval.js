@@ -55,36 +55,16 @@ const SCAN_DIRS = ['src/main/java/com/ccr/core'];
  * 键格式：相对路径 :: 方法名 :: STG 表名
  */
 const BASELINE = [
-    // CoreDimLoader：维表只从本批患者建。转区间取数时这一处是第一个要改的。
-    'src/main/java/com/ccr/core/CoreDimLoader.java::readStg::stg_patient_info',
-
-    // 各事实装载器的两处：countSource（对账用源行数）+ readChunk（分页取数）。
-    'src/main/java/com/ccr/core/FactBloodgasLoader.java::countSource::stg_abs_record_item',
-    'src/main/java/com/ccr/core/FactBloodgasLoader.java::readChunk::stg_abs_record_item',
-
-    'src/main/java/com/ccr/core/FactDiagnosisLoader.java::countSource::stg_diagnosis',
-    'src/main/java/com/ccr/core/FactDiagnosisLoader.java::readChunk::stg_diagnosis',
-
-    'src/main/java/com/ccr/core/FactIoLoader.java::countSource::stg_io_module_item_record',
-    'src/main/java/com/ccr/core/FactIoLoader.java::readChunk::stg_io_module_item_record',
-
-    'src/main/java/com/ccr/core/FactMedicationLoader.java::countSource::stg_advice_execute_drug',
-    'src/main/java/com/ccr/core/FactMedicationLoader.java::readChunk::stg_advice_execute_drug',
-    'src/main/java/com/ccr/core/FactMedicationLoader.java::hasAnyExecutes::stg_advice_execute',
-    'src/main/java/com/ccr/core/FactMedicationLoader.java::readExecutesSlice::stg_advice_execute',
-
-    'src/main/java/com/ccr/core/FactObservationLoader.java::countSource::stg_observe_module_item_record',
-    'src/main/java/com/ccr/core/FactObservationLoader.java::readChunk::stg_observe_module_item_record',
-
-    'src/main/java/com/ccr/core/FactScoreLoader.java::countSource::stg_doc_record_score',
-    'src/main/java/com/ccr/core/FactScoreLoader.java::readChunk::stg_doc_record_score',
-
-    // FactObservationRevisionLoader：表名是方法参数（传入 stg_observe / stg_io），
-    // 静态看不到字面量。这里按"动态表名"单列一条，靠方法名定位。
-    'src/main/java/com/ccr/core/FactObservationRevisionLoader.java::countBatch::<dynamic>',
-
-    // FactLabLoader 不在此列：它用 batchPredicate() 拼 "(load_batch = ? OR load_batch LIKE ?)"，
-    // 是被 LIKE 兜住的分片特例，不属于"裸等值"。见该文件 295-299 行的踩坑记录。
+    // 【2026-12-09 已清空】方向 C 落地，16 处裸等值全部改为区间取数
+    // （load_batch > 已消费 AND <= 本批），白名单不再需要任何豁免。
+    //
+    // 这份清单的存在本身是一条纪律：第 1 步只固定现状、给可观测性，
+    // 到期必须清空，否则「先把问题登记下来、以后再说」会变成永久的做法。
+    // 现在门禁对任何新增的裸等值都是阻断 —— 包括将来有人为了方便
+    // 在某个新装载器里写回 `load_batch = ?`，那会把跨批搁浅重新引入。
+    //
+    // 少数确实是「只判本批」语义的读取点，用行内 `// allow-batch-eq:` 说明理由，
+    // 不要重新加回这份清单 —— 清单是「待办」，行内注记是「确定的例外」。
 ];
 
 /** 判断语句是否"读 STG"：FROM/JOIN 后面跟的表名以 stg_ 开头。 */
@@ -113,6 +93,19 @@ function hasBareEquality(stmt) {
         // 若同一谓词里还带 OR ... LIKE，说明是分片，放行
         if (/load_batch\s*=\s*\?\s*OR\s+load_batch\s+/i.test(cleaned)) return false;
         return true;
+    }
+    return false;
+}
+
+/** 判断某一行的「只判本批」是否已被行内注记豁免。 */
+function hasAllowNote(src, lineNo) {
+    const lines = src.split('\n');
+    // 只看谓词行本身与上方 3 行：SQL 跨行拼接时，理由通常紧贴在谓词前一行。
+    // 搜索范围有意做小 —— 放到「整个方法」等于允许一句注记豁免该方法里所有命中。
+    for (let i = Math.max(0, lineNo - 4); i < Math.min(lines.length, lineNo); i++) {
+        if (/allow-batch-eq\s*:/.test(lines[i])) {
+            return true;
+        }
     }
     return false;
 }
@@ -339,6 +332,15 @@ function scanFile(abs) {
             const lbInStmt = stmt.search(/load_batch/i);
             const predOffset = lbInStmt >= 0 ? (i - stmt.length + lbInStmt) : i;
             const lineNo = src.slice(0, predOffset).split('\n').length;
+
+            // 【行内豁免：`// allow-batch-eq: 理由`】
+            // 允许某些读取点确实就该只判本批（例如「本批是否有执行记录」这类
+            // 前置校验，判断的语义就是本批，改成区间反而会放开不该放开的闸门）。
+            // 与 BASELINE 的区别：BASELINE 是「待办、到期必须清空」，
+            // 行内注记是「已判定为正确的例外」，需要写出理由，不会被催办。
+            // 查找范围是谓词行本身及其上方 3 行（SQL 跨行拼接时注记通常写在前一行）。
+            if (hasAllowNote(src, lineNo)) continue;
+
             hits.push({ rel, method: methodName, table, lineNo });
         }
     }

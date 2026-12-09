@@ -203,6 +203,23 @@ class FactBloodgasLoaderTest {
             when(connection.prepareStatement(anyString())).thenAnswer(invocation -> {
                 String statement = invocation.getArgument(0);
                 sql.add(statement);
+                // 消费水位线：读取返回「从未消费」，MIN 查询返回「无数据」。
+                // 两者都必须精确匹配 —— 桩放宽成「所有 SELECT 都通过」
+                // 会让遗漏的查询再也暴露不出来。
+                if (statement.contains("job_etl_watermark")) {
+                    PreparedStatement wm = mock(PreparedStatement.class);
+                    ResultSet wmRs = mock(ResultSet.class);
+                    when(wmRs.next()).thenReturn(false);
+                    when(wm.executeQuery()).thenReturn(wmRs);
+                    return wm;
+                }
+                if (statement.contains("MIN(load_batch)")) {
+                    PreparedStatement mn = mock(PreparedStatement.class);
+                    ResultSet mnRs = mock(ResultSet.class);
+                    when(mnRs.next()).thenReturn(false);
+                    when(mn.executeQuery()).thenReturn(mnRs);
+                    return mn;
+                }
                 if (statement.startsWith("SELECT COUNT(*)") && statement.contains("item_code IN")) {
                     return panelCountStmt;
                 }
@@ -219,6 +236,13 @@ class FactBloodgasLoaderTest {
                     return delete;
                 }
                 if (statement.contains("stg_abs_record_item") && statement.contains("id > ?")) {
+                    // 【必须对 load_batch 谓词敏感】见 FactScoreLoaderTest 同处说明：
+                    // 原判据对「区间取数还是裸等值」不敏感，回退后测试仍绿。
+                    if (!statement.contains("load_batch > ?")
+                            || !statement.contains("load_batch <= ?")) {
+                        return fail("读 STG 必须按区间取数（load_batch > ? AND load_batch <= ?），"
+                                + "裸等值只读本批。实际 SQL: " + statement);
+                    }
                     return source;
                 }
                 // 主键改为只含业务键后，装载器用按业务键的 DELETE+INSERT 做幂等覆盖

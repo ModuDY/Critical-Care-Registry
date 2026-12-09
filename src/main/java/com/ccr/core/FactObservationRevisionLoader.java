@@ -1,5 +1,6 @@
 package com.ccr.core;
 
+import com.ccr.etl.EtlWatermark;
 import com.ccr.etl.Reconciliation;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -74,6 +75,9 @@ import java.util.function.Supplier;
 public class FactObservationRevisionLoader {
 
     public static final String TASK_CODE = "etl_fact_observation_revision";
+
+    /** 主 STG 表（与 io 表同为闸门来源）；消费水位线的键绑在它上面 */
+    private static final String STG_OBSERVE_TABLE = "stg_observe_module_item_record";
 
     /** 目标表 */
     static final String TARGET = "fact_observation_revision";
@@ -154,7 +158,9 @@ public class FactObservationRevisionLoader {
             // 6,600+ 患者 × 2 模块 × 3 条查询（单条超时 600s），
             // 成为整条链路最慢的通道，能把 01:00–06:00 整个窗口吃掉，
             // 后面排队的通道全部等到窗口关闭。
-            long fresh = countFreshObservation(c, loadBatch);
+            String from = ConsumeStart.resolve(c, new EtlWatermark(db), TASK_CODE,
+                    List.of(STG_OBSERVE_TABLE), db);
+            long fresh = countFreshObservation(c, from, loadBatch);
             if (fresh == 0) {
                 log.info("fact_observation_revision 跳过批次 {}：STG 本批无新观测（observe/io 均为 0 行）",
                         loadBatch);
@@ -170,7 +176,7 @@ public class FactObservationRevisionLoader {
             }
             Map<String, Map<String, Long>> itemsByModule = readItems(c);
 
-            long deleted = deleteBatch(c, loadBatch);
+            long deleted = deleteBatch(c, from, loadBatch);
             if (deleted > 0) {
                 log.info("fact_observation_revision 清理批次 {} 的旧数据 {} 行",
                         loadBatch, deleted);
@@ -198,6 +204,12 @@ public class FactObservationRevisionLoader {
             } else {
                 log.error(rec.describeImbalance());
             }
+            // 消费水位线只在对账平衡时推进
+            if (rec.balanced()) {
+                new EtlWatermark(db).advanceConsumed(c, TASK_CODE, STG_OBSERVE_TABLE, loadBatch);
+            } else {
+                log.warn("fact_observation_revision 对账未通过，消费水位线不推进");
+            }
             return rec;
         }
     }
@@ -222,9 +234,10 @@ public class FactObservationRevisionLoader {
      * 撞上院方实例的语句超时窗口；分开执行并单独设超时，某一路慢时
      * 仍能给出「另一路是否为空」的确定结论。
      */
-    private long countFreshObservation(Connection c, String loadBatch) throws SQLException {
-        long observe = countBatch(c, "stg_observe_module_item_record", loadBatch);
-        long io = countBatch(c, "stg_io_module_item_record", loadBatch);
+    private long countFreshObservation(Connection c, String fromBatch, String loadBatch)
+            throws SQLException {
+        long observe = countBatch(c, "stg_observe_module_item_record", fromBatch, loadBatch);
+        long io = countBatch(c, "stg_io_module_item_record", fromBatch, loadBatch);
         return hasFreshObservation(observe, io) ? observe + io : 0;
     }
 
@@ -239,11 +252,21 @@ public class FactObservationRevisionLoader {
         return observeRows > 0 || ioRows > 0;
     }
 
-    /** 单表本批行数 */
-    private long countBatch(Connection c, String table, String loadBatch) throws SQLException {
-        String sql = "SELECT COUNT(*) FROM " + db + "." + table + " WHERE load_batch = ?";
+    /**
+     * 单表待消费区间行数。
+     *
+     * <p><b>必须是区间而不是本批：</b>本方法只回答「源侧是否有新写入、本层该不该跑」。
+     * 若仍按本批算，跨批积压的场景下会得出「本批 0 行 → 跳过」，
+     * 而积压那批的旧值修订就永远不会被补算 —— 与事实层搁浅是同一个形态。
+     * 改成区间后，有积压时本层会跟着补跑，这正是期望行为。
+     */
+    private long countBatch(Connection c, String table, String fromBatch, String loadBatch)
+            throws SQLException {
+        String sql = "SELECT COUNT(*) FROM " + db + "." + table
+                + " WHERE load_batch > ? AND load_batch <= ?";
         try (PreparedStatement ps = c.prepareStatement(sql)) {
-            ps.setString(1, loadBatch);
+            ps.setString(1, fromBatch);
+            ps.setString(2, loadBatch);
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next() ? rs.getLong(1) : 0;
             }
@@ -599,14 +622,17 @@ public class FactObservationRevisionLoader {
         return byModule;
     }
 
-    private long deleteBatch(Connection c, String loadBatch) throws SQLException {
+    private long deleteBatch(Connection c, String fromBatch, String loadBatch)
+            throws SQLException {
         long total = 0;
-        String sql = "DELETE FROM " + db + "." + TARGET + " WHERE load_batch = ? LIMIT "
-                + DELETE_CHUNK;
+        // 区间删除，与本次重写的范围对齐（不动已消费的历史批次）
+        String sql = "DELETE FROM " + db + "." + TARGET
+                + " WHERE load_batch > ? AND load_batch <= ? LIMIT " + DELETE_CHUNK;
         while (true) {
             int n;
             try (PreparedStatement ps = c.prepareStatement(sql)) {
-                ps.setString(1, loadBatch);
+                ps.setString(1, fromBatch);
+                ps.setString(2, loadBatch);
                 n = ps.executeUpdate();
             }
             total += n;

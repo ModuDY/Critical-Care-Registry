@@ -1,5 +1,6 @@
 package com.ccr.core;
 
+import com.ccr.etl.EtlWatermark;
 import com.ccr.etl.Reconciliation;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -208,7 +209,10 @@ public class FactDiagnosisLoader {
         try (Connection c = researchProvider.get().getConnection()) {
             c.setAutoCommit(true);
             try {
-                long source = countSource(c, loadBatch);
+                // 区间下界：> 已消费、<= 本批（见 ConsumeStart）
+                String from = ConsumeStart.resolve(c, new EtlWatermark(db), TASK_CODE,
+                        List.of(STG_TABLE), db);
+                long source = countSource(c, from, loadBatch);
                 if (source == 0) {
                     return new Reconciliation(TASK_CODE, loadBatch, 0, 0, 0, 0,
                             List.of("源批次为空"));
@@ -242,9 +246,10 @@ public class FactDiagnosisLoader {
                 // 可全量进内存；**不按本批过滤**，理由见 readFinalPrimary 的注释
                 Map<Long, String> finalPrimary = readFinalPrimary(c, stays, windows);
 
-                long deleted = deleteBatch(c, loadBatch);
+                long deleted = deleteBatch(c, from, loadBatch);
                 if (deleted > 0) {
-                    log.info("fact_diagnosis 清理批次 {} 的旧数据 {} 行", loadBatch, deleted);
+                    log.info("fact_diagnosis 清理批次区间 ({}, {}] 的旧数据 {} 行",
+                            from, loadBatch, deleted);
                 }
 
                 FactDiagnosisMapper mapper =
@@ -252,7 +257,7 @@ public class FactDiagnosisLoader {
                 Tally tally = new Tally();
                 long cursor = 0;
                 while (true) {
-                    List<SourceRow> rows = readChunkFresh(cursor, loadBatch);
+                    List<SourceRow> rows = readChunkFresh(cursor, from, loadBatch);
                     if (rows.isEmpty()) {
                         break;
                     }
@@ -272,6 +277,14 @@ public class FactDiagnosisLoader {
                     log.info("fact_diagnosis 加载完成：{}", rec.describeImbalance());
                 } else {
                     log.error("fact_diagnosis {}", rec.describeImbalance());
+                }
+
+                // 【消费水位线只在对账平衡时推进】推进早了会把没搬完的批次
+                // 永久标成已消费，正是本版要修的失效形态。
+                if (rec.balanced()) {
+                    new EtlWatermark(db).advanceConsumed(c, TASK_CODE, STG_TABLE, loadBatch);
+                } else {
+                    log.warn("fact_diagnosis 对账未通过，消费水位线不推进（本批下次重新消费）");
                 }
 
                 // 【清理旧批次】三前提与理由详见 {@link BatchRetention}。
@@ -368,10 +381,15 @@ public class FactDiagnosisLoader {
         return windows;
     }
 
-    private long countSource(Connection c, String loadBatch) throws SQLException {
-        String sql = "SELECT COUNT(*) FROM " + db + "." + STG_TABLE + " WHERE load_batch = ?";
+    private long countSource(Connection c, String fromBatch, String loadBatch)
+            throws SQLException {
+        // 分母按区间算，与 readChunk 的取数范围一致；否则入仓数会大于分母，
+        // 对账永远不平衡，消费水位线也就永远不推进。
+        String sql = "SELECT COUNT(*) FROM " + db + "." + STG_TABLE
+                + " WHERE load_batch > ? AND load_batch <= ?";
         try (PreparedStatement ps = c.prepareStatement(sql)) {
-            ps.setString(1, loadBatch);
+            ps.setString(1, fromBatch);
+            ps.setString(2, loadBatch);
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next() ? rs.getLong(1) : 0;
             }
@@ -556,17 +574,22 @@ public class FactDiagnosisLoader {
      * 本表没有自增 {@code id} 列，故不能照抄 {@code BatchRetention} 的
      * {@code WHERE id IN (SELECT ...)} 写法。
      */
-    private long deleteBatch(Connection c, String loadBatch) throws SQLException {
+    private long deleteBatch(Connection c, String fromBatch, String loadBatch)
+            throws SQLException {
         long total = 0;
+        // 区间删除，与读取范围严格对齐（只删本次要重写的那段，不动已消费的历史）
         String sql = mysqlDialect
-                ? "DELETE FROM " + db + "." + FACT_TABLE + " WHERE load_batch = ? LIMIT "
+                ? "DELETE FROM " + db + "." + FACT_TABLE
+                  + " WHERE load_batch > ? AND load_batch <= ? LIMIT "
                   + DELETE_CHUNK
-                : "DELETE FROM " + db + "." + FACT_TABLE + " WHERE load_batch = ?"
+                : "DELETE FROM " + db + "." + FACT_TABLE
+                  + " WHERE load_batch > ? AND load_batch <= ?"
                   + " AND ROWNUM <= " + DELETE_CHUNK;
         while (true) {
             int n;
             try (PreparedStatement ps = c.prepareStatement(sql)) {
-                ps.setString(1, loadBatch);
+                ps.setString(1, fromBatch);
+                ps.setString(2, loadBatch);
                 n = ps.executeUpdate();
             }
             total += n;
@@ -578,19 +601,21 @@ public class FactDiagnosisLoader {
     }
 
     /** 用新连接读一批，避免单连接跨批存活 */
-    private List<SourceRow> readChunkFresh(long cursor, String loadBatch) throws SQLException {
+    private List<SourceRow> readChunkFresh(long cursor, String fromBatch, String loadBatch)
+            throws SQLException {
         try (Connection c = researchProvider.get().getConnection()) {
-            return readChunk(c, loadBatch, cursor);
+            return readChunk(c, fromBatch, loadBatch, cursor);
         }
     }
 
-    private List<SourceRow> readChunk(Connection c, String loadBatch, long cursor)
-            throws SQLException {
+    private List<SourceRow> readChunk(Connection c, String fromBatch, String loadBatch,
+                                      long cursor) throws SQLException {
         String select = "SELECT id, src_record_id, src_patient_id, diag_code, diag_name,"
                 + " diag_type_name, diag_type_code, diag_kind_name, diag_level, diag_time,"
                 + " src_status"
                 + " FROM " + db + "." + STG_TABLE
-                + " WHERE load_batch = ? AND id > ? ORDER BY id";
+                // 区间取数：> 已消费、<= 本批（见 ConsumeStart）
+                + " WHERE load_batch > ? AND load_batch <= ? AND id > ? ORDER BY id";
         // 分页必须区分方言：DM8 不支持 LIMIT
         String sql = mysqlDialect
                 ? select + " LIMIT " + CHUNK_SIZE
@@ -598,8 +623,9 @@ public class FactDiagnosisLoader {
 
         List<SourceRow> rows = new ArrayList<>();
         try (PreparedStatement ps = c.prepareStatement(sql)) {
-            ps.setString(1, loadBatch);
-            ps.setLong(2, cursor);
+            ps.setString(1, fromBatch);
+            ps.setString(2, loadBatch);
+            ps.setLong(3, cursor);
             ps.setFetchSize(CHUNK_SIZE);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {

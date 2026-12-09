@@ -187,6 +187,26 @@ class FactScoreLoaderTest {
             when(connection.prepareStatement(anyString())).thenAnswer(invocation -> {
                 String statement = invocation.getArgument(0);
                 sql.add(statement);
+                // 【消费水位线读取，返回空结果集 = 「从未消费过」】
+                // 这一条必须精确匹配而不是顺手放行：桩的职责是「只接受预期的 SQL」，
+                // 放宽成「所有 SELECT 都通过」会让遗漏的查询再也暴露不出来。
+                // ConsumeStart 推导首次起点时查「STG 最早现存批次」。
+                // 返回空结果 = 视为无数据，从 OF_FIRST 起（本测试不关心该值）。
+                if (statement.contains("MIN(load_batch)")) {
+                    PreparedStatement p2 = mock(PreparedStatement.class);
+                    ResultSet noMin = mock(ResultSet.class);
+                    when(noMin.next()).thenReturn(false);
+                    when(p2.executeQuery()).thenReturn(noMin);
+                    return p2;
+                }
+                if (statement.contains("job_etl_watermark")) {
+                    // 空结果集 = 「从未消费过」，ConsumeStart 会退化为从最早批次读起
+                    PreparedStatement wm = mock(PreparedStatement.class);
+                    ResultSet wmRs = mock(ResultSet.class);
+                    when(wmRs.next()).thenReturn(false);
+                    when(wm.executeQuery()).thenReturn(wmRs);
+                    return wm;
+                }
                 if (statement.startsWith("SELECT COUNT(*)")) {
                     return count;
                 }
@@ -196,7 +216,23 @@ class FactScoreLoaderTest {
                 if (statement.startsWith("DELETE FROM")) {
                     return delete;
                 }
+                // 【这个分支必须对 load_batch 谓词敏感】
+                //
+                // 原判据是 `contains("stg_doc_record_score") && contains("id > ?")`，
+                // 它对「读 STG 用的是区间还是裸等值」完全不敏感：
+                // 把 `load_batch > ? AND load_batch <= ?` 改回 `load_batch = ?`，
+                // 桩照样放行、mock 照样返回行、对账照样平衡 —— 测试全绿。
+                // 实测确认过这个盲区（静态门禁拦住了，单测没拦住）。
+                //
+                // 所以这里要求同时出现区间上界 `load_batch <= ?`。
+                // 它一旦缺失就直接 fail，把「回退成裸等值」变成编译期之后立刻可见的红。
                 if (statement.contains("stg_doc_record_score") && statement.contains("id > ?")) {
+                    if (!statement.contains("load_batch > ?")
+                            || !statement.contains("load_batch <= ?")) {
+                        return fail("读 STG 必须按区间取数（load_batch > ? AND load_batch <= ?），"
+                                + "裸等值只读本批，跨天跳批时那批数据会永久搁浅。实际 SQL: "
+                                + statement);
+                    }
                     return source;
                 }
                 // 事实表主键改为只含业务键后，装载器用按业务键的 DELETE+INSERT 做幂等覆盖

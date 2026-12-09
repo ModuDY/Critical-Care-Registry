@@ -1,5 +1,6 @@
 package com.ccr.core;
 
+import com.ccr.etl.EtlWatermark;
 import com.ccr.etl.Reconciliation;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -40,6 +41,9 @@ import java.util.function.Supplier;
 public class FactScoreLoader {
 
     public static final String TASK_CODE = "etl_fact_score";
+
+    /** 本装载器读的 STG 表；消费水位线的键与它绑定 */
+    private static final String STG_TABLE = "stg_doc_record_score";
     /**
      * 单批读/写行数。
      *
@@ -85,7 +89,10 @@ public class FactScoreLoader {
         try (Connection c = researchProvider.get().getConnection()) {
             c.setAutoCommit(true);
             try {
-                long source = countSource(c, loadBatch);
+                // 区间下界：> 已消费、<= 本批（见 ConsumeStart）
+                String from = ConsumeStart.resolve(c, new EtlWatermark(db), TASK_CODE,
+                        List.of(STG_TABLE), db);
+                long source = countSource(c, from, loadBatch);
                 if (source == 0) {
                     return new Reconciliation(TASK_CODE, loadBatch, 0, 0, 0, 0,
                             List.of("源批次为空"));
@@ -97,9 +104,15 @@ public class FactScoreLoader {
                 }
                 FactScoreMapper mapper = new FactScoreMapper(stays, loadBatch);
 
-                long deleted = deleteBatch(c, loadBatch);
+                // 【清理范围必须与读取范围一致，否则会留下无法解释的旧行】
+                // 只删本批是不够的：本批这次会把 (已消费, 本批] 整段重搬一遍，
+                // 而上一批的数据若还在（未被 BatchRetention 清），会变成
+                // 「同一业务键存两行、load_batch 不同」。事实表主键不含批号，
+                // 所以重复写入会撞键失败可见，但清理范围与读取范围对齐更直接。
+                long deleted = deleteBatch(c, from, loadBatch);
                 if (deleted > 0) {
-                    log.info("fact_score 清理批次 {} 的旧数据 {} 行", loadBatch, deleted);
+                    log.info("fact_score 清理批次区间 ({}, {}] 的旧数据 {} 行",
+                            from, loadBatch, deleted);
                 }
 
                 Tally tally = new Tally();
@@ -110,7 +123,7 @@ public class FactScoreLoader {
                     // 104 万行 × 每批 5,000 = 208 批，复用同一连接必然在中途断开——
                     // 实测就是这样失败的。StgExtractor 早已采用「每批新连接」，
                     // 事实层此前没有，这是本轮修掉的真机缺陷。
-                    List<SourceRow> rows = readChunkFresh(cursor, loadBatch);
+                    List<SourceRow> rows = readChunkFresh(cursor, from, loadBatch);
                     if (rows.isEmpty()) {
                         break;
                     }
@@ -124,6 +137,15 @@ public class FactScoreLoader {
                     log.info("fact_score 加载完成：{}", rec.describeImbalance());
                 } else {
                     log.error(rec.describeImbalance());
+                }
+
+                // 【消费水位线只在对账平衡时推进】不平衡说明这批没搬全，
+                // 推进就会把剩下的永久跳过——正是本版要修的失效形态换个位置复发。
+                if (rec.balanced()) {
+                    new EtlWatermark(db).advanceConsumed(c, TASK_CODE, STG_TABLE, loadBatch);
+                } else {
+                    log.warn("fact_score 对账未通过，消费水位线不推进（本批下次重新消费）：{}",
+                            rec.describeImbalance());
                 }
 
                 // 【清理旧批次，只在本次装载有数据时做】
@@ -161,10 +183,17 @@ public class FactScoreLoader {
         }
     }
 
-    private long countSource(Connection c, String loadBatch) throws SQLException {
-        String sql = "SELECT COUNT(*) FROM " + db + ".stg_doc_record_score WHERE load_batch = ?";
+    private long countSource(Connection c, String fromBatch, String loadBatch)
+            throws SQLException {
+        // 【分母必须是区间行数，不能是「本批行数」】
+        // 改成区间取数后，一次装载搬的是 (已消费, 本批] 这一整段。
+        // 若分母仍按本批算，入仓数会大于分母，对账永远不平衡 ——
+        // 而对账不平衡会让消费水位线不推进，于是每天都重搬同一段，雪球越滚越大。
+        String sql = "SELECT COUNT(*) FROM " + db + ".stg_doc_record_score"
+                + " WHERE load_batch > ? AND load_batch <= ?";
         try (PreparedStatement ps = c.prepareStatement(sql)) {
-            ps.setString(1, loadBatch);
+            ps.setString(1, fromBatch);
+            ps.setString(2, loadBatch);
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next() ? rs.getLong(1) : 0;
             }
@@ -223,14 +252,21 @@ public class FactScoreLoader {
      * <p>用 {@code LIMIT} 而不是游标：删除后该行不再满足条件，
      * 天然不会重复删同一行；循环直到影响行数小于批量。
      */
-    private long deleteBatch(Connection c, String loadBatch) throws SQLException {
+    private long deleteBatch(Connection c, String fromBatch, String loadBatch)
+            throws SQLException {
         long total = 0;
-        String sql = "DELETE FROM " + db + ".fact_score WHERE load_batch = ? LIMIT "
+        // 区间删除，与读取范围严格对齐：读到哪一段就清哪一段。
+        // 注意方向：这里删的是「将要在本次重写的那段」(fromBatch, loadBatch]，
+        // <b>不是</b> <= loadBatch 的全部历史 —— 若那样写，会把已消费且正确落库的
+        // 历史批次一并删掉，而它们不会被重新读到（已被消费水位线排除）。
+        String sql = "DELETE FROM " + db + ".fact_score"
+                + " WHERE load_batch > ? AND load_batch <= ? LIMIT "
                 + DELETE_CHUNK;
         while (true) {
             int n;
             try (PreparedStatement ps = c.prepareStatement(sql)) {
-                ps.setString(1, loadBatch);
+                ps.setString(1, fromBatch);
+                ps.setString(2, loadBatch);
                 n = ps.executeUpdate();
             }
             total += n;
@@ -248,9 +284,10 @@ public class FactScoreLoader {
      * 单连接在 A 院活不过整表装载。读与写各用独立连接，
      * 且两者都不跨批存活，这样任何一批失败只影响本批。
      */
-    private List<SourceRow> readChunkFresh(long cursor, String loadBatch) throws SQLException {
+    private List<SourceRow> readChunkFresh(long cursor, String fromBatch, String loadBatch)
+            throws SQLException {
         try (Connection c = researchProvider.get().getConnection()) {
-            return readChunk(c, loadBatch, cursor);
+            return readChunk(c, fromBatch, loadBatch, cursor);
         }
     }
 
@@ -271,20 +308,23 @@ public class FactScoreLoader {
     }
 
     /** 两种方言都使用主键游标，避免大表 OFFSET 越翻越慢。 */
-    private List<SourceRow> readChunk(Connection c, String loadBatch, long cursor)
+    private List<SourceRow> readChunk(Connection c, String fromBatch, String loadBatch,
+                                      long cursor)
             throws SQLException {
         String select = "SELECT id, src_record_id, src_patient_id, doc_code, record_time,"
                 + " store_time, score_value, score_json_value"
                 + " FROM " + db + ".stg_doc_record_score"
-                + " WHERE load_batch = ? AND id > ? ORDER BY id";
+                // 区间取数：> 已消费、<= 本批。见 ConsumeStart 与 CoreDimLoader.readStg
+                + " WHERE load_batch > ? AND load_batch <= ? AND id > ? ORDER BY id";
         String sql = mysqlDialect
                 ? select + " LIMIT " + CHUNK_SIZE
                 : "SELECT * FROM (" + select + ") WHERE ROWNUM <= " + CHUNK_SIZE;
 
         List<SourceRow> rows = new ArrayList<>();
         try (PreparedStatement ps = c.prepareStatement(sql)) {
-            ps.setString(1, loadBatch);
-            ps.setLong(2, cursor);
+            ps.setString(1, fromBatch);
+            ps.setString(2, loadBatch);
+            ps.setLong(3, cursor);
             ps.setFetchSize(CHUNK_SIZE);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {

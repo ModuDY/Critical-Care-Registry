@@ -1,5 +1,6 @@
 package com.ccr.core;
 
+import com.ccr.etl.EtlWatermark;
 import com.ccr.etl.Reconciliation;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -47,6 +48,9 @@ public class FactMedicationLoader {
 
     public static final String TASK_CODE = "etl_fact_medication";
 
+    /** 本装载器读的主 STG 表；消费水位线的键与它绑定 */
+    private static final String STG_TABLE = "stg_advice_execute_drug";
+
     /** 游标分页大小 */
     static final int CHUNK_SIZE = 5_000;
 
@@ -85,7 +89,9 @@ public class FactMedicationLoader {
         try (Connection c = researchProvider.get().getConnection()) {
             c.setAutoCommit(true);
             try {
-                long source = countSource(c, loadBatch);
+                String from = ConsumeStart.resolve(c, new EtlWatermark(db), TASK_CODE,
+                        List.of(STG_TABLE), db);
+                long source = countSource(c, from, loadBatch);
                 if (source == 0) {
                     return new Reconciliation(TASK_CODE, loadBatch, 0, 0, 0, 0,
                             List.of("源批次为空"));
@@ -100,14 +106,14 @@ public class FactMedicationLoader {
                 // 只做「是否存在」的廉价探针，不把 106 万行宽行拉进内存：
                 // 实测整批读入 stg_advice_execute 400+ 秒仍未结束，
                 // 而按块只取本块引用到的 execute，代价从线性大表传输降到索引点查
-                if (!hasAnyExecutes(c, loadBatch)) {
+                if (!hasAnyExecutes(c, from, loadBatch)) {
                     throw new SQLException("stg_advice_execute 本批为空，药品明细无从确定给药时点；"
                             + "请先跑 etl_stg_advice_execute。"
                             + "注意这不是可以跳过的一步——跳过会让全部明细判隔离");
                 }
                 Map<String, Long> items = readItems(c);
 
-                long deleted = deleteBatch(c, loadBatch);
+                long deleted = deleteBatch(c, from, loadBatch);
                 if (deleted > 0) {
                     log.info("fact_medication 清理批次 {} 的旧数据 {} 行", loadBatch, deleted);
                 }
@@ -115,12 +121,12 @@ public class FactMedicationLoader {
                 Tally tally = new Tally();
                 long cursor = 0;
                 while (true) {
-                    List<SourceRow> rows = readChunkFresh(cursor, loadBatch);
+                    List<SourceRow> rows = readChunkFresh(cursor, from, loadBatch);
                     if (rows.isEmpty()) {
                         break;
                     }
                     cursor = rows.get(rows.size() - 1).id();
-                    insertChunkFresh(stays, items, rows, tally, loadBatch);
+                    insertChunkFresh(stays, items, rows, tally, from, loadBatch);
                 }
 
                 Reconciliation rec = new Reconciliation(TASK_CODE, loadBatch, source,
@@ -129,6 +135,13 @@ public class FactMedicationLoader {
                     log.info("fact_medication 加载完成：{}", rec.describeImbalance());
                 } else {
                     log.error(rec.describeImbalance());
+                }
+
+                // 消费水位线只在对账平衡时推进（推进早了会把没搬完的批次永久标成已消费）
+                if (rec.balanced()) {
+                    new EtlWatermark(db).advanceConsumed(c, TASK_CODE, STG_TABLE, loadBatch);
+                } else {
+                    log.warn("fact_medication 对账未通过，消费水位线不推进");
                 }
 
                 // 【清理旧批次】理由与三前提详见 {@link BatchRetention}。
@@ -149,11 +162,14 @@ public class FactMedicationLoader {
         }
     }
 
-    private long countSource(Connection c, String loadBatch) throws SQLException {
+    private long countSource(Connection c, String fromBatch, String loadBatch)
+            throws SQLException {
+        // 分母按区间算，与 readChunk 一致（见 ConsumeStart）
         String sql = "SELECT COUNT(*) FROM " + db + ".stg_advice_execute_drug"
-                + " WHERE load_batch = ?";
+                + " WHERE load_batch > ? AND load_batch <= ?";
         try (PreparedStatement ps = c.prepareStatement(sql)) {
-            ps.setString(1, loadBatch);
+            ps.setString(1, fromBatch);
+            ps.setString(2, loadBatch);
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next() ? rs.getLong(1) : 0;
             }
@@ -191,16 +207,23 @@ public class FactMedicationLoader {
     }
 
     /**
-     * 本批 {@code stg_advice_execute} 是否有数据（廉价探针，不拉宽行）。
+     * 待消费区间内 {@code stg_advice_execute} 是否有数据（廉价探针，不拉宽行）。
      *
      * <p>用 {@code EXISTS} 而不是 {@code COUNT(*)}：后者在 106 万行上仍要扫全批，
      * 而这里只需要知道「有没有」。
+     *
+     * <p><b>必须是区间而不是本批：</b>补消费历史批次时，
+     * 执行记录可能只在旧批次里（那批的 {@code etl_stg_advice_execute} 成功了，
+     * 而被跳过的是下游任务）。若这里仍判「本批」，会得出「本批为空」并抛异常，
+     * 把一个本可自愈的补消费挡在门口 —— 而那正是本版要修的场景。
      */
-    private boolean hasAnyExecutes(Connection c, String loadBatch) throws SQLException {
+    private boolean hasAnyExecutes(Connection c, String fromBatch, String loadBatch)
+            throws SQLException {
         String sql = "SELECT 1 FROM " + db + ".stg_advice_execute"
-                + " WHERE load_batch = ? LIMIT 1";
+                + " WHERE load_batch > ? AND load_batch <= ? LIMIT 1";
         try (PreparedStatement ps = c.prepareStatement(sql)) {
-            ps.setString(1, loadBatch);
+            ps.setString(1, fromBatch);
+            ps.setString(2, loadBatch);
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next();
             }
@@ -221,7 +244,8 @@ public class FactMedicationLoader {
      * 导致「时点缺失」这个数字永远看不到。
      */
     private Map<String, FactMedicationMapper.ExecuteInfo> readExecutesFor(
-            Connection c, String loadBatch, Set<String> executeIds) throws SQLException {
+            Connection c, String fromBatch, String loadBatch, Set<String> executeIds)
+            throws SQLException {
         Map<String, FactMedicationMapper.ExecuteInfo> executes = new LinkedHashMap<>();
         if (executeIds.isEmpty()) {
             return executes;
@@ -232,7 +256,7 @@ public class FactMedicationLoader {
         List<String> ids = new ArrayList<>(executeIds);
         for (int from = 0; from < ids.size(); from += MAX_IN_CLAUSE) {
             int to = Math.min(from + MAX_IN_CLAUSE, ids.size());
-            readExecutesSlice(c, loadBatch, ids.subList(from, to), executes);
+            readExecutesSlice(c, fromBatch, loadBatch, ids.subList(from, to), executes);
         }
         return executes;
     }
@@ -240,7 +264,8 @@ public class FactMedicationLoader {
     /** 单条 IN 查询的 id 上限 */
     private static final int MAX_IN_CLAUSE = 1_000;
 
-    private void readExecutesSlice(Connection c, String loadBatch, List<String> ids,
+    private void readExecutesSlice(Connection c, String fromBatch, String loadBatch,
+                                   List<String> ids,
                                    Map<String, FactMedicationMapper.ExecuteInfo> into)
             throws SQLException {
         StringBuilder in = new StringBuilder();
@@ -250,13 +275,17 @@ public class FactMedicationLoader {
             }
             in.append('?');
         }
+        // 区间与主表一致：主表（stg_advice_execute_drug）读 (from, 本批]，
+        // 关联的执行记录也必须按同一区间取。若这里留裸等值，
+        // 补消费历史批次时明细会找不到对应的执行记录 → 全部判隔离。
         String sql = "SELECT src_record_id, start_time, drug_now_speed, drug_speed_unit,"
                 + " group_id, name FROM " + db + ".stg_advice_execute"
-                + " WHERE load_batch = ? AND src_record_id IN (" + in + ")";
+                + " WHERE load_batch > ? AND load_batch <= ? AND src_record_id IN (" + in + ")";
         try (PreparedStatement ps = c.prepareStatement(sql)) {
-            ps.setString(1, loadBatch);
+            ps.setString(1, fromBatch);
+            ps.setString(2, loadBatch);
             for (int i = 0; i < ids.size(); i++) {
-                ps.setString(i + 2, ids.get(i));
+                ps.setString(i + 3, ids.get(i));
             }
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
@@ -314,14 +343,17 @@ public class FactMedicationLoader {
      * 这里同样在<b>外层连接上串行执行完</b>全部清理（每批自动提交、不留事务），
      * 之后才用新连接插入，从结构上消除这类死锁。
      */
-    private long deleteBatch(Connection c, String loadBatch) throws SQLException {
+    private long deleteBatch(Connection c, String fromBatch, String loadBatch)
+            throws SQLException {
         long total = 0;
-        String sql = "DELETE FROM " + db + ".fact_medication WHERE load_batch = ? LIMIT "
-                + DELETE_CHUNK;
+        // 区间删除，与读取范围对齐（不动已消费的历史批次）
+        String sql = "DELETE FROM " + db + ".fact_medication"
+                + " WHERE load_batch > ? AND load_batch <= ? LIMIT " + DELETE_CHUNK;
         while (true) {
             int n;
             try (PreparedStatement ps = c.prepareStatement(sql)) {
-                ps.setString(1, loadBatch);
+                ps.setString(1, fromBatch);
+                ps.setString(2, loadBatch);
                 n = ps.executeUpdate();
             }
             total += n;
@@ -333,26 +365,29 @@ public class FactMedicationLoader {
     }
 
     /** 用新连接读一批，避免单连接跨批存活 */
-    private List<SourceRow> readChunkFresh(long cursor, String loadBatch) throws SQLException {
+    private List<SourceRow> readChunkFresh(long cursor, String fromBatch, String loadBatch)
+            throws SQLException {
         try (Connection c = researchProvider.get().getConnection()) {
-            return readChunk(c, loadBatch, cursor);
+            return readChunk(c, fromBatch, loadBatch, cursor);
         }
     }
 
-    private List<SourceRow> readChunk(Connection c, String loadBatch, long cursor)
-            throws SQLException {
+    private List<SourceRow> readChunk(Connection c, String fromBatch, String loadBatch,
+                                      long cursor) throws SQLException {
         String select = "SELECT id, src_record_id, src_execute_id, src_patient_id, drug_code,"
                 + " drug_name, drug_dose, drug_dose_unit, liquid_amount, is_master"
                 + " FROM " + db + ".stg_advice_execute_drug"
-                + " WHERE load_batch = ? AND id > ? ORDER BY id";
+                // 区间取数：> 已消费、<= 本批（见 ConsumeStart）
+                + " WHERE load_batch > ? AND load_batch <= ? AND id > ? ORDER BY id";
         String sql = mysqlDialect
                 ? select + " LIMIT " + CHUNK_SIZE
                 : "SELECT * FROM (" + select + ") WHERE ROWNUM <= " + CHUNK_SIZE;
 
         List<SourceRow> rows = new ArrayList<>();
         try (PreparedStatement ps = c.prepareStatement(sql)) {
-            ps.setString(1, loadBatch);
-            ps.setLong(2, cursor);
+            ps.setString(1, fromBatch);
+            ps.setString(2, loadBatch);
+            ps.setLong(3, cursor);
             ps.setFetchSize(CHUNK_SIZE);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
@@ -371,7 +406,7 @@ public class FactMedicationLoader {
     /** 用新连接写一批；在同一连接内先预取本块的 execute，再独立事务写入 */
     private void insertChunkFresh(Map<Long, List<FactScoreMapper.StayWindow>> stays,
                                   Map<String, Long> items, List<SourceRow> rows, Tally tally,
-                                  String loadBatch) throws SQLException {
+                                  String fromBatch, String loadBatch) throws SQLException {
         // 每块只预取本块引用到的 execute。实测一次性读全批 106 万行宽记录
         // 400+ 秒仍未结束，是整条链路的唯一瓶颈。
         // 必须去重：一条 execute 通常挂多条明细，不去重会让 IN 列表翻数倍，
@@ -385,7 +420,7 @@ public class FactMedicationLoader {
         }
         try (Connection c = researchProvider.get().getConnection()) {
             Map<String, FactMedicationMapper.ExecuteInfo> executes =
-                    readExecutesFor(c, loadBatch, executeIds);
+                    readExecutesFor(c, fromBatch, loadBatch, executeIds);
             FactMedicationMapper mapper = new FactMedicationMapper(stays, items, executes,
                     loadBatch);
 
