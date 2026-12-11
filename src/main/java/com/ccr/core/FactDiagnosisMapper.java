@@ -1,5 +1,9 @@
 package com.ccr.core;
 
+import com.ccr.config.DiagnosisProperties;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -46,27 +50,75 @@ import java.util.Objects;
  * 按它关联会把不同住院的诊断串到一起——那种错误在结果里看不出来（诊断都真实存在），
  * 只是被挂到了错误的住院上，于是同一份病历出现两次入院各一份同样的出院诊断。
  *
- * <p><b>两个主要诊断标志，不是冗余：</b>
+ * <p><b>两个主要诊断标志：语义不同，且不是冗余（2026-12 口径改造后重写）</b>
  * <ul>
- *   <li>{@code is_primary} 原样照搬源 {@code diag_type_name='主要诊断'}，
- *       一次住院可能有多条（修正诊断、补充诊断各一条）；</li>
- *   <li>{@code is_primary_final} 是装载器在<b>每次住院内</b>挑出的唯一一条，
- *       挑选顺序 {@code (diag_time DESC, src_sort_no ASC, src_record_id DESC)}，
- *       由 {@link FactDiagnosisLoader#pickFinalPrimary} 预先算好传进来。
- *       加住院窗后实测仍有 29 个住院有 2 条主要诊断（同一窗内多重修正；
- *       A 院批号 20261109：1 条 1,803 个住院 / 2 条 29 个），
- *       故这个标志不能省。落成列而不是查询时现算，是因为 DM8 不支持 {@code LIMIT}，
- *       而 MySQL 相关子查询里的 {@code LIMIT} 极易写成扇出。</li>
+ *   <li><b>{@code is_primary}</b> = 「<b>这一行的类型在本次口径认定的候选类型列表内</b>」，
+ *       判据是 {@code DiagnosisProperties#rankOf(diagTypeName, diagTypeCode) > 0}。
+ *       一次住院可能有多条（出院诊断、补充诊断、修正诊断各若干条）。</li>
+ *   <li><b>{@code is_primary_final}</b> = 「本次住院在这些候选里按四键挑出的<b>唯一</b> winner」，
+ *       每次住院至多一行。挑选顺序
+ *       {@code (type_rank ASC, diag_time DESC, src_sort_no ASC, src_record_id DESC)}，
+ *       由 {@link FactDiagnosisLoader#pickFinalPrimary} 预先算好传进来。</li>
  * </ul>
+ * <b>【为什么必须分开，不能合成一个】</b>加住院窗后实测仍有 29 个住院有 2 条主要诊断
+ * （同一窗内多重修正；A 院批号 20261109：1 条 1,803 个住院 / 2 条 29 个），
+ * 所以「类型是候选」与「本次住院挑了哪一条」是两件事。
+ * 落成列而不是查询时现算，是因为 DM8 不支持 {@code LIMIT}，
+ * 而 MySQL 相关子查询里的 {@code LIMIT} 极易写成扇出。
+ *
+ * <p><b>【{@code is_primary} 不是「源侧声明了主要诊断」了，这一条最容易读错】</b>
+ * 改造前它是 {@code diag_type_name='主要诊断'} 的照搬；改造后它是「候选标记」。
+ * 改这一点的理由是<b>失效信号必须可查</b>：
+ * <pre>
+ *   SELECT SUM(CASE WHEN is_primary='1'       THEN 1 ELSE 0 END) AS candidate_rows,
+ *          SUM(CASE WHEN is_primary_final='1' THEN 1 ELSE 0 END) AS final_rows
+ *   FROM fact_diagnosis WHERE del_flag='0';
+ * </pre>
+ * <ul>
+ *   <li>{@code candidate_rows = 0} → <b>配置的类型一条都没命中</b>
+ *       （2026-12 B 院现场就是这个形态：0 / 0）；</li>
+ *   <li>{@code candidate_rows > 0 && final_rows = 0} → 窗过滤或停留解析把候选全吃掉了
+ *       （另一类 bug）。</li>
+ * </ul>
+ * 改造前这两种成因在页面上<b>完全同形</b>（都是「—」+ 覆盖率 0），只能靠人读 ETL 日志。
+ *
+ * <p><b>【硬不变式：{@code is_primary_final ⊆ is_primary}】** 两个 flag 的判定必须<b>同源</b>——
+ * 都只问 {@link DiagnosisProperties#rankOf}。任一处在别处另写一份类型比较逻辑，
+ * 都会让 winner 落在一条 {@code is_primary='0'} 的行上，而页面上看不出问题
+ * （诊断列有内容），属于「看起来对、升级判据红」的形态，排查方向极易被带偏。
  *
  * <p><b>为什么不按 {@code diag_level} 判主要诊断：</b>
  * 源注释写「01主要/02次要」，实测 69,974 行<b>无一非空</b>，按它判会得到 0 条主要诊断。
  * {@code diag_level} 仍然搬进事实表，是为了让「源确实为空」这件事可验证——
  * 若在这里就丢掉，将来会有人以为是本平台没映射。
+ * <b>同理也不按 {@code diag_type}（TINYINT 1/2）判</b>：实测它是西医/中医体系标记
+ * （{@code =1→西医} 95,670 行 / {@code =2→中医} 4,478 行，且 {@code =2} 覆盖全部类型），
+ * 不是主/次标志。
  */
 public final class FactDiagnosisMapper {
 
-    /** 源 {@code diag_type_name} 里表示「主要诊断」的唯一取值（实测 4,613 条） */
+    private static final Logger log = LoggerFactory.getLogger(FactDiagnosisMapper.class);
+
+    /**
+     * A 院源 {@code diag_type_name} 里表示「主要诊断」的取值（实测 4,613 条）。
+     *
+     * <p><b>【已不是判据，本常量不参与任何判定】** 判据移至
+     * {@link DiagnosisProperties#rankOf}——把它写死成判据正是 B 院命中 0 行、
+     * 也就是 2026-12 那次「队列页主要诊断覆盖 0/148、诊断列整列「—」」的根因。
+     * 本文件内已<b>没有任何</b> {@code TYPE_NAME_PRIMARY.equals(...)} 形式的比较，
+     * 由 {@code FactDiagnosisMapperTest#primaryJudgementHasSingleSource} 静态守住。
+     *
+     * <p><b>【为什么还留着】** A 院的这个取值需要一个具名出处：文档、升级作业单、
+     * 探针都按名字引用它，比在三处各抄一遍中文字符串安全（抄错一个字符就静默 0 行）。
+     *
+     * <p><b>【为什么配置类没有反过来引用本常量】** 依赖方向是
+     * {@code core → config}（{@code core} 里多个装载器都 import {@code config}）；
+     * 让 {@code DiagnosisProperties} import {@code FactDiagnosisMapper} 会形成
+     * {@code config ⇄ core} 的反向环。故默认值第一条的字符串在
+     * {@code DiagnosisProperties#defaultPriority()} 里另写了一份——<b>那才是判据</b>，
+     * 这一份只是同名的说明性常量。两处一致由
+     * {@code DiagnosisPropertiesTest} 的「默认 17 条」用例与升级作业单的判据 4 共同守住。
+     */
     public static final String TYPE_NAME_PRIMARY = "主要诊断";
 
     /** 布尔标志列的取值域，与 026 的 CHECK 约束逐字对齐 */
@@ -96,6 +148,8 @@ public final class FactDiagnosisMapper {
     private final Map<Long, EncounterWindow> windowsByEncounter;
     private final Map<Long, String> finalPrimaryByEncounter;
     private final String loadBatch;
+    /** 类型优先级的<b>唯一</b>判定来源；与 {@code FactDiagnosisLoader} 同源 */
+    private final DiagnosisProperties diagnosis;
 
     /**
      * @param staysBySrcStayId        {@code dim_stay.src_stay_id} → 该停留的代理键与住院归属。
@@ -110,10 +164,10 @@ public final class FactDiagnosisMapper {
      *                                此时全部行的 {@code is_primary_final} 都是 {@code '0'}。
      *                                <b>这不是「装载丢了一行」</b>：本类对窗内的行<b>不按类别取舍</b>
      *                                （见 {@code FactDiagnosisMapperTest#windowAppliesToAllDiagnosisTypes}），
-     *                                所以「窗内只有门诊诊断／入院初诊／其它诊断、没有主要诊断」
+     *                                所以「窗内只有门诊诊断／入院初诊／其它诊断、没有候选类型」
      *                                的那次住院<b>照样有行、但一行 {@code '1'} 都没有</b>，
      *                                页面上「主要诊断」列因此为空 —— 那是源侧这次住院没给
-     *                                「主要诊断」这个类别，不是装载丢行。
+     *                                优先级列表里的任何类型，不是装载丢行。
      *                                <b>【别拿这个现象去解释「整列都是空」】</b>一次住院在事实表里
      *                                一条行都没有，只可能是窗外的行被过滤、或停留不在
      *                                {@code dim_stay} 被隔离 —— 那两种情况根本进不了本类
@@ -121,14 +175,20 @@ public final class FactDiagnosisMapper {
      *                                与「一行都没有」是两回事，量级也差得远，不能互相解释。
      *                                判 {@code '1'} 的口径见 {@code FactDiagnosisLoader#readFinalPrimary}。
      * @param loadBatch               本批标识
+     * @param diagnosis               类型优先级配置。<b>必填</b>：做成可选就意味着有一条
+     *                                路径会用「没有配置」的状态跑，而那个状态正是本 bug 的形态
+     *                                （{@code is_primary} 全 {@code '0'}）。
      */
     public FactDiagnosisMapper(Map<Long, StayRef> staysBySrcStayId,
                                Map<Long, EncounterWindow> windowsByEncounter,
                                Map<Long, String> finalPrimaryByEncounter,
-                               String loadBatch) {
+                               String loadBatch,
+                               DiagnosisProperties diagnosis) {
         Objects.requireNonNull(staysBySrcStayId, "staysBySrcStayId");
         Objects.requireNonNull(windowsByEncounter, "windowsByEncounter");
         Objects.requireNonNull(finalPrimaryByEncounter, "finalPrimaryByEncounter");
+        Objects.requireNonNull(diagnosis, "diagnosis（类型优先级配置不可为空，"
+                + "否则 is_primary 会全为 '0'）");
         if (loadBatch == null || loadBatch.isBlank()) {
             throw new IllegalArgumentException("loadBatch 不能为空");
         }
@@ -137,6 +197,27 @@ public final class FactDiagnosisMapper {
         this.finalPrimaryByEncounter =
                 Map.copyOf(new LinkedHashMap<>(finalPrimaryByEncounter));
         this.loadBatch = loadBatch;
+        this.diagnosis = diagnosis;
+    }
+
+    /**
+     * 兼容构造：{@link DiagnosisProperties} 取默认值（17 条优先级）。
+     *
+     * <p><b>【为什么保留这个 4 参构造】** 它不给生产路径用（生产只有
+     * {@code FactDiagnosisLoader} 一个构造点，走 5 参版本）。保留它是因为
+     * {@code FactDiagnosisMapperTest} 有若干处既有调用点在验证
+     * 「窗口过滤 / 归属解析 / 字符串归一」—— 那些用例与被测的<b>类型口径无关</b>，
+     * 让它们为了一个构造参数全改一遍，只会把不相关的改动混进口径改造的 diff 里。
+     *
+     * <p>⚠ 默认值意味着「A 院 + B 院共用的那一份 17 条」，不是「不判」。
+     * 任何需要自定义优先级的场景（例如换第三套命名的新院）都必须走 5 参版本。
+     */
+    public FactDiagnosisMapper(Map<Long, StayRef> staysBySrcStayId,
+                               Map<Long, EncounterWindow> windowsByEncounter,
+                               Map<Long, String> finalPrimaryByEncounter,
+                               String loadBatch) {
+        this(staysBySrcStayId, windowsByEncounter, finalPrimaryByEncounter, loadBatch,
+                new DiagnosisProperties());
     }
 
     /**
@@ -229,8 +310,10 @@ public final class FactDiagnosisMapper {
      *                     = 一次 ICU 停留）；可空、可能是 UUID 形态
      * @param diagCode     诊断编码（院内码或 ICD-10，实测长度 ≤ 12）
      * @param diagName     诊断名称
-     * @param diagTypeName 诊断类别名称，<b>主要诊断的唯一判据</b>
-     * @param diagTypeCode 诊断类别代码（与名称同一取值域的中文串，实测）
+     * @param diagTypeName 诊断类别名称；与 {@code diagTypeCode} 一起交给
+     *                     {@link DiagnosisProperties#rankOf} 判定候选资格
+     *                     （<b>不再单独是判据</b>：写死名称在 B 院命中 0 行）
+     * @param diagTypeCode 诊断类别代码（B 院的稳定编码：{@code 2}出院 / {@code 4}死亡 …）
      * @param diagKindName 诊断方式名称（西医 / 中医）
      * @param diagLevel    源 {@code diag_level}，实测 100% 为 NULL，仅作可验证性保留
      * @param diagTime     诊断时间；<b>可空，空值会被过滤</b>——没有时间就无法证明它
@@ -398,16 +481,33 @@ public final class FactDiagnosisMapper {
         }
 
         // ---------- 主要诊断标志 ----------
-        // 判据只有 diag_type_name='主要诊断'。null 走 false 分支，
-        // 不抛异常也不借用 diag_level（实测全 NULL，按它判会得到 0 条）
-        boolean primary = TYPE_NAME_PRIMARY.equals(diagTypeName);
-        String isPrimary = primary ? FLAG_YES : FLAG_NO;
+        //
+        // 【判据只有一处：DiagnosisProperties.rankOf】> 0 即「该行属于本次口径认定的
+        // 候选类型」。**这里不许再出现任何类型字符串比较**——候选 SQL 的成员判定
+        // （FactDiagnosisLoader#readFinalPrimary）也调同一个方法，两者必须同源。
+        // 若各写一份（例如 SQL 里 IN 了「初步诊断」而 rankOf 返回 0），会出现
+        // 「winner 落在一条 is_primary='0' 的行上」，is_primary_final ⊆ is_primary
+        // 这条硬不变式破裂，而页面看不出问题（诊断列有内容），排查方向被完全带偏。
+        //
+        // null 走 UNRANKED 分支：不抛异常也不借用 diag_level（实测全 NULL，
+        // 按它判会得到 0 条主要诊断）。
+        int typeRank = diagnosis.rankOf(diagTypeName, diagTypeCode);
+        String isPrimary = typeRank > DiagnosisProperties.UNRANKED ? FLAG_YES : FLAG_NO;
 
-        // is_primary_final 由装载器预先算好（每次住院唯一 winner）。
-        // winner 一定落在主要诊断集合里，故这里不需要再与 isPrimary 取交集；
-        // 但若 winner 记录缺失（本批该住院无主要诊断），全部为 '0'。
+        // 【不变式自检：final 必须也是 candidate】winner 由装载器按同一套配置挑出，
+        // 正常不可能违反。真违反了说明两处判定已分叉（例如有人把 pickFinalPrimary
+        // 改成不查 rankOf，或用 else-999 兜底把非候选行挑成 winner）——
+        // 那时页面看起来完全正常，只有判据 5 会红，必须在这里当场喊出来。
         String winner = finalPrimaryByEncounter.get(stay.encounterId());
-        String isPrimaryFinal = srcRecordId.equals(winner) ? FLAG_YES : FLAG_NO;
+        boolean isWinner = srcRecordId.equals(winner);
+        if (isWinner && typeRank == DiagnosisProperties.UNRANKED) {
+            log.error("is_primary_final 落在非候选行上（encounter={}, src_record_id={}, "
+                            + "diag_type_name={}, diag_type_code={}）："
+                            + "is_primary_final ⊆ is_primary 已破裂，"
+                            + "说明类型判定的两处实现已分叉，请核对 diagnosis.primary-type-priority",
+                    stay.encounterId(), srcRecordId, diagTypeName, diagTypeCode);
+        }
+        String isPrimaryFinal = isWinner ? FLAG_YES : FLAG_NO;
 
         FactRow factRow = new FactRow(stay.encounterId(), stay.patientId(), stay.stayId(),
                 diagCode, diagName, diagTypeName, diagTypeCode, diagKindName, diagLevel,

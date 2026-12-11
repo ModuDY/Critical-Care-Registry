@@ -1202,6 +1202,12 @@ for (const dialect of ['mysql', 'dm']) {
     // 049 里程碑临期提醒分三档。缺了它，MilestoneScanner emit 的
     // MILESTONE_DUE_SOON / MILESTONE_DUE_TODAY 没有规则命中 = 提醒发不出去。
     '049_milestone_tiers.sql',
+    // 052 追平 fact_diagnosis 两个主要诊断标志的列注释（2026-12 口径改造）。
+    // 只改注释、无结构/数据变更、可重复执行。缺了它库里留着旧注释
+    // 「is_primary = 源 diag_type_name 为主要诊断」，而那句在 B 院已不成立
+    // （该取值 0 行）—— 下一个人会照着旧注释把写死字符串的 bug 装回来。
+    // 不建表，故不进 KEY_TABLES。
+    '052_diag_primary_semantics.sql',
   ];
   const miss = expected.filter((f) => !files.includes(f));
   if (miss.length) die(`sql/${dialect} 缺脚本: ${miss.join(', ')}`);

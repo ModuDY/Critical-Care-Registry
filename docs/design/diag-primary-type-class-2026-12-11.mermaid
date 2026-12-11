@@ -1,0 +1,169 @@
+classDiagram
+    %% 「主要诊断」口径改造 —— 只含本改造新增/改动的类，不重复 Pack 模块的 class-diagram.mermaid
+    %% 生成日期 2026-12-11；行号指向改造前的 v1.10.0 基线
+
+    class DiagnosisProperties {
+        <<ConfigurationProperties prefix="diagnosis">>
+        +int UNRANKED = 0$
+        +int MAX_NAME_LENGTH = 150$
+        +int MAX_CODE_LENGTH = 8$
+        -List~TypeRule~ primaryTypePriority
+        +List~TypeRule~ getPrimaryTypePriority()
+        +void setPrimaryTypePriority(List~TypeRule~)
+        +int rankOf(String diagTypeName, String diagTypeCode)
+        +List~String~ configuredNames()
+        +List~String~ configuredCodes()
+        +String labelOf(int rank)
+        +String describe()
+        +List~String~ validate()
+        -List~TypeRule~ defaultPriority()$
+        -void warnDuplicates()
+        -String firstBadCharacter(String)$
+        -boolean containsWhitespace(String)$
+    }
+
+    class TypeRule {
+        <<static nested>>
+        -String name
+        -String code
+        +TypeRule()
+        +TypeRule(String name, String code)
+        +String getName()
+        +void setName(String)
+        +String getCode()
+        +void setCode(String)
+        +boolean matches(String diagTypeName, String diagTypeCode)
+        +String label()
+        +String toString()
+    }
+
+    class FactDiagnosisEtlConfig {
+        <<Configuration>>
+        +FactDiagnosisLoader factDiagnosisLoader(DataSourceProperties, DataSourceRegistry, DiagnosisProperties)
+        +EtlTaskHandler etlFactDiagnosis(FactDiagnosisLoader)
+    }
+
+    class FactDiagnosisLoader {
+        <<modified>>
+        +String TASK_CODE = "etl_fact_diagnosis"$
+        +List~String~ INSERT_COLUMNS$
+        +Comparator~PrimaryCandidate~ FINAL_PRIMARY_ORDER$
+        -DiagnosisProperties diagnosis
+        +FactDiagnosisLoader(Supplier~DataSource~, String db, boolean mysqlDialect, DiagnosisProperties)
+        +Reconciliation load(String loadBatch)
+        +Set~String~ requiredPredecessors()
+        -Map~Long,String~ readFinalPrimary(Connection, Map, Map, long source)
+        -Map~Long,String~ pickFinalPrimary(Iterable~PrimaryCandidate~)$
+        -void logRankHits(List~PrimaryCandidate~)
+        -String placeholders(int n)$
+        -long demoteStaleFinal(Connection, Map~Long,String~, Set~Long~)
+        -long deleteBatch(Connection, String from, String loadBatch)
+        -void insertChunk(Connection, FactDiagnosisMapper, Map, List~SourceRow~, Tally)
+    }
+
+    class PrimaryCandidate {
+        <<record, modified>>
+        +long encounterId
+        +String srcRecordId
+        +Instant diagTime
+        +Integer sortNo
+        +int typeRank
+        +PrimaryCandidate(long, String, Instant, Integer)
+        +PrimaryCandidate(long, String, Instant, Integer, int)
+    }
+
+    %% TYPE_NAME_PRIMARY 已不是判据，仅作 A 院取值的具名出处（文件内无任何 equals 比较）
+    class FactDiagnosisMapper {
+        <<modified>>
+        +String TYPE_NAME_PRIMARY$
+        +String FLAG_YES = "1"$
+        +String FLAG_NO = "0"$
+        +String DEL_FLAG_ACTIVE = "0"$
+        -Map~Long,StayRef~ staysBySrcStayId
+        -Map~Long,EncounterWindow~ windowsByEncounter
+        -Map~Long,String~ finalPrimaryByEncounter
+        -DiagnosisProperties diagnosis
+        +FactDiagnosisMapper(Map, Map, Map, String)
+        +FactDiagnosisMapper(Map, Map, Map, String, DiagnosisProperties)
+        +Outcome map(SourceRow row, Instant loadedAt)
+    }
+
+    class EncounterWindow {
+        <<record>>
+        +Instant admitTime
+        +Instant dischargeTime
+        +Instant DISCHARGE_GRACE$
+        +EncounterWindow OPEN_ENDED$
+        +boolean contains(Instant diagTime)
+        +String missReason(Instant diagTime)
+    }
+
+    class StayRef {
+        <<record>>
+        +long stayId
+        +long patientId
+        +long encounterId
+    }
+
+    class SourceRow {
+        <<record>>
+        +String srcRecordId
+        +String srcPatientId
+        +String diagCode
+        +String diagName
+        +String diagTypeName
+        +String diagTypeCode
+        +String diagKindName
+        +String diagLevel
+        +Instant diagTime
+        +String srcStatus
+    }
+
+    class FactRow {
+        <<record>>
+        +long encounterId
+        +String isPrimary
+        +String isPrimaryFinal
+        +String srcRecordId
+        +String loadBatch
+    }
+
+    class StartupVerifier {
+        <<modified>>
+        -DiagnosisProperties diagnosis
+        +StartupVerifier(DataSourceProperties, DeploymentProperties, EtlProperties, DeidentificationProperties, DqProperties, DqTemplateGuard, DiagnosisProperties, DataSourceRegistry)
+        +void run(ApplicationArguments)
+        -void runWithoutDb()
+    }
+
+    class ResearchQueryService {
+        <<注释修改，代码不动>>
+        +Map~String,Object~ cohort(...)
+        -Map~String,Object~ cohortRow(ResultSet)
+        -String cohortNote(long total, int returned, CohortFilter, long diagCovered)
+    }
+
+    class CohortFilterSql {
+        <<不改>>
+        +Condition diagnosisStep(CohortFilter, String db)$
+    }
+
+    FactDiagnosisEtlConfig ..> FactDiagnosisLoader : creates
+    FactDiagnosisEtlConfig ..> DiagnosisProperties : injects
+    FactDiagnosisLoader *-- PrimaryCandidate : builds
+    FactDiagnosisLoader ..> DiagnosisProperties : rankOf / configuredNames
+    FactDiagnosisLoader ..> FactDiagnosisMapper : constructs per batch
+    FactDiagnosisLoader ..> ConsumeStart : resolve from-batch
+    FactDiagnosisMapper *-- EncounterWindow : windows
+    FactDiagnosisMapper *-- StayRef : stays
+    FactDiagnosisMapper ..> SourceRow : maps
+    FactDiagnosisMapper ..> FactRow : produces
+    FactDiagnosisMapper ..> DiagnosisProperties : rankOf  (与 Loader 同源)
+    DiagnosisProperties *-- TypeRule : 1..n
+    StartupVerifier ..> DiagnosisProperties : validate()
+    ResearchQueryService ..> FactDiagnosisMapper : 只读 is_primary_final
+    CohortFilterSql ..> FactDiagnosisMapper : 只读 diag_name（不看 flag）
+
+    note for FactDiagnosisMapper "is_primary   = rankOf > 0（候选类型，可多条）\nis_primary_final = 本次住院四键 winner，至多一行\n不变式：final ⊆ primary（判据 5 守）"
+    note for FactDiagnosisLoader "四键：type_rank ASC → diag_time DESC → sort_no ASC → record_id DESC\n候选 SQL 一律不带 load_batch（跨批次唯一性的前提）"
+    note for DiagnosisProperties "A 院：name='主要诊断' 命中 rank=1 即停\nB 院：rank=1 命中 0 行，落到 code='2' 出院诊断\n初步诊断(code=6) 显式排除"

@@ -48,20 +48,21 @@
 -- 那是正常形态，不是缺陷（见 FactDiagnosisLoader 类注释）。
 --
 -- 【is_primary 与 is_primary_final 两个标志，不是冗余】
---   is_primary        = 源的 diag_type_name='主要诊断'。源侧对一次住院可能给出
---                       多条（修正诊断、补充诊断各一条），本列原样照搬。
---   is_primary_final  = 装载器在每次住院内挑出的唯一一条，取值 '1' 的行有且仅有一行。
---                       挑选顺序：(diag_time DESC, src_sort_no ASC, src_record_id DESC)。
---                       加窗后实测仍有 29 个住院有 2 条主要诊断，所以这个标志不能省。
---                       为什么落成列而不是查询时现算：队列页要按停留显示「主要诊断」，
---                       SQL 里现算需要 ORDER BY ... LIMIT 1，而 DM8 不支持 LIMIT、
---                       MySQL 相关子查询里的 LIMIT 又极易写成扇出。落成列后
---                       显示侧只写 MAX(diag_name)，一次住院只命中一行，确定且可移植。
+-- 语义、判据与挑选顺序的**唯一真相**在 052_diag_primary_semantics.sql 与
+-- DiagnosisProperties 的 Javadoc 里，此处只给一句话索引，不重抄（避免两处漂移）：
+--   is_primary        = 该行类型在 diagnosis.primary-type-priority 候选列表内，可多条
+--   is_primary_final  = 本次住院在候选中按四键挑出的唯一 winner，每次住院至多一行
+--   不变式            = is_primary_final ⊆ is_primary
+-- 为什么落成列而不是查询时现算：队列页要按停留显示「主要诊断」，
+-- SQL 里现算需要 ORDER BY ... LIMIT 1，而 DM8 不支持 LIMIT、
+-- MySQL 相关子查询里的 LIMIT 又极易写成扇出。落成列后
+-- 显示侧只写 MAX(diag_name)，一次住院只命中一行，确定且可移植。
 --
 -- 【diag_level 这一列为什么也搬了，虽然全为 NULL】
 -- 源注释说它是 01主要/02次要，实测 69,974 行无一非空。搬它是为了「源确实为空」
 -- 这件事可验证——若在这里就丢掉，将来有人会以为是本平台没映射。
--- **任何按 diag_level 判主要诊断的写法都是错的**，必须用 diag_type_name。
+-- **任何按 diag_level 判主要诊断的写法都是错的**；同理也不按 diag_type
+-- （实测那是西医/中医体系标记）。判据只有一个：diagnosis.primary-type-priority。
 --
 -- 【不做时间分区】
 -- fact_medication 按 execute_time 做了 RANGE 分区，且分区上界写死到 2027。
@@ -75,13 +76,13 @@ CREATE TABLE zing_ccr_db_prod.fact_diagnosis (
     stay_id           BIGINT        NULL     COMMENT '建档停留，仅溯源；诊断归属按 encounter_id，不按此列',
     diag_code         VARCHAR(60)            COMMENT '诊断编码，兼容院内码与 ICD-10',
     diag_name         VARCHAR(150)           COMMENT '诊断名称',
-    diag_type_name    VARCHAR(150)           COMMENT '诊断类别名称；判主要诊断的唯一依据',
-    diag_type_code    VARCHAR(150)           COMMENT '诊断类别代码',
+    diag_type_name    VARCHAR(150)           COMMENT '诊断类别名称；判据见 052_diag_primary_semantics.sql（不再写死取值）',
+    diag_type_code    VARCHAR(150)           COMMENT '诊断类别代码；判据见 052_diag_primary_semantics.sql（B 院按 code 配）',
     diag_kind_name    VARCHAR(30)            COMMENT '诊断方式名称：西医/中医',
     diag_level        VARCHAR(30)            COMMENT '源 diag_level，实测全为 NULL，不可用于判定主要诊断',
     diag_time         TIMESTAMP     NULL     COMMENT '诊断时间，可空；【装载不按它过滤】空值仅在挑 is_primary_final 时视为最旧',
-    is_primary        CHAR(1)       DEFAULT '0' COMMENT '1=源 diag_type_name 为主要诊断，可能多条',
-    is_primary_final  CHAR(1)       DEFAULT '0' COMMENT '1=本次住院唯一挑定的主要诊断，每次住院至多一行',
+    is_primary        CHAR(1)       DEFAULT '0' COMMENT '1=该行类型在候选列表内，可多条；判据与选口径见 052_diag_primary_semantics.sql',
+    is_primary_final  CHAR(1)       DEFAULT '0' COMMENT '1=本次住院唯一挑定的主要诊断，每次住院至多一行；挑选顺序见 052_diag_primary_semantics.sql',
     src_status        VARCHAR(16)            COMMENT '源 status(1正常/0不启用)；与平台审计列 status 不同义',
     del_flag          CHAR(1)       DEFAULT '0' COMMENT '逻辑删除标记',
     src_record_id     VARCHAR(96)   NOT NULL COMMENT '源 patient_info_diagnosis.id',

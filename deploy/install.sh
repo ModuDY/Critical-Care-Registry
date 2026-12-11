@@ -469,7 +469,7 @@ fi
 #    只改其中一处会出现「脚本执行了但复核不查」或「打包时判定缺脚本」两种不一致。
 KEY_TABLES="map_patient,job_etl_task,dim_stay,fact_observation,derived_sofa,stg_observe_module_item_record,stg_patient_info_lis_item,stg_advice_execute,stg_doc_record_score,job_etl_checkpoint,job_table_stat,fact_medication,job_sys_user,fact_observation_revision,research_project,research_dataset,research_export,job_etl_watermark,derived_fluid,research_dataset_manifest,research_pack_task,research_project_member,research_dataset_acl,job_audit_log,stg_diagnosis,fact_diagnosis,research_project_step,research_topic,research_topic_tag,research_topic_tag_rel,research_topic_project,research_topic_achievement,job_notify_message,job_notify_rule,job_notify_channel,job_datasource,job_home_pref,job_home_saved_search,job_home_content,job_notify_pref,research_tag_bind,research_topic_dataset,job_etl_task_ctrl,research_variable_def,research_literature,research_project_ethic_revision,job_etl_gateway_mapping,job_etl_gateway_run,research_data_entry"
 KEY_TOTAL=49
-# 43 份建表脚本，按编号顺序执行（顺序 = 依赖顺序，不要随意调整）
+# 44 份建表脚本，按编号顺序执行（顺序 = 依赖顺序，不要随意调整）
 # ⚠️ 这个数字由 SqlManifestTest 断言与数组实际长度一致——新增脚本时忘了改它就会红。
 #    写死数字而不是让它只存在于 ${#SQL_FILES[@]} 里，是因为现场断电中断后运维要靠
 #    「应该跑了 20 份」和日志里「已跑 12 份」对账；文档里搜不到的数字没法对账。
@@ -651,6 +651,15 @@ SQL_FILES=(
   # 而 030/034 的种子对已部署库不生效，不执行这条老库仍是单档。
   # 纯 INSERT + UPDATE（幂等），不建表。
   "049_milestone_tiers.sql"
+  # 052 追平 fact_diagnosis 两个主要诊断标志的列注释（2026-12 口径改造）。
+  # **必须自动执行**：它只改列注释，无结构变更、无数据变更、可重复执行，
+  # 所以延迟执行没有任何好处，而漏跑会让旧注释（「is_primary = 源 diag_type_name
+  # 为主要诊断」）留在库里——那句在 B 院已经不成立（该取值 0 行），
+  # 下一个人会照着它去「修」一个不存在的判据，正好把 bug 装回来。
+  # ⚠ 它**不改**任何 flag 的值：存量库的 is_primary_final 重算必须清空消费水位线
+  #   后重跑装载，见 docs/1.11.0-升级作业单-主要诊断口径.md。
+  # 不进 KEY_TABLES：052 不建表（KEY_TOTAL 仍为 49）。
+  "052_diag_primary_semantics.sql"
 )
 # 可选脚本：**刻意不放进 SQL_FILES**，部署时绝不自动执行。
 #

@@ -1,5 +1,6 @@
 package com.ccr.core;
 
+import com.ccr.config.DiagnosisProperties;
 import com.ccr.etl.EtlWatermark;
 import com.ccr.etl.Reconciliation;
 import org.slf4j.Logger;
@@ -51,8 +52,8 @@ import java.util.function.Supplier;
  *       逻辑删除的停留/住院仍然属于真实医疗事件；加了会把一批本来能归属的诊断
  *       变成另一种理由的过滤，数字对不上却看不出原因。</li>
  *   <li><b>{@code is_primary} 与 {@code is_primary_final} 不是一回事。</b>
- *       前者照搬源 {@code diag_type_name='主要诊断'}（可能多条），
- *       后者是每次住院挑出的唯一一条，且<b>只从会入表的候选里挑</b>。</li>
+ *       前者是「该行的类型在 {@code diagnosis.primary-type-priority} 列表内」（可能多条），
+ *       后者是每次住院按四键挑出的唯一一条，且<b>只从会入表的候选里挑</b>。</li>
  * </ol>
  *
  * <p><b>对账口径：</b>源总数取 {@code stg_diagnosis} 本批行数。
@@ -110,9 +111,17 @@ import java.util.function.Supplier;
  * 或有人把过滤条件删了。<b>此时对账仍然平衡、界面也没有异常，只有这一个数字变了</b>，
  * 故对账报告里必须带这一项，且看到它掉到 0 时按故障查，不要当成「数据变干净了」。
  *
- * <p><b>主要诊断索引为什么只取『主要诊断』那批：</b>全表 69,974 行做内存分组
- * 既慢又没必要——winner 只可能出自 4,613 条 {@code diag_type_name='主要诊断'}。
- * 一次流式查询把这批读进内存，按 encounter 分组取最优即可。
+ * <p><b>主要诊断索引为什么不再只取『主要诊断』那批（2026-12 口径改造）：</b>
+ * 改造前写死 {@code diag_type_name='主要诊断'}（A 院 4,613 行）。B 院那一取值
+ * <b>0 行</b>，于是 winner 表恒空、{@code is_primary_final} 全 {@code '0'}，
+ * 队列页「主要诊断」覆盖 0/148。现在候选集由
+ * {@code diagnosis.primary-type-priority} 的两侧 IN 列表决定
+ * （{@code diag_type_name IN (…) OR diag_type_code IN (…)}）：
+ * A 院命中第 1 条、B 院命中 {@code code='2'} 起的一串，两家都成立且不必改代码。
+ * <p>
+ * 排除「初步诊断(code=6)」不是一个随手取舍：它占源表 49%、覆盖 2,697/2,735 个住院，
+ * 一旦纳入且排在前面，winner 就退化成「入院第一印象」（实测临床合理率 27/104），
+ * 而覆盖率会从 0 跳到 100%，<b>看不出任何异常</b>。排除它之后覆盖率不变。
  */
 public class FactDiagnosisLoader {
 
@@ -160,8 +169,33 @@ public class FactDiagnosisLoader {
     private static final int MAX_REASON_KINDS = 20;
 
     /**
-     * {@code is_primary_final} 的挑选顺序：
-     * {@code (diag_time DESC, src_sort_no ASC, src_record_id DESC)}。
+     * {@code is_primary_final} 的挑选顺序（<b>四键，2026-12 口径改造后</b>）：
+     * {@code (type_rank ASC, diag_time DESC, src_sort_no ASC, src_record_id DESC)}。
+     *
+     * <p><b>【首位是新键 {@code type_rank}，这是一处有意的语义变更】</b>
+     * 改造前 {@code diag_time DESC} 是最强键，意味着「一条 late 的补充诊断可以顶掉出院诊断」。
+     * 改造后<b>类型优先于时间</b>：一次住院的「主要诊断」由它在病案首页的类别决定，
+     * 不由「最后被录入」决定。实测这台库的影响：出院诊断成为 83.9% 住院的 winner
+     * （2,294/2,735），而改造前若只放开类型、仍让时间做主，会把大量「补充诊断」
+     * 挑成主诊断（补充诊断 4,497 行、覆盖 2,647 个住院，时间普遍晚于出院诊断）。
+     * <p>
+     * 原来的 {@code DESC} 之所以看着能用，是因为 A 院的候选集<b>只有</b>
+     * 『主要诊断』这一类，同一类内比较时间才勉强合理。
+     *
+     * <p><b>【A 院行为不变的证明（不是断言）】** 设 A 院某次住院在改造前的候选集
+     * {@code C_old = {行 | diag_type_name='主要诊断' ∧ 窗内 ∧ 停留可解析}}：
+     * <ol>
+     *   <li>{@code C_old ⊆ C_new}：默认配置第 1 条是 {@code name:"主要诊断"}，
+     *       {@code rankOf} 对这些行返回 1（{@code > 0}），改造后 SQL 的成员判定
+     *       正是 {@code rankOf > 0}，故 {@code C_old} 的每一行都在 {@code C_new} 里；</li>
+     *   <li>{@code C_old} 内所有行的 {@code type_rank} 都等于 1：{@code rankOf} 返回
+     *       <b>首个</b>命中的 rank，第 1 条就命中，不会再往下走 {@code code:"2"} 等条目；</li>
+     *   <li>同 rank 内比较 = 三键比较：四键比较器在第 1 键相等时，余下三键与改造前的
+     *       {@code FINAL_PRIMARY_ORDER} <b>逐位相同且顺序相同</b>；</li>
+     *   <li>于是 {@code argmin_{C_new}(四键)} 若落在 {@code type_rank=1} 的行上，
+     *       它就是原来的三键 winner；若落在 {@code type_rank>1} 的行上，
+     *       说明 {@code C_old} 为空——与前提矛盾。∎</li>
+     * </ol>
      *
      * <p><b>{@code diag_time} 为 NULL 排最后</b>（{@link Comparator#nullsLast}）：
      * 缺失时间不等于最新时间。若把 NULL 当最新，一条没有时间的补充诊断
@@ -175,7 +209,8 @@ public class FactDiagnosisLoader {
      * 同一份数据在两次运行之间结论会变，且看不出来。
      */
     static final Comparator<PrimaryCandidate> FINAL_PRIMARY_ORDER = Comparator
-            .comparing(PrimaryCandidate::diagTime,
+            .comparingInt(PrimaryCandidate::typeRank)
+            .thenComparing(PrimaryCandidate::diagTime,
                     Comparator.nullsLast(Comparator.<Instant>reverseOrder()))
             .thenComparing(PrimaryCandidate::sortNo,
                     Comparator.nullsLast(Comparator.<Integer>naturalOrder()))
@@ -187,18 +222,32 @@ public class FactDiagnosisLoader {
     private final Supplier<DataSource> researchProvider;
     private final String db;
     private final boolean mysqlDialect;
+    /** 类型优先级的<b>唯一</b>判定来源；与 {@link FactDiagnosisMapper} 同源 */
+    private final DiagnosisProperties diagnosis;
 
+    /**
+     * @param researchProvider 科研库连接池
+     * @param db               科研库名
+     * @param mysqlDialect     是否 MySQL 方言
+     * @param diagnosis        类型优先级配置。<b>必填</b>（构造期 {@code requireNonNull}）：
+     *                         做成可选就意味着有一条路径会用「没有配置」的状态跑，
+     *                         那正是 {@code is_primary} 全 {@code '0'} 的那个 bug 的形态。
+     */
     public FactDiagnosisLoader(Supplier<DataSource> researchProvider, String db,
-                               boolean mysqlDialect) {
+                               boolean mysqlDialect, DiagnosisProperties diagnosis) {
         if (researchProvider == null) {
             throw new IllegalArgumentException("researchProvider 不能为空");
         }
         if (db == null || db.isBlank()) {
             throw new IllegalArgumentException("科研库名不能为空");
         }
+        if (diagnosis == null) {
+            throw new IllegalArgumentException("diagnosis（类型优先级配置）不能为空");
+        }
         this.researchProvider = researchProvider;
         this.db = db;
         this.mysqlDialect = mysqlDialect;
+        this.diagnosis = diagnosis;
     }
 
     public Reconciliation load(String loadBatch) throws SQLException {
@@ -242,9 +291,10 @@ public class FactDiagnosisLoader {
                 // 「filtered 掉到 0」这件事只会表现为一个数字变小，没人能定位原因
                 warnMissingWindows(stays, windows);
 
-                // 主要诊断索引：只取 diag_type_name='主要诊断'（全表实测 4,613 行），
-                // 可全量进内存；**不按本批过滤**，理由见 readFinalPrimary 的注释
-                Map<Long, String> finalPrimary = readFinalPrimary(c, stays, windows);
+                // 主要诊断索引：候选集由 diagnosis.primary-type-priority 决定
+                // （name IN … OR code IN …），可全量进内存；
+                // **不按本批过滤**，理由见 readFinalPrimary 的注释
+                Map<Long, String> finalPrimary = readFinalPrimary(c, stays, windows, source);
 
                 long deleted = deleteBatch(c, from, loadBatch);
                 if (deleted > 0) {
@@ -253,7 +303,8 @@ public class FactDiagnosisLoader {
                 }
 
                 FactDiagnosisMapper mapper =
-                        new FactDiagnosisMapper(stays, windows, finalPrimary, loadBatch);
+                        new FactDiagnosisMapper(stays, windows, finalPrimary, loadBatch,
+                                diagnosis);
                 Tally tally = new Tally();
                 long cursor = 0;
                 while (true) {
@@ -269,6 +320,23 @@ public class FactDiagnosisLoader {
                     // 增量批每跑一次都可能留下上一批的旧 winner，数字归零说明本次没有
                     log.info("fact_diagnosis 降级跨批次残留的 is_primary_final='1' 共 {} 行",
                             tally.demoted);
+                }
+
+                // 【有行入表却一行 final 都没有 —— 必须 ERROR，不能静默】
+                //
+                // 这一档在页面上的表现只是「主要诊断」列空着，与「本院没采到诊断」
+                // 外观完全一致，对账还完全平衡（filtered + loaded + quarantined 照样相等）。
+                // 2026-12 B 院现场就是这样：82,564 行入表、0 行 final，没人报上来，
+                // 直到有人打开队列页发现覆盖率 0/148。装载期自己喊出来，是这个 bug 的
+                // 唯一低成本修法 —— 覆盖率 0 要有人正好打开那一页、并且知道 0 不正常。
+                if (finalPrimary.isEmpty() && tally.loaded > 0) {
+                    log.error("fact_diagnosis 本批写入 {} 行，但一行 is_primary_final='1' 都没有："
+                                    + "候选集为空。请核对 diagnosis.primary-type-priority —— "
+                                    + "当前生效 {}。排查用两分法查询（候选 0 还是 final 0）："
+                                    + "SELECT SUM(CASE WHEN is_primary='1' THEN 1 ELSE 0 END) AS candidate_rows,"
+                                    + " SUM(CASE WHEN is_primary_final='1' THEN 1 ELSE 0 END) AS final_rows"
+                                    + " FROM {}.fact_diagnosis WHERE del_flag='0'",
+                            tally.loaded, diagnosis.describe(), db);
                 }
 
                 Reconciliation rec = new Reconciliation(TASK_CODE, loadBatch, source,
@@ -446,22 +514,31 @@ public class FactDiagnosisLoader {
     /**
      * 构建「每次住院的唯一主要诊断」索引。
      *
-     * <p><b>只查 {@code diag_type_name='主要诊断'} 这一批</b>（全表实测 4,613 行）：
-     * winner 只可能出自这批，扫全表 69,974 行换不来任何正确性，只是更慢。
+     * <p><b>候选集由 {@code diagnosis.primary-type-priority} 决定</b>，判定式是
+     * {@code (diag_type_name IN (names…) OR diag_type_code IN (codes…))}，
+     * 两个 IN 列表与 {@code rankOf} <b>同源</b>（都来自同一份配置类）。
+     * 改造前这里是写死的 {@code diag_type_name = '主要诊断'}：A 院 4,613 行能跑通，
+     * B 院那台库该取值 <b>0 行</b>，于是 winner 表恒空、{@code is_primary_final} 全 {@code '0'}。
+     *
+     * <p><b>为什么两个条件用 OR 而不是各发一条 SQL：</b>「按 name 配」与「按 code 配」
+     * 是同一条规则的两种写法（{@code TypeRule} 二选一已由配置校验保证），
+     * 分两条 SQL 读再合并，会让「同一个 encounter 的候选分两次进内存」，
+     * 一旦两批之间源表有增删，两次读到的集合就不一致——而这个不一致只表现为
+     * 「winner 偶尔不同」，没有任何信号。
      *
      * <p><b>【刻意不加 {@code load_batch = ?}，这一条与其它装载步骤相反，必须留住】**：
      * {@code is_primary_final} 的语义是「<b>这次住院</b>的最终主要诊断」，
      * 它是<b>住院级派生属性</b>，不属于任何一批。STG 是增量<b>累积</b>的
-     * （水位线只限制抽取范围，不删旧行），故全表的 4,613 条主要诊断都在库里，
+     * （水位线只限制抽取范围，不删旧行），故全表候选都在库里，
      * 一次读完就得到全局唯一 winner。
      *
      * <p>若贪方便按本批过滤，会出两个错，且都不报错：
      * <ol>
-     *   <li>本批没有某次住院的主要诊断时，该住院的行全是 {@code '0'}，
+     *   <li>本批没有某次住院的候选类型时，该住院的行全是 {@code '0'}，
      *       而上一批写的 winner 行还在表里——页面上「主要诊断」看似正常，
      *       但「本批新增的诊断行里没有 final」这个事实无从判断；</li>
-     *   <li>【更严重】本批新增一条 {@code diag_time} 更早的主要诊断时，
-     *       本批的行会被选成 winner，而上一批写入事实表的、时间<b>更新</b>的
+     *   <li>【更严重】本批新增一条 rank 更高（或同 rank 但 {@code diag_time} 更新）的候选时，
+     *       本批的行会被选成 winner，而上一批写入事实表的、priority 更低的
      *       winner 仍是 {@code '1'}（主键只含业务键，REPLACE 只覆盖同键行，
      *       不会碰上一批那一行）→ <b>一次住院出现两行 {@code '1'}</b>。
      *       队列页取主要诊断是 {@code MAX(diag_name)}，此时命中哪一条取决于是
@@ -477,17 +554,55 @@ public class FactDiagnosisLoader {
      *
      * <p>解析不到停留的候选直接跳过：那行本身会在映射阶段被判隔离并计入对账，
      * 让它参与竞争只会把 winner 挪到一条进不了事实表的记录上。
+     *
+     * <p><b>【候选为空且源行 &gt; 0 时必须 ERROR，不能 INFO】** 改造前这里是一行 INFO
+     * （「主要诊断候选 N 行，覆盖 M 次住院」），N=0 时照样 INFO，混在几百行日志里没人看。
+     * 现在改成 ERROR 并点名配置键：<b>下一个院换第三套命名时，这条 ERROR 是唯一
+     * 会主动喊出来的东西。</b>
+     *
+     * @param source 本批源行数，仅用于「0 候选但源非空」的判据
      */
     private Map<Long, String> readFinalPrimary(
             Connection c, Map<Long, FactDiagnosisMapper.StayRef> stays,
-            Map<Long, FactDiagnosisMapper.EncounterWindow> windows) throws SQLException {
+            Map<Long, FactDiagnosisMapper.EncounterWindow> windows, long source)
+            throws SQLException {
         List<PrimaryCandidate> candidates = new ArrayList<>();
-        String sql = "SELECT src_patient_id, src_record_id, diag_time, src_sort_no"
+        List<String> names = diagnosis.configuredNames();
+        List<String> codes = diagnosis.configuredCodes();
+
+        // 【两个 IN 列表都必须有值】否则 SQL 会变成 `name IN ()` 之类的语法错误。
+        // 正常情况下 validate() 在启动期已拒绝这种配置；这里留一条兜底，
+        // 因为「启动自检被跳过」（skip-db-checks）的路径仍然会走到本方法。
+        if (names.isEmpty() && codes.isEmpty()) {
+            log.error("diagnosis.primary-type-priority 的 name 与 code 都为空，"
+                    + "无法构造候选 SQL（IN 列表为空）。已跳过 winner 挑选，"
+                    + "本次装载的全部行 is_primary_final 均为 '0'");
+            return new LinkedHashMap<>();
+        }
+
+        List<String> where = new ArrayList<>();
+        if (!names.isEmpty()) {
+            where.add("diag_type_name IN (" + placeholders(names.size()) + ")");
+        }
+        if (!codes.isEmpty()) {
+            // code 比较忽略大小写（实测存在 'A'），与 rankOf 的口径一致。
+            // 用 UPPER 而不是 LOWER：'A' 这种单字母编码在两院的存储形态都是大写，
+            // UPPER 在两院都不改变其值，而 LOWER 会把 A 院存的大写字母翻成小写。
+            where.add("UPPER(diag_type_code) IN (" + placeholders(codes.size()) + ")");
+        }
+        String sql = "SELECT src_patient_id, src_record_id, diag_time, src_sort_no,"
+                + " diag_type_name, diag_type_code"
                 + " FROM " + db + "." + STG_TABLE
-                + " WHERE diag_type_name = ?";
+                + " WHERE (" + String.join(" OR ", where) + ")";
 
         try (PreparedStatement ps = c.prepareStatement(sql)) {
-            ps.setString(1, FactDiagnosisMapper.TYPE_NAME_PRIMARY);
+            int index = 1;
+            for (String name : names) {
+                ps.setString(index++, name);
+            }
+            for (String code : codes) {
+                ps.setString(index++, code.toUpperCase());
+            }
             ps.setFetchSize(CHUNK_SIZE);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
@@ -533,22 +648,82 @@ public class FactDiagnosisLoader {
                     if (!window.contains(diagTime)) {
                         continue;
                     }
+                    String diagTypeName = trim(rs.getString("diag_type_name"));
+                    String diagTypeCode = trim(rs.getString("diag_type_code"));
+                    int typeRank = diagnosis.rankOf(diagTypeName, diagTypeCode);
+                    if (typeRank == DiagnosisProperties.UNRANKED) {
+                        // SQL 用 IN 列表筛过一道，理论上不会再出现；真出现说明
+                        // SQL 与 rankOf 的口径已分叉（例如 SQL 用 LOWER 而 rankOf 用
+                        // equalsIgnoreCase 是等价的，但有人把 SQL 改成别的匹配方式就会分叉）。
+                        // 这类行若进了候选集，winner 可能落在一条 is_primary='0' 的行上。
+                        continue;
+                    }
                     candidates.add(new PrimaryCandidate(stay.encounterId(), srcRecordId,
-                            diagTime, nullableInt(rs, "src_sort_no")));
+                            diagTime, nullableInt(rs, "src_sort_no"), typeRank));
                 }
             }
+        }
+
+        if (candidates.isEmpty() && source > 0) {
+            // 【ERROR 而非 INFO】见方法注释：0 候选是「口径配错」，与「源侧没数据」不同形。
+            log.error("fact_diagnosis 主要诊断候选 0 行（本批源 {} 行）："
+                            + "diagnosis.primary-type-priority 一条都没命中。"
+                            + "当前生效 {}。请核对配置的类型 name/code 是否与源表实际取值一致"
+                            + "（源表取值域可用：SELECT diag_type_code, diag_type_name, COUNT(*) "
+                            + "FROM {}.{} GROUP BY 1,2 ORDER BY 3 DESC）",
+                    source, diagnosis.describe(), db, STG_TABLE);
+            return new LinkedHashMap<>();
         }
 
         Map<Long, String> finalPrimary = pickFinalPrimary(candidates);
         log.info("fact_diagnosis 主要诊断候选 {} 行，覆盖 {} 次住院", candidates.size(),
                 finalPrimary.size());
+        logRankHits(candidates);
         return finalPrimary;
+    }
+
+    /**
+     * 打印「各 rank 命中住院数 top5」，供现场核对配置是否按预期生效。
+     *
+     * <p><b>为什么必须打这一行</b>：判据 4 要求 winner 的类型分布与配置<b>逐项</b>一致
+     * （首行必须是 {@code code=2} 出院诊断 2,294 个住院、{@code code=6} 初步诊断必须缺席）。
+     * 而那条判据要在升级作业单里手工跑 SQL 才看得到；现场装完第一眼能看到的是日志。
+     * 有这一行，运维不必连库就能判断「配的类型到底有没有生效、有没有把初诊混进来」。
+     *
+     * <p>只打 top5：rank 有 17 个，全打会把日志刷长；而「有没有生效」只需看前几行。
+     * 计数口径是<b>住院数</b>（去重 encounter），不是候选行数——
+     * 后者受「每次住院多少条诊断」影响（出院诊断平均 9.6 条/住院），看着涨落很大。
+     */
+    private void logRankHits(List<PrimaryCandidate> candidates) {
+        if (candidates.isEmpty()) {
+            return;
+        }
+        Map<Integer, java.util.Set<Long>> encountersByRank = new LinkedHashMap<>();
+        for (PrimaryCandidate candidate : candidates) {
+            encountersByRank
+                    .computeIfAbsent(candidate.typeRank(), k -> new LinkedHashSet<>())
+                    .add(candidate.encounterId());
+        }
+        List<Map.Entry<Integer, java.util.Set<Long>>> ranked = new ArrayList<>(
+                encountersByRank.entrySet());
+        ranked.sort((a, b) -> Integer.compare(b.getValue().size(), a.getValue().size()));
+        List<String> parts = new ArrayList<>();
+        for (int i = 0; i < Math.min(5, ranked.size()); i++) {
+            Map.Entry<Integer, java.util.Set<Long>> entry = ranked.get(i);
+            parts.add(diagnosis.labelOf(entry.getKey()) + "=" + entry.getValue().size());
+        }
+        log.info("fact_diagnosis 各 rank 命中住院数 top{}：{}", parts.size(), String.join(" ", parts));
     }
 
     /**
      * 每次住院挑出唯一一条主要诊断。纯函数，可脱离数据库单测。
      *
-     * @param candidates 全部 {@code diag_type_name='主要诊断'} 且已解析到住院的候选
+     * <p>比较用的是 {@link #FINAL_PRIMARY_ORDER}（四键，{@code type_rank} 在首位）。
+     * 候选的 {@code typeRank} 必须由 {@link DiagnosisProperties#rankOf} 求得，
+     * 与 {@code is_primary} 的判定同源——否则 winner 可能落在一条
+     * {@code is_primary='0'} 的行上（{@code is_primary_final ⊄ is_primary}）。
+     *
+     * @param candidates 已解析到住院、已过住院窗、且 {@code rankOf > 0} 的候选
      * @return encounter_id → winner 的 {@code src_record_id}
      */
     static Map<Long, String> pickFinalPrimary(Iterable<PrimaryCandidate> candidates) {
@@ -875,15 +1050,51 @@ public class FactDiagnosisLoader {
     }
 
     /**
-     * {@code is_primary_final} 的候选：一条 {@code diag_type_name='主要诊断'} 的源行。
+     * 生成 {@code n} 个逗号分隔的问号，用于拼 {@code IN (?, ?, …)}。
+     *
+     * <p>占位符个数必须由列表长度生成，不能手写：手写串与列表是两个来源，
+     * 改一处忘另一处就是「绑定下标整体错一位」——本项目出过同类事故
+     * （见 {@link #INSERT_COLUMNS} 的注释）。
+     */
+    private static String placeholders(int n) {
+        StringBuilder sb = new StringBuilder(n * 2);
+        for (int i = 0; i < n; i++) {
+            if (i > 0) {
+                sb.append(", ");
+            }
+            sb.append('?');
+        }
+        return sb.toString();
+    }
+
+    /**
+     * {@code is_primary_final} 的候选：一条<b>类型在优先级列表内</b>的源行。
+     *
+     * <p><b>【为什么保留 4 参构造】** {@code FactDiagnosisMapperTest} 有 9 处既有调用点
+     * 只关心「三键 tie-breaker」的行为（{@code diag_time DESC} / {@code sort_no ASC} /
+     * {@code record_id DESC}），与类型优先级无关。让它们全改一遍只会把不相关的改动
+     * 混进口径改造的 diff。4 参构造把 {@code typeRank} 记为
+     * {@link DiagnosisProperties#UNRANKED}，于是所有候选同 rank，
+     * 四键行为退化为原来的三键行为——<b>一字不变</b>。
+     *
+     * <p>⚠ 生产路径<b>只用 5 参构造</b>（{@code readFinalPrimary} 带 rank）。
+     * 4 参构造出现在生产代码里就说明有人漏了 {@code rankOf}，
+     * 那会让「类型优先于时间」这条新口径失效而不报错。
      *
      * @param encounterId 已解析出的住院代理键
      * @param srcRecordId 源主键，作为排序末位与 winner 标识
      * @param diagTime    诊断时间；可空（空值排序时视为最旧）
      * @param sortNo      源 {@code sort_no}；可空
+     * @param typeRank    类型优先级（1 起，越小越优先）；{@link DiagnosisProperties#UNRANKED}
+     *                    表示「不参与竞争」——但候选集里不该出现这种行
      */
     record PrimaryCandidate(long encounterId, String srcRecordId, Instant diagTime,
-                            Integer sortNo) {
+                            Integer sortNo, int typeRank) {
+
+        /** 兼容构造：同 rank（{@code UNRANKED}），用于只验证三键 tie-breaker 的既有用例 */
+        PrimaryCandidate(long encounterId, String srcRecordId, Instant diagTime, Integer sortNo) {
+            this(encounterId, srcRecordId, diagTime, sortNo, DiagnosisProperties.UNRANKED);
+        }
     }
 
     /** 一行 STG 诊断（带上自增 id 供游标分页） */

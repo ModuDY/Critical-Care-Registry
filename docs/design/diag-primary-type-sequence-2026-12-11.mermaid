@@ -1,0 +1,106 @@
+%% 「主要诊断」口径改造 —— 时序图（2026-12-11，v1.10.0 基线）
+%% 与 docs/sequence-diagram.mermaid（研究包模块）无关，不覆盖它
+
+sequenceDiagram
+    autonumber
+    participant Sched as EtlScheduler
+    participant L as FactDiagnosisLoader
+    participant CS as ConsumeStart
+    participant P as DiagnosisProperties
+    participant DB as research DB
+    participant PK as pickFinalPrimary
+    participant M as FactDiagnosisMapper
+    participant Q as ResearchQueryService
+    participant UI as cohort.html
+
+    rect rgb(238, 246, 255)
+    Note over Sched,DB: ① 装载（本改造改的是这一段）
+    Sched->>L: load(loadBatch)
+    L->>CS: resolve(etl_fact_diagnosis, stg_diagnosis)
+    CS-->>L: from（首次为空串 = 从最早批次）
+    L->>DB: COUNT(*) FROM stg_diagnosis WHERE load_batch > from AND <= 本批
+    DB-->>L: source（本库 82,564 累计口径）
+    alt source == 0
+        L-->>Sched: Reconciliation("源批次为空")
+    end
+
+    L->>DB: readStays() → Map~srcStayId, StayRef~
+    L->>DB: readEncounters() → Map~encounterId, EncounterWindow~
+    Note over L: stays 或 windows 为空 → 抛 SQLException<br/>（早于 deleteBatch，:222-238）
+    L->>L: warnMissingWindows(stays, windows)
+
+    L->>P: configuredNames() / configuredCodes()
+    P-->>L: [主要诊断] / [2,4,8,7,1,13,9,3,5,11,10,12,14,55,56,52]
+
+    Note over L,DB: 候选 SQL：不带 load_batch（必须留住）
+    L->>DB: SELECT src_patient_id, src_record_id, diag_time, src_sort_no,<br/>diag_type_name, diag_type_code<br/>FROM stg_diagnosis<br/>WHERE (diag_type_name IN … OR diag_type_code IN …)
+    DB-->>L: 候选行（全表，跨批次）
+
+    loop 每个候选行
+        L->>L: srcRecordId 为空 → skip
+        L->>L: parseStayKey(src_patient_id) 失败 → skip
+        L->>L: stays.get(stayKey) == null → skip（映射期会隔离）
+        L->>P: rankOf(diag_type_name, diag_type_code)
+        P-->>L: rank（>0）
+        L->>L: window.contains(diag_time)? 否 → skip<br/>（winner 只能出自会入表的行）
+        L->>L: candidates.add(PrimaryCandidate(enc, recId, time, sortNo, rank))
+    end
+
+    alt candidates.isEmpty() && source > 0
+        L->>L: log.ERROR("类型优先级一条都没命中，<br/>请核对 diagnosis.primary-type-priority")
+    end
+
+    L->>PK: pickFinalPrimary(candidates)
+    Note over PK: 四键 merge：<br/>type_rank ASC → diag_time DESC<br/>→ src_sort_no ASC → src_record_id DESC
+    PK-->>L: Map~encounterId, winnerSrcRecordId~（2,735 条）
+    L->>L: log.INFO("各 rank 命中住院数 top5")
+
+    L->>DB: deleteBatch(from, 本批)  // 分块 20,000
+    L->>M: new FactDiagnosisMapper(stays, windows, finalPrimary, batch, diagnosis)
+
+    loop 每块 5,000 行（readChunkFresh，游标 id）
+        L->>M: map(SourceRow, loadedAt)
+        M->>P: rankOf(name, code)  → is_primary
+        M->>M: winner == srcRecordId → is_primary_final
+        M-->>L: Outcome{ACCEPTED/FILTERED/QUARANTINED}
+        L->>DB: DELETE 业务键 + INSERT 17 列（同事务）
+        L->>DB: demoteStaleFinal(touchedEncounters)  // 降级跨批次残留 '1'
+    end
+
+    alt 对账平衡
+        L->>DB: advanceConsumed(etl_fact_diagnosis, stg_diagnosis, 本批)
+        L->>DB: BatchRetention.purgeOtherBatches（清旧批次）
+    else 对账不平
+        L->>L: log.WARN("消费水位线不推进，本批下次重新消费")
+    end
+    L-->>Sched: Reconciliation{source, loaded, filtered, quarantined}
+    end
+
+    rect rgb(240, 255, 240)
+    Note over UI,DB: ② 队列页（这一段代码不动，只是分子终于非零）
+    UI->>Q: POST /api/cohort { diagnosisKeywords:["脓毒症"] }
+    Q->>DB: COUNT(*) FROM dim_stay s<br/>+ EXISTS(diag_name LIKE '%脓毒%')  // CohortFilterSql:529，匹配全部类型
+    DB-->>Q: 148（改造前后都是 148）
+    Q->>DB: COUNT(*) … AND EXISTS(is_primary_final='1')  // :497-502
+    DB-->>Q: 148（改造前 0）
+    Q-->>UI: diagnosisCoverage {covered:148, total:148, percent:100}
+    Q->>DB: SELECT MAX(dg.diag_name) … AND is_primary_final='1'  // :563-565
+    DB-->>Q: 「脓毒血症」等
+    Q->>DB: cohortRow(rs) → row.put("diagnosis", …)  // :1145
+    Q-->>UI: rows[… diagnosis:"脓毒血症" …]
+    UI->>UI: 九列表格「主要诊断」列（改造前全是「—」）
+    end
+
+    rect rgb(255, 248, 235)
+    Note over Q,DB: ③ 存量库升级（§7.2，一次性，必须在 ETL 窗口内）
+    Q->>DB: UPDATE job_etl_watermark SET watermark=''<br/>WHERE task_code='etl_fact_diagnosis'
+    Note over Sched: 手工触发一次 etl_fact_diagnosis
+    Sched->>L: load(新批号)
+    L->>CS: resolve(...)  → 水位线为空 → FROM_EARLIEST
+    Note over L,DB: 区间覆盖全表：deleteBatch 删 82,564 行<br/>+ 全量重写 17 列，两个 flag 重算
+    end
+
+    rect rgb(255, 240, 240)
+    Note over DB: ④ 判据（只读，回退必红）
+    Note over DB: 判据1 enc_with_final = final_rows = 2,735<br/>判据2 脓毒 148/148<br/>判据3 orphan = 0<br/>判据4 首行 code=2 (2,294) 且 code=6 缺席<br/>判据5 final_without_candidate = 0<br/>判据7 任一回退使上述变红
+    end

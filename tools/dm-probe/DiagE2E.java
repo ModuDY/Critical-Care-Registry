@@ -1,3 +1,4 @@
+import com.ccr.config.DiagnosisProperties;
 import com.ccr.core.FactDiagnosisLoader;
 import com.ccr.etl.EtlTask;
 import com.ccr.etl.EtlTaskStatus;
@@ -65,7 +66,8 @@ public class DiagE2E {
             report(r1);
 
             say("\n########## 2. 事实装载（住院窗过滤）##########");
-            FactDiagnosisLoader loader = new FactDiagnosisLoader(() -> ds, DB, true);
+            FactDiagnosisLoader loader = new FactDiagnosisLoader(
+                    () -> ds, DB, true, new DiagnosisProperties());
             Reconciliation r2 = loader.load(BATCH);
             report(r2);
 

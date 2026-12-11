@@ -1,6 +1,7 @@
 package com.ccr.core;
 
 import com.ccr.config.DataSourceProperties;
+import com.ccr.config.DiagnosisProperties;
 import com.ccr.db.DataSourceRegistry;
 import com.ccr.etl.EtlTaskHandler;
 import org.springframework.context.annotation.Bean;
@@ -22,12 +23,17 @@ public class FactDiagnosisEtlConfig {
 
     @Bean
     public FactDiagnosisLoader factDiagnosisLoader(DataSourceProperties props,
-                                                   DataSourceRegistry registry) {
+                                                   DataSourceRegistry registry,
+                                                   DiagnosisProperties diagnosis) {
         String db = props.getResearch().getSchemas().getCore();
         boolean mysql = isMysql(props.getResearch().getUrl());
         // 走 ETL 池：诊断本批 7 万级行、逐块提交，
         // 且装载期要全表读 dim_stay 与主要诊断候选，用业务池会撞 15 秒 socketTimeout
-        return new FactDiagnosisLoader(registry::getEtl, db, mysql);
+        //
+        // 【diagnosis 必填，不做成 setter 或可选参数】可选就意味着有一条路径会用
+        // 「没有配置」的状态跑，而那个状态正是 is_primary 全 '0' 的 bug 形态
+        // （2026-12 队列页主要诊断覆盖 0/148 就是这么来的）。
+        return new FactDiagnosisLoader(registry::getEtl, db, mysql, diagnosis);
     }
 
     @Bean

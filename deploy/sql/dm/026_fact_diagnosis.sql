@@ -46,9 +46,9 @@ COMMENT ON COLUMN zing_ccr_db_prod.fact_diagnosis.diag_code
 COMMENT ON COLUMN zing_ccr_db_prod.fact_diagnosis.diag_name
     IS '诊断名称';
 COMMENT ON COLUMN zing_ccr_db_prod.fact_diagnosis.diag_type_name
-    IS '诊断类别名称；判主要诊断的唯一依据';
+    IS '诊断类别名称；判据见 052_diag_primary_semantics.sql（不再写死取值）';
 COMMENT ON COLUMN zing_ccr_db_prod.fact_diagnosis.diag_type_code
-    IS '诊断类别代码';
+    IS '诊断类别代码；判据见 052_diag_primary_semantics.sql（B 院按 code 配）';
 COMMENT ON COLUMN zing_ccr_db_prod.fact_diagnosis.diag_kind_name
     IS '诊断方式名称：西医/中医';
 COMMENT ON COLUMN zing_ccr_db_prod.fact_diagnosis.diag_level
@@ -56,9 +56,9 @@ COMMENT ON COLUMN zing_ccr_db_prod.fact_diagnosis.diag_level
 COMMENT ON COLUMN zing_ccr_db_prod.fact_diagnosis.diag_time
     IS '诊断时间，可空；【装载不按它过滤】空值仅在挑 is_primary_final 时视为最旧';
 COMMENT ON COLUMN zing_ccr_db_prod.fact_diagnosis.is_primary
-    IS '1=源 diag_type_name 为主要诊断，可能多条';
+    IS '1=该行类型在候选列表内，可多条；判据与选口径见 052_diag_primary_semantics.sql';
 COMMENT ON COLUMN zing_ccr_db_prod.fact_diagnosis.is_primary_final
-    IS '1=本次住院唯一挑定的主要诊断，每次住院至多一行';
+    IS '1=本次住院唯一挑定的主要诊断，每次住院至多一行；挑选顺序见 052_diag_primary_semantics.sql';
 COMMENT ON COLUMN zing_ccr_db_prod.fact_diagnosis.src_status
     IS '源 status(1正常/0不启用)；与平台审计列 status 不同义';
 COMMENT ON COLUMN zing_ccr_db_prod.fact_diagnosis.del_flag

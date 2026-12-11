@@ -1,4 +1,5 @@
 import com.ccr.config.DataSourceProperties;
+import com.ccr.config.DiagnosisProperties;
 import com.ccr.core.CoreDimLoader;
 import com.ccr.core.DeidentificationProperties;
 import com.ccr.core.FactBloodgasLoader;
@@ -115,7 +116,8 @@ public class Backfill1208 {
                     out.println("  [DRY] 跳过");
                 } else {
                     call(out, results, "etl_fact_diagnosis",
-                            () -> new FactDiagnosisLoader(sup, DB, false).load(batch));
+                            () -> new FactDiagnosisLoader(sup, DB, false,
+                                    new DiagnosisProperties()).load(batch));
                     call(out, results, "etl_fact_score",
                             () -> new FactScoreLoader(sup, DB, false).load(batch));
                     call(out, results, "etl_fact_bloodgas",

@@ -2,6 +2,7 @@ package com.ccr.startup;
 
 import com.ccr.config.DataSourceProperties;
 import com.ccr.config.DeploymentProperties;
+import com.ccr.config.DiagnosisProperties;
 import com.ccr.config.EtlProperties;
 import com.ccr.core.DeidentificationProperties;
 import com.ccr.db.DataSourceRegistry;
@@ -34,11 +35,14 @@ class StartupVerifierTest {
     }
 
     private StartupVerifier verifier(DataSourceProperties ds) {
-        // 开发模式路径不强制脱敏密钥，故此处用空密钥构造
+        // 开发模式路径不强制脱敏密钥，故此处用空密钥构造。
+        // DiagnosisProperties 用默认值（默认 17 条类型优先级）——启动自检必须能在
+        // 「配置未显式给出」时也通过，这正是默认值要对两家医院都成立的含义。
         return new StartupVerifier(ds, new DeploymentProperties(), new EtlProperties(),
                 new DeidentificationProperties(), new DqProperties(),
                 new DqTemplateGuard(new com.ccr.dialect.SqlTemplateRepository(),
                         new DqProperties(), ds),
+                new DiagnosisProperties(),
                 new DataSourceRegistry(ds));
     }
 

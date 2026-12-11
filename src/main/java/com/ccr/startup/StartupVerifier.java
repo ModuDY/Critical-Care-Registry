@@ -2,6 +2,7 @@ package com.ccr.startup;
 
 import com.ccr.config.DataSourceProperties;
 import com.ccr.config.DeploymentProperties;
+import com.ccr.config.DiagnosisProperties;
 import com.ccr.config.EtlProperties;
 import com.ccr.core.DeidentificationProperties;
 import com.ccr.dq.DqProperties;
@@ -41,18 +42,20 @@ public class StartupVerifier implements ApplicationRunner {
     private final DeidentificationProperties deid;
     private final DqProperties dq;
     private final DqTemplateGuard dqGuard;
+    private final DiagnosisProperties diagnosis;
     private final DataSourceRegistry registry;
 
     public StartupVerifier(DataSourceProperties ds, DeploymentProperties deploy,
                            EtlProperties etl, DeidentificationProperties deid,
                            DqProperties dq, DqTemplateGuard dqGuard,
-                           DataSourceRegistry registry) {
+                           DiagnosisProperties diagnosis, DataSourceRegistry registry) {
         this.ds = ds;
         this.deploy = deploy;
         this.etl = etl;
         this.deid = deid;
         this.dq = dq;
         this.dqGuard = dqGuard;
+        this.diagnosis = diagnosis;
         this.registry = registry;
     }
 
@@ -88,6 +91,13 @@ public class StartupVerifier implements ApplicationRunner {
         // 而"未执行"在报表上看起来只是"这项没数据"。
         errors.addAll(dq.validate());
         errors.addAll(dqGuard.validate());
+
+        // 「什么算主要诊断」的类型优先级：同样是纯配置项，与是否连库无关。
+        //
+        // 【为什么必须在启动期拦】本项配错的表现是 is_primary_final 恒 '0' ——
+        // 也就是 2026-12 那次现场事故的形态：队列页主要诊断覆盖 0/148、诊断列整列「—」，
+        // 而对账完全平衡、页面不报错。空列表就是那个 bug 本身，不允许它出现在配置里。
+        errors.addAll(diagnosis.validate());
 
         // 第 4 步：只读标志校验。不依赖连接，先做，失败最快。
         if (ds.getResearch().isReadonly()) {
@@ -135,7 +145,11 @@ public class StartupVerifier implements ApplicationRunner {
             fail(errors);
         }
 
-        // 第 2、3 步：连通性 + 方言判定
+        // 【这一行是「现场配的和实际生效的是不是同一份」的唯一凭据】
+        // 升级作业单要求现场在启动日志里核对它：条数与顺序必须与 yml 里写的一致。
+        // 配置不热更新（无 @RefreshScope），所以这一行在进程生命周期内不会再变。
+        log.info(diagnosis.describe());
+
         Map<String, InstanceFingerprint> fps = new LinkedHashMap<>();
         Map<String, Dialect> dialects = new LinkedHashMap<>();
 
@@ -229,6 +243,10 @@ public class StartupVerifier implements ApplicationRunner {
         // DQ 参数是纯配置项，开发模式下也要拦非法值；
         // 但不校验模板完整性——开发模式不跑 DQ，缺模板不影响本次流程测试
         errors.addAll(dq.validate());
+        // 主要诊断类型优先级：纯配置项，不连库也能校验。
+        // 开发/演示模式下空列表同样危险 —— 演示用的数据集若没有主要诊断，
+        // 页面会显示「诊断列全空」，而那正是本项要防的形态。
+        errors.addAll(diagnosis.validate());
 
         if (ds.getResearch().isReadonly()) {
             errors.add("research.readonly=true，目标库必须可写");
@@ -254,6 +272,9 @@ public class StartupVerifier implements ApplicationRunner {
         if (!errors.isEmpty()) {
             fail(errors);
         }
+        // 无库模式也要打这一行：现场排查「诊断列为什么全空」时，
+        // 第一件事就是确认生效的规则清单——无库启动同样有这份配置。
+        log.info(diagnosis.describe());
         log.warn("已跳过数据库自检，配置合法性校验通过（未校验连通性 / 方言 / schema 存在性）");
     }
 
