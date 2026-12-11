@@ -3,10 +3,16 @@ package com.ccr.config;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -37,6 +43,20 @@ class DiagnosisPropertiesTest {
 
     /** 配置键名。多条断言都要引用它，抽成常量避免各处措辞漂移。 */
     private static final String KEY = "diagnosis.primary-type-priority";
+
+    /**
+     * 会被实际加载的四份配置：打包内置一份、现场外挂一份、两份交付示例。
+     *
+     * <p>生产运行时走 {@code --spring.config.additional-location=file:<部署根>/config/application.yml}
+     * （见 {@code deploy/install.sh:3511/3589}），即 <b>外挂那份覆盖内置那份</b>。
+     * 所以「Java 默认值对不对」不等于「现场生效的对不对」。
+     */
+    private static final List<Path> YMLS = List.of(
+            Path.of("src/main/resources/application.yml"),
+            Path.of("config/application.yml"),
+            Path.of("deploy/application.example.yml"),
+            Path.of("deploy/application.b-dm.example.yml"));
+
 
     // ------------------------------------------------------------------
     // 1. 默认值
@@ -402,6 +422,130 @@ class DiagnosisPropertiesTest {
         assertEquals(20, covered.size(),
                 "实测取值域共 20 个（18 个非空 + null + 『主要诊断』），"
                         + "两组必须恰好覆盖它们，一个不漏。实际: " + covered);
+    }
+
+    /**
+     * 从一份 yml 里解析出 {@code primary-type-priority} 列表。
+     *
+     * <p>刻意用逐行解析而不是引 YAML 库：本模块的测试不加载 Spring 上下文
+     * （全仓只有 {@code CohortApiTest} 用 standaloneSetup，没有 {@code @SpringBootTest}），
+     * 为这一条断言引一个 YAML 依赖不划算。列表形状固定为
+     * {@code - name: "…"} / {@code - code: "…"} 两种，逐行足够。
+     *
+     * @return {@code (name, 值)} / {@code (code, 值)} 的有序列表；找不到该键返回 null
+     */
+    private static List<String[]> parsePriority(Path yml) throws IOException {
+        assertTrue(Files.exists(yml), "配置文件不存在: " + yml);
+        List<String> lines = Files.readAllLines(yml, StandardCharsets.UTF_8);
+        int start = -1;
+        for (int i = 0; i < lines.size(); i++) {
+            if (lines.get(i).trim().equals("primary-type-priority:")) {
+                start = i;
+                break;
+            }
+        }
+        if (start < 0) {
+            return null;
+        }
+        List<String[]> rules = new ArrayList<>();
+        Pattern rule = Pattern.compile("^-\\s*(name|code):\\s*\"([^\"]*)\"\\s*(?:#.*)?$");
+        for (int i = start + 1; i < lines.size(); i++) {
+            String trimmed = lines.get(i).trim();
+            if (trimmed.isEmpty() || trimmed.startsWith("#")) {
+                continue;
+            }
+            if (!trimmed.startsWith("-")) {
+                break;                       // 列表结束，进入下一个顶层键
+            }
+            Matcher m = rule.matcher(trimmed);
+            assertTrue(m.matches(), yml + " 第 " + (i + 1) + " 行格式无法解析: " + trimmed
+                    + "（应为 `- name: \"…\"` 或 `- code: \"…\"`）");
+            rules.add(new String[]{m.group(1), m.group(2)});
+        }
+        return rules;
+    }
+
+    /** 把 Java 默认值折成与 {@link #parsePriority} 相同的形状，便于逐项比对 */
+    private static List<String[]> defaultAsPairs() {
+        List<String[]> pairs = new ArrayList<>();
+        for (DiagnosisProperties.TypeRule r : new DiagnosisProperties().getPrimaryTypePriority()) {
+            if (r.getName() != null) {
+                pairs.add(new String[]{"name", r.getName()});
+            } else {
+                pairs.add(new String[]{"code", r.getCode()});
+            }
+        }
+        return pairs;
+    }
+
+    @Test
+    @DisplayName("四份 yml 的优先级列表必须与 Java 默认值逐项相同（顺序也是判据）")
+    void ymlMatchesJavaDefaults() throws IOException {
+        // 【这条守的是「现场生效的那份」，不是「代码里那份」】
+        //
+        // 生产启动是 --spring.config.additional-location=file:<部署根>/config/application.yml
+        // （install.sh:3511/3589），外挂那份覆盖内置那份；两份交付示例又是现场照抄的母本。
+        // 而 §defaultsAreValid 等用例只 new 一个 DiagnosisProperties()，
+        // 它们守的是 defaultPriority()，**完全不碰任何 yml**。
+        //
+        // 于是存在一个没有测试能抓住的形态：Java 默认值是对的、yml 里第一条写成繁体
+        // 「主要診斷」或混进了 code:"6"。此时 A 院按 name 配的那条永不命中、
+        // 或者 B 院 winner 全变成「入院第一印象」—— 覆盖率照样 100%，页面看不出异常，
+        // 而所有单测全绿。这正是本次改造要修的那种「静默归零」。
+        //
+        // 因为 rank 是列表下标、type_rank 又是第一排序键，"顺序"与"内容"同样是判据：
+        // 两条内容相同但顺序对调，判据 4 的类型分布就会变。故这里逐项全等，不比较集合。
+        List<String[]> expected = defaultAsPairs();
+        assertEquals(17, expected.size(), "默认值应为 17 条");
+
+        for (Path yml : YMLS) {
+            List<String[]> actual = parsePriority(yml);
+            assertNotNull(actual, yml + " 里找不到 " + KEY
+                    + " —— 现场会退回「没有任何规则」，is_primary_final 恒为 '0'");
+            assertEquals(expected.size(), actual.size(), yml + " 的规则条数与默认值不同");
+
+            for (int i = 0; i < expected.size(); i++) {
+                assertEquals(expected.get(i)[0], actual.get(i)[0],
+                        yml + " 第 " + (i + 1) + " 条用了 " + actual.get(i)[0]
+                                + "，而默认值用 " + expected.get(i)[0]
+                                + "。rank 是列表下标，写错匹配方式等于这条规则永不命中");
+                assertEquals(expected.get(i)[1], actual.get(i)[1],
+                        yml + " 第 " + (i + 1) + " 条是 " + actual.get(i)[1]
+                                + "，而默认值是 " + expected.get(i)[1]
+                                + "。逐字不同（如繁体「主要診斷」或多一个空格）会让该条永不命中，"
+                                + "而覆盖率为 0 的外观与「本院没采到诊断」完全一致");
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("四份 yml 都不得含 code:\"6\"（初步诊断混进列表会让覆盖率造假式达 100%）")
+    void ymlNeverIncludesInitialDiagnosis() throws IOException {
+        // 【为什么单独一条，且要在 yml 上再守一遍】
+        // initialDiagnosisIsExcluded() 守的是 Java 默认值。但现场真正生效的是 yml，
+        // 而 yml 是**人手改的**——「覆盖率 0/148 修一下」最省事的改法就是往列表里塞一条
+        // code:"6"，因为它覆盖 2,697/2,735 个住院，一塞覆盖率立刻 100%。
+        // 那时判据 1（2,735）依然是绿的、判据 2（148/148）也是绿的，
+        // 只有判据 4 的第 2 条（code=6 必须缺席）能分辨出来 —— 而判据 4 是手工 SQL。
+        // 所以在单测里钉死：四份 yml 都不许出现 6。
+        for (Path yml : YMLS) {
+            List<String[]> rules = parsePriority(yml);
+            assertNotNull(rules, yml + " 里找不到 " + KEY);
+            for (int i = 0; i < rules.size(); i++) {
+                String[] r = rules.get(i);
+                if ("code".equals(r[0])) {
+                    assertFalse("6".equals(r[1].trim()),
+                            yml + " 第 " + (i + 1) + " 条配了 code:\"6\"（初步诊断）。"
+                                    + "它占源表 49% 行、覆盖 2,697/2,735 个住院，"
+                                    + "纳进来覆盖率会从 0 直接跳到 100% 而看不出异常，"
+                                    + "winner 会退化成「入院第一印象」（临床合理率仅 27/104）");
+                } else {
+                    assertFalse("初步诊断".equals(r[1].trim()),
+                            yml + " 第 " + (i + 1) + " 条按 name 配了「初步诊断」，"
+                                    + "理由同上：它是入院第一印象，不是最终结论");
+                }
+            }
+        }
     }
 
     // ------------------------------------------------------------------
