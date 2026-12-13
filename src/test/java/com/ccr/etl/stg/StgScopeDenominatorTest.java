@@ -61,18 +61,11 @@ class StgScopeDenominatorTest {
     }
 
     @Test
-    @DisplayName("分母必须来自 countSourceScoped 实点数，且带游标下界")
+    @DisplayName("范围内分母以本批起止游标独立实点")
     void denominatorFromMeasurement() throws Exception {
-        String src = Files.readString(EXTRACTOR);
-        // 增量模式（P1）后分母还必须带游标下界 startAfter：
-        // 不带下界会把全部历史行数进分母，等式永远差一大截
-        // （实测：正确搬入 2 行、分母按全 history 计 5 行 → NG → 水位线不推进）。
-        // 断言按「参数序列」匹配而不是整行：换行位置会随格式化漂移。
-        assertTrue(src.contains("countSourceScoped(c, mapping, source, effectiveScope,")
-                        && src.replaceAll("\\s+", " ").contains("filter, startAfter)"),
-                "插入结束后必须按同一 scope+filter+游标下界实点一次，作为对账分母");
-        assertTrue(src.contains("sourceTotal = after"),
-                "分母应取自实点结果 after，而不是由已插入行数反推");
+        String src = Files.readString(EXTRACTOR).replaceAll("\\s+", " ");
+        assertTrue(src.contains("sourceTotal = scannedTo == null ? 0 : countSourceUpTo(c, mapping, source, startAfter, scannedTo, effectiveScope)"),
+                "按本片抽取区间独立计数，不能把批尾之后的新行算进来");
     }
 
     @Test
@@ -84,6 +77,6 @@ class StgScopeDenominatorTest {
         assertTrue(src.contains("countTargetBatch"),
                 "必须回读目标表本批行数，否则写入被吞会被算成「期间新增」");
         assertTrue(src.contains("回读不一致"),
-                "回读不符必须进 reasons，让人能看到「说插了 N 行、表里只有 M 行」");
+                "回读不符必须明确报告差额并停止推进");
     }
 }

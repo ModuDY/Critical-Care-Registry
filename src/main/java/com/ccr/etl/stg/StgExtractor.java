@@ -209,6 +209,7 @@ public class StgExtractor {
         long sourceValid = 0;
         long outOfScope = 0;
         List<String> reasons = new java.util.ArrayList<>();
+        boolean shardFailed = false;
         for (int i = 0; i < mapping.scopeShards().size(); i++) {
             Reconciliation rec = extractShard(task, mapping, i);
             loaded += rec.loadedCount();
@@ -221,6 +222,7 @@ public class StgExtractor {
                 reasons.add("[分片 " + mapping.scopeShards().get(i) + "] " + r);
             }
             if (!rec.balanced()) {
+                shardFailed = true;
                 reasons.add("[分片 " + mapping.scopeShards().get(i) + "] 对账未通过: "
                         + rec.describeImbalance());
             }
@@ -228,6 +230,9 @@ public class StgExtractor {
         Reconciliation merged = new Reconciliation(task.taskCode(), task.loadBatch(),
                 sourceValid, loaded, filtered, quarantined, reasons,
                 outOfScope, "分片: " + String.join(" | ", mapping.scopeShards()));
+        if (shardFailed && merged.balanced()) {
+            throw new SQLException("分片对账差额相互抵消，存在未通过的分片，不能按合计判定成功");
+        }
         if (!merged.balanced()) {
             log.error(merged.describeImbalance());
         } else {
@@ -333,37 +338,9 @@ public class StgExtractor {
             // 写同一张目标表时，会与它争锁 → 实测 Lock wait timeout exceeded。
             c.setAutoCommit(true);
             try {
-                // 【口径定义】三个计数必须让等式 sourceValid = loaded + filtered + quarantined
-                // 成立，所以它们互不重叠：
-                //
-                //   sourceValid  = 源总行数（未经任何过滤的全部行）
-                //   filtered     = sourceFilter 过滤掉的 + JOIN 丢掉且归因为「主动规则」的
-                //   quarantined  = JOIN 丢掉且归因为「源缺陷」的
-                //   loaded       = 实际插入（由目标表实测）
-                //
-                // 【为什么左边取源总行数】前两版都错在这，两次都被对账数字抓出来：
-                // ① 取过滤后的行数 → stg_patient_info 报「入仓比源有效数多 1 行」
-                //    （6,623 = 6,623 + 1）。那 1 行是被 del_flag 过滤掉的，
-                //    它必须作为 filtered 出现在右边，才谈得上「等式闭合」。
-                // ② 取 JOIN 之后的行数 → 血气报 -1,715，提示语是「疑似重复写入」，
-                //    会把人引向一个根本不存在的问题。
-                // 只有「源总行数」能让三类去向刚好填满。
-                //
-                // 【有取数范围时，分母改为 scope 内行数】
-                // LIS 表 8,125 万行，而本课题只用血板/总胆红素/肌酐三项约 352 万行。
-                // 若仍以全表为分母，每次对账都会报「7,773 万行被过滤」——
-                // 一个数字巨大、每次都出现、无法处理的告警，等于训练所有人忽略对账。
-                // 对账一旦被习惯性无视，它真正抓到问题（如少搬 88% 那次）时也没人看。
-                // 故 scope 内行数作分母，范围外行数另作一个独立字段如实报告，不进等式。
+                // 实际抽取完成后才有本批上界，增量对账无需预扫整张源表。
                 long sourceTotal;
-                long outOfScope;
-                if (mapping.hasScope()) {
-                    sourceTotal = countSourceScoped(c, mapping, source, effectiveScope);
-                    outOfScope = -1; // 下面补算
-                } else {
-                    sourceTotal = countSourceTotal(c, source);
-                    outOfScope = 0;
-                }
+                long outOfScope = 0;
 
                 // sourceFilter 过滤掉的行（如 del_flag<>0）
                 String filter = mapping.sourceFilter();
@@ -450,7 +427,8 @@ public class StgExtractor {
                     // 「水位线之后、本批之前」这段定性为「某下游已声明读过的范围」。
                     // 这个范围只取决于抽取开始时的状态，写完之后再取就已不是同一个基准。
                     consumedBefore = new EtlWatermark(researchDb)
-                            .readMinConsumed(wmConn, mapping.stgTable());                    if (existingRows == 0 && startAfter != null) {
+                            .readMinConsumed(wmConn, mapping.stgTable());
+                    if (existingRows == 0 && startAfter != null) {
                         log.warn("{} 水位线={} 但本{}表 0 行：该位置的数据并不在表里"
                                         + "（历史被跳过的典型形态）。本次忽略该水位线、从零全量重搬；"
                                         + "水位线随后按本次真实进度重写",
@@ -549,45 +527,24 @@ public class StgExtractor {
                 c = researchProvider.get().getConnection();
                 c.setAutoCommit(true);
 
-                // 【活库校正：用游标位置给分母定界，而不是重算全表总数】
-                //
-                // 源表在抽取期间仍在写入。早前用「插入后再数一次全表」来校正，
-                // 结果血气这一轮报出 30 行「去向不明」：抽取 313 秒里源表从
-                // 1,537,153 涨到 1,537,183，新增的 30 行 id 全部大于游标终点，
-                // 本批<b>永远读不到</b>。它们没丢、没被过滤，只是属于下一批，
-                // 却被记成了「出现了未声明的丢失原因」——一条会误导排查方向的告警。
-                //
-                // 正确口径：把「本批能读到的行」定义为「id <= 游标终点」的那些行。
-                // 这样等式在任何时刻都成立，不依赖「抽取瞬间源表不动」这个
-                // 在活库上根本不成立的前提。游标之后的新数据留给下一批，
-                // 下次抽取自然覆盖。
-                //
-                // 五个数（分母 / 过滤 / 归因 / 隔离）必须用<b>同一个</b>边界。
-                // 只给分母加界、归因仍数全表，分子就会包含游标之后的新行，
-                // 出现「过滤数大于分母」这类看起来像重复写入的假象。
+                // 按同一复合游标区间核对源记录、过滤与隔离。批尾之后的追加留给下一批。
                 long filterLoss;
-                long concurrentInsert = 0;
-                // 回读目标表与「已插入」不符的行数；非 0 说明写入被吞或主键冲突，
-                // 这类差额必须进 reasons，否则会以另一种形式被算成「期间新增」。
-                long conflicting = 0;
                 // 提前声明：下面「源侧并发删除」分支要先往里追加原因，
                 // 归因统计的 reasons 在更后面才产生，故从这里起用一个列表贯穿。
                 List<String> reasons = new java.util.ArrayList<>();
                 if (mapping.hasScope()) {
-                    // 【scope 表（LIS）的分母在插入后自洽给出，不取任何时刻快照】
-                    //
-                    // LIS 的游标是 check_time（源 id 是随机 UUID，与时间无关），
-                    // 因此「游标列 <= 游标终点」圈不住「本批已扫过的行」：
-                    // 补录进来的检验时间戳可能落在区间中间，比游标终点还早。
-                    // 实测 B 院三片各报「入仓比源多 3,141 / 1,661 / 2,084 行」，
-                    // 而插入结束时源侧该范围是 363,156、实际入仓 363,146——
-                    // 两者几乎相等，说明<b>入仓是对的，是开跑前的分母偏小</b>：
-                    // 抽取耗时 8 分钟，期间源系统仍在写检验。
-                    //
-                    // 故这里直接以「入仓 + 归因过滤 + 隔离」为分母：这是本批
-                    // 真实处理过的行，任何时刻都自洽。抽取期间新增的行另算，
-                    // 它属于下次抽取范围，不是丢失。
-                    filterLoss = 0;
+                    // LIS 以 (check_time, id) 为界，批尾以后的新检验归下一批。
+                    // 区间内补录仍会反映为差额，不能直接推断其去向。
+                    sourceTotal = scannedTo == null ? 0
+                            : countSourceUpTo(c, mapping, source, startAfter, scannedTo, effectiveScope);
+                    filterLoss = filter.isEmpty() || scannedTo == null ? 0
+                            : sourceTotal - countWithFilterUpTo(c, mapping, source, filter,
+                                    startAfter, scannedTo, effectiveScope);
+                    long targetRows = countTargetBatch(c, target, batch);
+                    if (targetRows != loaded) {
+                        throw new SQLException(mapping.stgTable() + " 回读不一致：报告入仓 " + loaded
+                                + " 行，目标批次实有 " + targetRows + " 行，停止推进水位线");
+                    }
                 } else if (scannedTo != null) {
                     // 【增量口径：分母 = (起点, 终点] 区间内的源行数】
                     //
@@ -644,42 +601,12 @@ public class StgExtractor {
                     // 删除量已经整体加进分母，若这里再加一次就会被算成「过滤多算」。
                     filterLoss = bounded - present;
                 } else if (startAfter != null) {
-                    // 【游标区间为空：本批一条行都没读到】
-                    //
-                    // scannedTo 为空 ⟺ 第一批 INSERT 就查到 0 行
-                    // ⟺ (startAfter, +∞) 在插入时没有任何行。
-                    // 分母必须为 0：若按全表 COUNT，首跑「历史视为已完成」的批
-                    // 会对账 NG（分母=历史行数、分子=0），而且此后每次空跑都会 NG，
-                    // 把真实的差额告警淹没在每天必现的假告警里。
-                    // 插入结束后才写入的行 id > startAfter，属下一批，不计入本批。
-                    //
-                    // 【但「读到 0 行」与「入仓 0 行」是两件事，不能混用一个分支】
-                    // 本分支的前提是 scannedTo == null，它只能说明<b>游标查询</b>
-                    // 没有返回位置，不能说明<b>INSERT 影响 0 行</b>。
-                    // 反例：源表在该区间确实有行、INSERT 也确实写进去了，
-                    // 但游标查询与 INSERT 不是同一个快照——若游标查询那一次
-                    // 恰好读在源侧删除之后（或同一批行在两次查询之间被清掉），
-                    // nextId 返回 NULL 而 loaded > 0。
-                    // 此时把分母置 0，等式变成 0 = loaded + ... 必然为负差额，
-                    // 报「入仓比源多 loaded 行」——而实际一行都没多写。
-                    //
-                    // 判据是 loaded：装载非 0 时本分支根本不成立，不能走到这里。
-                    // 走到这里就必须让差额说清楚，而不是把矛盾留给对账。
+                    // 未选出批尾，故本次没有进入写入阶段。
                     sourceTotal = 0;
                     filterLoss = 0;
-                    if (loaded > 0) {
-                        // 装载了行却没有游标终点：分母无从确定。
-                        // 【不能把分母折成 loaded 来「配平」】那会让 unexplianed 恒为 0，
-                        // 正是本类最忌讳的恒等式——差额必须继续暴露出来。
-                        // 但必须给出说清缘由的 reason，否则现场只会看到
-                        // 「入仓比源多 N 行，疑似重复写入」，而去查一个并不存在的重复。
-                        reasons.add("已入仓 " + loaded + " 行但游标终点为空（"
-                                + mapping.stgTable() + "）：INSERT 有行、游标查询却返回空，"
-                                + "两者不是同一快照；分母无法确定，差额不可解释，"
-                                + "需检查游标列 " + mapping.cursorColumn() + " 在该区间是否可读");
-                    }
                 } else {
                     // 无下界且无终点的存量兼容路径（表空）：按原口径
+                    sourceTotal = countSourceTotal(c, source);
                     filterLoss = filter.isEmpty() ? 0
                             : sourceTotal - countWithFilter(c, mapping, source, filter);
                 }
@@ -694,52 +621,6 @@ public class StgExtractor {
                 // 这里把归因统计的原因追加进来，保持原有顺序：删除原因在前。
                 reasons.addAll(tally.reasons());
 
-                if (mapping.hasScope()) {
-                    // 【分母不能等于分子之和——那会让对账变成恒等式】
-                    //
-                    // 曾写成 `sourceTotal = loaded + filtered + quarantined`。
-                    // 但 Reconciliation 的判据是
-                    //   unexplained = sourceValid - loaded - explained
-                    // 代入上式得
-                    //   unexplained = (loaded+filtered+quarantined) - loaded
-                    //                 - (filtered+quarantined) ≡ 0
-                    // 即无论丢多少行、写失败多少次，对账都恒为「通过」。
-                    // 这正是本类要抓的东西（少搬 88% 那次就是这么发现的），
-                    // 所以分母必须来自独立测量，不能由分子反推。
-                    //
-                    // 难点在于 LIS 的游标是 check_time，源 id 是随机 UUID，
-                    // 「check_time <= 终点」圈不住「本批已扫过的行」——
-                    // 补录的检验时间会落在区间中间，比终点还早，于是
-                    // 快照口径下会出现「入仓比源多」的假象。
-                    //
-                    // 解法不是放弃测量，而是换一把更硬的尺：
-                    //   分母 = 插入结束时按同一 scope+filter 实点数
-                    //   分子 = 回读目标表实际行数，必须等于 loaded
-                    // 只要回读一致，就能确定 loaded 是真的落了库，
-                    // 那么「实点数 − 已处理数」的差额确实是抽取期间新增的行，
-                    // 而不是被静默丢掉的行。证据链完整，等式才不是空转。
-                    long targetRows = countTargetBatch(c, target, batch);
-                    if (targetRows != loaded) {
-                        // 这是真问题：报告「已插入 N 行」但表里只有 M 行，
-                        // 说明要么写入被吞、要么主键冲突被静默忽略。
-                        conflicting = Math.abs(loaded - targetRows);
-                        reasons.add("目标表实点 " + targetRows + " 行 ≠ 已插入 " + loaded
-                                + " 行（差 " + conflicting + " 行）：写入被静默吞掉或主键冲突");
-                        log.error("{} 回读不一致：入仓 {} / 实点 {}（batch={}）",
-                                mapping.stgTable(), loaded, targetRows, batch);
-                    }
-                    long processed = loaded + filtered + quarantined;
-
-                    long after = countSourceScoped(c, mapping, source, effectiveScope,
-                            filter, startAfter);
-                    sourceTotal = after;
-                    concurrentInsert = Math.max(0, after - processed);
-                    if (concurrentInsert > 0) {
-                        log.info("{} 抽取期间源表新增 {} 行（scope 内、游标之后），"
-                                        + "属下次抽取范围，不计为丢失",
-                                mapping.stgTable(), concurrentInsert);
-                    }
-                }
                 sourceValid = sourceTotal;
 
                 // 这里不再需要 commit：insertInChunks 已按批提交。
@@ -757,32 +638,9 @@ public class StgExtractor {
                     }
                 }
 
-                // 抽取期间源侧新增：如实报出，让人知道「下次还要补多少」。
-                // 不报的话，运维只会看到「这次搬了 36 万」，却不知道源侧已经 36.3 万了。
-                if (concurrentInsert > 0) {
-                    reasons.add(concurrentInsert + " 行：抽取期间源表新增（scope 内），"
-                            + "属下次抽取范围，不计为丢失");
-                }
-
-                // 范围外行数：如实报到结果里，但不进对账等式。
-                // 它的用途是让人一眼看到「本次只覆盖了源表的一部分」，
-                // 而不是让人去追究那 7,700 万行为什么没进仓——那是有意为之。
                 if (mapping.hasScope()) {
-                    // 范围外 = 全表 − scope 内。scope 内的数用「入仓 + 过滤 + 隔离 + 期间新增」，
-                    // 不能用 loaded（那只含本批，不含被过滤与新增）。
-                    long scopedNow = sourceTotal + concurrentInsert;
-                    long outside = countOutOfScope(c, source, effectiveScope, scopedNow,
-                        shardIndex >= 0);
-                    // countOutOfScope 取不到时给 -1（全表 COUNT 在 8,125 万行上会超时）。
-                    // Reconciliation 拒绝负数，所以这里把「未知」折成 0【并记入 reasons】——
-                    // 若直接静默折成 0，「范围外 0 行」会被读成「全表都取到了」，
-                    // 恰好与事实相反。
-                    if (outside < 0) {
-                        outside = 0;
-                        reasons.add("范围外行数未能统计（全表 COUNT 超时），"
-                                + "不代表范围外为空——本次仅覆盖 scope 内部分");
-                    }
-                    outOfScope = outside;
+                    // 每片仅统计本片。全表减单片会把其他分片误计为范围外。
+                    reasons.add("范围外行数未统计，仅核对本次抽取区间");
                 }
 
                 Reconciliation rec = new Reconciliation(
@@ -1175,88 +1033,9 @@ public class StgExtractor {
     }
 
     /**
-     * 取数范围（scope）内的源行数——有 scope 时的对账分母。
-     * <p>
-     * <b>不能用「全表 COUNT 再减范围外」：</b>LIS 全表 COUNT 实测必超时
-     * （8,125 万行，即便走索引也要十几秒以上）。只能正向数 scope 内。
-     * <p>
-     * 条件必须命中 {@code idx_pili_lic_ct (lis_item_code, check_time)}：
-     * 单 code + 时间窗实测 2.1 秒。若 scope 写成 {@code LIKE '%肌酐%'}，
-     * 会退化成全表扫并超时——因此 scope 由 StgMappings 用精确 code 拼出。
-     */
-    private long countSourceScoped(Connection c, StgMapping mapping, String source, String scope)
-            throws SQLException {
-        return countSourceScoped(c, mapping, source, scope, "", null);
-    }
-
-    /**
-     * scope 内、且满足 {@code filter}、且游标在 {@code afterId} 之后的行数。
-     *
-     * <p>用于 scope 表（LIS）在插入结束后的分母重算：只有带上 filter，
-     * 才能与「入仓 + 过滤」同口径比较。不带 filter 会把被过滤的行算进来，
-     * 让差额虚高。
-     *
-     * <p><b>【为什么带游标下界、不带游标上界】</b>
-     * LIS 的 INSERT 条件是 scope + filter + {@code cursor > 起点}（无上界），
-     * 本批真正处理过的行集就是这个集合。分母必须与之同口径，
-     * 否则历史行（游标 &lt;= 起点）会被数进分母——探针实测：
-     * 正确搬入 2 行、分母却按全 history 计，等式必然 NG。
-     * 不带上界则是因为补录行的时间戳可能落在区间中间
-     * （见方法调用处的注释），它们确实被本批读到了。
-     *
-     * @param filter  已做别名限定的 sourceFilter（可为空）
-     * @param afterId 游标下界（不含）；null 表示不限（存量兼容路径）
-     */
-    private long countSourceScoped(Connection c, StgMapping mapping, String source,
-                                   String scope, String filter, String afterId)
-            throws SQLException {
-        if (mapping.hasJoin()) {
-            scope = scope.replaceAll("\\bdel_flag\\b", "s.del_flag");
-        }
-        StringBuilder where = new StringBuilder();
-        if (!scope.isEmpty()) {
-            where.append("(").append(scope).append(")");
-        }
-        if (!filter.isEmpty()) {
-            if (where.length() > 0) {
-                where.append(" AND ");
-            }
-            where.append("(").append(filter).append(")");
-        }
-        if (afterId != null) {
-            StgCursor cursor = StgCursor.of(mapping);
-            String cursorPrefix = mapping.hasJoin() ? "s." : "";
-            String lower = cursor.lowerBound(cursorPrefix, afterId);
-            if (!lower.isEmpty()) {
-                if (where.length() > 0) {
-                    where.append(" AND ");
-                }
-                where.append(lower);
-            }
-        }
-        String from = mapping.hasJoin() ? source + " s" : source;
-        String sql = "SELECT COUNT(*) FROM " + from
-                + (where.length() > 0 ? " WHERE " + where : "");
-        try (Statement st = c.createStatement()) {
-            st.setQueryTimeout(600);
-            try (ResultSet rs = st.executeQuery(sql)) {
-                return rs.next() ? rs.getLong(1) : 0;
-            }
-        }
-    }
-
-    /**
      * 回读目标表中本批实际落库的行数。
      *
-     * <p><b>这道校验解决的是「我说插了 N 行，到底插进去没有」。</b>
-     * 抽取器报告的 {@code loaded} 是自己数出来的，不是数据库说的。
-     * 若写入被静默吞掉（主键冲突被忽略、批处理部分失败、连接在提交前断开），
-     * 那么 {@code loaded} 会偏大，而下面的「实点数 − 已处理数」差额
-     * 会被算成「抽取期间源表新增」——一个看起来很合理的解释，
-     * 于是丢数据被伪装成正常现象。
-     *
-     * <p>回读一次目标表很便宜（按批号走 {@code idx_stg_lis_batch}），
-     * 却能把这个伪装揭穿：两个数字对不上就报 {@code 回读不一致} 并计入 reasons。
+     * <p>报告行数与目标批次的实际行数不一致时，停止推进该片水位线。
      *
      * @param target 目标 STG 表（已带库名）
      * @param batch  本批批号（分片时含 {@code @s<i>} 后缀）
@@ -1471,36 +1250,6 @@ public class StgExtractor {
     }
 
     /**
-     * 范围外的行数——如实报告，但不进对账等式。
-     *
-     * <p><b>分片时不计算，返回 -1（未统计）。</b>分片时对账分母是「单片内行数」，
-     * 若再算「全表 − 单片」，得到的差值既包含其它两片、又包含范围外的行，
-     * 这个数字没有任何含义，报出来只会误导。
-     *
-     * <p>取不到时也返回 {@code -1} 而不是 0：0 会被读成「范围外没有行」，
-     * 与「算不出来」完全相反。
-     */
-     private long countOutOfScope(Connection c, String source, String scope,
-                             long scopedTotal, boolean sharded) {
-     // 分片时不算：分母已是单片内行数，「全表 − 单片」既含其它两片又含范围外，
-     // 这个数字没有任何含义，报出来只会误导。
-     // 有 scope 时也不算：全表 COUNT 在 8,125 万行的表上实测要 71 秒并会掐断连接，
-     // 而它本身只是背景信息，不值得为它冒断连风险。
-     if (sharded || !scope.isEmpty()) {
-        return -1;
-     }
-        try {
-            long all = countSourceTotal(c, source);
-            return Math.max(0, all - scopedTotal);
-        } catch (SQLException e) {
-            // 全表 COUNT 在 8,125 万行的表上可能超时。这不影响对账本身
-            // （对账分母已是 scope 内行数），只是少了一个背景数字。
-            log.warn("范围外行数统计失败（不影响对账）：{}", e.toString());
-            return -1;
-        }
-    }
-
-    /**
      * 清理本批已落库的行，用于幂等重跑。
      *
      * <p><b>必须分批删，不能一条 DELETE 删完。</b>
@@ -1587,19 +1336,7 @@ public class StgExtractor {
     private record ChunkedInsert(long loaded, String scannedThroughId) {
     }
 
-    /**
-     * 分批插入的实现，额外返回游标位置。
-     * <p>
-     * <b>为什么要把游标位置带出去：</b>对账的分母必须是「本批<b>能读到</b>的行数」，
-     * 而不是「对账那一刻源表有多少行」。源是活库，抽取期间还在写入——
-     * 实测血气这一轮：抽取耗时 313 秒，源表从 1,537,153 涨到 1,537,183，
-     * 那 30 行新数据的 id 全都大于游标终点，本批<b>永远读不到</b>。
-     * 若分母仍取「插入后重算的总数」，这 30 行就会被记成「去向不明」，
-     * 而它们既没有丢失、也没有被过滤——只是属于下一批。
-     * <p>
-     * 用游标位置给分母定界后，等式变成「游标范围内的行 = 入仓 + 过滤 + 隔离」，
-     * 这是任何时刻都成立的恒等式，不再依赖「抽取瞬间源表不动」这个不成立的前提。
-     */
+    /** 定位本页尾行后按相同的复合游标区间写入，最后返回实际使用的区间上界。 */
     private ChunkedInsert insertInChunksDetailed(StgMapping mapping, String target,
                                                  String source, String batch, String effectiveScope,
                                                  String startAfter)
@@ -1656,7 +1393,7 @@ public class StgExtractor {
         if (!scope.isEmpty()) {
             filter = filter.isEmpty() ? "(" + scope + ")" : filter + " AND (" + scope + ")";
         }
-        // 游标列：默认走 (create_time, id) 复合；LIS 用 check_time 单列。
+        // 默认按 (create_time, id) 翻页，LIS 按 (check_time, id) 翻页。
         // 【为什么默认不再是裸 id】B 院达梦 13 张源表的 id 全是 VARCHAR(128)，
         // 同一列混着 19 位雪花 ID 与 32 位大写 UUID（观测表 9,641,428 + 31 行）。
         // 字典序 'F'(0x46) > '2'(0x32)，MAX(id) 停在 UUID 组，此后新雪花 ID
@@ -1690,56 +1427,44 @@ public class StgExtractor {
             // 字符串常量、以及 p.simple_time 这类已限定的表达式。
             String select = resolveBatch(mapping.selectExpressionList(), batch);
 
+            // 先在本页确定上界。若插入后再查批尾，期间追加的记录会进入对账分母，
+            // 甚至把水位线推到尚未写入的行。写入、下一页下界和对账共用同一位置。
             String orderBy = cursor.orderBy(cursorPrefix);
-            String sql = mysqlDialect
-                    ? "INSERT INTO " + target + " (" + mapping.insertColumnList() + ")"
-                      + " SELECT " + select + " FROM " + fromClause + whereClause
-                      + " ORDER BY " + orderBy + " LIMIT " + chunk
-                    : "INSERT INTO " + target + " (" + mapping.insertColumnList() + ")"
-                      + " SELECT * FROM ("
-                      + "   SELECT " + select + " FROM " + fromClause + whereClause
-                      + "   ORDER BY " + orderBy
-                      + " ) WHERE ROWNUM <= " + chunk;
-
-            // 每批独立连接 + 独立事务：见方法头上方的实测说明
+            String tailSql = cursor.tailSql("SELECT " + orderBy + " FROM " + fromClause + whereClause,
+                    chunk, mysqlDialect);
             int n;
             String nextCursor;
             try (Connection c = researchProvider.get().getConnection()) {
                 c.setAutoCommit(false);
-                try {
-                    try (Statement st = c.createStatement()) {
-                        st.setQueryTimeout(600);
-                        n = st.executeUpdate(sql);
+                try (Statement st = c.createStatement()) {
+                    st.setQueryTimeout(600);
+                    boolean hasPage;
+                    try (ResultSet rs = st.executeQuery(tailSql)) {
+                        hasPage = rs.next();
+                        nextCursor = hasPage ? cursor.read(rs) : null;
                     }
-
-                    // 游标推进：取【本批最后一行的游标】，而不是全表 MAX。
-                    //
-                    // 【这是一个真机才暴露的严重缺陷】原写法取的是
-                    //   SELECT MAX(s.id) FROM 源表 WHERE 过滤条件
-                    // 那是全表最大值。第一轮插入 id 最小的 10 万行后，游标直接跳到全表最大 id，
-                    // 第二轮 WHERE id > 全表最大 → 空集 → 退出。
-                    // 结果是：814,427 行的表只搬了 100,000 行，然后对账报「71 万行去向不明」。
-                    // 若没有对账，这批数据会以「跑成功了」的姿态少掉 88%。
-                    //
-                    // 正确写法：在【同样的 WHERE + ORDER BY + LIMIT】下取本批最后一行的游标。
-                    // 达梦必须三层嵌套（内层排序、中层 ROWNUM 截断、外层倒序取 1），
-                    // 因为 ROWNUM 在 ORDER BY 之前赋值。实测观测表 964 万行/5 万一批，3.1 秒。
-                    //
-                    // 列清单必须与 WHERE 用同一个前缀：JOIN 场景下上级表也有
-                    // create_time，裸列名会报「ambiguous column」。
-                    String tailSql = cursor.tailSql(
-                            "SELECT " + cursor.orderBy(cursorPrefix) + " FROM " + fromClause
-                                    + whereClause,
-                            chunk, mysqlDialect);
-
-                    try (Statement st = c.createStatement()) {
-                        st.setQueryTimeout(600);
-                        try (ResultSet rs = st.executeQuery(tailSql)) {
-                            nextCursor = rs.next() ? cursor.read(rs) : null;
-                        }
+                    if (!hasPage) {
+                        c.commit();
+                        break;
+                    }
+                    if (nextCursor == null || nextCursor.equals(after)) {
+                        throw new SQLException("抽取游标未推进：" + mapping.stgTable());
+                    }
+                    String bounded = whereClause + (whereClause.isEmpty() ? " WHERE " : " AND ")
+                            + cursor.notAfter(cursorPrefix, nextCursor);
+                    // 区间内若有并发补录，最多多读一行以识别溢出，避免截断后越过未装载记录。
+                    long limit = (long) chunk + 1;
+                    String page = "SELECT " + select + " FROM " + fromClause + bounded + " ORDER BY " + orderBy;
+                    String sql = "INSERT INTO " + target + " (" + mapping.insertColumnList() + ") "
+                            + (mysqlDialect ? page + " LIMIT " + limit
+                            : "SELECT * FROM (" + page + ") WHERE ROWNUM <= " + limit);
+                    n = st.executeUpdate(sql);
+                    if (n <= 0 || n > chunk) {
+                        throw new SQLException("抽取期间分页范围发生变化：" + mapping.stgTable()
+                                + "，本页写入 " + n + " 行，上限 " + chunk + "，已停止推进");
                     }
                     c.commit();
-                } catch (SQLException e) {
+                } catch (SQLException | RuntimeException e) {
                     c.rollback();
                     throw e;
                 }
@@ -1747,26 +1472,9 @@ public class StgExtractor {
 
             total += n;
             log.debug("{} 已插入 {} 行（本批 {}）", mapping.stgTable(), total, n);
-
-            // 【单批装完也必须带回游标】
-            //
-            // 原写法在 n < chunk 时直接 break，lastId 保持 null（首轮）——
-            // 游标查询明明返回了 nextId，却没被采纳。
-            // 全量模式要跑很多轮，最后一轮之前的赋值已经生效，缺陷被掩盖；
-            // 增量模式几乎总是单批完成（每次只搬几行到几万行），
-            // 于是 scannedTo 恒为 null：对账进「区间为空」分支报 src=0 → NG，
-            // 水位线推进条件（scannedTo 非空）永不满足 → 增量失效。
-            // 实测（探针）：loaded=3、STG 落库 3 行，scannedTo 却是 null。
             if (n < chunk) {
-                if (nextCursor != null) {
-                    lastId = nextCursor;
-                }
+                lastId = nextCursor;
                 break;
-            }
-            if (nextCursor == null || nextCursor.equals(lastId)) {
-                // 拿不到新游标却继续循环，会每轮重复插 DEFAULT_CHUNK 行直到写满磁盘
-                throw new SQLException("游标未推进（" + mapping.stgTable()
-                        + "，上一游标=" + lastId + "），中止以免死循环");
             }
             lastId = nextCursor;
         }
