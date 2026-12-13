@@ -86,7 +86,7 @@ public class FactLabLoader {
                 if (resumeFrom > 0) {
                     log.info("fact_lab 断点续跑：批次 {} 从源 id > {} 继续", loadBatch, resumeFrom);
                 } else {
-                    long deleted = deleteBatch(c, from, loadBatch);
+                    long deleted = deleteBatch(c, loadBatch);
                     if (deleted > 0) {
                         log.info("fact_lab 清理批次 {} 的旧数据 {} 行", loadBatch, deleted);
                     }
@@ -130,10 +130,7 @@ public class FactLabLoader {
                 } else {
                     log.warn("fact_lab 对账未通过，消费水位线不推进");
                 }
-                // 【清理旧批次，需在 commit 前】理由与三前提详见 {@link BatchRetention}：
-                // 批号按日期生成，而装载只删本批，换批号重跑会让新旧批次
-                // 在表里静默共存（主键含 load_batch，不报错也不冲突），
-                // 查询时同一行被算两遍。
+                // 仅显式全量批次适用历史清理策略，增量批次保留历史。
                 if (tally.loaded > 0 && rec.balanced()) {
                     BatchRetention.purgeOtherBatches(c, db, "fact_lab", loadBatch, mysqlDialect);
                 } else if (tally.loaded > 0) {
@@ -262,7 +259,7 @@ public class FactLabLoader {
      *
      * <p>去掉全部后缀后，无论批号被拼了几层都能匹配上。
      */
-    static String baseBatch(String loadBatch) {
+    public static String baseBatch(String loadBatch) {
         if (loadBatch == null) {
             return null;
         }
@@ -322,7 +319,7 @@ public class FactLabLoader {
 
         Map<String, Long> items = new LinkedHashMap<>();
         String itemSql = "SELECT item_code, id FROM " + db + ".dim_item"
-                + " WHERE source_module = 'lab'";
+                + " WHERE source_module = 'lab' AND del_flag = '0'";
         try (PreparedStatement ps = c.prepareStatement(itemSql);
              ResultSet rs = ps.executeQuery()) {
             while (rs.next()) {
@@ -332,12 +329,12 @@ public class FactLabLoader {
         return new Context(encounters, items);
     }
 
-    private long deleteBatch(Connection c, String fromBatch, String loadBatch)
-            throws SQLException {
-        // 区间 + 分片后缀，与读取范围严格对齐
+    private long deleteBatch(Connection c, String loadBatch) throws SQLException {
+        // STG 读取可能横跨多批，尤其是首次消费。事实行只标记实际写入它的任务批号。
+        // 先前成功批次中未被本次重新映射的业务键必须保留。
         try (PreparedStatement ps = c.prepareStatement(
-                "DELETE FROM " + db + ".fact_lab WHERE " + batchRangePredicate())) {
-            bindBatchRange(ps, 1, fromBatch, loadBatch);
+                "DELETE FROM " + db + ".fact_lab WHERE load_batch = ?")) {
+            ps.setString(1, loadBatch);
             return ps.executeUpdate();
         }
     }

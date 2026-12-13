@@ -36,6 +36,7 @@ function run(home, projects, opts) {
     id, innerHTML: '', textContent: '', hidden: false, value: '',
     children: [], _h: {},
     addEventListener(t, fn) { this._h[t] = fn; },
+    closest() { return this; },
     appendChild(c) { this.children.push(c); },
     querySelector() { return null; },
     querySelectorAll() { return []; },
@@ -175,15 +176,11 @@ function fullProj(x) {
       stepKeys: ['literature', 'pico', 'cohort', 'vars', 'table', 'fig', 'pack'] })] })).els;
   console.log('场景 B：七步已齐');
   check('显示 7/7', B.myWorkList.innerHTML.includes('已确认 7/7 步'));
-  check('说「可以出包交付」', B.myWorkList.innerHTML.includes('7 步已齐，可以出包交付'));
+  check('七步齐全时显示完成状态', B.myWorkList.innerHTML.includes('已完成全部步骤'));
   check('不出现「第 8 步」这种越界编号', !B.myWorkList.innerHTML.includes('第 8 步'));
   check('按钮改成「查看」', B.myWorkList.innerHTML.includes('>查看</a>'));
 
-  // 场景 C：只有已结题的课题（会话给 PI，带上 WRITE 能力）
-  // 空态 CTA 在 v6.4 由能力驱动：判据必须与后端 ApiController.requireWriter
-  // 同源，即 WRITE（PI|RA|ANALYST），而 PROJECT_WRITE 只给 PI。
-  // 故这里必须显式给一个可写的会话，否则测出来的是「VIEWER 的文案」，
-  // 与这条断言的意图（同一份数据、可写用户应被引导去建课题）不符。
+  // 当前服务端创建课题要求 PROJECT_WRITE，旧会话按角色判断。
   const C = (await run(
     { rows: [homeProj({ projectStatus: 'closed', projectCode: 'PRJ-OLD', projectName: '旧课题' })] },
     { rows: [] },
@@ -205,17 +202,14 @@ function fullProj(x) {
   check('只读角色空态说明自己是浏览权限',
     C2.myWorkList.innerHTML.includes('浏览权限'));
 
-  // 场景 C3：RA —— 后端放行他建课题（requireWriter 走 WRITE，PI|RA|ANALYST），
-  // 但 PROJECT_WRITE 只给 PI。若前端拿 PROJECT_WRITE 判 CTA，RA 会看到
-  // 「当前账号是浏览权限」/「浏览全院课题」——而同一屏顶部快捷入口写着
-  // 「新建课题」，点进去其实能建。这正是 v6.4 修掉的那个 Bug 的形状，
-  // 故 capabilities 刻意只给 WRITE、不给 PROJECT_WRITE。
+  // 写研究记录和创建课题使用不同的能力。
   const C3 = (await run(
     { rows: [] }, { rows: [] },
     { session: { role: 'RA', displayName: '王琳',
       capabilities: { WRITE: true, PROJECT_WRITE: false } } })).els;
   console.log('场景 C3：RA，只有 WRITE 没有 PROJECT_WRITE');
-  check('RA 空态给「去新建课题」', C3.myWorkList.innerHTML.includes('去新建课题'));
+  check('RA 空态进入已有课题', C3.myWorkList.innerHTML.includes('查看已有课题')
+    && !C3.myWorkList.innerHTML.includes('去新建课题') && !C3.quickRow.innerHTML.includes('新建课题'));
   check('RA 空态不写「浏览权限」', !C3.myWorkList.innerHTML.includes('浏览权限'));
   check('RA 空态不给「浏览全院课题」', !C3.myWorkList.innerHTML.includes('浏览全院课题'));
 
@@ -225,17 +219,18 @@ function fullProj(x) {
     { session: { role: 'ANALYST', displayName: '陈昊',
       capabilities: { WRITE: true, PROJECT_WRITE: false } } })).els;
   console.log('场景 C4：ANALYST，只有 WRITE 没有 PROJECT_WRITE');
-  check('ANALYST 空态给「去新建课题」', C4.myWorkList.innerHTML.includes('去新建课题'));
+  check('分析员空态进入已有课题', C4.myWorkList.innerHTML.includes('查看已有课题')
+    && !C4.myWorkList.innerHTML.includes('去新建课题'));
   check('ANALYST 空态不写「浏览权限」', !C4.myWorkList.innerHTML.includes('浏览权限'));
 
   // 场景 C5：老会话（没有 capabilities 快照）—— 按角色回落，
-  // 回落范围必须覆盖 requireWriter 放行的三个角色，不能只认 PI。
+  // RA 可参与项目，PI 和管理员可创建课题。
   const C5 = (await run(
     { rows: [] }, { rows: [] },
     { session: { role: 'RA', displayName: '王琳' } })).els;
   console.log('场景 C5：RA，老会话无 capabilities 快照');
-  check('无能力快照时 RA 仍给「去新建课题」',
-    C5.myWorkList.innerHTML.includes('去新建课题'));
+  check('旧会话 RA 可进入已有课题',
+    C5.myWorkList.innerHTML.includes('查看已有课题') && !C5.myWorkList.innerHTML.includes('去新建课题'));
   const C5b = (await run(
     { rows: [] }, { rows: [] },
     { session: { role: 'VIEWER', displayName: '只读' } })).els;
@@ -286,12 +281,21 @@ function fullProj(x) {
   check('区块保持隐藏，不显示半截内容', E.myWork.hidden === true);
   check('概览页其它部分仍在（KPI 请求照发）', !!E.kpisStay);
 
+  const degraded = (await run({ rows: [], degraded: true }, { rows: [] })).els;
+  check('课题接口降级时提示重试，避免误报空列表', degraded.myWork.hidden &&
+    degraded.homeHint.textContent.includes('暂时无法读取'));
+  const unknown = (await run({ rows: [homeProj()] },
+    { rows: [fullProj({ stepsUnavailable: true })] })).els;
+  check('缺少确认记录时能继续课题，进度不显示为零', unknown.myWorkList.innerHTML.includes('>继续</a>') &&
+    !unknown.myWorkList.innerHTML.includes('0/7'));
+
   // 场景 F：课题清单拿到了，但步骤定义（/api/projects）失败
   const F = (await run({ rows: [homeProj({ stage: 'cohort' })] }, 'throw')).els;
   console.log('场景 F：步骤定义接口失败');
   check('列表照常显示', F.myWork.hidden === false && F.myWorkList.innerHTML.includes('测试课题'));
   check('不编造「已确认 0/0 步」', !F.myWorkList.innerHTML.includes('已确认 0/0 步'));
-  check('改为报阶段与最近活动', F.myWorkList.innerHTML.includes('阶段：cohort'));
+  check('用中文说明阶段，进度未知时不编造零步', F.myWorkList.innerHTML.includes('阶段：筛选患者')
+    && !F.myWorkList.innerHTML.includes('已确认 0/7'));
 
   // 场景 G：偏好里隐藏了「我的在研课题」与 KPI
   const G = (await run({ rows: [homeProj()] }, { rows: [fullProj({ stepKeys: ['pico'] })] },
@@ -339,7 +343,7 @@ function fullProj(x) {
       { taskCode: 'C', enabled: '1', paused: '1', registered: true },
       { taskCode: 'D', enabled: '1', paused: '0', registered: false },
     ] },
-    quality: { rules: [{ passed: 900, failed: 100 }, { passed: 90, failed: 10 }] },
+    quality: { rules: [{ passed: 900, failed: 100 }, { passed: 20, failed: 80 }, { passed: 0, failed: 0 }, { note: "未统计" }] },
     unread: { unread: 5, rows: [] },
   });
   console.log('场景 R1：ADMIN');
@@ -358,8 +362,8 @@ function fullProj(x) {
     R1.els.platformGrid.innerHTML.includes('停用 1')
     && R1.els.platformGrid.innerHTML.includes('暂停 1')
     && R1.els.platformGrid.innerHTML.includes('未注册 1'));
-  check('质量块算的是Σ通过/(Σ通过+Σ失败)=90.0%',
-    R1.els.platformGrid.innerHTML.includes('90.0%'));
+  check('质量块取最高单条失败率，空样本和未统计单列',
+    R1.els.platformGrid.innerHTML.includes('80.0%') && R1.els.platformGrid.innerHTML.includes('2 条未判定'));
   check('质量块写明规则条数', R1.els.platformGrid.innerHTML.includes('2 条规则'));
   check('未读块显示未读数', R1.els.platformGrid.innerHTML.includes('5 条'));
   check('ADMIN 确实请求了 /api/etl/control',
@@ -381,7 +385,7 @@ function fullProj(x) {
   check('PI 不显示平台运行态卡', R2.els.platformCard.hidden === true);
   check('PI 绝不请求 /api/etl/control（那是 requireAdmin）',
     R2.calls.indexOf('/api/etl/control') < 0);
-  check('PI 快捷入口含「新建课题」', R2.els.quickRow.innerHTML.includes('新建课题'));
+  check('PI 快捷入口直达新建表单', R2.els.quickRow.innerHTML.includes('新建课题') && R2.els.quickRow.innerHTML.includes('/app/projects?new=1'));
   check('PI 快捷入口含队列与出包',
     R2.els.quickRow.innerHTML.includes('队列检索')
     && R2.els.quickRow.innerHTML.includes('研究包'));
@@ -458,7 +462,7 @@ function fullProj(x) {
     unread: { unread: 0, rows: [] },
   });
   console.log('场景 R7：ADMIN，质量规则为空');
-  check('无规则时通过率显示「—」', R7.els.platformGrid.innerHTML.includes('—'));
+  check('无规则时失败率显示「—」', R7.els.platformGrid.innerHTML.includes('—'));
   check('无规则时绝不显示 0.0%', !R7.els.platformGrid.innerHTML.includes('0.0%'));
 
   console.log('');

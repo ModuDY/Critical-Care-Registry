@@ -105,6 +105,16 @@ public class ApiController {
         return query.trend();
     }
 
+    @GetMapping("/cohort/diagnoses")
+    public Map<String, Object> diagnosisOptions(@RequestParam String q) {
+        return Map.of("items", query.diagnosisOptions(q));
+    }
+
+    @GetMapping("/cohort/source-coverage")
+    public Map<String, Object> sourceCoverage() {
+        return query.sourceCoverage();
+    }
+
     /**
      * 队列检索（T5.2）。
      *
@@ -171,8 +181,8 @@ public class ApiController {
      * {@code /variables/{module}/stats} 单独接口。
      */
     @GetMapping("/variables")
-    public Map<String, Object> variables() {
-        return variables.list();
+    public Map<String, Object> variables(@RequestParam(defaultValue = "false") boolean complete) {
+        return variables.list(complete);
     }
 
     /** 按模块和名称/编码搜索完整的同步变量字典。 */
@@ -693,6 +703,47 @@ public class ApiController {
         return datasets.exactRowCount(table);
     }
 
+    private void requireBuildAccess(jakarta.servlet.http.HttpServletRequest req, String projectCode) {
+        if (access != null) {
+            AuthService.Session current = session(req);
+            if (projectCode == null || projectCode.isBlank()) {
+                if (!"ADMIN".equals(RolePolicy.normalize(current.role()))) {
+                    throw new ResponseStatusException(HttpStatus.FORBIDDEN, "构建数据集必须选择有权限的课题");
+                }
+            } else if (!com.ccr.web.auth.UserService.atLeast(
+                    access.projectAccess(projectCode, current.user(), current.role()), "EXPORT")) {
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN, "无权为该课题构建数据集");
+            }
+        }
+    }
+
+    @PostMapping("/datasets/preview-wide")
+    public Map<String, Object> previewWide(@RequestBody Map<String, Object> body,
+                                           jakarta.servlet.http.HttpServletRequest req) {
+        requireWriter(req);
+        String project = body.get("projectCode") instanceof String p ? p : null;
+        requireBuildAccess(req, project);
+        if (!(body.get("variables") instanceof java.util.List<?> keys)
+                || !(body.get("outputRules") instanceof java.util.List<?> rules)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请选择需要预览的列");
+        }
+        try {
+            var filter = com.ccr.web.cohort.CohortFilterParser.fromBody(body.get("filter"));
+            String batch = project == null || project.isBlank() ? null : projects.cohortBatchOf(project);
+            Map<?, ?> chart = body.get("chart") instanceof Map<?, ?> config ? config : null;
+            String diagnosis = body.get("findDiagnosis") instanceof String word ? word.trim() : "";
+            if ((body.containsKey("chart") && chart == null) || (body.containsKey("findDiagnosis")
+                    && (diagnosis.isEmpty() || chart != null))) throw new IllegalArgumentException("查询模式无效");
+            return builder.queryWide(filter, project, batch, keys, rules,
+                    com.ccr.web.stats.WideScope.parse(body.get("scope"), chart != null),
+                    Integer.parseInt(String.valueOf(body.getOrDefault("page", 1))),
+                    Integer.parseInt(String.valueOf(body.getOrDefault("size", 20))), diagnosis, chart,
+                    body.get("previewKey") instanceof String key ? key : null);
+        } catch (IllegalArgumentException | com.ccr.web.cohort.CohortFilterParser.InvalidFilterException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage(), e);
+        }
+    }
+
     /**
      * 从队列条件构建数据集宽表。
      *
@@ -716,17 +767,7 @@ public class ApiController {
         String name = body.get("datasetName") instanceof String s ? s : null;
         String projectCode = body.get("projectCode") instanceof String p ? p : null;
         String description = body.get("description") instanceof String d ? d : null;
-        if (access != null) {
-            AuthService.Session current = session(req);
-            if (projectCode == null || projectCode.isBlank()) {
-                if (!"ADMIN".equals(RolePolicy.normalize(current.role()))) {
-                    throw new ResponseStatusException(HttpStatus.FORBIDDEN, "构建数据集必须选择有权限的课题");
-                }
-            } else if (!com.ccr.web.auth.UserService.atLeast(
-                    access.projectAccess(projectCode, current.user(), current.role()), "EXPORT")) {
-                throw new ResponseStatusException(HttpStatus.FORBIDDEN, "无权为该课题构建数据集");
-            }
-        }
+        requireBuildAccess(req, projectCode);
 
         com.ccr.web.cohort.CohortFilter filter =
                 com.ccr.web.cohort.CohortFilterParser.fromBody(body.get("filter"));
@@ -734,7 +775,48 @@ public class ApiController {
         // 与「课题存在但没记批次」，两者的提示文案不同
         String projectBatch = projectCode == null || projectCode.isBlank()
                 ? null : projects.cohortBatchOf(projectCode);
-        return builder.build(name, projectCode, filter, description, projectBatch);
+        if (body.containsKey("scope") && !body.containsKey("outputRules")) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "自选范围须先预览");
+        }
+        if (!body.containsKey("variables")) {
+            if (body.containsKey("groupBy") || body.containsKey("expectedFingerprint") || body.containsKey("outputRules")) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "冻结基线表需要明确选择变量");
+            }
+            return builder.build(name, projectCode, filter, description, projectBatch);
+        }
+        if (!(body.get("variables") instanceof java.util.List<?> keys)
+                || !(body.getOrDefault("groupBy", "") instanceof String group)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "变量清单或分组格式错误");
+        }
+        String expected = null;
+        if (body.containsKey("expectedFingerprint")) {
+            if (!(body.get("expectedFingerprint") instanceof String fp) || !fp.matches("[0-9a-f]{64}")) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "缺少有效的预览摘要");
+            }
+            expected = fp;
+        }
+        try {
+            var freeze = new DatasetBuilderService.FreezeRequest(keys, group, expected, session(req).user());
+            if (body.containsKey("outputRules") || body.containsKey("previewKey")) {
+                if (!(body.get("outputRules") instanceof java.util.List<?> rules)
+                        || !(body.get("previewKey") instanceof String key) || !key.matches("[a-f0-9]{64}")
+                        || !group.isBlank() || expected != null) {
+                    throw new IllegalArgumentException("请先预览所选宽表列");
+                }
+                freeze = new DatasetBuilderService.FreezeRequest(keys, "", null, session(req).user(), rules, key,
+                        com.ccr.web.stats.WideScope.parse(body.get("scope"), true));
+            }
+            return builder.build(name, projectCode, filter, description, projectBatch, freeze);
+        } catch (IllegalArgumentException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage(), e);
+        }
+    }
+
+    @GetMapping("/datasets/{code}/baseline")
+    public Map<String, Object> frozenBaseline(@PathVariable String code,
+                                               jakarta.servlet.http.HttpServletRequest req) {
+        requireDatasetLevel(req, code, "READ");
+        return builder.frozenBaseline(code);
     }
 
     /** 预览数据集前若干行，不必下载就能确认列与值是否正确 */
@@ -897,6 +979,35 @@ public class ApiController {
         exporter.completeAudit(exportCode, rows, counter.bytes());
     }
 
+    @PostMapping("/datasets/workbook")
+    public void exportWorkbook(@RequestParam java.util.List<String> codes,
+                               @RequestParam(defaultValue = "false") boolean split,
+                               @RequestParam String recipient, @RequestParam String purpose,
+                               jakarta.servlet.http.HttpServletRequest req,
+                               jakarta.servlet.http.HttpServletResponse resp) throws java.io.IOException {
+        requireWriter(req);
+        if (codes.isEmpty() || codes.size() > 12 || codes.stream().anyMatch(String::isBlank)
+                || codes.stream().distinct().count() != codes.size()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请选择 1–12 个不同的数据集");
+        }
+        for (String code : codes) requireDatasetLevel(req, code, "EXPORT");
+        try {
+            var book = exporter.prepareWorkbook(codes, split, recipient, purpose);
+            exporter.auditWorkbook(book, recipient, purpose, session(req).user(), clientIp(req));
+            resp.setContentType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+            resp.setHeader("Content-Disposition", "attachment; filename=\"" + book.id() + ".xlsx\"");
+            resp.setHeader("X-Export-Code", book.id());
+            var counter = new ByteCounter(resp.getOutputStream());
+            var counts = exporter.writeWorkbook(book, counter);
+            int index = 0;
+            for (String code : codes) exporter.completeAudit(book.id() + "-" + (++index), counts.get(code), counter.bytes());
+        } catch (ExportService.ExportException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
+        } catch (java.sql.SQLException e) {
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "工作簿导出失败，请核对数据集与审计记录", e);
+        }
+    }
+
     /** 客户端 IP。取 X-Forwarded-For 首段：本系统常部署在反向代理后 */
     private static String clientIp(jakarta.servlet.http.HttpServletRequest req) {
         String xff = req.getHeader("X-Forwarded-For");
@@ -1029,6 +1140,31 @@ public class ApiController {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "未登录或会话已过期");
         }
         return s;
+    }
+
+    @GetMapping("/quality/history-gaps")
+    public Map<String, Object> historyGaps(@RequestParam(defaultValue = "lab") String module,
+                                           @RequestParam(defaultValue = "earliest") String position) {
+        try {
+            return query.historyGaps(module, position);
+        } catch (IllegalArgumentException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
+        }
+    }
+
+    @GetMapping("/quality/lab-review")
+    public Map<String, Object> labCoverageReview() {
+        return query.labCoverageReview();
+    }
+
+    @GetMapping("/quality/pipeline")
+    public Map<String, Object> qualityPipeline() {
+        return query.qualityPipeline();
+    }
+
+    @GetMapping("/quality/coverage")
+    public Map<String, Object> qualityCoverage() {
+        return query.sourceCoverage(true);
     }
 
     @GetMapping("/quality")

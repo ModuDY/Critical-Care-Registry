@@ -180,7 +180,7 @@ async function run() {
   const detailCall = calls.filter((p) => p.indexOf('/detail') > 0).pop();
   ok('点开后发出 detail 请求', !!detailCall, calls.join(' | '));
   ok('detail 请求带变量编码', !!detailCall && detailCall.indexOf('code=SOFA') > 0, detailCall);
-  ok('detail 请求带当前口径 filter', !!detailCall && detailCall.indexOf('filter=') > 0, detailCall);
+  ok('课题口径只传编码，避免显式 filter 覆盖服务器保存的批次', !!detailCall && !detailCall.includes('filter='), detailCall);
   // 条件来自课题快照 → 必须带 projectCode（后端据此钉住该课题的派生批次）。
   // 少了它，这行数字与页面声称的批次就不是同一批人。
   ok('条件来自课题快照时必须带 projectCode',

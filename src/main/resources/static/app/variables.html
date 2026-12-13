@@ -5,12 +5,13 @@
     <meta name="color-scheme" content="dark">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <!-- 首帧底色兜底：app.css 未到达时，浏览器要能凭这一条把画布直接画成品牌深色。
-         位置必须在 <link rel=stylesheet> 之前。颜色写死为字面量 #0B1118：
+         位置必须在 <link rel=stylesheet> 之前。颜色写死为字面量 #19191B：
          :root{--canvas} 定义在 app.css 里，文件没到时变量根本不存在，写 var() 无意义。
          改色时须同步 app.css 的 --canvas 与此处全部页面，tools/check-inline-canvas.js 会拦住不一致。 -->
-    <style>html{background-color:#0B1118;color-scheme:dark}</style>
-    <title>变量字典 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=7.2">
+    <style>html{background-color:#19191B;color-scheme:dark}</style>
+    <title>选择研究变量 · 重症科研数据平台</title>
+    <link rel="stylesheet" href="/css/app.css?v=7.11">
+    <script src="/js/app.js?v=7.12"></script>
 </head>
 <body>
 
@@ -18,9 +19,7 @@
     <main class="main">
         <div class="page-head">
             <div>
-                <div class="eyebrow">方法学</div>
-                <h1 class="page-title">变量字典</h1>
-                <p class="page-desc">变量定义与字段覆盖率。</p>
+                <h1 class="page-title">选择研究变量</h1>
             </div>
             <!-- 带 ?code= 进来时（从课题工作台第 3 步），这里补一个回工作台的出口。
                  从主导航直接进来时它是空的，页面与升级前完全一致。 -->
@@ -31,8 +30,47 @@
 
         <div id="noticeSlot"></div>
 
-        <div class="kpis" id="kpis"></div>
-        <div id="kpiNote"></div>
+        <details class="catalog-summary">
+                <summary>变量概况</summary>
+            <div class="kpis" id="kpis"></div>
+            <div id="kpiNote"></div>
+        </details>
+
+        <section class="card" id="catalogCard">
+            <h2 class="card-title">
+                查找指标
+                <span class="count" id="vFilterInfo"></span>
+            </h2>
+
+                <p class="catalog-tip">年龄、性别和停留时间可在<a id="basicIndicators" href="/app/baseline">基线表</a>中选择。</p>
+            <div class="v-toolbar">
+                <input id="vSearch" type="text" class="form-input" placeholder="输入名称或编码，例如肌酐、体温" aria-label="搜索变量">
+                <select id="vModule" class="form-input v-select" aria-label="筛选来源模块">
+                    <option value="">全部模块</option>
+                </select>
+                <label class="only-picked"><input type="checkbox" id="onlyPicked"> 只看已选 <b id="pickCount">0</b></label>
+                <button class="link-btn" type="button" id="clearPicks" disabled>清空选择</button>
+                <a class="link-btn" href="#pickedPanel" id="goPicked" hidden>查看已选指标</a>
+            </div>
+            <section id="pickedPanel" tabindex="-1" aria-label="已选指标" hidden>
+                <div class="pick-heading">
+                    <strong>已选指标</strong>
+                    <button type="button" id="checkPicked" class="btn btn-sm">核对覆盖率</button>
+                    <button type="button" id="savePicked" class="btn btn-sm" hidden>保存到课题</button>
+                    <a id="openBaseline" class="btn btn-primary btn-sm" hidden>下一步 · 生成基线表</a>
+                </div>
+                <details class="pick-help">
+                    <summary>多次测量时，怎样选取一个值？</summary>
+                    <p>例如，想统计入科后 24 小时内的最高体温，可选「最大值」和「入科后 24 小时」。选「记录数」会统计这段时间内有几条记录。</p>
+                    <p>「仅核对覆盖率」可以查看有记录的比例。要在基线表里分析这项指标，请选择取值方式和时间范围。</p>
+                    <p>统计包含时间范围的结束时刻，最晚到出科。只统计单位一致的数值，检验结果中带比较符的数值会排除。</p>
+                </details>
+                <div id="pickedList"></div>
+                <div id="analysisNote" hidden></div>
+                <div class="hint" id="pickStatus" role="status"></div>
+            </section>
+            <div id="groupSlot"></div>
+        </section>
 
         <!-- 构成概览：模块分布 + 类型构成。
              清单有几百到几千行，逐行扫读看不出「药品占了九成」；
@@ -40,7 +78,7 @@
         <section class="card" id="varChartCard" hidden>
             <h2 class="card-title">
                 构成概览
-                <span class="count">与下方清单同一份数据</span>
+                <span class="count">全字典 · 不受搜索和勾选影响</span>
             </h2>
             <div class="v-charts">
                 <div>
@@ -52,22 +90,6 @@
                     <div class="chart-wrap v-chart"><canvas id="typeChart"></canvas></div>
                 </div>
             </div>
-        </section>
-
-        <section class="card" style="margin-top:40px">
-            <h2 class="card-title">
-                变量清单
-                <span class="count" id="vFilterInfo"></span>
-            </h2>
-
-            <div class="v-toolbar">
-                <input id="vSearch" type="text" class="form-input" placeholder="按变量名或编码筛选">
-                <select id="vModule" class="form-input v-select">
-                    <option value="">全部模块</option>
-                </select>
-            </div>
-
-            <div id="groupSlot"></div>
         </section>
 
         <!-- 变量定义（覆盖层）------------------------------------------------
@@ -164,7 +186,9 @@
         gap: 18px 28px;
         align-items: start;
     }
+    .v-charts > div { min-width: 0; }
     .v-chart { height: 240px; }
+    .v-chart canvas { max-width: 100%; }
     .v-chart-t {
         font-size: 12px;
         color: var(--sub);
@@ -175,7 +199,73 @@
     }
 
     /* 筛选栏：输入框吃掉剩余宽度，下拉定宽。两者高度一致、基线对齐。 */
+    #catalogCard { margin-top:16px; overflow:visible; }
+    .catalog-summary summary, .pick-help summary { color:var(--ink-2); font-size:14px; cursor:pointer; }
+    .catalog-summary summary { margin-top:12px; }
+    .catalog-tip, .pick-help p, #pickStatus { font-size:14px; line-height:1.7; color:var(--ink-2); margin:8px 0; }
+    .pick-help { margin:12px 0; }
+    #goPicked { margin-left:auto; white-space:nowrap; }
+    #pickedPanel { scroll-margin-top:150px; }
+    #catalogCard .v-toolbar { position:sticky; top:var(--top-h); z-index:4; background:var(--surface); padding:10px 0; }
+    #catalogCard .v-toolbar .form-input { height:38px; font-size:14px; }
+    #catalogCard .v-toolbar input.form-input { flex:1 1 260px; max-width:410px; }
+    #catalogCard .v-toolbar .v-select { flex:0 1 165px; }
+    #catalogCard .v-name { background:none; padding:0; border:none; color:var(--ink); cursor:pointer; font:inherit; text-align:left; }
+    #catalogCard .v-name:hover { color:var(--accent); text-decoration:underline; }
+    #catalogCard .var-row .v-pick { width:18px; height:18px; cursor:pointer; }
+    @media(max-width:760px) {
+        #catalogCard .v-toolbar { position:static; }
+        #catalogCard .v-toolbar input.form-input { flex:1 1 100%; max-width:none; }
+        #catalogCard .v-toolbar .v-select { flex:1 1 100%; }
+        #catalogCard .v-toolbar .form-input, #pickedPanel .btn, #pickedPanel select { min-height:44px; }
+        #catalogCard .var-table { min-width:0; table-layout:auto; }
+        .var-table tr.var-row, .var-table thead tr { display:grid; grid-template-columns:minmax(0,1fr) minmax(80px,auto); gap:4px 8px; padding:10px 0; }
+        #catalogCard .var-table :is(td,th) { padding:3px 0; width:auto !important; min-width:0; white-space:normal; overflow-wrap:anywhere; border:none; }
+        .var-table thead tr { display:none; }
+        .var-table tbody, .var-table tr.var-detail, .var-table tr.var-detail td { display:block; }
+        .var-table tr.var-row { border-top:1px solid var(--line); }
+        .var-row td:first-child { grid-column:1/-1; }
+        .var-row td:nth-child(2)::before { content:"编码　"; }
+        .var-row td:nth-child(4)::before { content:"单位　"; }
+        .var-row td:nth-child(5)::before { content:"参考区间　"; }
+        .var-row td:nth-child(6)::before { content:"方向　"; }
+        .var-row td:not(:first-child) { font-size:12px; color:var(--sub); }
+    }
+    .only-picked { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+    .only-picked b { color: var(--accent); }
+    #pickedPanel { background: var(--surface-2); padding: 14px; border-radius: var(--r); margin-top: 14px; }
+    .pick-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; font-size: 14px; }
+    .pick-heading strong { margin-right: auto; }
+    #pickedList { margin: 12px 0 8px; }
+    .pick-row {
+        display: grid; align-items: center;
+        grid-template-columns: minmax(150px, 1.4fr) minmax(110px, 1fr) minmax(134px, .9fr) minmax(136px, .95fr) 30px;
+        gap: 14px; padding: 12px 0; border-top: 1px solid var(--line);
+        font-size: 14px; line-height: 1.5; overflow-wrap: anywhere;
+    }
+    .pick-row small, .pick-row label { display: block; font-size: 12px; color: var(--sub); }
+    .pick-row .field { margin: 0; min-width: 0; }
+    .pick-row .field select { font-size: 13px; padding-block: 6px; margin-top: 4px; }
+    .pick-row .field label { margin: 0; }
+    .pick-row button { min-width: 30px; min-height: 32px; font-size: 19px; color: var(--sub); }
+    .pick-row button:hover { color: var(--bad-text); }
+    #analysisNote { font-size: 13px; line-height: 1.7; color: var(--text-2); margin-bottom: 6px; }
+    @media (max-width: 1130px) {
+        .pick-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 30px; gap: 8px 12px; }
+        .pick-row button { grid-area: 1 / 3; }
+    }
+    @media (max-width: 520px) {
+        .pick-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); position: relative; gap: 8px; }
+        .pick-row > div:first-child { grid-column: 1 / -1; padding-right: 32px; }
+        .pick-row > .coverage { grid-column: 1 / -1; }
+        .pick-row .coverage small { display: inline; margin-right: 6px; }
+        .pick-row button { position: absolute; top: 8px; right: 0; grid-area: auto; }
+    }
+    .var-table { min-width: 824px; }
+    .v-pick { margin: 0 9px 0 0; width: 16px; height: 16px; vertical-align: middle; accent-color: var(--accent); }
+    .var-row:has(:checked) td { background: var(--accent-tint-2); }
     .v-toolbar {
+        flex-wrap: wrap;
         display: flex;
         align-items: center;
         gap: 10px;
@@ -189,6 +279,7 @@
     /* 模块分组：组头是一条跨栏的细线 + 组名 + 三项计数 + 覆盖率入口。
        组与组之间 40px，组内行距 0（表格自己带行高）。 */
     .v-group { margin-top: 34px; }
+    .v-more { display: block; margin: 12px auto 0; padding: 8px; }
     .v-group:first-of-type { margin-top: 22px; }
 
     .v-group-head {
@@ -339,7 +430,6 @@
 </style>
 
 <script src="/js/vendor/chart.umd.js?v=4.7"></script>
-<script src="/js/app.js?v=7.4"></script>
 <script>
     (function () {
         /** 全量数据。前端本地筛选，不再发请求 —— dim_item 只有几百到两千行 */
@@ -357,6 +447,277 @@
         var openKey = null;
         /** 从 ?code= 带进来的课题编码；空串表示本页作为独立工具打开，不落库 */
         var projectCode = '';
+        var visibleCounts = new Map();
+        var pageSize = 100;
+        var selected = new Map();
+        var catalog = new Map();
+        var rules = new Map();
+        var savedRules = '';
+        var windows = [6, 12, 24, 48, 72].map(hours => [hours, '入科后 ' + hours + ' 小时']);
+        windows.push([0, 'ICU 停留全程']);
+        var scopeRevision = 0;
+        var checkingSelection = false;
+        var canRecord = false;
+        var recordedSelection = false;
+        var pendingStats = new Map();
+
+        function evidenceFor(entry) {
+            var stats = STATS[entry.module];
+            if (!entry.supported || !stats || stats.error || stats.unsupported || !(stats.baseCount > 0)) return null;
+            if (CCR.ctx.scopeProjectCode() && (stats.scopeSource !== 'project'
+                    || (stats.snapshotBatch || '') !== (CCR.ctx.get().snapshotBatch || ''))) return null;
+            var item = (stats.items || []).find(row => row.code === entry.code);
+            if (!item || item.notCounted || !Number.isSafeInteger(item.covered)
+                    || item.covered < 0 || item.covered > stats.baseCount || pendingStats.has(entry.module)) return null;
+            return {
+                module: entry.module, code: entry.code, unit: entry.unit || '',
+                analysis: rules.get(entry.key),
+                covered: item.covered, baseCount: stats.baseCount, baseLabel: stats.baseLabel,
+                snapshotBatch: stats.snapshotBatch || null, scopeSource: stats.scopeSource || ''
+            };
+        }
+
+        function methodsFor(entry) {
+            if (!['lab', 'observe', 'drug', 'abs', 'io'].includes(entry.module)) return [];
+            var methods = [['COUNT', entry.module === 'drug' ? '执行记录数' : '记录数']];
+            if (entry.module !== 'drug' && entry.sourceUnit && entry.type !== '文本') {
+                methods.unshift(['MAX', '最大值'], ['MIN', '最小值'], ['AVG', '均值'], ['MEDIAN', '中位数']);
+            }
+            return methods;
+        }
+
+        function ruleSignature() {
+            return JSON.stringify(Array.from(selected.keys(), key => [key, rules.get(key)]));
+        }
+
+        function renderRule(entry, description) {
+            var rule = rules.get(entry.key);
+            var active = canRecord && CCR.ctx.scopeProjectCode() && !checkingSelection;
+            var methods = methodsFor(entry);
+            var label = entry.name + ' ' + entry.code;
+            var unit = entry.sourceUnit && entry.module !== 'drug' ? ' · ' + entry.sourceUnit : '';
+            var methodOptions = [['', '仅核对覆盖率']].concat(methods);
+            return '<div class="pick-row" data-key="' + esc(entry.key) + '"><div>' + esc(entry.name)
+                + '<small>' + esc(entry.source + ' · ' + entry.code + unit) + '</small></div>'
+                + '<div class="coverage"><small>有记录的比例</small>' + esc(description) + '</div>'
+                + '<div class="field"><label>取值方式<select data-rule="aggregation" aria-label="' + esc(label)
+                + ' 取值方式"' + (active && methods.length ? '' : ' disabled') + '>'
+                + methodOptions.map(([value, text]) => '<option value="' + value + '"'
+                    + (rule?.aggregation === value ? ' selected' : '') + '>' + text + '</option>').join('')
+                + '</select></label></div>'
+                + '<div class="field"><label>统计时间范围<select data-rule="hours" aria-label="' + esc(label)
+                + ' 统计时间范围"' + (active && rule ? '' : ' disabled') + '>'
+                + (rule ? windows.map(([hours, text]) => '<option value="' + hours + '"'
+                    + (hours === rule.hours ? ' selected' : '') + '>' + text + '</option>').join('')
+                    : '<option>未设置</option>')
+                + '</select></label></div>'
+                + '<button type="button" class="link-btn" data-remove-pick="' + esc(entry.key)
+                + '" aria-label="移除' + esc(label) + '">×</button></div>';
+        }
+
+        function renderSelection(message) {
+            var entries = Array.from(selected.values());
+            var modules = new Set(entries.filter(v => v.supported).map(v => v.module));
+            var verified = 0;
+            document.getElementById('pickCount').textContent = entries.length;
+            document.getElementById('clearPicks').disabled = !entries.length;
+            document.getElementById('pickedPanel').hidden = !entries.length;
+            document.getElementById('goPicked').hidden = !entries.length;
+            document.getElementById('pickedList').innerHTML = entries.map(function (entry) {
+                var evidence = evidenceFor(entry);
+                var description = entry.supported ? '待核对' : '暂不支持统计';
+                if (evidence) {
+                    verified++;
+                    description = (evidence.covered / evidence.baseCount * 100).toFixed(1) + '% · '
+                        + CCR.n(evidence.covered) + ' / ' + CCR.n(evidence.baseCount) + ' ' + (evidence.baseLabel || '条记录');
+                }
+                return renderRule(entry, description);
+            }).join('');
+            var count = rules.size;
+            var notice = document.getElementById('analysisNote');
+            notice.hidden = !count;
+            notice.textContent = '已配置 ' + count + ' / 12 项分析指标。覆盖率按原始记录计算，基线表会按所选时间范围重新统计。';
+            var link = document.getElementById('openBaseline');
+            const scoped = !!CCR.ctx.scopeProjectCode();
+            const saved = scoped && recordedSelection && savedRules === ruleSignature();
+            link.hidden = !saved;
+            document.getElementById('nextSlot').hidden = recordedSelection && !saved;
+            link.href = '/app/baseline?code=' + encodeURIComponent(projectCode);
+            var check = document.getElementById('checkPicked');
+            check.disabled = checkingSelection || !modules.size;
+            check.textContent = checkingSelection ? '核对中…' : '核对覆盖率';
+            var save = document.getElementById('savePicked');
+            save.hidden = !canRecord || !CCR.ctx.scopeProjectCode();
+            save.textContent = count ? (recordedSelection ? '更新课题变量' : '保存到课题') : '仅保存覆盖率';
+            save.disabled = checkingSelection || !entries.length || verified !== entries.length || count > 12;
+            document.querySelectorAll('[data-mark-step]').forEach(function (button) {
+                button.hidden = entries.length > 0;
+            });
+            check.className = saved || (!save.hidden && !save.disabled) ? 'btn btn-sm' : 'btn btn-primary btn-sm';
+            save.className = !save.disabled && !saved ? 'btn btn-primary btn-sm' : 'btn btn-sm';
+            var hint = '已核对 ' + verified + ' / ' + entries.length + ' 项。';
+            const unsupported = entries.filter(entry => !entry.supported);
+            const failed = entries.find(entry => STATS[entry.module]?.error);
+            if (checkingSelection) hint = '正在核对所选指标…';
+            else if (unsupported.length) hint += '「' + unsupported.map(v => v.name).join('、') + '」暂不支持核对，请移除后再保存。';
+            else if (failed) hint += '「' + failed.name + '」核对失败，请刷新页面后重试。';
+            else if (!scoped) hint += '当前可以查看数据。请从已保存队列的课题进入，保存所选指标。';
+            else if (!canRecord) hint += '当前账号可查看覆盖率。';
+            else if (count > 12) hint += '最多配置 12 项，请将多出的指标改为仅核对覆盖率。';
+            else if (saved) hint = count ? '课题已保存这份清单。可继续生成基线表。' : '已保存覆盖率，基线表中可直接选择基础指标。';
+            else if (verified < entries.length) hint += '点「核对覆盖率」，查看有多少记录可用。';
+            else if (!count) hint += '当前仅保存覆盖率。要在基线表中使用这些指标，请先选择取值方式。';
+            else hint += '核对取值方式和时间范围后，点「' + save.textContent + '」。';
+            document.getElementById('pickStatus').textContent = message || hint;
+        }
+
+        async function restoreSelection() {
+            if (!projectCode) return;
+            try {
+                var response = await CCR.api('/api/projects/' + encodeURIComponent(projectCode) + '/steps');
+                if (response.error || response.degraded) throw new Error();
+                var step = (response.rows || []).find(row => row.stepKey === 'vars' && row.doneAt);
+                if (!step?.evidence) return;
+                var saved = JSON.parse(step.evidence);
+                if (!Array.isArray(saved.selected)) return;
+                recordedSelection = true;
+                let needsReview = false;
+                saved.selected.forEach(function (item) {
+                    var key = item.module + '|' + item.code;
+                    var entry = catalog.get(key);
+                    if (!entry) return;
+                    selected.set(key, entry);
+                    var rule = item.analysis;
+                    if (!rule) return;
+                    if (methodsFor(entry).some(([value]) => value === rule.aggregation)
+                            && windows.some(([hours]) => hours === rule.hours)
+                            && (rule.aggregation === 'COUNT' || rule.unit === entry.sourceUnit)) {
+                        rules.set(key, rule);
+                    } else {
+                        needsReview = true;
+                        document.getElementById('noticeSlot').appendChild(CCR.warnNotice(
+                            esc(entry.name) + ' 的取值规则或单位已变化，请重新选择取值方式。'));
+                    }
+                });
+                if (!needsReview && saved.selected.length === selected.size) savedRules = ruleSignature();
+                if (saved.selected.length !== selected.size) {
+                    document.getElementById('noticeSlot').appendChild(CCR.warnNotice('部分已记录变量在当前字典中找不到，请核对编码。'));
+                }
+            } catch (e) {
+                canRecord = false;
+                document.getElementById('noticeSlot').appendChild(CCR.warnNotice('未能读取已有变量清单，请刷新后再记录。'));
+            }
+        }
+
+        function bindSelection() {
+            document.getElementById('onlyPicked').addEventListener('change', resetResults);
+            document.getElementById('groupSlot').addEventListener('click', function (event) {
+                var button = event.target.closest('[data-show-more]');
+                if (!button) return;
+                var module = button.dataset.showMore;
+                var limit = visibleCounts.get(module) || pageSize;
+                visibleCounts.set(module, limit + pageSize);
+                renderGroups();
+                var rows = document.querySelectorAll('tr.var-row');
+                var next = Array.from(rows).filter(r => r.dataset.module === module)[limit];
+                next?.querySelector('.v-pick')?.focus({ preventScroll: true });
+            });
+            document.getElementById('clearPicks').addEventListener('click', function () {
+                selected.clear();
+                rules.clear();
+                document.getElementById('onlyPicked').checked = false;
+                renderGroups();
+            });
+            document.getElementById('pickedList').addEventListener('change', function (event) {
+                var control = event.target;
+                if (!control.dataset.rule) return;
+                var key = control.closest('.pick-row').dataset.key;
+                var entry = selected.get(key);
+                var rule = rules.get(key);
+                if (control.dataset.rule === 'hours') {
+                    rule.hours = Number(control.value);
+                } else if (!control.value) {
+                    rules.delete(key);
+                } else {
+                    rules.set(key, { aggregation: control.value, hours: rule?.hours ?? 24,
+                        unit: control.value === 'COUNT' ? '' : entry.sourceUnit });
+                }
+                renderSelection();
+                var row = Array.from(document.querySelectorAll('.pick-row')).find(el => el.dataset.key === key);
+                row?.querySelector('[data-rule="' + control.dataset.rule + '"]').focus({ preventScroll: true });
+            });
+            document.getElementById('pickedList').addEventListener('click', function (event) {
+                var button = event.target.closest('[data-remove-pick]');
+                if (!button) return;
+                selected.delete(button.dataset.removePick);
+                rules.delete(button.dataset.removePick);
+                if (!selected.size) document.getElementById('onlyPicked').checked = false;
+                renderGroups();
+            });
+            document.getElementById('groupSlot').addEventListener('change', function (event) {
+                if (!event.target.matches('.v-pick')) return;
+                var key = event.target.value;
+                if (event.target.checked) {
+                    selected.set(key, catalog.get(key));
+                } else {
+                    selected.delete(key);
+                    rules.delete(key);
+                }
+                if (document.getElementById('onlyPicked').checked) {
+                    if (!selected.size) document.getElementById('onlyPicked').checked = false;
+                    renderGroups();
+                } else renderSelection();
+            });
+            document.getElementById('checkPicked').addEventListener('click', async function () {
+                var revision = scopeRevision;
+                checkingSelection = true;
+                renderSelection();
+                try {
+                    var modules = new Set(Array.from(selected.values()).filter(v => v.supported).map(v => v.module));
+                    for (var module of modules) {
+                        if (revision !== scopeRevision) break;
+                        await loadStats(module, null);
+                    }
+                } finally {
+                    checkingSelection = false;
+                    renderGroups();
+                }
+            });
+            document.getElementById('savePicked').addEventListener('click', async function () {
+                var evidence = Array.from(selected.values(), evidenceFor);
+                if (!canRecord || checkingSelection || rules.size > 12 || !evidence.length ||
+                        evidence.includes(null) || !CCR.ctx.scopeProjectCode()) return;
+                var signature = ruleSignature();
+                var body = JSON.stringify({ selected: evidence, items: evidence.length });
+                if (new TextEncoder().encode(body).length > 65535) {
+                    renderSelection('清单过长，请缩小选择范围后重试。');
+                    return;
+                }
+                if (recordedSelection && !confirm('本次选择将替换课题上次记录的变量清单和覆盖率，确认更新？')) return;
+                checkingSelection = true;
+                renderSelection('正在记录课题变量…');
+                var message;
+                try {
+                    var result = await CCR.api('/api/projects/' + encodeURIComponent(projectCode) + '/steps/vars', {
+                        method: 'POST', headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ evidence: body, note: '' })
+                    });
+                    if (result.error || result.ok === false) throw new Error(result.error || result.message);
+                    recordedSelection = true;
+                    savedRules = signature;
+                    CCR.nextStepBar({ slot: document.getElementById('nextSlot'), code: projectCode,
+                        stepKey: 'vars', done: true });
+                    message = '已保存 ' + evidence.length + ' 项指标的覆盖率，其中 ' +
+                        evidence.filter(item => item.analysis).length + ' 项可在基线表中使用。' +
+                        (signature !== ruleSignature() ? '最新选择尚未保存。' : '');
+                } catch (e) {
+                    message = '变量清单记录失败。' + e.message;
+                } finally {
+                    checkingSelection = false;
+                    renderSelection(message);
+                }
+            });
+        }
 
         // 课题编码不再自己读 URL：统一由 CCR.ctx.load() 解析（含 ?scope=all 的
         // 「保留编码但忽略快照」那条规则），本页只保存它，用于请求与页头。
@@ -374,7 +735,8 @@
                 var link = document.createElement('a');
                 link.className = 'btn';
                 link.href = '/app/workspace?code=' + encodeURIComponent(st.code);
-                link.textContent = '回工作台';
+                document.getElementById('basicIndicators').href = '/app/baseline' + location.search;
+                link.textContent = '返回课题工作台';
                 document.getElementById('pageActions').appendChild(link);
                 // 底部的下一步条：done 传 undefined 而不是 false——
                 // 这一页进来就自动算了覆盖率，但「看过一遍」不等于「核过」，
@@ -394,6 +756,10 @@
                  * 两个数并排，读者只会得出「数据自相矛盾」。
                  */
                 rerun: function () {
+                    scopeRevision++;
+                    pendingStats.clear();
+                    STATS = {};
+                    renderGroups();
                     reloadLoadedModules();
                     // 单变量的取值分布同样按口径算。不清掉的话，页面上会留着
                     // 「有值 68%（全库）」与口径条上的「本课题 523 例」并排——
@@ -431,25 +797,12 @@
             ensureDetail(parts[0], parts[1]);
         }
 
-        /**
-         * 口径查询串：{@code filter} 与 {@code projectCode}。
-         *
-         * <p>抽出来是因为这条判断已经在本页两处用到（覆盖率与单变量分布），
-         * 而它有两处容易写错的地方：<b>projectCode 只能在条件确实来自课题快照时才带</b>
-         * （否则会拿这个课题的派生批次去筛另一组条件），且两者必须同时出现。
-         * 复制一份就一定会漂移，而漂移的表现是「同一页上两个数用了两套口径」。
-         */
+        // scopeArg 优先解析显式 filter。课题口径只传编码，让服务端取同一课题的条件和批次。
         function scopeQs() {
-            var qs = [];
-            var filter = CCR.ctx.effectiveFilter();
-            if (filter) {
-                qs.push('filter=' + encodeURIComponent(filter));
-            }
             var scoped = CCR.ctx.scopeProjectCode();
-            if (scoped) {
-                qs.push('projectCode=' + encodeURIComponent(scoped));
-            }
-            return qs;
+            if (scoped) return ['projectCode=' + encodeURIComponent(scoped)];
+            var filter = CCR.ctx.effectiveFilter();
+            return filter ? ['filter=' + encodeURIComponent(filter)] : [];
         }
 
         /**
@@ -463,6 +816,7 @@
          * 抛出去只会变成一个没人接的 promise。
          */
         async function ensureDetail(module, code) {
+            var revision = scopeRevision;
             var key = module + '|' + code;
             if (DETAIL[key]) {
                 return;
@@ -471,6 +825,7 @@
                 var qs = scopeQs();
                 var data = await CCR.api('/api/variables/' + encodeURIComponent(module) + '/detail'
                     + '?code=' + encodeURIComponent(code) + (qs.length ? '&' + qs.join('&') : ''));
+                if (revision !== scopeRevision) return;
                 if (data && data.error) {
                     DETAIL[key] = { error: data.error };
                 } else if (data && (data.unsupported || data.degraded)) {
@@ -479,6 +834,7 @@
                     DETAIL[key] = data || { error: '未返回结果' };
                 }
             } catch (e) {
+                if (revision !== scopeRevision) return;
                 DETAIL[key] = { error: '统计失败：' + (e.detail || e.message) };
             }
             if (openKey === key) {
@@ -534,15 +890,13 @@
                 {
                     label: '类型未声明',
                     value: CCR.n(undeclared),
-                    note: '字典无 is_number，实际取值见覆盖率'
+                    note: '可点指标名称查看实际取值'
                 }
             ]);
 
             if (undeclared > 0) {
                 document.getElementById('kpiNote').innerHTML = CCR.caption(
-                    '「类型未声明」不是缺陷，是来源库的事实：' +
-                    '只有观察项写了 is_number，检验、药品、出入量均为空。' +
-                    '这些变量能否计算，要看覆盖率一节的实际取值，不能按字典类型判定。');
+                    '部分变量尚未声明类型。选择变量后，可按模块核对覆盖率，点击变量名可查看取值分布。');
             }
         }
 
@@ -789,7 +1143,9 @@
             var html = '<tr class="var-row' + (open ? ' is-open' : '') + '"' +
                 ' data-module="' + esc(module) + '"' +
                 ' data-code="' + esc(v.code) + '">' +
-                '<td><span class="v-name">' + esc(v.name || v.code) + '</span></td>' +
+                '<td><input type="checkbox" class="v-pick" aria-label="选择' + esc(v.name || v.code)
+                    + '" value="' + esc(key) + '"' + (selected.has(key) ? ' checked' : '') + '>' +
+                '<button type="button" class="v-name" aria-expanded="' + open + '">' + esc(v.name || v.code) + '</button></td>' +
                 '<td><span class="num v-code">' + esc(v.code) + '</span></td>' +
                 '<td>' + typeCell + '</td>' +
                 '<td><span class="num v-unit">' + (v.unit ? esc(v.unit) : CCR.dash) + '</span></td>' +
@@ -846,7 +1202,14 @@
             return '<tr class="var-detail"><td colspan="6">' + inner + '</td></tr>';
         }
 
+        function resetResults() {
+            visibleCounts.clear();
+            renderGroups();
+        }
+
         function renderGroups() {
+            renderSelection();
+            var onlyPicked = document.getElementById('onlyPicked').checked;
             var q = document.getElementById('vSearch').value.trim();
             var onlyModule = document.getElementById('vModule').value;
             var html = '';
@@ -860,7 +1223,9 @@
                 if (onlyModule && g.module !== onlyModule) {
                     return;
                 }
-                var items = g.items.filter(function (v) { return matchItem(v, q); });
+                var items = g.items.filter(function (v) {
+                    return (!onlyPicked || selected.has(g.module + '|' + v.code)) && matchItem(v, q);
+                });
                 if (!items.length) {
                     return;
                 }
@@ -888,11 +1253,17 @@
                 var g = hit.group;
                 var items = hit.items;
                 shown += items.length;
+                var limit = visibleCounts.get(g.module) || pageSize;
+                var more = items.length > limit
+                    ? '<button class="link-btn v-more" type="button" data-show-more="' + esc(g.module) + '">'
+                        + '再显示 ' + Math.min(pageSize, items.length - limit) + ' 项 · 已显示 '
+                        + CCR.n(limit) + ' / ' + CCR.n(items.length) + '</button>'
+                    : '';
 
                 var statBtn = g.statsSupported
                     ? '<button class="link-btn g-act" data-stats="' + esc(g.module) + '">' +
                       (STATS[g.module] ? '刷新覆盖率' : '计算覆盖率') + '</button>'
-                    : '<span class="g-meta g-act">无对应事实表，不计算覆盖率</span>';
+                    : '<span class="g-meta g-act">仅供查阅，暂不支持核对覆盖率</span>';
 
                 // 组计数：显示"当前筛出 / 全组总数"，两者不等时才有意义
                 var countText = items.length < g.count
@@ -906,7 +1277,7 @@
                     statBtn +
                     '</div>' +
                     '<div id="stats-' + esc(g.module) + '"></div>' +
-                    '<table class="var-table"><thead><tr>' +
+                    '<div class="table-wrap"><table class="var-table"><thead><tr>' +
                     '<th>变量</th>' +
                     '<th style="width:132px">编码</th>' +
                     '<th style="width:88px">类型</th>' +
@@ -914,15 +1285,15 @@
                     '<th style="width:156px">参考区间</th>' +
                     '<th style="width:104px">方向</th>' +
                     '</tr></thead><tbody>' +
-                    items.map(function (v) { return itemRow(g.module, v); }).join('') +
-                    '</tbody></table>' +
+                    items.slice(0, limit).map(function (v) { return itemRow(g.module, v); }).join('') +
+                    '</tbody></table></div>' + more +
                     '</div>';
             });
 
             document.getElementById('groupSlot').innerHTML = html ||
                 '<div class="empty">' +
-                '<div class="t">没有匹配的变量</div>' +
-                '<div class="d">清空搜索词，或换一个模块再看。</div></div>';
+                '<div class="t">' + (onlyPicked && !selected.size ? '还没有勾选指标' : '没有匹配的变量') + '</div>' +
+                '<div class="d">' + (onlyPicked ? '取消「只看已选」后重新查找。' : '清空搜索词，或换一个模块再看。') + '</div></div>';
 
             document.getElementById('vFilterInfo').textContent =
                 q ? CCR.n(shown) + ' 项命中' : '';
@@ -932,6 +1303,7 @@
             Object.keys(STATS).forEach(function (m) {
                 if (document.getElementById('stats-' + m)) {
                     renderStats(m, STATS[m]);
+                    offerMarkStep(m, STATS[m]);
                 }
             });
         }
@@ -1085,7 +1457,8 @@
          * 故只有 items 非空、且不是 unsupported 时才出现这个按钮。
          */
         function offerMarkStep(module, data) {
-            if (!projectCode) {
+            if (!projectCode || !canRecord || recordedSelection || selected.size || !CCR.ctx.scopeProjectCode()
+                    || data.scopeSource !== 'project' || data.error || data.degraded) {
                 return;                       // 独立工具模式（无 ?code=）不落库
             }
             if (data.unsupported || !data.items || !data.items.length) {
@@ -1126,6 +1499,8 @@
                         throw new Error(r.error);
                     }
                     btn.textContent = '已记下';
+                    CCR.nextStepBar({ slot: document.getElementById('nextSlot'), code: projectCode,
+                        stepKey: 'vars', done: true });
                     // 记完之后就地给出下一步：出表。链路上「表」是「变量」的
                     // 直接下游——覆盖率核不清就出表，表里那些「—」没法解释。
                     // 页面底部另有一条同源的「下一步」条，这里只是让刚点完按钮的
@@ -1166,7 +1541,8 @@
             // 同一时刻只展开一个——同时摊开几行会让表变成一叠互不相关的数字，
             // 而这一页的用法是「挑一个变量看一眼」。
             document.querySelectorAll('tr.var-row').forEach(function (tr) {
-                tr.addEventListener('click', function () {
+                tr.addEventListener('click', function (event) {
+                    if (event?.target?.matches('.v-pick')) return;
                     var module = tr.getAttribute('data-module');
                     var code = tr.getAttribute('data-code');
                     var key = module + '|' + code;
@@ -1187,6 +1563,11 @@
          * 让「打开变量字典页」取决于事实表大小，数据一多就白屏。
          */
         async function loadStats(module, btn) {
+            if (pendingStats.has(module)) {
+                await Promise.allSettled([pendingStats.get(module)]);
+                return;
+            }
+            var revision = scopeRevision;
             var box = document.getElementById('stats-' + module);
             if (btn) {
                 btn.disabled = true;
@@ -1196,30 +1577,30 @@
                 box.innerHTML = '<div class="v-stats">正在统计，事实表较大时需要几秒。</div>';
             }
             try {
-                // 覆盖率要按当前口径算：filter 与 projectCode 只在「确实是课题快照」
-                // 时才一起给。后端的 projectCode 含义是「按该课题的快照取数」，
-                // 包含它绑定时所用的派生批次；条件已由用户在队列页改过时再带上它，
-                // 就会用这个课题的批次去筛另一组条件（判断只在 CCR.ctx 一处）
+                // 显式条件、课题快照由 scopeQs 互斥选择。
                 var qs = scopeQs();
-                var data = await CCR.api('/api/variables/' + encodeURIComponent(module) + '/stats'
+                var request = CCR.api('/api/variables/' + encodeURIComponent(module) + '/stats'
                     + (qs.length ? '?' + qs.join('&') : ''));
+                pendingStats.set(module, request);
+                renderSelection();
+                var data = await request;
+                if (revision !== scopeRevision) return;
+                if (CCR.ctx.scopeProjectCode() && (data.scopeSource !== 'project'
+                        || (data.snapshotBatch || '') !== (CCR.ctx.get().snapshotBatch || ''))) {
+                    STATS[module] = { error: '课题队列或批次已变化，请刷新页面后重新核对。' };
+                    return;
+                }
                 STATS[module] = data;
                 if (loadedModules.indexOf(module) < 0) {
                     loadedModules.push(module);
                 }
-                if (box) {
-                    renderStats(module, data);
-                    offerMarkStep(module, data);
-                }
             } catch (e) {
-                if (box) {
-                    box.innerHTML = '<div class="v-stats"><span class="bad">' +
-                        esc('统计失败：' + (e.detail || e.message)) + '</span></div>';
-                }
+                if (revision === scopeRevision) STATS[module] = { error: '本次统计失败，请重试。' };
             } finally {
-                if (btn) {
-                    btn.disabled = false;
-                    btn.textContent = '刷新覆盖率';
+                if (revision === scopeRevision) {
+                    pendingStats.delete(module);
+                    if (!checkingSelection) renderGroups();
+                    else renderSelection();
                 }
             }
         }
@@ -1479,7 +1860,7 @@
             // 字典约两百行，真实库上要 1–2 秒
             var data;
             try {
-                data = await CCR.api('/api/variables');
+                data = await CCR.api('/api/variables?complete=true');
             } catch (e) {
                 slot.appendChild(CCR.errorNotice('变量字典加载失败：' + (e.detail || e.message)));
                 return;
@@ -1494,6 +1875,26 @@
             }
 
             DATA.groups = data.groups || [];
+            scopeRevision++;
+            pendingStats.clear();
+            catalog.clear();
+            DATA.groups.forEach(function (group) {
+                group.items.forEach(function (item) {
+                    var key = group.module + '|' + item.code;
+                    catalog.set(key, { key: key, module: group.module, source: group.name,
+                        supported: group.statsSupported, code: item.code, name: item.name || item.code, unit: item.unit,
+                        type: item.type, sourceUnit: (item.sourceUnit || '').trim() });
+                });
+            });
+            for (var key of selected.keys()) {
+                if (catalog.has(key)) selected.set(key, catalog.get(key));
+                else {
+                    selected.delete(key);
+                    rules.delete(key);
+                }
+            }
+            if (showSkeleton) await restoreSelection();
+            document.getElementById('kpiNote').innerHTML = '';
             // 清单换了模块集合，按模块的覆盖率与单变量分布就没有依据了：
             // 留着旧数字会让「覆盖 33%」挂在一个已经不在表里的变量上
             STATS = {};
@@ -1521,10 +1922,12 @@
             // 课题上下文先就位：下面的覆盖率请求要带 filter，页头口径条要写分母口径。
             await CCR.ctx.load();
             renderContext();
+            canRecord = !!session.capabilities?.WRITE;
+            bindSelection();
             await loadCatalog(true);
 
-            document.getElementById('vSearch').addEventListener('input', renderGroups);
-            document.getElementById('vModule').addEventListener('change', renderGroups);
+            document.getElementById('vSearch').addEventListener('input', resetResults);
+            document.getElementById('vModule').addEventListener('change', resetResults);
 
             // 变量定义管理区只给管理员：非管理员连 DOM 都不生成
             if ((session.role || '') === 'ADMIN') {

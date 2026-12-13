@@ -5,12 +5,15 @@
     <meta name="color-scheme" content="dark">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <!-- 首帧底色兜底：app.css 未到达时，浏览器要能凭这一条把画布直接画成品牌深色。
-         位置必须在 <link rel=stylesheet> 之前。颜色写死为字面量 #0B1118：
+         位置必须在 <link rel=stylesheet> 之前。颜色写死为字面量 #19191B：
          :root{--canvas} 定义在 app.css 里，文件没到时变量根本不存在，写 var() 无意义。
          改色时须同步 app.css 的 --canvas 与此处全部页面，tools/check-inline-canvas.js 会拦住不一致。 -->
-    <style>html{background-color:#0B1118;color-scheme:dark}</style>
-    <title>基线表 Table 1 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=7.2">
+    <style>html{background-color:#19191B;color-scheme:dark}</style>
+    <title>生成基线表 · 重症科研数据平台</title>
+    <link rel="stylesheet" href="/css/app.css?v=7.11">
+    <link rel="stylesheet" href="/css/baseline-picker.css?v=2">
+    <script src="/js/app.js?v=7.12"></script>
+    <script src="/js/baseline-picker.js?v=3"></script>
 </head>
 <body>
 
@@ -18,59 +21,91 @@
 <main class="main">
     <div class="page-head">
         <div>
-            <div class="eyebrow">群体统计</div>
-            <h1 class="page-title">基线表 Table 1</h1>
-            <p class="page-desc">按分组生成论文表 1。</p>
+            <h1 class="page-title">生成基线表</h1>
         </div>
         <div class="page-actions" id="pageActions">
-            <a class="btn" href="/app/cohort" id="adjustCohort">调整队列</a>
+            <button type="button" class="btn" id="historyLink" aria-expanded="false" aria-controls="historyPanel">历史版本</button>
+            <a class="btn" href="/app/cohort" id="adjustCohort">调整筛选条件</a>
         </div>
     </div>
 
     <div class="filter-echo ctx-bar" id="projLine" hidden></div>
 
+    <section id="historyPanel" class="card" hidden>
+        <h2 class="card-title">已冻结版本 <span class="meta" id="historyScope"></span></h2>
+        <div id="historyRows" aria-live="polite"></div>
+    </section>
     <div id="noticeSlot"></div>
 
-    <section class="card">
+    <section class="card" id="conditions">
         <h2 class="card-title">
-            统计条件
-            <span class="meta" id="scopeMeta"></span>
+            设置表格
+            <span class="meta" id="scopeMeta" role="status"></span>
         </h2>
 
         <form id="statForm" class="fgrid">
             <div class="field w6">
-                <label for="groupBy">分组变量</label>
+                <label for="groupBy">按什么分组？</label>
                 <select id="groupBy">
-                    <option value="">不分组（仅整体列）</option>
+                    <option value="">不分组，查看全部记录</option>
                 </select>
             </div>
 
             <div class="field w6">
-                <label for="keyword">关键词</label>
-                <input id="keyword" type="text" placeholder="患者号 / 住院次（留空则不限）">
+                <label for="keyword">限定患者号或住院次（选填）</label>
+                <input id="keyword" type="text" placeholder="留空统计整个队列，填写后仅供临时查看">
             </div>
 
-            <!-- 次操作在左、主操作在最右：进这一页的目的是"出一张表"，
-                 刷新只是把同一份条件再跑一次，不该占主位。 -->
+            <details id="analysisVariables" class="w12 baseline-picker">
+                <summary>加载分析变量…</summary>
+            </details>
             <div class="acts">
-                <button class="btn" type="button" id="reloadBtn">刷 新</button>
-                <button class="btn btn-primary" type="submit">生成 Table 1</button>
+                <span class="spacer" id="groupHint"></span>
+                <button class="btn btn-primary" type="submit" id="generateTable" disabled>生成基线表</button>
             </div>
         </form>
 
+        <div id="frozenInfo" hidden></div>
         <div id="filterEcho" class="filter-echo"></div>
         <div id="statError" class="filter-error" hidden></div>
     </section>
 
-    <section class="card">
+    <section class="card" id="baselineCard">
         <h2 class="card-title">
-            基线特征
+            表 1　研究队列基线特征
             <span class="meta" id="tableMeta"></span>
         </h2>
+        <div id="tableReading" hidden>
+            <div id="tableSummary" role="status"></div>
+            <details>
+                <summary>怎么看这张表？</summary>
+                <p>先看表头的总数，再看每项的有效记录数 n 和缺失比例。同一位患者可能有多次 ICU 停留，计数单位见表头。</p>
+                <p>“均值 ± 标准差”描述平均水平和离散程度。分类指标显示各类别的数量及占比，计算范围见表下注释。</p>
+                <p id="groupReading">分组后，各列展示不同组的结果。P 值来自组间检验，标准化差异（SMD）用于比较组间差异的大小。无法计算的项目请查看表中说明。</p>
+            </details>
+        </div>
+        <div class="t1-tools" id="tableTools" hidden>
+            <input id="rowSearch" type="search" class="form-input" placeholder="查找变量或分区" aria-label="查找表内变量或分区">
+            <label><input id="onlyMissing" type="checkbox"> 仅看有缺失的变量</label>
+            <span id="rowCount" aria-live="polite"></span>
+            <button id="paperMode" type="button" class="btn btn-sm" aria-pressed="false">论文预览</button>
+        </div>
+        <div id="resultEvidence" class="t1-evidence" hidden></div>
         <div id="tableSlot"></div>
         <div id="tableNote"></div>
-        <!-- 「记下这一步」只在这张表真的出表之后出现 -->
-        <div id="markSlot"></div>
+        <div class="table-actions">
+            <div id="markSlot"></div>
+            <button class="btn" type="button" id="freezeBtn" hidden>另存为历史版本</button>
+        </div>
+        <form id="freezeForm" class="freeze-form" hidden>
+            <div class="field">
+                <label for="versionName">版本名称</label>
+                <input id="versionName" type="text" required maxlength="255" placeholder="如：主分析 · 入组标准定稿">
+            </div>
+            <button type="button" id="cancelFreeze" class="btn">取消</button>
+            <button type="submit" id="saveFreeze" class="btn btn-primary">保存并查看</button>
+            <p class="hint" id="freezeHint"></p>
+        </form>
     </section>
 
     <!-- 组间分布对比图：与上面 Table 1 同一份数据。
@@ -91,36 +126,90 @@
 </div>
 
 <style>
+    .freeze-form:not([hidden]) {
+        display: flex; align-items: end; flex-wrap: wrap; gap: 10px;
+        margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line);
+    }
+    .freeze-form .field { flex: 1 1 240px; margin: 0; }
+    .freeze-form .hint { flex-basis: 100%; margin: 0; }
+    #frozenInfo { overflow-wrap: anywhere; font-size: 14px; line-height: 1.8; }
     /* ---------- Table 1 表格 ----------
        这张表与其它页面的表格不同：它天然是「变量名 | 整体 | 组1 | 组2 | 检验」的
        多列结构，且每组列内还要分两行（数值 + 分母）。
        故不用通用 table 的宽松行高，改为紧凑模式，让一屏能看更多变量。 */
     .t1-table { font-size: 13px; }
 
-    /* 本页走「居中阅读栏」，而不是全站默认的满宽主区。
-       原因：这张表在不分组时只有 3 列（变量 / 缺失 / 整体），自然宽度 531px。
-       放在 1104px 的主区里，表格蜷在左边、右侧空出 501px —— 那是"面板里缺了一块"，
-       不是"内容到此结束"。三种解法实测过：
-         撑满 1104：变量名与数值拉开 501px，视线要横穿面板，比原问题更糟；
-         只把下方卡片收窄：上下两块面板宽度不一致，看着像没做完；
-         整页居中 820：左右留白对称，两块卡片对齐，表格自己占满阅读栏。
-       第三种是唯一自洽的：留白在两侧，读起来是"一页文档"，不是"一个空面板"。
-       分组后列数变多时，阅读栏仍够宽（820 - 44 = 776 可用），不会挤。
-       注意：只改本页 .main，不碰 app.css —— 别的页面（队列、ETL）表格本来就该满宽。 */
-    .main { max-width: 864px; margin: 0 auto; }
-    /* 页头动作按钮跟随阅读栏收窄，否则按钮会飘到画布很右侧、与标题脱开 */
+    .main { width: 100%; max-width: 1340px; margin: 0 auto; }
     .page-head { max-width: 100%; }
-
-    /* 表格按内容定宽，在阅读栏里居中。
-       不用 width:100% 的理由：不分组时只有 3 列，撑满阅读栏（792px）会把
-       数值列拉到 424px，「69.1 ± 16.4」孤立在右端、与变量名之间空出一大段；
-       实测 260/67/204 的内容比例，在这种三列表上是最舒服的。
-       分组后列数变多，宽度会自然长上去，仍然不超过阅读栏。 */
-    .t1-table {
-        width: auto;
-        max-width: 100%;
-        margin: 0 auto;
+    #statForm { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
+    #statForm > .field { flex: 1 1 200px; min-width: 0; }
+    #statForm .acts { padding: 0; margin: 0; border: 0; flex: 1 1 100%; }
+    #analysisVariables { flex: 1 1 100%; }
+    #historyRows a { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap;
+        padding: 12px 0; border-top: 1px solid var(--line); gap: 6px 16px; overflow-wrap: anywhere; }
+    #historyRows small { color: var(--sub); }
+    #baselineCard .card-title { flex-wrap: wrap; }
+    .t1-tools, .t1-evidence {
+        display: flex; gap: 12px 18px; align-items: center; flex-wrap: wrap;
+        font-size: 13px; color: var(--text-2); margin-bottom: 14px;
     }
+    .t1-tools input[type=search] { width: min(240px, 100%); }
+    .t1-tools label { cursor: pointer; }
+    .t1-tools button { margin-left: auto; }
+    .t1-evidence { padding: 10px 14px; background: var(--surface-2); border-radius: var(--r-sm); }
+    .t1-evidence summary { color: var(--accent); cursor: pointer; }
+    .t1-evidence code { display: block; margin-top: 6px; overflow-wrap: anywhere; }
+    .t1-evidence .drift { color: var(--warn-text); }
+    .t1-scroll { max-height: 68vh; }
+    .t1-table { width: auto; min-width: min(100%, 630px); margin: auto; table-layout: auto; font-variant-numeric: tabular-nums; }
+    .t1-table.grouped { width: 100%; }
+    .t1-table thead th { position: sticky; top: 0; z-index: 2; background: var(--surface-2); }
+    .t1-table .t1-var { min-width: 150px; }
+    .t1-table .t1-cell { min-width: 134px; }
+    .t1-table .t1-test { min-width: 128px; }
+    .t1-table .t1-effect { min-width: 90px; }
+    .t1-table .t1-effect .na { font: 12px/1.55 var(--sans); white-space: normal; color: var(--sub); }
+    .t1-var details { margin-top: 4px; font-size: 12px; color: var(--sub); }
+    .t1-var summary { cursor: pointer; }
+    .t1-var details[open] { max-width: 320px; }
+    #baselineCard.paper .t1-scroll, #baselineCard.paper #tableNote {
+        --ink: #172531; --ink-2: #172531; --text: #172531; --text-2: #263542;
+        --sub: #435468; --muted: #506375; --navy: #213341; --warn-text: #804714;
+        --surface-2: #FFF; --line: #B1BAC1; --line-2: #DFE5E8;
+        background: white; color: #172531; padding: 16px;
+    }
+    #baselineCard.paper .t1-table { border-collapse: separate; border-spacing: 0; border-bottom: 2px solid #243747; }
+    #baselineCard.paper .t1-table tr > * { background: white; color: #172531; border-radius: 0; border-bottom: none; }
+    #baselineCard.paper .t1-table thead th { border-top: 2px solid #243747; border-bottom: 1px solid #243747; }
+    #baselineCard.paper .t1-table .t1-group td { font-weight: 700; padding: 10px 0; }
+    #baselineCard.paper .t1-notes { margin: 0; color: #334958; }
+    #baselineCard.paper .t1-notes li::before { color: #335061; }
+    #groupHint { flex:1 1 230px; font-size:14px; color:var(--sub); line-height:1.65; }
+    #tableReading { margin:0 0 16px; display:flex; flex-wrap:wrap; gap:8px 18px; align-items:baseline;
+        font-size:14px; line-height:1.7; color:var(--ink-2); }
+    #tableReading details[open] { flex-basis:100%; }
+    #tableReading summary { cursor:pointer; color:var(--accent); }
+    #tableReading p { margin:6px 0; }
+    #tableSummary { overflow-wrap:anywhere; }
+    #baselineCard.paper #tableReading { display:none; }
+    #baselineCard { scroll-margin-top:76px; }
+    #scopeMeta, #tableSummary.is-stale { color:var(--warn-text); }
+    .table-actions, #markSlot { display:flex; align-items:center; flex-wrap:wrap; gap:10px; }
+    .table-actions:has(button:not([hidden])) { margin-top:18px; }
+    #markSlot:empty { display:none; }
+    #conditions .card-title { flex-wrap:wrap; gap:8px; }
+    @media(max-width:680px) {
+        #statForm .acts, .table-actions { flex-wrap:wrap; }
+        #statForm .acts .btn, .table-actions .btn, #markSlot { width:100%; }
+        #statForm .btn, #statForm select, #statForm input[type=text], .table-actions .btn { min-height:44px; }
+        #baselineCard .t1-tools button { margin-left:0; }
+        #baselineCard .t1-tools input[type=search] { width:100%; }
+    }
+    .t1-tools input[type=checkbox] { accent-color: var(--accent); }
+    #baselineCard.paper .t1-table { font-family: Georgia, "Songti SC", SimSun, serif; font-size: 14px; }
+    #baselineCard.paper .t1-cell .v { font: inherit; }
+    #baselineCard.paper .t1-table caption { font: 600 16px/1.6 var(--sans); text-align: left; padding-bottom: 12px; }
+    #baselineCard:not(.paper) caption { display: none; }
 
     /* 变量列：从 260 收到 176。
        260px 时「年龄」只占约 26px，剩下的 230px 全是空格，
@@ -320,16 +409,59 @@
 </style>
 
 <script src="/js/vendor/chart.umd.js?v=4.7"></script>
-<script src="/js/app.js?v=7.4"></script>
 <script>
     (function () {
+        var datasetCode = new URLSearchParams(location.search).get('datasetCode');
+        var frozen = datasetCode !== null;
+        var picker = null;
+        var canFreeze = false;
+        var freezeForm = document.getElementById('freezeForm');
+        var freezeBtn = document.getElementById('freezeBtn');
+        var saving = false;
         // 当前生效的筛选条件。
         //
         // 本页不自己拼条件，也不自己解析 URL：条件只有一个来源 —— CCR.ctx
         // （URL 的 filter 优先，其次课题里存的队列快照，都没有就是全库）。
         // 四页共用同一份判断，才不会出现「基线表按快照算、图表按全库算」。
         var currentFilter = '';
-        var currentKeyword = '';
+        var lastTable = null;
+        var previousTable = null;
+        var evidenceUnavailable = false;
+        var canRecord = false;
+        var submitted = null;
+
+        function reflectDraft() {
+            var dirty = submitted && (submitted.group !== document.getElementById('groupBy').value
+                || submitted.keyword !== document.getElementById('keyword').value.trim()
+                || submitted.variables !== (picker?.keys() || []).join(','));
+            const group = document.getElementById('groupBy');
+            document.getElementById('groupHint').textContent = group.value
+                ? '每组单独一列，可与整体和其他组比较。'
+                : '默认展示整组数据。展开上方列表可以增减指标。';
+            document.getElementById('scopeMeta').textContent = dirty ? '条件已修改，请重新生成基线表' : '';
+            document.getElementById('generateTable').textContent = lastTable ? '重新生成基线表' : '生成基线表';
+            document.getElementById('nextSlot').hidden = !!dirty || !lastTable;
+            if (lastTable) {
+                const summary = document.getElementById('tableSummary');
+                summary.classList.toggle('is-stale', !!dirty);
+                const missing = lastTable.rows.filter(hasMissing).length;
+                summary.textContent = dirty ? '下方仍为上一次结果。请重新生成后再核对。' :
+                    '共 ' + lastTable.rows.length + ' 项指标，' + missing + ' 项有缺失记录。' +
+                    (missing ? '勾选「仅看有缺失的变量」可逐项核对。' : '');
+            }
+            if (lastTable && !frozen && !dirty && canFreeze && !lastTable.snapshotBatch) {
+                document.getElementById('scopeMeta').textContent = '缺少公共派生批次，暂时无法冻结';
+            }
+            document.getElementById('markSlot').hidden = !!dirty;
+            if (canFreeze && !dirty && picker?.freezeAvailable === false && CCR.ctx.scopeProjectCode()) {
+                document.getElementById('scopeMeta').textContent = '快照表不可读，暂时只能预览。请核对 053 脚本和权限。';
+            }
+            freezeBtn.hidden = !!dirty || !canFreeze || picker?.freezeAvailable === false || !lastTable?.resultFingerprint || !lastTable.snapshotBatch
+                || !CCR.ctx.scopeProjectCode() || !!submitted.keyword
+                || (CCR.ctx.get().size != null && Number(CCR.ctx.get().size) !== lastTable.total)
+                || (CCR.ctx.get().snapshotBatch && CCR.ctx.get().snapshotBatch !== lastTable.snapshotBatch);
+            if (freezeBtn.hidden) freezeForm.hidden = true;
+        }
         var groupsLoaded = false;
         /** 当前课题编码；空串表示独立工具模式，不写课题进度 */
         var projectCode = '';
@@ -347,7 +479,7 @@
                 var link = document.createElement('a');
                 link.className = 'btn';
                 link.href = '/app/workspace?code=' + encodeURIComponent(st.code);
-                link.textContent = '回工作台';
+                link.textContent = '返回课题工作台';
                 document.getElementById('pageActions').appendChild(link);
                 // 「调整队列」也要带上课题：不带的话进了队列页就不知道
                 // 在给哪个课题框人，筛完的队列存不回来。同一条上下文断了两次。
@@ -371,7 +503,8 @@
                  */
                 rerun: function (filter) {
                     currentFilter = filter;
-                    load();
+                    picker?.setActive(!!CCR.ctx.scopeProjectCode());
+                    if (picker) load();
                 }
             });
         }
@@ -414,13 +547,14 @@
         /** 条件回显：让读者知道这一版基线表对应哪批人 */
         function renderEcho(list, isEmpty) {
             var slot = document.getElementById('filterEcho');
+            var lead = '<span class="lead-label">' + (frozen ? '冻结队列' : '当前队列') + '</span>';
             if (!list || !list.length) {
                 slot.innerHTML = isEmpty
-                    ? '<span class="lead-label">当前队列</span><span>全部停留记录</span>'
+                    ? lead + '<span>全部停留记录</span>'
                     : '';
                 return;
             }
-            slot.innerHTML = '<span class="lead-label">当前队列</span>' +
+            slot.innerHTML = lead +
                 list.map(function (s) {
                     return '<span class="chip">' + CCR.escape(s) + '</span>';
                 }).join('');
@@ -475,7 +609,6 @@
          */
         function testCell(row) {
             var t = row.test;
-            var s = row.smd;
             var out = '';
 
             if (t && t.computed) {
@@ -486,14 +619,12 @@
                 out += '<span class="na">' + CCR.escape(why) + '</span>';
             }
 
-            if (s) {
-                if (s.computed) {
-                    out += '<span class="smd">SMD ' + CCR.escape(s.display || s.value) + '</span>';
-                } else if (s.note) {
-                    out += '<span class="smd">SMD —（' + CCR.escape(s.note) + '）</span>';
-                }
-            }
             return out;
+        }
+
+        function effectCell(smd) {
+            if (smd?.computed) return CCR.escape(smd.display ?? smd.value ?? '—');
+            return '<span class="na">' + CCR.escape(smd?.note || '—') + '</span>';
         }
 
         /** 变量名格：主名 + 单位 */
@@ -502,7 +633,66 @@
             if (row.unit) {
                 html += '<span class="un">' + CCR.escape(row.unit) + '</span>';
             }
+            if (row.note) {
+                var column = row.key?.startsWith('rv_') ? ' · 宽表列 c_' + row.key : '';
+                html += '<details><summary>变量口径</summary>' + CCR.escape(row.note + column) + '</details>';
+            }
             return html;
+        }
+
+        function hasMissing(row) {
+            return row.overall?.missing > 0 || row.overall?.missingRate > 0;
+        }
+
+        function showRows() {
+            if (!lastTable) return;
+            var query = document.getElementById('rowSearch').value.trim().toLowerCase();
+            var missing = document.getElementById('onlyMissing').checked;
+            var rows = lastTable.rows.filter(function (row) {
+                var matches = [row.label, row.key, row.group].some(value => String(value || '').toLowerCase().includes(query));
+                return matches && (!missing || hasMissing(row));
+            });
+            document.getElementById('rowCount').textContent = '显示 ' + rows.length + ' / ' + lastTable.rows.length + ' 项';
+            renderTable(Object.assign({}, lastTable, { rows: rows }));
+        }
+
+        async function readEvidence() {
+            if (!projectCode) return;
+            try {
+                var data = await CCR.api('/api/projects/' + encodeURIComponent(projectCode) + '/steps');
+                if (data.error || data.degraded) { evidenceUnavailable = true; return; }
+                var saved = (data.rows || []).find(row => row.stepKey === 'table' && row.doneAt);
+                if (saved?.evidence) previousTable = JSON.parse(saved.evidence);
+            } catch (e) { evidenceUnavailable = true; }
+        }
+
+        function showEvidence(data) {
+            var panel = document.getElementById('resultEvidence');
+            panel.hidden = false;
+            var batch = data.snapshotBatch;
+            var source = frozen ? '冻结批次' : data.batchSource === 'specified' ? '课题批次' : '当前批次';
+            var info = batch ? source + ' ' + batch : '未锁定派生批次';
+            panel.innerHTML = '<span>' + CCR.escape(info) + '</span><span>'
+                + CCR.escape(data.groupLabel ? '按' + data.groupLabel + '分组' : '整体队列') + '</span>';
+            var fp = data.resultFingerprint;
+            if (fp) {
+                panel.innerHTML += '<details><summary>核对结果摘要</summary>SHA-256 · 统计结果、条件、分组和批次'
+                    + '<code>' + CCR.escape(fp) + '</code></details>';
+            }
+            if (!projectCode) return;
+            var message = '';
+            if (!CCR.ctx.scopeProjectCode() || submitted.keyword) message = '临时分析，未与课题记录比对';
+            else if (evidenceUnavailable) message = '上次课题记录读取失败';
+            else if (!previousTable) message = '尚无历史基线表记录';
+            else if (!previousTable.resultFingerprint || !fp) message = '缺少结果摘要，暂时无法比对';
+            else if (previousTable.groupBy !== (data.groupKey || '')) message = '分组与上次不同，请切回原分组复核';
+            else if ((previousTable.snapshotBatch || '') !== (batch || '')) message = '批次已变化，请复核';
+            else if (previousTable.resultFingerprint !== fp) message = '条件或统计结果已变化，请复核';
+            else message = '与课题上次记录的结果摘要一致';
+            var status = document.createElement('span');
+            status.className = previousTable && previousTable.resultFingerprint !== fp ? 'drift' : '';
+            status.textContent = message;
+            panel.appendChild(status);
         }
 
         /**
@@ -533,9 +723,14 @@
             var groupLabels = d.groupValues || [];
             var groupSizes = d.groupSizes || {};
 
-            meta.textContent = CCR.n(d.total) + ' 例';
+            meta.textContent = CCR.n(d.total) + ' ' + (d.unitLabel || '条记录');
 
             if (!rows.length) {
+                if (lastTable?.rows.length) {
+                    slot.innerHTML = '<div class="empty">没有符合显示条件的变量，请调整表内筛选。</div>';
+                    noteSlot.innerHTML = '';
+                    return;
+                }
                 slot.innerHTML =
                     '<div class="empty">' +
                     '<div class="t">队列为空，无法生成基线表</div>' +
@@ -556,7 +751,7 @@
                     '<span class="hn">n=' + CCR.n(sz === undefined ? '—' : sz) + '</span></th>';
             });
             if (groupLabels.length > 0) {
-                head += '<th>检验</th>';
+                head += '<th>P 值与检验</th><th class="num">SMD</th>';
             }
             head += '</tr>';
 
@@ -569,7 +764,7 @@
                 // 且不放进 rows 的序号——它属于版面结构，不属于数据
                 if (r.group && r.group !== lastGroup) {
                     body += '<tr class="t1-group"><td colspan="' +
-                        (3 + groupLabels.length + (groupLabels.length ? 1 : 0)) +
+                        (3 + groupLabels.length + (groupLabels.length ? 2 : 0)) +
                         '">' + CCR.escape(r.group) + '</td></tr>';
                     lastGroup = r.group;
                 }
@@ -589,11 +784,14 @@
 
                 if (groupLabels.length > 0) {
                     body += '<td class="t1-test">' + testCell(r) + '</td>';
+                    body += '<td class="t1-effect num">' + effectCell(r.smd) + '</td>';
                 }
                 body += '</tr>';
             });
 
-            slot.innerHTML = '<div class="t1-scroll"><table class="t1-table">' +
+            slot.innerHTML = '<div class="t1-scroll"><table class="t1-table' + (groupLabels.length ? ' grouped' : '') + '">' +
+                '<caption>表 1　研究队列基线特征' + (d.groupLabel ? '（按' + CCR.escape(d.groupLabel) + '分组）' : '')
+                + (d.rows.length < lastTable.rows.length ? ' · 部分变量' : '') + '</caption>' +
                 '<thead>' + head + '</thead><tbody>' + body + '</tbody></table></div>';
 
             // 表注：口径必须写在数字之后。读者要先看到数字，
@@ -605,6 +803,7 @@
             if (notes.length) {
                 noteSlot.innerHTML = '<ol class="t1-notes">' +
                     notes.map(function (n) {
+                        if (typeof n === 'string') return '<li>' + CCR.escape(n) + '</li>';
                         return '<li><b>' + CCR.escape(n.title || '') + '</b>' +
                             CCR.escape(n.text || '') + '</li>';
                     }).join('') + '</ol>';
@@ -965,7 +1164,14 @@
         function renderMarkStep(d, groupBy) {
             var slot = document.getElementById('markSlot');
             slot.innerHTML = '';
-            if (!projectCode || !d || d.error) {
+            if (!projectCode || !d || d.error || !canRecord || !CCR.ctx.scopeProjectCode()
+                    || submitted.keyword || !d.resultFingerprint || evidenceUnavailable) {
+                return;
+            }
+            var expected = CCR.ctx.get();
+            if ((expected.size != null && Number(expected.size) !== d.total)
+                    || (expected.snapshotBatch && expected.snapshotBatch !== d.snapshotBatch)) {
+                slot.appendChild(CCR.warnNotice('结果的分母或派生批次与课题记录不一致，请核对队列后再记录。'));
                 return;
             }
             var rows = d.rows || [];
@@ -973,10 +1179,17 @@
                 return;
             }
             var btn = document.createElement('button');
-            btn.className = 'btn btn-sm';
+            btn.className = 'btn btn-primary';
             btn.type = 'button';
-            btn.textContent = '记下这一步';
+            const label = previousTable ? '更新课题基线表记录' : '将基线表摘要保存到课题';
+            btn.textContent = label;
             btn.addEventListener('click', async function () {
+                if (previousTable && !confirm('将更新本课题上次记录的基线表摘要，确认继续？')) return;
+                var evidence = {
+                    total: d.total, groupBy: groupBy || '', snapshotBatch: d.snapshotBatch || null,
+                    variables: d.rows.map(row => row.key),
+                    resultFingerprint: d.resultFingerprint || null, unitLabel: d.unitLabel || ''
+                };
                 btn.disabled = true;
                 btn.textContent = '记录中…';
                 try {
@@ -986,29 +1199,32 @@
                         // 记分母与分组键，而不是「表做得好不好」：
                         // 半年后被问「当时这张表是多少人、按什么切的」，答案在这里。
                         body: JSON.stringify({
-                            evidence: JSON.stringify({
-                                total: d.total,
-                                groupBy: groupBy || ''
-                            }),
+                            evidence: JSON.stringify(evidence),
                             note: ''
                         })
                     });
                     // 200 里的 error 字段（步骤表未建等）不会让 CCR.api 抛，
                     // 单独查一次，否则按钮会显示「已记下」而服务器上什么都没有。
-                    if (r && r.error) {
-                        throw new Error(r.error);
+                    if (r && (r.error || r.ok === false)) {
+                        throw new Error(r.error || r.message || '保存失败');
                     }
-                    btn.textContent = '已记下';
+                    previousTable = evidence;
+                    if (lastTable) showEvidence(lastTable);
+                    if (!btn.isConnected) return;
+                    CCR.nextStepBar({ slot: document.getElementById('nextSlot'), code: projectCode,
+                        stepKey: 'table', done: true });
+                    evidenceUnavailable = false;
+                    btn.textContent = '已保存到课题';
                     // 出表之后是出图：链路上表里的每个数都要能在图里对上，
                     // 顺序反过来（先图后表）会让图注写不出 n 与口径。
                     var back = document.createElement('a');
                     back.className = 'btn btn-sm';
-                    back.href = '/app/workspace?code=' + encodeURIComponent(projectCode);
-                    back.textContent = '回工作台，继续第 ' + CCR.stepNo('fig') + ' 步';
+                    back.href = '/app/charts?code=' + encodeURIComponent(projectCode);
+                    back.textContent = '下一步 · 绘制图表';
                     btn.parentNode.appendChild(back);
                 } catch (e) {
                     btn.disabled = false;
-                    btn.textContent = '记下这一步';
+                    btn.textContent = label;
                     document.getElementById('noticeSlot').appendChild(
                         CCR.errorNotice('课题进度未记下：' + (e.detail || e.message)));
                 }
@@ -1016,22 +1232,135 @@
             slot.appendChild(btn);
         }
 
+        function bindFreeze() {
+            freezeBtn.addEventListener('click', function () {
+                freezeForm.hidden = false;
+                document.getElementById('freezeHint').textContent = projectCode + ' · ' + lastTable.total
+                    + ' 行 · ' + lastTable.rows.length + ' 项变量。保存完整表 1 和自定义宽表，含停留键和脱敏受试者标识。';
+                document.getElementById('versionName').focus();
+            });
+            document.getElementById('cancelFreeze').addEventListener('click', () => { freezeForm.hidden = true; });
+            freezeForm.addEventListener('submit', async function (e) {
+                e.preventDefault();
+                if (saving || freezeBtn.hidden || !lastTable) return;
+                var name = document.getElementById('versionName').value.trim();
+                if (!name) return showError('请填写版本名称');
+                saving = true;
+                var save = document.getElementById('saveFreeze');
+                save.disabled = true;
+                save.textContent = '正在冻结…';
+                var version = seq;
+                try {
+                    var response = await CCR.api('/api/datasets/build', {
+                        method: 'POST', headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            datasetName: name, projectCode: projectCode, filter: JSON.parse(currentFilter || '{}'),
+                            variables: lastTable.rows.map(row => row.key), groupBy: lastTable.groupKey || '',
+                            expectedFingerprint: lastTable.resultFingerprint
+                        })
+                    });
+                    if (response.error || !response.frozenBaseline || !response.datasetCode) {
+                        throw new Error(response.error || '服务端未确认冻结，请核对数据集列表');
+                    }
+                    var href = '/app/baseline?datasetCode=' + encodeURIComponent(response.datasetCode);
+                    if (version === seq && !freezeBtn.hidden) location.assign(href);
+                    else {
+                        var link = document.createElement('a');
+                        link.className = 'btn';
+                        link.href = href;
+                        link.textContent = '查看已冻结版本 · ' + name;
+                        document.getElementById('noticeSlot').appendChild(link);
+                    }
+                } catch (err) {
+                    showError(err.detail || err.message);
+                } finally {
+                    saving = false;
+                    save.disabled = false;
+                    save.textContent = '保存并查看';
+                }
+            });
+        }
+
+        async function toggleHistory() {
+            var panel = document.getElementById('historyPanel');
+            panel.hidden = !panel.hidden;
+            this.setAttribute('aria-expanded', String(!panel.hidden));
+            if (panel.hidden) return;
+            var list = document.getElementById('historyRows');
+            var scope = frozen ? lastTable?.projectCode : projectCode;
+            document.getElementById('historyScope').textContent = scope || '全部可读数据集';
+            list.textContent = '正在读取版本…';
+            try {
+                var data = await CCR.api('/api/datasets');
+                if (!data.datasets?.available) throw new Error(data.error || '暂时无法读取版本列表');
+                var versions = data.datasets.rows.filter(v => v.frozenBaseline && v.buildStatus === 'ready'
+                    && (!scope || v.projectCode === scope));
+                list.textContent = versions.length ? '' : '尚无可读的冻结版本';
+                versions.forEach(v => {
+                    var link = document.createElement('a');
+                    link.href = '/app/baseline?datasetCode=' + encodeURIComponent(v.datasetCode);
+                    link.textContent = v.datasetName + (v.datasetCode === datasetCode ? ' · 当前查看' : '');
+                    var detail = document.createElement('small');
+                    detail.textContent = [v.datasetCode, v.projectCode, CCR.n(v.rowCount) + ' 行',
+                        CCR.time(v.lastBuildTime)].filter(Boolean).join(' · ');
+                    link.appendChild(detail);
+                    list.appendChild(link);
+                });
+            } catch (e) {
+                list.textContent = e.detail || e.message;
+            }
+        }
+
+        function showFrozenVersion(d) {
+            var info = document.getElementById('frozenInfo');
+            info.hidden = false;
+            info.textContent = [d.datasetName, d.datasetCode, d.projectCode, CCR.time(d.frozenAt),
+                '宽表与表 1 摘要已核对'].filter(Boolean).join(' · ');
+            if (d.projectCode) {
+                var current = document.createElement('a');
+                current.className = 'btn';
+                current.href = '/app/baseline?code=' + encodeURIComponent(d.projectCode);
+                current.textContent = '查看课题当前分析';
+                document.getElementById('pageActions').appendChild(current);
+            }
+        }
+
         var seq = 0;
         async function load() {
             var mySeq = ++seq;
+            lastTable = null;
+            const generate = document.getElementById('generateTable');
+            generate.disabled = true;
+            document.getElementById('tableReading').hidden = true;
+            document.getElementById('tableTools').hidden = true;
+            document.getElementById('resultEvidence').hidden = true;
+            ['tableNote', 'filterEcho', 'tableMeta', 'scopeMeta'].forEach(function (id) {
+                document.getElementById(id).textContent = '';
+            });
             var kw = document.getElementById('keyword').value.trim();
             var gb = document.getElementById('groupBy').value;
+            submitted = { group: gb, keyword: kw, variables: (picker?.keys() || []).join(',') };
+            reflectDraft();
+            generate.textContent = '正在生成…';
+            if (projectCode) CCR.nextStepBar({ slot: document.getElementById('nextSlot'), code: projectCode, stepKey: 'table' });
 
             var qs = [];
+            if (picker) qs.push('variables=' + encodeURIComponent(submitted.variables));
             if (currentFilter) qs.push('filter=' + encodeURIComponent(currentFilter));
             if (kw) qs.push('q=' + encodeURIComponent(kw));
             if (gb) qs.push('groupBy=' + encodeURIComponent(gb));
             // 只有「条件来自课题快照」时才带课题编码：后端据此钉住该课题
             // 绑定时所用的派生批次。条件来自 URL 或全库时带上它，
             // 就会用这个课题的批次去筛另一组条件（判断只在 CCR.ctx 一处）
-            var scoped = CCR.ctx.scopeProjectCode();
+            var scoped = frozen ? null : CCR.ctx.scopeProjectCode();
             if (scoped) qs.push('projectCode=' + encodeURIComponent(scoped));
-            var url = '/api/stats/table1' + (qs.length ? '?' + qs.join('&') : '');
+            var adjust = new URLSearchParams();
+            if (projectCode) adjust.set('code', projectCode);
+            if (currentFilter && !scoped) adjust.set('filter', currentFilter);
+            if (projectCode && !currentFilter) adjust.set('scope', 'all');
+            document.getElementById('adjustCohort').href = '/app/cohort' + (adjust.size ? '?' + adjust : '');
+            var url = frozen ? '/api/datasets/' + encodeURIComponent(datasetCode) + '/baseline'
+                : '/api/stats/table1' + (qs.length ? '?' + qs.join('&') : '');
 
             // 统计在真实库上要数秒。原来这里写的是「正在统计…」的文字空态，
             // 换成与结果表同构的骨架：数据到达时是显影，不是换了一屏东西。
@@ -1044,28 +1373,93 @@
             killCompare();
 
             try {
+                if (frozen && !datasetCode) throw new Error('缺少历史版本编码');
+                if (!frozen && (!picker || !submitted.variables)) throw new Error('请至少选择一个分组列以外的变量');
                 var d = await CCR.api(url);
                 // 请求序号丢弃过期响应：连续切换分组变量时，
                 // 先发的慢请求后返回会让表头显示旧分组而数据已是新分组。
                 if (mySeq !== seq) return;
                 showError('');
+                if (d.error || !d.rows?.length) {
+                    renderTable(d);
+                    return;
+                }
+                if (!frozen) {
+                    var returned = new Set(d.rows.map(row => row.key));
+                    var requested = submitted.variables.split(',');
+                    if ((d.groupKey || '') !== gb || returned.size !== requested.length
+                            || requested.some(key => !returned.has(key))) {
+                        throw new Error('返回的分析变量或分组与本次选择不一致，请核对版本。');
+                    }
+                }
+                if (frozen) {
+                    if (d.batchSource !== 'frozen' || d.datasetCode !== datasetCode) {
+                        throw new Error('返回结果与所选历史版本不一致');
+                    }
+                    showFrozenVersion(d);
+                }
+                var labels = d.groupValues || [];
+                if (labels.length && (labels.some(lb => !Number.isSafeInteger(d.groupSizes?.[lb]) || d.groupSizes[lb] < 0)
+                        || labels.reduce((n, label) => n + d.groupSizes[label], 0) !== d.total)) {
+                    showError('各组人数与总数无法核对，请重新生成并检查分组。');
+                    document.getElementById('tableSlot').innerHTML = '';
+                    return;
+                }
                 renderEcho(d.filter, d.filterEmpty);
-                renderTable(d);
+                lastTable = d;
+                document.getElementById('tableReading').hidden = false;
+                document.getElementById('groupReading').hidden = !labels.length;
+                document.getElementById('tableTools').hidden = false;
+                document.getElementById('rowSearch').value = '';
+                document.getElementById('onlyMissing').checked = false;
+                showEvidence(d);
+                showRows();
                 renderCompareCharts(d);
                 // 落库必须排在这个判断之后：gb 是发出请求时读到的分组键，
                 // 与 mySeq 一起构成「这份响应到底对应哪一组条件」。放在判断之前，
                 // 一个被丢弃的旧响应会带着旧 total/groupBy 把当前条件记成完成。
-                renderMarkStep(d, gb);
+                if (!frozen) renderMarkStep(d, gb);
+                reflectDraft();
             } catch (e) {
                 if (mySeq !== seq) return;
                 document.getElementById('tableSlot').innerHTML = '';
                 document.getElementById('tableMeta').textContent = '';
                 showError(e.detail || e.message);
+            } finally {
+                if (mySeq === seq) {
+                    generate.disabled = !picker;
+                    generate.textContent = lastTable ? '重新生成基线表' : '生成基线表';
+                }
             }
         }
 
         (async function () {
-            await CCR.shell('baseline');
+            var session = await CCR.shell('baseline');
+            canRecord = !!session.capabilities?.WRITE;
+            document.getElementById('historyLink').addEventListener('click', toggleHistory);
+            document.getElementById('statForm').addEventListener('submit', function (event) {
+                event.preventDefault();
+                if (picker && !frozen) load();
+            });
+            document.getElementById('rowSearch').addEventListener('input', showRows);
+            document.getElementById('onlyMissing').addEventListener('change', showRows);
+            document.getElementById('paperMode').addEventListener('click', function () {
+                var paper = document.getElementById('baselineCard').classList.toggle('paper');
+                this.setAttribute('aria-pressed', String(paper));
+                this.textContent = paper ? '返回分析视图' : '论文预览';
+            });
+
+            if (frozen) {
+                document.getElementById('statForm').hidden = true;
+                document.querySelector('.page-title').textContent = '查看历史基线表';
+                document.getElementById('adjustCohort').hidden = true;
+                document.querySelector('#conditions .card-title').firstChild.textContent = '历史版本';
+                document.querySelector('.page-desc').textContent = '只读复现 · 显示冻结时的分组、变量与统计结果';
+                await load();
+                return;
+            }
+            canFreeze = !!session.capabilities?.DATASET_BUILD;
+            bindFreeze();
 
             // 先取课题上下文，再决定条件：本页的 filter 只有这一个来源。
             // await 在前是因为页头口径条要写出「分母是本课题队列 523 例」，
@@ -1075,23 +1469,36 @@
 
             currentFilter = CCR.ctx.effectiveFilter();
 
-            await loadGroups();
-
+            await Promise.all([loadGroups(), readEvidence()]);
+            var group = document.getElementById('groupBy');
+            group.addEventListener('change', reflectDraft);
+            document.getElementById('keyword').addEventListener('input', reflectDraft);
+            if (CCR.ctx.scopeProjectCode() && previousTable?.groupBy
+                    && Array.from(group.options).some(o => o.value === previousTable.groupBy)) {
+                group.value = previousTable.groupBy;
+            }
+            var initial = CCR.ctx.scopeProjectCode() ? previousTable?.variables : null;
+            try {
+                picker = await CCR.baselinePicker(document.getElementById('analysisVariables'), group,
+                    Array.isArray(initial) ? initial : null, reflectDraft, projectCode, !!CCR.ctx.scopeProjectCode());
+                picker.setActive(!!CCR.ctx.scopeProjectCode());
+                document.getElementById('generateTable').disabled = false;
+            } catch (e) {
+                document.getElementById('analysisVariables').textContent = '变量清单加载失败';
+                showError('请刷新重试。' + (e.detail || e.message));
+                return;
+            }
+            var unavailable = picker.missing || (CCR.ctx.scopeProjectCode() && picker.warning) || (CCR.ctx.scopeProjectCode() && previousTable?.groupBy
+                && group.value !== previousTable.groupBy);
+            if (unavailable) {
+                document.getElementById('analysisVariables').open = true;
+                showError('上次的分组或变量已不可用，请核对并重新生成。');
+            }
             // 条件回显需要 filter 的 describe 文本，来自首次 table1 响应。
             // 若 URL 带了 filter 就立刻统计，否则也统计一次「全部队列」——
             // 空白页面比"整体列"更没用。
-            await load();
+            if (!unavailable) await load();
 
-            document.getElementById('statForm')
-                .addEventListener('submit', async function (e) {
-                    e.preventDefault();
-                    await load();
-                });
-
-            document.getElementById('reloadBtn')
-                .addEventListener('click', async function () {
-                    await load();
-                });
         })();
     })();
 </script>

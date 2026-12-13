@@ -195,6 +195,9 @@ public class DatasetService {
                 r.put("rowCount", rs.getLong("row_count"));
                 r.put("columnCount", rs.getInt("column_count"));
                 r.put("buildStatus", rs.getString("build_status"));
+                String table = rs.getString("table_name");
+                r.put("frozenBaseline", table != null && table.startsWith("research_ds_t1_")
+                        && "ready".equals(rs.getString("build_status")));
                 r.put("dataLayer", rs.getString("data_layer"));
                 java.sql.Timestamp t = rs.getTimestamp("last_build_time");
                 r.put("lastBuildTime", t == null ? null : t.toLocalDateTime().toString());

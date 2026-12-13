@@ -5,59 +5,54 @@
     <meta name="color-scheme" content="dark">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <!-- 首帧底色兜底：app.css 未到达时，浏览器要能凭这一条把画布直接画成品牌深色。
-         位置必须在 <link rel=stylesheet> 之前。颜色写死为字面量 #0B1118：
+         位置必须在 <link rel=stylesheet> 之前。颜色写死为字面量 #19191B：
          :root{--canvas} 定义在 app.css 里，文件没到时变量根本不存在，写 var() 无意义。
          改色时须同步 app.css 的 --canvas 与此处全部页面，tools/check-inline-canvas.js 会拦住不一致。 -->
-    <style>html{background-color:#0B1118;color-scheme:dark}</style>
+    <style>html{background-color:#19191B;color-scheme:dark}</style>
     <title>课题工作台 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=7.2">
+    <link rel="stylesheet" href="/css/app.css?v=7.11">
+    <script src="/js/app.js?v=7.12"></script>
+    <script src="/js/study-examples.js?v=2"></script>
     <style>
-        .flow { display: flex; flex-direction: column; gap: 0; }
-
-        .step { display: grid; grid-template-columns: 64px 1fr; position: relative; }
-
-        /* 竖线：只在相邻两步之间画，首尾不画 */
-        .step:not(:last-child) .rail::after {
-            content: '';
-            position: absolute;
-            left: 31px;
-            top: 46px;
-            bottom: -8px;
-            width: 1px;
-            background: var(--line);
+        .ws-head .page-title { font-size:26px; overflow-wrap:anywhere; }
+        .ws-head > div:first-child { min-width:0; flex:1 1 450px; }
+        .ws-info { margin-top:12px; color:var(--sub); }
+        .ws-info summary, .step-guide summary, .step-templates summary { cursor:pointer; font-size:13px; color:var(--sub); }
+        .ws-flow { padding:0; display:grid; grid-template-columns:224px minmax(0,1fr); border:0; border-radius:0;
+            border-top:1px solid var(--line); padding-top:24px; }
+        .ws-list { padding:0 14px 0 0; border-right:1px solid var(--line); }
+        .ws-list h2 { margin:0 10px 12px; font-size:16px; color:var(--ink); }
+        .ws-list .progress-text { margin:0 10px 18px; font-size:13px; color:var(--sub); }
+        .ws-pick { display:flex; align-items:center; gap:12px; width:100%; background:none; border:0;
+            padding:11px 10px; border-radius:var(--r-sm); text-align:left; cursor:pointer; color:var(--ink-2); font:14px var(--sans); }
+        .ws-pick:hover { background:var(--surface-3); }
+        .ws-pick[aria-pressed="true"] { background:var(--accent-tint); color:var(--accent); font-weight:600; }
+        .ws-dot { width:26px; height:26px; flex:none; display:grid; place-items:center; border:1px solid var(--line-strong);
+            border-radius:50%; color:var(--sub); font:13px var(--mono); }
+        .ws-pick.done .ws-dot { color:var(--ok-text); border-color:var(--accent-line); }
+        .ws-pick[aria-pressed="true"] .ws-dot { color:var(--accent-ink); background:var(--accent); border-color:var(--accent); }
+        .ws-select { display:none; }
+        .ws-detail { padding:0 32px 32px; min-width:0; }
+        .ws-detail h2 { color:var(--ink); font-size:23px; margin:6px 0 12px; line-height:1.4; }
+        .ws-step-state { font-size:14px; color:var(--sub); }
+        .ws-instruction { margin:0 0 20px; color:var(--text-2); font-size:15px; line-height:1.7; }
+        .ws-detail .step-act, .ws-detail .form-actions { display:flex; align-items:center; flex-wrap:wrap; gap:12px; margin-top:18px; }
+        .ws-detail .step-act .btn { margin:0; }
+        .ws-detail .step-guide { padding-top:16px; margin-top:20px; border-top:1px solid var(--line); }
+        .ws-detail .step-plan { margin:16px 0 0; padding:0; border:0; flex-wrap:wrap; }
+        .ws-detail .step-guide summary { color:var(--ink-2); }
+        .ws-task-select { width:100%; background:var(--surface); color:var(--ink); border:1px solid var(--line);
+            border-radius:var(--r-sm); padding:10px 8px; font:14px var(--sans); }
+        .ws-detail .pico-form .field { grid-column:1/-1; }
+        @media (max-width:760px) {
+            .ws-flow { grid-template-columns:minmax(0,1fr); }
+            .ws-list { padding:16px; border-right:0; border-bottom:1px solid var(--line); }
+            .ws-list h2, .ws-list .progress-text { display:inline; margin:0 8px 0 0; }
+            .ws-pick { display:none; }
+            .ws-select { display:block; margin-top:12px; }
+            .ws-detail { padding:20px 16px; }
+            .ws-detail .step-act .btn, .ws-detail .form-actions .btn { flex:1 1 auto; white-space:normal; }
         }
-        .step.is-done:not(:last-child) .rail::after { background: var(--ok); opacity: .45; }
-
-        .rail { position: relative; }
-        .dot {
-            width: 32px; height: 32px; border-radius: 50%;
-            display: flex; align-items: center; justify-content: center;
-            font: 600 13px/1 var(--mono, ui-monospace, monospace);
-            border: 1px solid var(--line);
-            /* 未开始的步骤：槽底而不是白底。暗底上白圆点是全场最亮的东西，
-               五个步骤条并排看过去，视线会被"还没做的事"全部吸走。 */
-            background: var(--surface-3); color: var(--sub);
-            margin-top: 14px;
-        }
-        /* 完成/当前两步的圆点里是序号，底色是实心语义色 —— 字必须取
-           该底色上的深色（accent-ink / 画布色），不能取白：
-           青绿底上的白字只有 1.1:1，等于没写字。 */
-        .step.is-done .dot { background: var(--ok); border-color: var(--ok); color: var(--accent-ink); }
-        .step.is-now .dot { background: var(--navy); border-color: var(--navy); color: var(--accent-ink); }
-
-        .step-body {
-            border: 0;
-            border-top: 1px solid var(--line-2);
-            padding: 16px 0;
-            margin-bottom: 14px;
-        }
-        /* 当前步只换那条细线的颜色；已完成步不加底色（底色是靠 dot 变绿表达的） */
-        .step.is-now .step-body { border-top-color: var(--navy-line); }
-
-        .step-h { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
-        .step-n { font-size: 15px; font-weight: 600; color: var(--ink); }
-        .step-q { font-size: 13px; color: var(--sub); }
-
         .crit { margin: 10px 0 0; padding: 0; list-style: none; }
         .crit li {
             font-size: 13px; color: var(--text-2); line-height: 1.7;
@@ -112,14 +107,45 @@
         }
         .ws-topics a:hover { border-bottom-color: var(--navy); }
 
-        .verdict {
-            border-left: 3px solid var(--warn);
-            background: var(--warn-bg);
-            padding: 12px 16px; border-radius: 0 8px 8px 0;
-            font-size: 14px; color: var(--warn-text); line-height: 1.75;
+        #exampleSwitcher { max-width:100%; min-width:0; padding:8px; border-radius:var(--r-sm); color:var(--ink);
+            border:1px solid var(--line-strong); background:var(--surface); font:14px var(--sans); }
+        .ex-thumbs { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; max-width:600px; }
+        .ex-thumbs figure { margin:0; text-align:center; color:var(--sub); font-size:13px; }
+        .ex-thumbs img { width:100%; background:white; border-radius:var(--r-sm); }
+        .ex-tabs, .ex-actions, .ex-foot { display:flex; gap:10px; flex-wrap:wrap; align-items:center; }
+        .ex-tabs { margin:0 0 18px; gap:4px; }
+        .ex-tabs > * { color:var(--ink-2); cursor:pointer; padding:9px 14px; font:14px var(--sans);
+            border-radius:var(--r-sm); border:0; background:transparent; }
+        .ex-tabs > :is([aria-current],[aria-pressed="true"],:hover), .study-example a[aria-current] {
+            background:var(--accent-tint); color:var(--accent); font-weight:600; }
+        .study-example a[aria-current] .ws-dot { background:var(--accent); color:var(--accent-ink); }
+        .study-example .ws-detail { padding:clamp(16px,2vw,30px); }
+        .study-example .ws-detail h3 { font-size:15px; margin:18px 0 5px; }
+        .study-example p { font-size:14px; color:var(--ink-2); line-height:1.8; margin:8px 0 14px; }
+        .study-example .caption { color:var(--sub); font-size:13px; }
+        .study-example details { margin:18px 0; line-height:1.8; overflow-wrap:anywhere; font-size:14px; }
+        .study-example summary { color:var(--accent); cursor:pointer; }
+        .study-example .table-wrap { margin:12px 0; overflow:auto; max-width:100%; }
+        .ex-columns { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr)); gap:6px; margin:12px 0; }
+        .ex-columns label { display:flex; align-items:center; gap:6px; cursor:pointer; }
+        #exWide { border-top:1px solid var(--line); margin-top:18px; min-width:0; }
+        #exWide .ex-actions { justify-content:space-between; font-size:13px; color:var(--sub); }
+        #exRows :is(th,td):first-child { position:sticky; left:0; background:var(--surface); }
+        .study-example table :is(th,td) { white-space:nowrap; font-size:13px; }
+        .ex-plot { display:grid; grid-template-columns:minmax(0,1.65fr) minmax(190px,1fr); align-items:center; gap:18px; }
+        .ex-plot > div { min-width:0; }
+        .ex-plot img, .ex-flow { width:100%; max-width:620px; border-radius:var(--r-sm); background:white; }
+        .ex-flow { display:block; margin:14px auto; }
+        .ex-foot { border-top:1px solid var(--line); padding-top:16px; margin-top:22px; }
+        .ex-foot .btn { margin-left:auto; }
+        .ex-actions { margin-top:12px; }
+        #exStep { display:none; }
+        @media(max-width:1180px) { .ex-plot { grid-template-columns:minmax(0,1fr); } }
+        @media(max-width:760px) {
+            #exStep { display:block; margin-top:12px; }
+            .ex-tabs > * { padding:11px 9px; min-height:44px; font-size:13px; }
+            .study-example .btn { min-height:44px; height:auto; white-space:normal; }
         }
-        .verdict.ok { border-left-color: var(--ok); background: var(--ok-bg); color: var(--ok-text); }
-        .verdict b { font-weight: 600; }
     </style>
 </head>
 <body>
@@ -132,7 +158,6 @@
     </main>
 </div>
 
-<script src="/js/app.js?v=7.4"></script>
 <script>
     (function () {
         'use strict';
@@ -154,87 +179,80 @@
         var STEPS = [
             {
                 key: 'literature',
-                name: '看文献',
-                q: '别人做到哪了？我的问题还剩什么空白？',
+                q: '查找课题相关文献。阅读后可标记完成。',
                 crit: [
                     '至少能指出 3 篇最接近的论文，并说明它们与本课题的差别',
                     '说清本课题补的是哪一处空白，而不是「没人做过」',
                     '知道这个方向的样本量上限——文献里报了多大，我们手上只有多少'
                 ],
                 href: '/app/literature',
-                cta: '去文献检索'
+                cta: '查找相关文献'
             },
             {
                 key: 'pico',
-                name: '立题',
-                q: '这个课题要回答什么？主终点是什么？',
+                q: '明确研究对象、观察指标和时间范围。',
                 crit: [
-                    '主终点已写明，且不是死亡率（A 院 168 例死亡只容 16 个协变量，B 院 20 例只容 2 个）',
+                    '主终点已写明，观察时间窗明确，已结合本课题的样本量与事件数评估可行性',
                     '证据层级已定：E1 确定性可复算 / E2 结构描述 / E3 口径敏感性带',
-                    '至少写出一条「本课题不做」——没有这条，评审第一问就会把它撑破'
+                    '写清研究范围和至少一条限制'
                 ],
                 href: null,
                 cta: '在下面填写'
             },
             {
                 key: 'cohort',
-                name: '定队列',
-                q: '哪些 ICU 停留进了队列？纳排每一步各掉了谁？',
+                q: '保存队列后，后续分析沿用这组患者。',
                 crit: [
-                    '纳排漏斗四类自洽（剩余数不大于上一步、排除数等于相邻两步之差、末步等于最终例数）',
-                    '末步例数已记录——后面所有分母都以它为准',
-                    '入排标准里没有「事后才知道」的条件（比如按结局倒推入选）'
+                    '检查每一步筛选后还剩多少条记录，确认最终纳入范围',
+                    '区分 ICU 停留次数与患者人数，同一位患者可能有多次停留',
+                    '确认工作台保存的停留次数与筛选结果一致'
                 ],
                 href: '/app/cohort',
-                cta: '去筛队列'
+                cta: '筛选并保存患者'
             },
             {
                 key: 'vars',
-                name: '定变量',
-                q: '关键变量覆盖率够不够？缺的是哪一种缺？',
+                q: '检验和监护指标在这里设置取值规则。基础资料可在基线表中直接选。',
                 crit: [
-                    '每个关键变量都有实测覆盖率，不用「应该有」代替',
-                    '缺项已分类：源里没有（L，不可救）／装载口径未开（G，可换工时）／未测量',
-                    '没有把「源里有、目标库没搬」也算成「源里没有」——两者补齐代价差一个量级'
+                    '确认需要哪些指标、各自的计量单位和统计时间范围',
+                    '核对有记录的比例，注意页面按住院次数还是 ICU 停留次数统计',
+                    '多次测量时，说明取最大值、最小值、均值还是记录数'
                 ],
                 href: '/app/variables',
-                cta: '去查变量'
+                cta: '选择研究变量'
             },
             {
                 key: 'table',
-                name: '出表',
-                q: '这批人长什么样？组间有没有差异？',
+                q: '核对样本量、分组和缺失值。',
                 crit: [
-                    'Table 1 已出表，且分组变量与主终点一致',
-                    '小样本格显示「拒算」而不是静默给出 p 值（每组 < 10 例时不发布 p）',
-                    '同时给了 SMD——p 值随样本量变小，SMD 与样本量无关'
+                    '核对表头的样本量、分组和所选指标',
+                    '检查每项指标的有效记录数和缺失比例',
+                    '需要比较时，查看各组结果及无法计算的原因'
                 ],
                 href: '/app/baseline',
-                cta: '去出 Table 1'
+                cta: '生成基线表'
             },
             {
                 key: 'fig',
-                name: '出图',
-                q: '这个结论用一张图说清，长什么样？',
+                q: '核对图表中的样本量和单位。',
                 crit: [
                     '图注写清 n、口径与时间窗，脱离正文也能读懂',
-                    '导出是 300dpi 矢量图，不是屏幕截图',
+                    '导出图表后，核对坐标轴、图例和单位是否清晰',
                     '图里的每个数都能对上 Table 1 或研究包里的同一列'
                 ],
                 href: '/app/charts',
-                cta: '去出图'
+                cta: '绘制科研图表'
             },
             {
                 key: 'pack',
-                name: '出包',
-                q: '这个结果，别人能不能复现？',
+                q: '核对数据范围后生成研究包。',
                 crit: [
                     '研究包已生成，含数据批号（load_batch）与算法版本',
-                    '图是 300dpi 三后端导出，不是截图',
+                    '打开下载文件，检查所需的表格和图表是否齐全',
                     '包里的数能追到具体某一次取数——否则半年后无法回答「这个数怎么来的」'
                 ],
                 href: '/app/pack',
-                cta: '去生成研究包'
+                cta: '查看并生成研究包'
             }
         ];
 
@@ -332,6 +350,9 @@
          * 兜底，不能反过来压过服务器。
          */
         var stepRows = {};
+        var selectedStep = new URLSearchParams(location.search).get('step');
+        var canEdit = true;
+        var stepReadFailed = false;
 
         /** 步骤证据表未建（后端 degraded）。此时进度只能留在本机，UI 要明说。 */
         var stepDegraded = false;
@@ -367,9 +388,9 @@
         /** 单项带中文释义；组合值直接用原文（组合的含义由各单项拼出）。 */
         var LEVEL_LABEL = {
             '': '— 请选择 —',
-            'E1': 'E1 确定性可复算',
-            'E2': 'E2 结构描述',
-            'E3': 'E3 口径敏感性带'
+            'E1': 'E1 · 可重复计算的结果',
+            'E2': 'E2 · 描述数据特征',
+            'E3': 'E3 · 比较不同计算口径'
         };
 
         /**
@@ -414,14 +435,16 @@
          * 队列例数、研究问题——全部来自 /api/projects，这里只补一条附属信息。
          * 表还没建时后端返回 degraded 而不是 500，正是为了让页面照常打开；
          * 前端若把这个分支当错误抛出去，等于把后端的降级白做了。故两种情形
-         * 都把 stepRows 置空，交给 stepDone 回落 localStorage。
+         * 都会清空明细。读取异常时使用列表进度，未建表时使用本机草稿。
          */
         async function loadStepRows(code) {
             stepRows = {};
             stepDegraded = false;
+            stepReadFailed = false;
             projectTopics = [];
             try {
                 var d = await CCR.api('/api/projects/' + encodeURIComponent(code) + '/steps');
+                if (!d || d.error || (!d.degraded && !Array.isArray(d.rows))) throw new Error('读取步骤失败');
                 // topics 与 steps 是同一个响应里的两件事，先取出来：
                 // 后面 degraded 分支会提前 return，不能让它把主题吞掉
                 // （主题与步骤证据表无关，表没建也能显示）。
@@ -444,7 +467,7 @@
                 });
                 stepRows = map;
             } catch (e) {
-                // 读不到就当没有：下面会退回本机标记，页面不该因附属信息白掉。
+                stepReadFailed = true;
                 stepRows = {};
             }
         }
@@ -480,7 +503,7 @@
                 var fromRow = parsePicoEvidence(row.evidence);
                 if (fromRow) { return fromRow; }
             }
-            if (state.outcome && state.level && state.avoid) {
+            if (canEdit && !stepReadFailed && state.outcome && state.level && state.avoid) {
                 return { outcome: state.outcome, level: state.level, avoid: state.avoid };
             }
             var fromDesc = CCR.picoFromDescription(currentProj && currentProj.description);
@@ -494,12 +517,12 @@
          * <p><b>判据只剩一处实现：</b>这里只把当前课题、服务端步骤键、本机草稿
          * 交给 {@code CCR.stepProgress}。课题列表页调的是同一个函数——若两边各写一份，
          * 「列表说 2/5、工作台说 3/5」是必然的，而且两边各自看都「有依据」。
-         * 工作台的本机草稿 {@code state.done} 只在服务端没有对应信号时兜底，
+         * 本机草稿只在服务端明确返回未建步骤表时兜底，
          * 语义在 app.js 里统一说明。
          */
         function stepDone(state, key) {
-            return CCR.stepProgress(currentProj, Object.keys(stepRows), state)
-                .keys.indexOf(key) > -1;
+            var keys = stepReadFailed ? currentProj.stepKeys : Object.keys(stepRows).filter(k => stepRows[k].doneAt);
+            return CCR.stepProgress(currentProj, keys, stepDegraded ? state : null).keys.includes(key);
         }
 
         /** 是否已有服务器记录的队列快照。有则不再提供「标记完成」按钮。 */
@@ -547,31 +570,30 @@
         function renderHead(p) {
             var stageLabel = {
                 draft: '方案设计', data_prep: '数据准备', analysis: '统计分析',
-                writing: '论文撰写', closed: '已结题'
+                writing: '论文撰写', closed: '已结题', cohort: '确定队列', vars: '选择变量', pico: '立题'
             }[p.stage] || p.stage || '—';
 
             el('wsHead').innerHTML =
                 '<div class="page-head ws-head">' +
                     '<div>' +
-                        '<div class="eyebrow">课题工作台</div>' +
                         '<h1 class="page-title">' + CCR.escape(p.projectName || p.name || '未命名课题') + '</h1>' +
-                        '<div class="ws-meta">' +
+                        '<details class="ws-info"><summary>课题信息与所属主题</summary><div class="ws-meta">' +
                             '<span>编码 <b class="mono">' + CCR.escape(p.projectCode || p.code || '—') + '</b></span>' +
                             '<span>阶段 <b>' + CCR.escape(stageLabel) + '</b></span>' +
                             '<span>负责人 <b>' + CCR.escape(p.ownerName || '—') + '</b></span>' +
                             '<span>队列 <b>' + (typeof p.cohortSize === 'number'
-                                ? CCR.n(p.cohortSize) + ' 例'
+                                ? CCR.n(p.cohortSize) + ' ' + CCR.cohortUnit(p.cohortFilter)
                                 : '未定') + '</b></span>' +
                             '<span>伦理批件 <b>' + CCR.escape(p.ethicNo || '未填') + '</b></span>' +
                         '</div>' +
                         // 主题在元信息之下另起一行：它不属于「这个课题自身的属性」，
                         // 而是「它在研究版图里的位置」，混进同一行会被读成又一个
                         // 事实字段。
-                        topicsLine() +
+                        topicsLine() + '</details>' +
                     '</div>' +
                     '<div class="page-actions">' +
                         '<a class="btn" href="/app/projects">返回课题列表</a>' +
-                        '<a class="btn" href="/app/dashboard">回首页</a>' +
+
                     '</div>' +
                 '</div>';
         }
@@ -579,8 +601,7 @@
         function renderEmpty(msg) {
             el('wsHead').innerHTML =
                 '<div class="page-head"><div>' +
-                    '<div class="eyebrow">课题工作台</div>' +
-                    '<h1 class="page-title">没有指定课题</h1>' +
+                    '<h1 class="page-title">暂时无法打开课题</h1>' +
                 '</div></div>';
             el('bodySlot').innerHTML = '<div class="card"><div class="empty empty-page">' +
                 CCR.escape(msg) +
@@ -588,83 +609,69 @@
                 '</div></div>';
         }
 
+        function planLabel(date, done) {
+            if (!date) return '';
+            const today = new Date();
+            const overdue = !done && new Date(date + 'T00:00:00') < new Date(today.getFullYear(), today.getMonth(), today.getDate());
+            return ' · ' + date + (overdue ? '（已逾期）' : '');
+        }
+
         function renderSteps(state) {
-            var doneCount = STEPS.filter(function (s) { return stepDone(state, s.key); }).length;
-            var nowIdx = 0;
-            for (var i = 0; i < STEPS.length; i++) {
-                if (!stepDone(state, STEPS[i].key)) { nowIdx = i; break; }
-                nowIdx = STEPS.length;
+            var completed = STEPS.filter(s => stepDone(state, s.key)).map(s => s.key);
+            var next = STEPS.find(s => !completed.includes(s.key));
+            if (!CCR.STEP_ORDER.includes(selectedStep)) {
+                selectedStep = next ? next.key : STEPS[STEPS.length - 1].key;
             }
-
-            var html = '<div class="card" style="margin-top:28px">' +
-                '<h2 class="card-title">研究流程' +
-                '<span class="count">已完成 ' + doneCount + '/' + STEPS.length + ' 步</span></h2>' +
-                '<div class="flow">';
-
+            const unknown = stepReadFailed && (currentProj.stepsUnavailable || !Array.isArray(currentProj.stepKeys));
+            var buttons = '';
+            var options = '';
+            var panels = '';
             STEPS.forEach(function (s, i) {
-                var done = stepDone(state, s.key);
-                var isNow = (i === nowIdx) && !done;
-                // 步骤链接必须带上课题编码：不带的话点进队列/变量/基线页，
-                // 那些页面不知道自己在为哪个课题干活，筛完的队列也存不回来
-                // ——等于把用户又扔回「一个没有上下文的工具」。
-                var href = s.href
-                    ? s.href + (currentCode ? '?code=' + encodeURIComponent(currentCode) : '')
-                    : null;
-
-                var action;
-                if (s.key === 'pico') {
-                    action = '<span class="muted" style="font-size:13px">填齐三项后点「保存第 '
-                        + CCR.stepNo('pico') + ' 步」</span>';
-                } else if (s.key === 'cohort' && hasCohortSnapshot()) {
-                    action = '<span class="muted" style="font-size:13px">已存队列 '
-                        + CCR.n(currentProj.cohortSize) + ' 例（以服务器记录为准，不可手改）</span>';
-                } else {
-                    action = '<button class="btn btn-sm" data-toggle="' + s.key + '">'
-                        + (done ? '撤销完成' : '标记为完成') + '</button>';
+                var done = completed.includes(s.key);
+                var selected = selectedStep === s.key;
+                var title = CCR.stepName(s.key);
+                var stateText = unknown ? '进度未知' : done ? '已完成' : next === s ? '建议下一步' : '待完成';
+                buttons += '<button type="button" class="ws-pick' + (done ? ' done' : '') +
+                    '" data-pick="' + s.key + '" aria-controls="task-' + s.key +
+                    '" aria-pressed="' + selected + '" aria-label="' + title + '，' + stateText + '">' +
+                    '<span class="ws-dot">' + (done ? '✓' : i + 1) + '</span>' + title + '</button>';
+                options += '<option value="' + s.key + '"' + (selected ? ' selected' : '') + '>' +
+                    (i + 1) + '. ' + title + ' · ' + stateText + '</option>';
+                var href = s.href && s.href + '?code=' + encodeURIComponent(currentCode);
+                var action = href ? '<a class="btn btn-primary" href="' + href + '">' + s.cta + '</a>' : '';
+                if (s.key === 'cohort') {
+                    if (hasCohortSnapshot()) {
+                        const size = '已存队列 ' + CCR.n(currentProj.cohortSize) + ' ' + CCR.cohortUnit(currentProj.cohortFilter);
+                        action += '<span class="muted" title="' + size + '（以服务器记录为准）">' + size + '</span>';
+                    }
+                } else if (s.key !== 'pico' && canEdit && !stepReadFailed &&
+                        !(stepDegraded && ['literature','fig'].includes(s.key))) {
+                    action += '<button class="btn" type="button" data-toggle="' + s.key + '">' +
+                        (done ? '撤销完成' : '标记为完成') + '</button>';
                 }
-
-                // 计划完成日期（批次 2）：里程碑提醒的唯一输入。
-                // 空值表示「还没排期」，与「已逾期」不是一回事 —— 提示里写清楚，
-                // 否则用户会把没排期的步骤当成系统没提醒他。
-                var planDate = (stepRows[s.key] && stepRows[s.key].planDate) || '';
-                var planHint = '';
-                if (planDate) {
-                    var left = Math.round((new Date(planDate + 'T00:00:00') - new Date(
-                        new Date().toISOString().substring(0, 10) + 'T00:00:00')) / 86400000);
-                    planHint = left < 0
-                        ? '<span class="step-plan-hint is-late">已逾期 ' + (-left) + ' 天</span>'
-                        : (left <= 7 ? '<span class="step-plan-hint">还剩 ' + left + ' 天</span>' : '');
-                } else {
-                    planHint = '<span class="step-plan-hint is-none">未排期（不会触发到期提醒）</span>';
-                }
-                var planCell = '<label class="step-plan">计划完成' +
-                    '<input type="date" data-plan="' + s.key + '" value="' + CCR.escape(planDate) + '">' +
-                    planHint + '</label>';
-
-                html += '<div class="step' + (done ? ' is-done' : '') + (isNow ? ' is-now' : '') + '">' +
-                    '<div class="rail"><div class="dot">' + (done ? '✓' : (i + 1)) + '</div></div>' +
-                    '<div class="step-body">' +
-                        '<div class="step-h">' +
-                            '<span class="step-n">' + (i + 1) + '. ' + s.name + '</span>' +
-                            '<span class="step-q">' + CCR.escape(s.q) + '</span>' +
-                            (isNow ? '<span class="tag tag-red">当前</span>' : '') +
-                        '</div>' +
-                        '<ul class="crit">' +
-                            s.crit.map(function (c) { return '<li' + (done ? ' class="on"' : '') + '>' + CCR.escape(c) + '</li>'; }).join('') +
-                        '</ul>' +
-                        '<div class="step-act">' +
-                            (href
-                                ? '<a class="btn' + (isNow ? ' btn-primary' : '') + '" href="' + href + '">' + s.cta + '</a>'
-                                : '') +
-                            action +
-                            planCell +
-                        '</div>' +
-                    '</div>' +
-                '</div>';
+                var plan = stepRows[s.key]?.planDate || '';
+                var schedule = canEdit && !stepDegraded && !stepReadFailed ?
+                    '<label class="step-plan">计划完成日期（选填）<input type="date" data-plan="' + s.key +
+                    '" value="' + CCR.escape(plan) + '"></label>' : '';
+                panels += '<section id="task-' + s.key + '" class="ws-detail"' + (selected ? '' : ' hidden') + '>' +
+                    '<div class="ws-step-state">第 ' + (i + 1) + ' 步 · ' + stateText + '</div>' +
+                    '<h2>' + title + '</h2><p class="ws-instruction">' +
+                    CCR.escape(s.key === 'literature' && (done || !canEdit || stepDegraded || stepReadFailed)
+                        ? '查看课题相关文献。'
+                        : s.key === 'vars' && (done || !canEdit || stepReadFailed || stepDegraded)
+                            ? '查看指标、取值规则和覆盖率。'
+                            : s.q) + '</p>' +
+                    (s.key === 'pico' ? renderPico(state) : '<div class="step-act">' + action + '</div>') +
+                    '<details class="step-guide"><summary>完成标准' + (schedule ? '与计划日期' : '') +
+                    '<span class="plan-label">' + CCR.escape(planLabel(plan, done)) + '</span></summary><ul class="crit">' +
+                    s.crit.map(c => '<li' + (done ? ' class="on"' : '') + '>' + CCR.escape(c) + '</li>').join('') +
+                    '</ul>' + schedule + '</details></section>';
             });
-
-            html += '</div></div>';
-            return html;
+            return '<div class="card ws-flow"><div class="ws-list"><h2>研究流程</h2>' +
+                '<div class="progress-text">' + (unknown ? '进度暂不可读' :
+                    '已完成 ' + completed.length + '/' + STEPS.length + ' 步') + '</div>' +
+                buttons + '<label class="ws-select"><select aria-label="切换研究步骤" class="ws-task-select" id="stepSelect">' +
+                options + '</select></label></div><div aria-live="polite">' + panels + '</div></div>';
         }
 
         function renderPico(state) {
@@ -683,59 +690,45 @@
                 '</div>';
             }).join('') + '</div>';
 
-            return '<div class="card" style="margin-top:28px">' +
-                '<h2 class="card-title">第 ' + CCR.stepNo('pico') + ' 步 · 研究问题' +
-                '<span class="count">从已验证方向起步，或自己写</span></h2>' +
-                '<p class="page-desc" style="margin:0 0 14px">' +
-                    '下面七条是本项目已经验过数据可得的真实方向（出自《科研方向总纲 v5》§1）。' +
-                    '点一个会自动填好主终点与红线，你可以在右边改。' +
-                '</p>' +
-                tplHtml +
+            if (!canEdit || stepReadFailed) {
+                return '<p class="caption">主终点　' + CCR.escape(pico.outcome || '未填写') +
+                    '<br>证据层级　' + CCR.escape(pico.level || '未填写') +
+                    '<br>研究范围　' + CCR.escape(pico.avoid || '未填写') + '</p>';
+            }
+            return '<div class="pico-editor">' +
+                '<details class="step-templates"><summary>从研究示例中选择</summary>' +
+                '<p class="caption">选择示例会填入主终点和研究范围。请核对本院数据后再保存。</p>' +
+                tplHtml + '</details>' +
                 '<div class="pico-form fgrid">' +
                     '<div class="field w8">' +
-                        '<label for="wOutcome">主终点（要交付的那个量）</label>' +
-                        '<input id="wOutcome" type="text" maxlength="500" placeholder="如：差异的可加分解量表；不是「发生率差异」" value="' + CCR.escape(pico.outcome) + '">' +
+                        '<label for="wOutcome">主终点（最想观察的结果）</label>' +
+                        '<input id="wOutcome" type="text" maxlength="500" placeholder="填写指标名称、定义和观察时间窗" value="' + CCR.escape(pico.outcome) + '">' +
                     '</div>' +
                     '<div class="field w4">' +
                         '<label for="wLevel">证据层级</label>' +
                         '<select id="wLevel">' + renderLevelOptions(pico.level) + '</select>' +
                     '</div>' +
                     '<div class="field w12">' +
-                        '<label for="wAvoid">本课题不做的是什么（至少一条）</label>' +
-                        '<input id="wAvoid" type="text" maxlength="500" placeholder="如：不得报两院 AKI 发生率差异" value="' + CCR.escape(pico.avoid) + '">' +
+                        '<label for="wAvoid">研究范围与限制（至少一条）</label>' +
+                        '<input id="wAvoid" type="text" maxlength="500" placeholder="例如：仅描述本院研究队列，不外推至其他医院" value="' + CCR.escape(pico.avoid) + '">' +
                     '</div>' +
                 '</div>' +
                 '<div class="form-actions">' +
-                    '<button class="btn" id="savePico" type="button">保存第 '
+                    '<button class="btn btn-primary" id="savePico" type="button">保存第 '
                         + CCR.stepNo('pico') + ' 步</button>' +
-                    '<button class="btn" id="pushDesc" type="button">同步到课题说明（列表页展示）</button>' +
+                    '<button class="btn" id="pushDesc" type="button">同步到课题说明</button>' +
                 '</div>' +
                 '<div class="filter-error" id="picoErr" hidden></div>' +
             '</div>';
         }
 
-        function renderVerdict(state) {
-            var doneCount = STEPS.filter(function (s) { return stepDone(state, s.key); }).length;
-            if (doneCount === STEPS.length) {
-                return '<div class="verdict ok" style="margin-top:24px">' +
-                    '<b>七步已齐。</b>可以出包对外交付了。' +
-                    '出包前请确认：图是 300dpi、包里含批号与算法版本、' +
-                    '任何一个数都能追到具体某一次取数。</div>';
-            }
-            var now = STEPS[0];
-            for (var i = 0; i < STEPS.length; i++) {
-                if (!stepDone(state, STEPS[i].key)) { now = STEPS[i]; break; }
-            }
-            return '<div class="verdict" style="margin-top:24px">' +
-                '<b>下一步：第 ' + (STEPS.indexOf(now) + 1) + ' 步「' + now.name + '」。</b>' +
-                CCR.escape(now.q) +
-                ' 判据有三条，都在上面那张卡里；三条都成立才算这一步完成。' +
-                '</div>';
-        }
-
         function renderStepNotice() {
             var slot = el('noticeSlot');
             slot.innerHTML = '';
+            if (stepReadFailed) {
+                slot.appendChild(CCR.warnNotice('步骤详情读取失败。请刷新后再确认进度。'));
+                return;
+            }
             if (stepDegraded) {
                 // 必须挂在这里而不是标题旁：这几个字讲的是「页面上的勾能不能信」，
                 // 属于全页生效的前提，放进步骤卡里会被读成某一小节的备注。
@@ -756,10 +749,11 @@
             renderHead(p);
             renderStepNotice();
             el('bodySlot').innerHTML =
-                renderSteps(state) +
-                renderPico(state) +
-                renderVerdict(state);
+                renderSteps(state);
             bind(p, state);
+            if (new URLSearchParams(location.search).get('step')) {
+                history.replaceState(null, '', '/app/workspace?code=' + encodeURIComponent(code));
+            }
         }
 
         /**
@@ -796,8 +790,8 @@
                 }
                 // 后端把「表未建」这类失败放在 200 的 error 字段里，
                 // 不抛 HTTP 错误；不查这一下，失败会被当成成功静默吞掉。
-                if (res && res.error) {
-                    throw new Error(res.error);
+                if (res.error || res.done === false || res.ok === false) {
+                    throw new Error(res.error || res.message || '步骤状态未保存');
                 }
                 if (wasDone) {
                     // 撤销后要顺手清掉本地旧标记：stepDone 在服务器无行时会回落
@@ -810,6 +804,7 @@
                     }
                 }
                 await loadStepRows(currentCode);
+                selectedStep = wasDone ? key : '';
                 render(currentProj);
             } catch (e) {
                 btn.disabled = false;
@@ -821,6 +816,20 @@
 
         function bind(p, state) {
             var code = currentCode;
+            function selectStep(key) {
+                selectedStep = key;
+                history.replaceState(null, '', '/app/workspace?code=' + encodeURIComponent(code) + '&step=' + key);
+                document.querySelectorAll('[data-pick]').forEach(button => {
+                    const k = button.dataset.pick;
+                    button.setAttribute('aria-pressed', String(k === key));
+                    el('task-' + k).hidden = k !== key;
+                });
+                el('stepSelect').value = key;
+            }
+            document.querySelectorAll('[data-pick]').forEach(button => {
+                button.addEventListener('click', () => selectStep(button.dataset.pick));
+            });
+            el('stepSelect').addEventListener('change', event => selectStep(event.target.value));
 
             // 方向模板选择
             Array.prototype.forEach.call(document.querySelectorAll('.tpl'), function (n) {
@@ -862,10 +871,10 @@
                     var miss = [];
                     if (!outcome) { miss.push('主终点'); }
                     if (!level) { miss.push('证据层级'); }
-                    if (!avoid) { miss.push('「不做」的那一条'); }
+                    if (!avoid) { miss.push('研究范围与限制'); }
                     if (miss.length) {
                         err.hidden = false;
-                        err.textContent = '还差：' + miss.join('、') + '。这三项是第 2–5 步判据的前提，不能跳过。';
+                        err.textContent = '还差：' + miss.join('、') + '。请补充后保存。';
                         return;
                     }
                     err.hidden = true;
@@ -882,6 +891,7 @@
                         state.done = state.done || {};
                         state.done.pico = true;
                         saveState(code, state);
+                        selectedStep = '';
                         render(p);
                         return;
                     }
@@ -908,6 +918,7 @@
                         state.avoid = avoid;
                         saveState(code, state);
                         await loadStepRows(code);
+                        selectedStep = '';
                         render(p);
                     } catch (e) {
                         // 立题的判据全在这一步，失败必须留在页面上：
@@ -969,19 +980,26 @@
             Array.prototype.forEach.call(document.querySelectorAll('[data-plan]'), function (n) {
                 n.addEventListener('change', async function () {
                     var k = n.getAttribute('data-plan');
+                    const previous = stepRows[k]?.planDate || '';
+                    n.disabled = true;
                     try {
                         var r = await CCR.api('/api/projects/' + encodeURIComponent(currentCode) +
                             '/steps/' + k + '/plan', {
                             method: 'POST', headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({ planDate: n.value || '' })
                         });
-                        if (!r.ok) { alert(r.message || '保存计划日期失败'); return; }
-                        // 存完重新拉一次 steps：逾期天数、剩余天数都由服务器返回的
-                        // planDate 派生，本地算一遍会有第二个口径
-                        await loadStepsOnly();
-                        render(p);
+                        if (r.error || r.ok === false || !('planDate' in r)) {
+                            throw new Error(r.error || r.message || '未收到计划日期');
+                        }
+                        const plan = r.planDate || '';
+                        stepRows[k] = { ...stepRows[k], planDate: plan };
+                        n.value = plan;
+                        n.closest('.step-guide').querySelector('.plan-label').textContent = planLabel(plan, stepDone(state, k));
                     } catch (e) {
+                        n.value = previous;
                         alert('保存计划日期失败：' + (e.detail || e.message));
+                    } finally {
+                        n.disabled = false;
                     }
                 });
             });
@@ -990,55 +1008,33 @@
             Array.prototype.forEach.call(document.querySelectorAll('[data-toggle]'), function (n) {
                 n.addEventListener('click', function () {
                     var k = n.getAttribute('data-toggle');
-                    // 定变量 / 出表 / 出包三步落库：这三步没有服务器侧的客观信号
-                    // （不像定队列有 cohort_size），只能人工确认，但确认本身必须
-                    // 落在服务器上才叫「这个课题的进度」。
+                    // 人工确认与撤销写入当前课题，其他设备打开时共享同一进度。
                     // 表格未建（degraded）时退回旧的本机记录，行为与升级前一致，
                     // 页头那条 warn 已经说明了为什么。
-                    if (!stepDegraded && (k === 'vars' || k === 'table' || k === 'pack')) {
+                    if (!stepDegraded) {
                         toggleStepServer(k, n);
                         return;
                     }
                     state.done = state.done || {};
                     state.done[k] = !state.done[k];
                     saveState(code, state);
+                    selectedStep = '';
                     render(p);
                 });
             });
         }
 
-        /**
-         * 只重拉步骤，不重拉队列快照。
-         *
-         * <p>改一次计划日期就整页重载会把「当前在第几步」等本地状态一起冲掉，
-         * 而这次改动只影响步骤表。
-         */
-        async function loadStepsOnly() {
-            try {
-                var d = await CCR.api('/api/projects/' + encodeURIComponent(currentCode) + '/steps');
-                var map = {};
-                (d.rows || []).forEach(function (r) {
-                    if (!r || !r.stepKey) { return; }
-                    map[r.stepKey] = {
-                        doneAt: r.doneAt || '',
-                        evidence: r.evidence || '',
-                        note: r.note || '',
-                        planDate: r.planDate || ''
-                    };
-                });
-                stepRows = map;
-                stepDegraded = !!d.degraded;
-            } catch (e) {
-                // 拉不到就保留旧值：日期已经存进去了，界面显示旧值只是暂时的
-                stepDegraded = true;
-            }
-        }
-
         async function init() {
             var session = await CCR.shell('projects');
             if (!session) { return; }
+            const query = new URLSearchParams(location.search);
+            const example = query.get('example') || CCR.exampleId(query.get('code'));
+            if (example) return CCR.showStudyExample(example, session);
+            const caps = session.capabilities;
+            canEdit = Array.isArray(caps) ? caps.includes('WRITE') :
+                (caps?.WRITE ?? ['ADMIN','PI','RA','ANALYST'].includes(session.role));
 
-            var code = new URLSearchParams(location.search).get('code');
+            var code = query.get('code');
             if (!code) {
                 location.replace('/app/projects');
                 return;
@@ -1051,7 +1047,8 @@
                     return (x.projectCode || x.code) === code;
                 })[0];
                 if (!hit) {
-                    renderEmpty('课题 ' + code + ' 不在当前数据源里。它可能被删除了，或数据库未连上。');
+                    renderEmpty(r.error || r.degraded ? '课题列表暂时无法读取，请稍后刷新。'
+                        : '在当前账号可访问的课题中找不到这项研究，请从课题列表重新选择。');
                     return;
                 }
                 // 先取步骤证据再渲染：renderSteps / stepDone 在同步渲染里就要
@@ -1059,7 +1056,7 @@
                 await loadStepRows(code);
                 render(hit);
             } catch (e) {
-                renderEmpty('读取课题失败：' + (e.message || e));
+                renderEmpty('课题暂时无法读取，请稍后刷新。');
             }
         }
 

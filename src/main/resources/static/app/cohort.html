@@ -5,12 +5,17 @@
     <meta name="color-scheme" content="dark">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <!-- 首帧底色兜底：app.css 未到达时，浏览器要能凭这一条把画布直接画成品牌深色。
-         位置必须在 <link rel=stylesheet> 之前。颜色写死为字面量 #0B1118：
+         位置必须在 <link rel=stylesheet> 之前。颜色写死为字面量 #19191B：
          :root{--canvas} 定义在 app.css 里，文件没到时变量根本不存在，写 var() 无意义。
          改色时须同步 app.css 的 --canvas 与此处全部页面，tools/check-inline-canvas.js 会拦住不一致。 -->
-    <style>html{background-color:#0B1118;color-scheme:dark}</style>
-    <title>队列检索 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=7.2">
+    <style>html{background-color:#19191B;color-scheme:dark}</style>
+    <title>科研查询设计器 · 重症科研数据平台</title>
+    <link rel="stylesheet" href="/css/app.css?v=7.11">
+    <script src="/js/app.js?v=7.12"></script>
+    <script src="/js/cohort-logic.js?v=2"></script>
+    <link rel="stylesheet" href="/css/baseline-picker.css?v=2">
+    <script src="/js/baseline-picker.js?v=3"></script>
+    <script src="/js/cohort-wide.js?v=5"></script>
 </head>
 <body>
 
@@ -18,31 +23,27 @@
 <main class="main">
     <div class="page-head">
         <div>
-            <div class="eyebrow">取数 · 队列</div>
-            <h1 class="page-title">队列检索</h1>
-            <p class="page-desc">按 ICU 停留筛选，构建研究队列。</p>
+            <h1 class="page-title">科研查询设计器</h1>
         </div>
         <div class="page-actions">
-            <button class="btn" id="bindCohort" type="button" hidden>存为本课题队列</button>
-            <button class="btn" id="saveSearchBtn" type="button" disabled
-                    title="完成一次有效查询后可保存常用条件">保存常用条件</button>
-            <!-- 「生成 Table 1」是描边按钮、「保存为数据集」是实心按钮：
-                 两者都是结果的下游，但前者是「看一眼」、后者是「落一件东西」。
-                 实心留给会产出资产的那个，页头因此只突出一个主动作。 -->
-            <button class="btn" id="toBaseline" type="button">生成 Table 1</button>
-            <button class="btn btn-primary" id="toDatasets" type="button">保存为数据集</button>
+            <a class="btn" id="backToProject" hidden>返回课题工作台</a>
+            <details class="co-more">
+                <summary class="btn">更多操作</summary>
+                <div>
+                    <button class="link-btn" id="saveSearchBtn" type="button" disabled>保存常用条件</button>
+                    <button class="link-btn" id="toBaseline" type="button" disabled>生成基线表</button>
+                    <button class="link-btn" id="toDatasets" type="button" disabled>保存为数据集</button>
+                </div>
+            </details>
         </div>
     </div>
-
     <div id="boundBar" hidden></div>
-
     <div id="noticeSlot"></div>
 
-    <!-- 纳排过程条：横跨整幅，位于双栏之上。
-         它回答的不是「筛了什么」，而是「筛到第几步、每步还剩多少」——
-         这是队列页最常被追问的一句话，所以给一条独立的横向条。
-         逐步明细（谁排掉了多少）在左栏的归因卡里，两者共用同一次接口响应。 -->
-    <div id="funnelSlot" class="funnel-steps" hidden></div>
+    <details class="screen-trail">
+        <summary>纳排明细</summary>
+        <div id="funnelSlot" class="funnel-steps" hidden></div>
+    </details>
 
     <div class="co-split">
     <div class="co-side">
@@ -50,12 +51,32 @@
         <h2 class="card-title">
             筛选条件
             <span class="count" id="filterCount"></span>
-            <button class="link-btn toggle" id="toggleFilter" type="button">展开</button>
+            <button class="link-btn toggle" id="toggleFilter" aria-controls="filterForm" type="button">展开</button>
         </h2>
 
         <div id="filterEcho" class="filter-echo"></div>
 
         <form id="filterForm" class="fcond" hidden>
+            <div class="criteria-bar">
+                <label for="addCriterion">纳入条件</label>
+                <select id="addCriterion" aria-label="添加纳入条件">
+                    <option value="">＋ 添加条件</option>
+                    <option value="diagnosisKeywords">诊断</option>
+                    <option value="ageMin">年龄</option>
+                    <option value="sexM">性别</option>
+                    <option value="inDepartFrom">入 ICU 日期</option>
+                    <option value="losDaysMin">ICU 停留天数</option>
+                    <option value="hospitalDaysMin">住院天数</option>
+                    <option value="drugKeyword">用药</option>
+                    <option value="sofaMin">SOFA</option>
+                    <option value="apache2Min">APACHE II</option>
+                    <option value="kdigoMin">KDIGO 分期</option>
+                    <option value="onlyDeceased">已故标记</option>
+                    <option value="q">住院号或停留号</option>
+                </select>
+                <button type="button" class="link-btn" id="allCriteria">展开全部</button>
+            </div>
+            <div id="criteriaDraft" role="status" hidden>条件已修改，请应用筛选后查看新结果。</div>
 
             <div class="fgroup">
                 <div class="fgroup-h">
@@ -92,7 +113,8 @@
                     <div class="field w4">
                         <label for="diagnosisKeywords">诊断</label>
                         <input id="diagnosisKeywords" type="text"
-                               placeholder="诊断名称，多个用逗号隔开：脓毒症，急性肾损伤">
+                               placeholder="输入至少两字搜索诊断，多个用逗号隔开" autocomplete="off" aria-controls="diagOptions">
+                        <div id="diagOptions" class="diag-options" aria-label="诊断建议" hidden></div>
                         <!-- 只在识别到 ≥2 个诊断时出现：单项下不存在「且/或」，
                              摆一个不起作用的控件只会让人怀疑它其实起了作用。 -->
                         <div id="diagHint" class="muted"
@@ -135,9 +157,9 @@
                     <div class="field w3">
                         <label>年龄（岁）</label>
                         <div class="range">
-                            <input id="ageMin" type="number" min="0" max="130" placeholder="下限">
+                            <input id="ageMin" aria-label="最低年龄（岁）" type="number" min="0" max="130" placeholder="最低年龄">
                             <span>–</span>
-                            <input id="ageMax" type="number" min="0" max="130" placeholder="上限">
+                            <input id="ageMax" aria-label="最高年龄（岁）" type="number" min="0" max="130" placeholder="最高年龄">
                         </div>
                     </div>
 
@@ -214,6 +236,17 @@
                 </div>
             </div>
 
+            <details id="advancedScreen">
+                <summary>观察项、检验、排除和组合条件</summary>
+            <div class="logic-tools">
+                <button class="btn btn-sm" type="button" id="logicStart">＋ 组合条件</button>
+                <button class="link-btn" type="button" id="checkSources">查看来源覆盖</button>
+            </div>
+            <div id="sourceSummary" hidden aria-live="polite"></div>
+            <section id="logicBlock" tabindex="-1">
+                <div id="logicTree"></div>
+                <div id="logicPreview" hidden></div>
+            </section>
             <div class="fgroup">
                 <div class="fgroup-h">
                     <span class="fgroup-t">按项目筛</span>
@@ -302,9 +335,17 @@
                 </div>
             </div>
 
+            <div class="fgroup exclusion">
+                <div class="field">
+                    <label for="excludedDiagnosisKeywords">排除条件 · 本次住院诊断包含任一词</label>
+                    <input id="excludedDiagnosisKeywords" type="text" placeholder="选填，多个关键词用逗号分隔">
+                    <div class="hint">排除命中记录所在住院的全部 ICU 停留。无诊断记录时保留。</div>
+                </div>
+            </div>
+            </details>
             <div class="fbar">
-                <button class="btn" type="button" id="resetBtn">重 置</button>
-                <button class="btn btn-primary" type="submit">应用筛选</button>
+                <button class="btn" type="button" id="resetBtn">重置</button>
+                <button class="btn btn-primary" id="applyScreen" type="submit">应用筛选</button>
             </div>
         </form>
 
@@ -321,7 +362,7 @@
          结果区的空态已经交代了同一件事。 -->
     <section class="card" id="funnelSection" hidden>
         <h2 class="card-title">
-            纳排归因
+            筛选过程
             <span class="count" id="funnelMeta"></span>
         </h2>
         <div id="funnelDetail"></div>
@@ -334,10 +375,29 @@
              总量单独放一个大号数字，是因为它是这一页唯一的结论。 -->
         <div class="res-head">
             <div>
-                <div class="rh-t">队列概况</div>
-                <div class="rh-sub" id="resultScope">图表基于当前返回的停留绘制</div>
+                <div class="rh-t">筛选结果</div>
+                <div class="rh-sub" id="resultScope">正在统计完整队列…</div>
             </div>
             <div class="rh-v"><span id="total"></span><small id="totalSub"></small></div>
+        </div>
+        <div class="wide-actions">
+            <label for="analysisRow">每行代表</label>
+            <select id="analysisRow">
+                <option value="stay:none">一次 ICU 停留</option>
+                <option value="patient:first_eligible">一位患者 · 首次符合条件</option>
+                <option value="patient:first_stay">一位患者 · 仅检查首次入科</option>
+                <option value="admission:first_eligible">一次住院 · 首次符合条件</option>
+                <option value="admission:first_stay">一次住院 · 仅检查首次入科</option>
+                <option value="admission:none" hidden>一次住院 · 首次入科</option>
+            </select>
+            <button id="wideToggle" class="btn btn-primary btn-sm" type="button" aria-controls="widePanel" aria-expanded="false" hidden>设计宽表与绘图</button>
+        </div>
+        <section id="widePanel" hidden></section>
+        <div id="baseResults">
+        <div class="screen-decision" id="screenDecision" hidden>
+            <span id="screenStatus" role="status"></span>
+            <button class="btn btn-primary" id="bindCohort" type="button" hidden>存为本课题队列</button>
+            <a class="btn btn-primary" id="chooseVariables" hidden>下一步 · 选择研究变量</a>
         </div>
         <!-- 表头之上只留一行摘要：给数字与分母，不给解释。
              原来这一段是后端 note + 诊断覆盖率 + 观察项/检验覆盖率三块叠着，
@@ -345,8 +405,10 @@
         <div id="coverageStrip" class="coverage-strip" hidden></div>
         <!-- 结果概览：年龄/停留天数分布 + 性别/结局构成。
              队列表一行行读不出人群画像，四张图先把「这批人长什么样」交代了。
-             四张图共用同一份 data.rows，故样本范围只有一处要写（#resultScope）。 -->
-        <div class="co-charts" id="overviewCharts" hidden>
+             明细截断时只使用服务端汇总。 -->
+        <details class="co-summary">
+            <summary>队列概况</summary>
+            <div class="co-charts" id="overviewCharts" hidden>
             <div class="co-chart">
                 <div class="co-chart-h">
                     <span class="co-chart-t">年龄分布</span>
@@ -376,7 +438,8 @@
                 <div class="chart-wrap"><canvas id="outcomeChart"></canvas></div>
             </div>
             <div class="co-chart-note hint" id="overviewNote"></div>
-        </div>
+            </div>
+        </details>
 
         <!-- 明细表标题行：标题 + 排序 + 分页。
              排序从筛选区搬到了这里：它决定的是「这批人怎么排」，
@@ -384,7 +447,7 @@
              表单里提交，读起来像是又一条筛人条件。改变排序不该重算人群，
              但它确实要重排表格，所以放在明细标题上，改一次就重拉一次。 -->
         <div class="tbl-head">
-            <div class="th-l">停留明细 <span class="th-n" id="tableCount"></span></div>
+            <div class="th-l"><span id="detailLabel">停留明细</span> <span class="th-n" id="tableCount"></span></div>
             <div class="th-r">
                 <span class="rsort">
                     <label for="sortBy">排序</label>
@@ -415,7 +478,7 @@
             <summary>口径与覆盖率说明</summary>
             <!-- 后端 cohortNote：口径说明（批次、时间窗之类）。原样渲染，不加工。 -->
             <div id="resultNote"></div>
-            <!-- 主要诊断覆盖率的完整句：它的作用就是解释表里那些「—」。
+            <!-- 推断主诊断覆盖率的完整句：它的作用就是解释表里那些「—」。
                  读者看到一列大半是空的，第一反应是「这些病人没有诊断」（临床结论），
                  而真实原因是早年没采集（数据缺口）。两者不能长得一样。 -->
             <div id="coverageNote"></div>
@@ -427,6 +490,7 @@
                  一条观察项都没有。不给分母，这个错误无法被任何页面现象发现。 -->
             <div id="itemCoverageNote"></div>
         </details>
+        </div>
     </section>
     </div><!-- /.co-main -->
     </div><!-- /.co-split -->
@@ -438,6 +502,80 @@
 </div>
 
 <style>
+    .co-summary { margin:14px 0; }
+    .res-head .rh-sub:empty { display:none; }
+    #widePanel .wide-help { margin:14px 0; font-size:14px; }
+    #wideDays details { margin:8px 0 12px; }
+    .co-summary:has(#overviewCharts[hidden]) { display:none; }
+    .co-summary summary { cursor:pointer; font-size:14px; color:var(--accent); }
+    .co-summary .co-chart { background:none; border:0; padding-inline:0; }
+    .co-split .card { border:0; padding:0; }
+    #filterSection { background:var(--surface-2); padding:18px; border-radius:var(--r); }
+    #resultSection .rh-v { color:var(--ink); }
+    #funnelSection { margin-top:24px; }
+    #boundBar { font-size:14px; }
+    .screen-trail { font-size:14px; }
+    @media(min-width:981px) {
+        #backToProject { display:none; }
+        .co-split { gap:26px; }
+    }
+    .wide-actions { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin:12px 0; font-size:14px; }
+    .wide-actions[hidden], #wideToggle[hidden] { display:none; }
+    .diag-options { max-height:220px; overflow:auto; border:1px solid var(--line); border-radius:var(--r-sm); }
+    .diag-options button { display:block; width:100%; border:0; text-align:left; background:var(--surface);
+        padding:9px 10px; color:var(--ink); cursor:pointer; font:inherit; }
+    .diag-options button:is(:focus,:hover) { background:var(--accent-tint); color:var(--accent); }
+    #widePanel summary { cursor:pointer; color:var(--accent); }
+    #widePanel :is(input,button,div)[hidden] { display:none; }
+    #widePanel input[type=checkbox] { width:16px; height:16px; min-height:0; margin:0 5px 0 0; vertical-align:middle; accent-color:var(--accent); }
+    #wideAddRow { padding:2px 12px; border-radius:var(--r-sm); background:var(--surface-2); }
+    #wideAddRow input[type=number],#wideDose { width:115px; }
+    #wideItem,#wideTemplateName,#wideDesc { flex:1 1 145px; }
+    .wide-day-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(66px,1fr)); gap:6px; margin:8px 0 14px; }
+    .wide-day-grid label { border:1px solid var(--line); border-radius:5px; padding:6px; cursor:pointer; }
+    .wide-day-grid label:has(:checked) { background:var(--accent-tint); color:var(--accent); }
+    #widePanel label { max-width:100%; }
+    #wideRules b { color:var(--accent); }
+    #wideRules > div { border-bottom:1px solid var(--line); }
+    #wideRules .link-btn { flex-shrink:0; }
+    .wide-actions :is(select,input) { width:auto; max-width:100%; min-width:0; font-size:14px;
+        color:var(--ink); background:var(--control); border:1px solid var(--line-strong);
+        border-radius:var(--r-sm); padding:8px 10px; min-height:36px; }
+    .wide-actions :is(select,input):focus { outline:2px solid var(--accent); outline-offset:2px; }
+    #wideQuery,#wideName { flex:1 1 160px; }
+    #wideToggle { margin-left:auto; }
+    #widePanel { padding:14px 0; margin:10px 0 18px; border-block:1px solid var(--line); font-size:14px; }
+    #widePanel h3 { margin:18px 0 8px; font-size:15px; }
+    #wideRules > div { display:flex; gap:10px; align-items:center; justify-content:space-between; padding:8px 0; }
+    #wideResult .table-wrap { overflow:auto; max-height:350px; }
+    #widePanel:not([hidden]) ~ #baseResults { display:none; }
+    #wideRules > div { flex-wrap:wrap; }
+    #wideRules > div > span:first-child { flex:1 1 250px; overflow-wrap:anywhere; }
+    #wideRules .rule-tools { display:flex; gap:12px; }
+    #widePanel .wide-actions label { min-width:0; }
+    #widePanel .wide-actions select { text-overflow:ellipsis; }
+    #widePanel dialog { width:min(740px,94vw); max-height:88vh; padding:18px; background:var(--surface);
+        color:var(--ink); border:1px solid var(--line); border-radius:8px; margin:auto; }
+    #widePanel dialog::backdrop { background:rgba(0,0,0,.26); }
+    #widePanel dialog h3 { margin-top:0; }
+    #widePanel dialog .table-wrap { max-height:45vh; }
+    #widePanel #wideMatches :is(td,th) { white-space:normal; overflow-wrap:anywhere; }
+    #wideMatches td:nth-child(3) { min-width:92px; }
+    #wideMatches td:last-child { min-width:86px; }
+    @media(max-width:540px) {
+        #widePanel #wideMatches :is(td,th) { padding:7px 4px; }
+        #widePanel #wideMatches td:nth-child(2) { max-width:78px; }
+    }
+    #widePanel #widePlot { border-top:1px solid var(--line); padding:14px 0; }
+    #widePlot .chart-wrap { position:relative; height:320px; }
+    #widePlot .wide-actions > select { max-width:min(100%,270px); }
+    #wideResult .wide-actions { row-gap:8px; }
+    #widePanel #wideResult input[type=checkbox] { margin:0; }
+    #wideResult :is(td,th) { white-space:nowrap; font-size:13px; }
+    #wideResult th { position:sticky; top:0; background:var(--surface); }
+    #widePanel [role=status] { color:var(--ink-2); line-height:1.7; overflow-wrap:anywhere; }
+    #wideReceipt a { margin-left:10px; }
+    @media(max-width:700px) { #wideToggle { margin-left:0; } }
     /* ============================================================
        队列检索 · 页内样式（v6.0 深色临床工作台）
        ------------------------------------------------------------
@@ -453,6 +591,92 @@
        分 w3/w4，放在这个宽度里每个字段只剩 60–70px——「APACHE II（0–71）」
        的标签会折成三行，两个数字框挤成竖排。故左栏内一律单列。
        字段本身一个没动，只改容器。 */
+    @media (min-width: 1101px) {
+        .co-split:has(#filterForm:not([hidden])) {
+            grid-template-columns: clamp(320px, 30vw, 440px) minmax(0, 1fr);
+        }
+    }
+    .co-more { position:relative; }
+    .co-more summary { list-style:none; cursor:pointer; }
+    .co-more summary::after { content:"⌄"; margin-left:6px; }
+    .co-more > div { position:absolute; right:0; top:calc(100% + 6px); min-width:160px; z-index:12;
+        padding:8px; border-radius:var(--r); border:1px solid var(--line); background:var(--surface); box-shadow:var(--shadow-pop); }
+    .co-more button { display:block; width:100%; padding:10px; text-align:left; }
+    .co-more button:disabled { color:var(--sub); opacity:.65; }
+    .screen-trail:has(#funnelSlot[hidden]) { display:none; }
+    .screen-trail { margin:0 0 16px; }
+    .screen-trail summary, #advancedScreen summary { color:var(--ink-2); font-size:14px; cursor:pointer; line-height:1.7; }
+    .screen-trail[open] summary { margin-bottom:10px; }
+    #advancedScreen { border-top:1px solid var(--line); margin-top:14px; padding-top:14px; }
+    #filterForm > .fgroup > .fgroup-h { display:none; }
+    #boundBar { font-size:14px; color:var(--sub); overflow-wrap:anywhere; line-height:1.7; }
+    #boundBar b { color:var(--ink); }
+    .screen-decision { display:flex; align-items:center; gap:10px; flex-wrap:wrap; padding:14px 0;
+        border-bottom:1px solid var(--line); margin-bottom:12px; }
+    .screen-decision span { flex:1 1 180px; color:var(--ink-2); font-size:14px; line-height:1.65; }
+    #resultSection { scroll-margin-top:76px; }
+    @media(max-width:600px) {
+        .screen-decision .btn { width:100%; white-space:normal; }
+        .co-more button, #filterForm .btn, .screen-decision .btn { min-height:44px; }
+        .co-more > div { right:0; }
+    }
+    .criteria-bar {
+        display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 14px 0 6px;
+        color: var(--ink); font-size: 14px; font-weight: 600;
+    }
+    .criteria-bar select {
+        flex: 1; min-width: 120px; padding: 7px 8px; font: 13px var(--sans);
+        border: 1px solid var(--accent-line); border-radius: var(--r-sm);
+        color: var(--accent); background: var(--input-bg);
+    }
+    .logic-tools, .logic-actions, .logic-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .logic-tools { justify-content: space-between; padding: 6px 0; }
+    .logic-actions { padding-top: 10px; }
+    #logicBlock { scroll-margin-top: 80px; }
+    #logicBlock small, #sourceSummary small { font-size: 12px; line-height: 1.6; color: var(--sub); }
+    .logic-group {
+        margin-top: 8px; border-left: 2px solid var(--accent); background: var(--surface-2);
+        padding: 12px; border-radius: 0 var(--r-sm) var(--r-sm) 0;
+    }
+    .logic-group .logic-group { background: var(--surface-raised); border-color: var(--control-outline); padding: 10px; }
+    .logic-group .logic-group .logic-group { background: var(--surface-2); }
+    #logicBlock .logic-head select { flex: 1 1 100px; min-width: 0; width: 0; }
+    #logicBlock .logic-head button { flex: none; padding: 4px; }
+    #logicBlock .logic-rule button { font-size: 19px; min-width: 26px; color: var(--sub); }
+    #logicBlock .logic-group > .logic-head select { color: var(--accent); font-weight: 600; }
+    #logicBlock .logic-rule { display: grid; grid-template-columns: minmax(0,1fr); gap: 6px; padding-top: 8px; }
+    #logicBlock input, #logicBlock select {
+        color: var(--ink); background: var(--surface); font: 13px var(--sans); width: 100%;
+        min-width: 0; padding: 7px; border: 1px solid var(--line-strong); border-radius: var(--r-sm);
+    }
+    #logicBlock .logic-number { display: grid; gap: 4px; min-width: 0; color: var(--sub); font-size: 12px; }
+    #logicBlock input:focus-visible, #logicBlock select:focus-visible {
+        outline: 2px solid var(--accent); outline-offset: 1px;
+    }
+    .logic-pair { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 8px; }
+    .logic-join { display: block; font-size: 12px; color: var(--accent); margin-top: 8px; }
+    #logicPreview, #sourceSummary { font-size: 13px; line-height: 1.7; overflow-wrap: anywhere; padding: 10px 0; }
+    #logicPreview::before { content: '与常规条件同时满足'; display: block; color: var(--sub); }
+    #sourceSummary { background: var(--surface-2); padding: 12px; border-radius: var(--r-sm); }
+    #sourceSummary div { display: flex; gap: 6px; justify-content: space-between; flex-wrap: wrap; }
+    .filter-echo .chip-a { max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: left; }
+    #criteriaDraft { font-size: 13px; color: var(--warn-text); padding: 6px 0; }
+    .criteria-field { position: relative; }
+    .page-actions { flex-wrap: wrap; max-width: 100%; }
+    #boundBar:not([hidden]) { margin-bottom: 14px; }
+    @media (max-width: 600px) {
+        .page-actions > .btn { flex: 1 1 auto; }
+        .funnel-steps { display: flex; overflow-x: auto; }
+        .funnel-steps > * { min-width: 158px; }
+        .criteria-bar { gap: 8px; }
+    }
+    .fgroup:has(.criteria-field):not(:has(.criteria-field:not([hidden]))) { display: none; }
+    .fcond .criteria-field > label { padding-right: 42px; }
+    .fcond .criteria-field > .range input:not([type=checkbox]) { min-width: 0; }
+    .criteria-field .remove-rule { position: absolute; right: 0; top: 0; font-size: 12px; }
+    #filterForm .exclusion { padding: 12px; margin: 12px 0; background: var(--warn-bg); border-radius: var(--r); }
+    #filterForm .exclusion label { color: var(--warn-text); }
+    .filter-echo .chip-a.exclude-chip { color: var(--warn-text); border-color: var(--warn); }
     .co-side .fgrid {
         grid-template-columns: minmax(0, 1fr);
         gap: 13px;
@@ -874,7 +1098,6 @@
 
 
 <script src="/js/vendor/chart.umd.js?v=4.7"></script>
-<script src="/js/app.js?v=7.4"></script>
 <script>
     (function () {
         /**
@@ -890,9 +1113,15 @@
          * 那是一条能追回当时那批患者的快照，而不是一个随源数据漂移的人数。
          */
         var boundCode = '';
+        var canSaveCohort = false;
+        var projectContext = null;
         /** 最近一次成功查询的条件对象与人数；保存时原样写回，不重新取数 */
         var lastFilter = null;
         var lastTotal = null;
+        var widePanel = null;
+        function rowSetting(f) {
+            return (f.analysisUnit || 'stay') + ':' + (f.indexCase || 'none');
+        }
         /**
          * 结果表的分页状态。
          *
@@ -926,6 +1155,7 @@
          * 只有保存接口返回成功、且拿到服务器记录的人数，才置位。
          */
         var savedSnapshotSize = null;
+        var savingCohort = false;
 
         var num = function (id) {
             var v = document.getElementById(id).value.trim();
@@ -949,8 +1179,8 @@
          * 但输入框下面的「已识别 N 个」若与后端实际用的个数不一致，
          * 用户会以为自己填错了——两个数字都「没错」，只是不同。
          */
-        function diagList() {
-            var raw = document.getElementById('diagnosisKeywords').value;
+        function diagList(id) {
+            var raw = document.getElementById(id || 'diagnosisKeywords').value;
             var out = [];
             raw.split(/[,，、;；\n\r]+/).forEach(function (s) {
                 var t = s.trim();
@@ -1001,6 +1231,34 @@
          * 无从判断是「没人做过」还是「数据没装载」——两者需要完全不同的下一步。
          */
         var ITEMS = { observe: [], lab: [] };
+        var logic = CCR.cohortLogic(document.getElementById('logicTree'), ITEMS, updateDraft);
+
+        async function checkSources() {
+            var slot = document.getElementById('sourceSummary');
+            var button = document.getElementById('checkSources');
+            if (!slot.hidden) {
+                slot.hidden = true;
+                button.textContent = '查看来源覆盖';
+                return;
+            }
+            slot.hidden = false;
+            button.disabled = true;
+            slot.textContent = '正在核对全库来源…';
+            try {
+                var data = await CCR.api('/api/cohort/source-coverage');
+                if (data.error || !data.rows?.length) throw new Error(data.error || '未取得覆盖信息');
+                var names = {lab:'检验', drug:'用药执行', abs:'血气'};
+                slot.innerHTML = '<strong>科研库来源覆盖</strong>' + data.rows.map(function (row) {
+                    var value = row.note || (CCR.n(row.covered) + ' / ' + CCR.n(row.total) + ' ' + row.unit);
+                    return '<div><span>' + CCR.escape(names[row.module]) + '</span><span>' + CCR.escape(value) + '</span></div>';
+                }).join('') + '<small>按全库有效停留关联，检验按住院去重。未见记录时，请先核对数据接入范围。</small>';
+            } catch (e) {
+                slot.textContent = e.detail || e.message;
+            } finally {
+                button.disabled = false;
+                button.textContent = '收起来源覆盖';
+            }
+        }
 
         function itemBox(kind) {
             return document.getElementById(kind === 'lab' ? 'labRows' : 'obsRows');
@@ -1289,6 +1547,12 @@
          */
         function collect() {
             var f = {};
+            var row = document.getElementById('analysisRow').value || 'stay:none';
+            if (row !== 'stay:none') {
+                [f.analysisUnit, f.indexCase] = row.split(':');
+            }
+            var group = logic.read();
+            if (group) f.logicGroup = group;
             var q = document.getElementById('q').value.trim();
             if (q) f.keyword = q;
 
@@ -1299,6 +1563,8 @@
             // 单项不传 diagnosisMode：后端缺省就是「且」，而单项下这个字段
             // 没有任何作用。传一个不起作用的字段，等于在 filter_json 里留下
             // 一条与结果无关的东西 —— 而 filter_json 会原样进研究包的回显。
+            var excluded = diagList('excludedDiagnosisKeywords');
+            if (excluded.length) f.excludedDiagnosisKeywords = excluded;
             var diags = diagList();
             if (diags.length) {
                 f.diagnosisKeywords = diags;
@@ -1406,6 +1672,8 @@
 
         function chipSpecs() {
             var out = [];
+            var group = logic.read();
+            if (group) out.push({text: logic.describe(group), focus: 'logicBlock', clear: () => logic.replace(null)});
             var v = function (id) {
                 var el = document.getElementById(id);
                 return el ? el.value.trim() : '';
@@ -1445,6 +1713,13 @@
                 out.push({ text: '用药 ' + drug, focus: 'drugKeyword', clear: function () { setVal('drugKeyword', ''); } });
             }
 
+            var excluded = diagList('excludedDiagnosisKeywords');
+            if (excluded.length) {
+                out.push({
+                    text: '排除诊断 ' + excluded.join(' 或 '), focus: 'excludedDiagnosisKeywords',
+                    clear: function () { setVal('excludedDiagnosisKeywords', ''); }
+                });
+            }
             range('年龄', 'ageMin', 'ageMax', ' 岁');
 
             var g = [];
@@ -1498,9 +1773,9 @@
             return out;
         }
 
-        function renderChips() {
+        function renderChips(submittedChips) {
             var slot = document.getElementById('filterEcho');
-            CHIPS = chipSpecs();
+            CHIPS = submittedChips || chipSpecs();
             document.getElementById('filterCount').textContent =
                 CHIPS.length ? CHIPS.length + ' 条生效' : '';
             if (!CHIPS.length) {
@@ -1510,13 +1785,13 @@
             }
             slot.innerHTML = '<span class="lead-label">当前条件</span>' +
                 CHIPS.map(function (c, i) {
-                    return '<button type="button" class="chip-a" data-i="' + i + '">' +
+                    var cls = c.focus === 'excludedDiagnosisKeywords' ? 'chip-a exclude-chip' : 'chip-a';
+                    return '<button type="button" class="' + cls + '" data-i="' + i + '">' +
                         CCR.escape(c.text) +
                         '<span class="x" data-del="' + i + '" ' +
                         'title="移除这条条件" aria-label="移除 ' + CCR.escape(c.text) + '">×</span>' +
                         '</button>';
-                }).join('') +
-                '<span class="lead-note">点条件跳到该字段，点 × 移除</span>';
+                }).join('');
         }
 
         /**
@@ -1526,11 +1801,13 @@
          * 年龄 → 改 → 滚到底点查询。现在一步到位。
          */
         function focusField(id) {
+            if (criteriaFields.has(id)) criteriaFields.get(id).hidden = false;
             var form = document.getElementById('filterForm');
             var toggle = document.getElementById('toggleFilter');
             if (form.hidden) {
                 form.hidden = false;
                 toggle.textContent = '收起';
+                toggle.setAttribute('aria-expanded', 'true');
                 sessionStorage.setItem('ccr.cohort.filterOpen', '1');
             }
             var el = document.getElementById(id);
@@ -1538,6 +1815,7 @@
             // 项目条件所在的分块可能收起着，先让它出来，否则滚动与聚焦都落空
             var box = el.closest('#obsBlock, #labBlock');
             if (box) box.hidden = false;
+            if (el.closest('#advancedScreen')) document.getElementById('advancedScreen').open = true;
             el.scrollIntoView({ block: 'center', behavior: 'smooth' });
             el.focus({ preventScroll: true });
         }
@@ -1739,7 +2017,7 @@
         }
 
         /**
-         * 主要诊断覆盖率提示。
+         * 推断主诊断覆盖率提示。
          *
          * <p>为什么必须把覆盖率写出来：源系统 2025 年才上线诊断，2020–2023 年的
          * 停留普遍没有主要诊断。若只在表格里显示「—」，读者会把「我们没采到」
@@ -1807,15 +2085,14 @@
             // 且这条兜底行不是死代码：diagCovered == total 时后端不追覆盖率句，
             // 全队列一条没筛掉时走的就是这里，写错就是「2,000/2,000 例」。
             var html = CCR.caption(
-                '本队列主要诊断覆盖 <b>' + CCR.n(covered) + '/' + CCR.n(total) + '</b> 条停留（' +
+                '本队列推断主诊断覆盖 <b>' + CCR.n(covered) + '/' + CCR.n(total) + '</b> 条停留（' +
                 '<b>' + CCR.escape(pctText) + '</b>，按 ICU 停留计）');
 
             // 不足一半时补成因，且必须落到「会改变纳排结论」的那一点上：
             // 只说「数据不全」对写论文的人没有用，得说清「按诊断筛选会排除早年病人」。
             if (pct < 50) {
                 html += CCR.caption(CCR.escape(
-                    '源系统 2025 年才上线诊断，2020–2023 年普遍为空；' +
-                    '按诊断筛选会排除早年病人，纳排流程里需写明时间窗。'));
+                    '覆盖率偏低，请按年份核对诊断来源及完整性，评估筛选偏差。'));
             }
 
             slot.innerHTML = html;
@@ -1897,17 +2174,12 @@
                 marked.push(markedText);
             }
 
-            if (typeof data.total === 'number') {
-                add('共 ' + CCR.n(data.total) + ' 条停留',
-                    '共 <b>' + CCR.n(data.total) + '</b> 条停留');
-            }
-
             var diag = data.diagnosisCoverage;
             if (diag && diag.total) {
                 var diagPair = CCR.n(diag.covered || 0) + '/' + CCR.n(diag.total);
                 var diagPct = coveragePercent(diag);
-                add('主要诊断覆盖 ' + diagPair + '（' + diagPct + '）',
-                    '主要诊断覆盖 <b>' + diagPair + '</b>（' + CCR.escape(diagPct) + '）');
+                add('推断主诊断覆盖 ' + diagPair + '（' + diagPct + '）',
+                    '推断主诊断覆盖 <b>' + diagPair + '</b>（' + CCR.escape(diagPct) + '）');
             }
 
             // 观察项 / 检验只在本次确实按它筛过时才进摘要：没筛的时候它不解释任何事。
@@ -2102,7 +2374,7 @@
                 ? list[0]
                 : list.join(any ? ' 或 ' : ' 且 ');
             var text = what + '按住院匹配全部诊断类型（主要 / 其它 / 门诊 / 入院初诊），'
-                + '命中依据不是「主要诊断」这一列：表中的诊断名可能不是所筛的词，也可能为空。';
+                + '表中仅显示推断主诊断，可能与筛选词不同或为空。';
             if (list.length > 1 && !any) {
                 text += '「且」要求这几个词都出现在该次住院的诊断列表里，'
                     + '可以来自不同的诊断条目，不要求写在同一条诊断上。';
@@ -2199,6 +2471,7 @@
             if (!f) {
                 return false;
             }
+            if (f.analysisUnit && f.analysisUnit !== 'stay') return true;
             var i;
             var textKeys = Object.keys(FILTER_TEXT_IDS);
             for (i = 0; i < textKeys.length; i++) {
@@ -2216,6 +2489,8 @@
                 }
             }
             // 数组型：空数组不产出字段
+            if (f.logicGroup) return true;
+            if (f.excludedDiagnosisKeywords && f.excludedDiagnosisKeywords.length) return true;
             if (Array.isArray(f.diagnosisKeywords) && f.diagnosisKeywords.length) {
                 return true;
             }
@@ -2302,8 +2577,8 @@
         }
 
         function filterKeyKnown(k) {
-            return k === 'keyword' || k === 'drugKeyword'
-                || k === 'diagnosisKeywords' || k === 'diagnosisMode'
+            return k === 'analysisUnit' || k === 'indexCase' || k === 'logicGroup' || k === 'keyword' || k === 'drugKeyword'
+                || k === 'diagnosisKeywords' || k === 'diagnosisMode' || k === 'excludedDiagnosisKeywords'
                 || k === 'genders' || k === 'onlyDeceased'
                 || k === 'sortBy' || k === 'sortDesc'
                 || k === 'observations' || k === 'observationMatch'
@@ -2334,6 +2609,12 @@
             if (!f || typeof f !== 'object' || Array.isArray(f)) {
                 return bad('不是条件对象');
             }
+            if (!['stay:none', 'patient:first_eligible', 'patient:first_stay', 'admission:first_eligible',
+                    'admission:first_stay', 'admission:none'].includes(rowSetting(f))) return bad('无法识别每行代表的记录');
+            if ('logicGroup' in f) {
+                var error = logic.problem(f.logicGroup);
+                if (error) return bad(error);
+            }
             var keys = Object.keys(f);
             var i;
             for (i = 0; i < keys.length; i++) {
@@ -2359,23 +2640,17 @@
                     return bad(FILTER_DATE_IDS[i] + ' 不是存在的日历日期');
                 }
             }
-            if (f.diagnosisKeywords !== undefined) {
-                if (!Array.isArray(f.diagnosisKeywords)) {
-                    return bad('diagnosisKeywords 不是数组');
-                }
-                var seen = {};
-                for (i = 0; i < f.diagnosisKeywords.length; i++) {
-                    var w = f.diagnosisKeywords[i];
-                    // 首尾空格会被 diagList() trim 掉，重复项会被它去重：
-                    // 两种情况回填后都还原不出原文，故在此直接判不可用。
-                    if (typeof w !== 'string' || w === '' || w !== w.trim()
-                            || DIAG_SEP_RE.test(w)) {
+            for (var key of ['diagnosisKeywords', 'excludedDiagnosisKeywords']) {
+                var words = f[key];
+                if (words === undefined) continue;
+                if (!Array.isArray(words)) return bad(key + ' 不是数组');
+                var seen = new Set();
+                for (var word of words) {
+                    if (typeof word !== 'string' || !word || word !== word.trim() || DIAG_SEP_RE.test(word)) {
                         return bad('诊断关键词里有本页拆不动的写法');
                     }
-                    if (seen[w]) {
-                        return bad('诊断关键词里有重复项');
-                    }
-                    seen[w] = true;
+                    if (seen.has(word)) return bad('诊断关键词里有重复项');
+                    seen.add(word);
                 }
             }
             if (f.diagnosisMode !== undefined
@@ -2447,7 +2722,8 @@
         async function loadMissingFilterItems(f) {
             await Promise.all(Object.keys(ITEM_KINDS).map(async function (key) {
                 var kind = ITEM_KINDS[key];
-                var codes = new Set((f[key] || []).map(function (item) { return item.itemCode; }));
+                var rules = [f].concat(logic.leaves(f.logicGroup));
+                var codes = new Set(rules.flatMap(rule => rule[key] || []).map(item => item.itemCode));
                 for (var code of codes) {
                     if (findItem(kind, code)) continue;
                     try {
@@ -2465,8 +2741,7 @@
         function filterUnrepresentable(f) {
             var keys = Object.keys(ITEM_KINDS);
             for (var i = 0; i < keys.length; i++) {
-                var list = f[keys[i]];
-                if (!Array.isArray(list)) continue;
+                var list = [f].concat(logic.leaves(f.logicGroup)).flatMap(rule => rule[keys[i]] || []);
                 var kind = ITEM_KINDS[keys[i]];
                 for (var j = 0; j < list.length; j++) {
                     if (!findItem(kind, list[j].itemCode)) {
@@ -2487,6 +2762,9 @@
          * 于是「表单 / 请求 / lastFilter / 出口地址」四处永远同源。
          */
         function applyFilterToForm(f) {
+            setVal('analysisRow', rowSetting(f));
+            logic.replace(f.logicGroup);
+            setVal('excludedDiagnosisKeywords', (f.excludedDiagnosisKeywords || []).join('，'));
             Object.keys(FILTER_TEXT_IDS).forEach(function (k) {
                 if (typeof f[k] === 'string') {
                     setVal(FILTER_TEXT_IDS[k], f[k]);
@@ -2595,6 +2873,8 @@
          * @returns {boolean} 逐项一致则为 true
          */
         function filterRoundTripped(src, got) {
+            if (rowSetting(src) !== rowSetting(got)) return false;
+            if (JSON.stringify(src.logicGroup) !== JSON.stringify(got.logicGroup)) return false;
             var i;
             var textKeys = Object.keys(FILTER_TEXT_IDS);
             for (i = 0; i < textKeys.length; i++) {
@@ -2602,6 +2882,7 @@
                     return false;
                 }
             }
+            if (JSON.stringify(src.excludedDiagnosisKeywords || []) !== JSON.stringify(got.excludedDiagnosisKeywords || [])) return false;
             var sd = src.diagnosisKeywords || [];
             var gd = got.diagnosisKeywords || [];
             if (sd.length !== gd.length) return false;
@@ -2653,6 +2934,8 @@
          * 只看到「观察项」是空的，无从判断是字典没通还是条件没带过来。
          */
         function resetFilterForm() {
+            setVal('analysisRow', 'stay:none');
+            logic.replace(null);
             Object.keys(FILTER_TEXT_IDS).forEach(function (k) {
                 setVal(FILTER_TEXT_IDS[k], '');
             });
@@ -2660,6 +2943,7 @@
                 setVal(id, '');
             });
             setVal('diagnosisKeywords', '');
+            setVal('excludedDiagnosisKeywords', '');
             setVal('diagnosisMode', 'ALL');
             document.getElementById('sexM').checked = false;
             document.getElementById('sexF').checked = false;
@@ -2721,7 +3005,7 @@
          */
         function exportHref(path) {
             var qs = [];
-            if (lastFilter && hasRealFilter(lastFilter)) {
+            if (lastFilter && hasRealFilter(lastFilter) && !(boundCode && savedSnapshotSize !== null)) {
                 qs.push('filter=' + encodeURIComponent(JSON.stringify(lastFilter)));
             }
             if (boundCode) {
@@ -2767,7 +3051,7 @@
                 btn.disabled = !ready;
                 btn.title = ready
                     ? '带上当前条件' + (boundCode ? '与课题编码' : '') +
-                        '（' + CCR.n(lastTotal) + ' 条停留）'
+                        '（' + CCR.n(lastTotal) + ' ' + CCR.cohortUnit(lastFilter) + '）'
                     : why;
                 // 地址存在属性里，点击时才跳：直接写在 href 里的话，
                 // 条件变了而没重画时会出现「按钮上是旧条件」的地址
@@ -2806,24 +3090,26 @@
          * 少了它就是一条追不回去的记录——而它看起来是完整的。
          */
         function refreshBindBtn() {
-            var btn = document.getElementById('bindCohort');
-            if (!btn) return;
-            if (!boundCode) { btn.hidden = true; return; }
-            btn.hidden = false;
-            var queried = lastTotal !== null;
-            var ready = queried && lastTotal > 0;
+            const btn = document.getElementById('bindCohort');
+            const next = document.getElementById('chooseVariables');
+            const status = document.getElementById('screenStatus');
+            const dirty = !document.getElementById('criteriaDraft').hidden;
+            const saved = savedSnapshotSize > 0 && !dirty;
+            const ready = lastTotal > 0 && !dirty && !savingCohort;
+            document.getElementById('screenDecision').hidden = !boundCode || lastTotal === null;
+            btn.hidden = !canSaveCohort || saved || lastTotal === null;
             btn.disabled = !ready;
-            if (!queried) {
-                btn.textContent = '先查询，再存队列';
-                btn.title = '还没有成功查询过条件';
-            } else if (lastTotal === 0) {
-                btn.textContent = '0 例，无法存为课题队列';
-                btn.title = '空队列不能作为课题的纳排快照；请先放宽条件，' +
-                    '让队列至少纳入 1 例';
-            } else {
-                btn.textContent = '存为本课题队列（' + CCR.n(lastTotal) + ' 条停留）';
-                btn.title = '';
-            }
+            next.hidden = !saved;
+            btn.textContent = savingCohort ? '保存中…' : lastTotal === 0 ? '0 例，无法存为课题队列' : '存为本课题队列';
+            if (dirty) status.textContent = '筛选条件有变动';
+            else if (saved) status.textContent = '已保存 ' + CCR.n(savedSnapshotSize) + ' ' + CCR.cohortUnit(lastFilter) + '。';
+            else if (lastTotal === 0) status.textContent = '没有符合条件的记录，请放宽筛选条件。';
+            else if (!canSaveCohort) status.textContent = '当前账号可查看筛选结果。';
+            else if (!hasRealFilter(lastFilter)) status.textContent = '当前范围为全部 ICU 停留。';
+            else if (projectContext?.size != null && lastTotal !== projectContext.size) {
+                status.textContent = '上次保存 ' + CCR.n(projectContext.size) + ' 条，本次 ' + CCR.n(lastTotal) + ' 条。';
+            } else if (projectContext?.size != null) status.textContent = '请核对条件和数据批次，保存后将更新课题队列。';
+            else status.textContent = '队列尚未保存';
         }
 
         /**
@@ -2837,9 +3123,10 @@
         async function bindCohort() {
             var btn = document.getElementById('bindCohort');
             var slot = document.getElementById('noticeSlot');
-            if (!boundCode || lastTotal === null) return;
+            if (!canSaveCohort || !lastTotal || savingCohort || !document.getElementById('criteriaDraft').hidden) return;
+            var version = queryVersion;
+            savingCohort = true;
             btn.disabled = true;
-            var old = btn.textContent;
             btn.textContent = '保存中…';
             try {
                 var r = await CCR.api('/api/projects/' + encodeURIComponent(boundCode), {
@@ -2854,29 +3141,26 @@
                         snapshotBatch: lastSnapshotBatch || ''
                     })
                 });
-                if (r && r.error) { throw new Error(r.error); }
+                if (r.error || r.ok === false) throw new Error(r.error || r.message || '队列保存失败');
+                if (version !== queryVersion) {
+                    slot.replaceChildren(CCR.warnNotice('已保存上次提交的队列。当前筛选结果尚未保存。'));
+                    return;
+                }
                 // 服务器已接受：这一步才真正成立。置位后「下一步」条会把
                 // 「还没记下」翻成「已记下」，并带上服务器记录的人数。
                 savedSnapshotSize = lastTotal;
                 renderNextBar();
                 slot.innerHTML = '';
-                var n = CCR.notice('info', '已存为本课题队列',
-                    '课题 ' + boundCode + ' 记下了这组条件与 ' + CCR.n(lastTotal)
-                    + ' 条停留' + (lastSnapshotBatch
-                        ? '，以及它们所在的派生批次 ' + lastSnapshotBatch : '')
-                    + '——之后源数据再变，这个条数也不会跟着变。'
-                    + (lastSnapshotBatch ? '' : '（本次未解析出公共派生批次，'
-                        + '课题会记成「批次未记录」，重跑时按当前批次取数。）'));
-                // CCR.notice 只造元素、不负责挂载，必须自己 append。
-                slot.appendChild(n);
-                // 这里不再放「回工作台，继续第 N 步」：紧接着的下方
-                // 就是「下一步」条，它给的是向前的那一步（去查变量），
-                // 比「回工作台」更直接。两个出口并排只会让人犹豫走哪个。
+                projectContext.size = lastTotal;
+                document.getElementById('boundBar').innerHTML = '当前课题　<b>' +
+                    CCR.escape(projectContext.name || boundCode) + '</b> · 已保存 ' + CCR.n(lastTotal) + ' ' + CCR.cohortUnit(lastFilter);
+                if (!lastSnapshotBatch) slot.appendChild(CCR.warnNotice('本次未记录数据批次，重算时将使用当前批次。'));
             } catch (e) {
                 slot.innerHTML = '';
                 slot.appendChild(CCR.errorNotice('保存失败：' + (e.detail || e.message)));
-                btn.disabled = false;
-                btn.textContent = old;
+            } finally {
+                savingCohort = false;
+                updateDraft();
             }
         }
 
@@ -2977,11 +3261,99 @@
             if (p === null || p === undefined || p === '' || !isFinite(Number(p))) {
                 return '条停留';
             }
-            return '条停留 · ' + CCR.n(p) + ' 例';
+            return '条停留 · ' + CCR.n(p) + ' 位患者';
+        }
+
+        var criteriaFields = new Map();
+        var queryVersion = 0;
+
+        // 直接显示或收起原表单字段，保留同一份校验规则、回填逻辑和提交数据。
+        function setupCriteria(form) {
+            var picker = document.getElementById('addCriterion');
+            var all = document.getElementById('allCriteria');
+            var expanded = false;
+            var defaults = ['diagnosisKeywords', 'ageMin'];
+            function sync() {
+                var active = new Set(chipSpecs().map(c => c.focus));
+                criteriaFields.forEach(function (field, id) {
+                    field.hidden = !expanded && !active.has(id) && !defaults.includes(id);
+                });
+                all.textContent = expanded ? '只看常用和已填' : '展开全部';
+            }
+            Array.from(picker.options).forEach(function (option) {
+                if (!option.value) return;
+                var field = document.getElementById(option.value).closest('.field');
+                criteriaFields.set(option.value, field);
+                field.classList.add('criteria-field');
+                var remove = document.createElement('button');
+                remove.type = 'button';
+                remove.className = 'link-btn remove-rule';
+                remove.textContent = '移除';
+                remove.setAttribute('aria-label', '移除' + option.textContent);
+                remove.addEventListener('click', function () {
+                    field.querySelectorAll('input').forEach(function (input) {
+                        if (input.type === 'checkbox') input.checked = false;
+                        else input.value = '';
+                    });
+                    if (option.value === 'diagnosisKeywords') refreshDiagHint();
+                    field.hidden = true;
+                    picker.focus();
+                    updateDraft();
+                });
+                field.appendChild(remove);
+            });
+            picker.addEventListener('change', function () {
+                if (picker.value) focusField(picker.value);
+                picker.value = '';
+            });
+            all.addEventListener('click', function () { expanded = !expanded; sync(); });
+            form.addEventListener('input', updateDraft);
+            form.addEventListener('change', updateDraft);
+            form.addEventListener('click', function (ev) {
+                if (ev.target.closest('.item-del, .popen-btn, #obsAdd, #labAdd')) updateDraft();
+            });
+            sync();
+        }
+
+        function updateDraft() {
+            var dirty = !!lastFilter && JSON.stringify(collect()) !== JSON.stringify(lastFilter);
+            document.getElementById('criteriaDraft').hidden = !dirty;
+            document.getElementById('nextSlot').hidden = dirty;
+            if (lastFilter) document.getElementById('filterCount').textContent =
+                dirty ? '有待应用的修改' : (CHIPS.length ? CHIPS.length + ' 条生效' : '');
+            refreshBindBtn();
+            refreshExports();
+            widePanel?.setReady(!dirty && lastTotal > 0);
+            if (dirty) {
+                ['bindCohort', 'saveSearchBtn', 'toBaseline', 'toDatasets'].forEach(function (id) {
+                    document.getElementById(id).disabled = true;
+                });
+            }
         }
 
         async function render() {
+            var pending = logic.read();
+            var invalid = pending && logic.problem(pending);
+            if (invalid) {
+                showError(invalid);
+                updateDraft();
+                focusField('logicBlock');
+                return false;
+            }
+            widePanel?.reset();
+            var version = ++queryVersion;
+            ++funnelSeq;
             var f = collect();
+            var submittedChips = chipSpecs();
+            savedSnapshotSize = null;
+            document.getElementById('nextSlot').innerHTML = '';
+            lastFilter = null;
+            lastTotal = null;
+            refreshBindBtn();
+            refreshExports();
+            document.getElementById('resultScope').textContent = '正在统计完整队列…';
+            document.getElementById('total').textContent = '';
+            document.getElementById('totalSub').textContent = '';
             var qs = Object.keys(f).length
                 ? '?filter=' + encodeURIComponent(JSON.stringify(f))
                 : '';
@@ -3015,8 +3387,14 @@
             var data;
             try {
                 data = await CCR.api('/api/cohort' + qs + (qs ? '&' : '?') + 'limit=200');
+                if (version !== queryVersion) return false;
+                if (data.error) throw new Error('队列查询失败，请稍后重试或联系管理员。');
+                document.getElementById('resultScope').textContent = '';
                 showError('');
             } catch (e) {
+                if (version !== queryVersion) return false;
+                document.getElementById('resultScope').textContent = '查询失败';
+                document.getElementById('tableSlot').textContent = '';
                 // 条件不合法时后端返回 400 并说明原因；把原因原样显示出来，
                 // 只显示「请求失败」会让用户不知道是哪个条件填错了。
                 showError(e.detail || e.message);
@@ -3033,14 +3411,17 @@
             // 回显读表单而不是 data.filter：data.filter 是后端按「人读得懂」排的
             // 字符串，没有到控件的映射，× 掉它不知道该清哪一个框。两处措辞允许
             // 不同——data.filter 照旧进 filter_json 与研究包，它才是证据。
-            renderChips();
-            document.getElementById('total').textContent = countText(data);
-            document.getElementById('totalSub').textContent = countUnit(data);
+            renderChips(submittedChips);
+            const indexed = !!f.analysisUnit;
+            document.getElementById('total').textContent = indexed ? CCR.n(data.unitTotal) : countText(data);
+            document.getElementById('totalSub').textContent = indexed
+                ? CCR.cohortUnit(f) + ' · 去重前 ' + CCR.n(data.total) + ' 次停留' : countUnit(data);
+            document.getElementById('detailLabel').textContent = indexed ? '入选明细' : '停留明细';
             // 记下这一次成功查询的条件与人数，供「存为本课题队列」原样写回。
             // 0 例也要记：0 是「按这组条件一个都没有」，是一个结论，
             // 与「还没查过」（null）不是一回事。
             lastFilter = f;
-            lastTotal = (typeof data.total === 'number') ? data.total : null;
+            lastTotal = indexed ? data.unitTotal : (typeof data.total === 'number') ? data.total : null;
             // 批次与人数来自同一个响应，故必然同源。空串表示后端没解析出公共批次
             // （四张派生表批次无交集），此时保存下去就是 NULL——「当时没有记录」，
             // 而不是「不分批次」。不要在这里补一个默认值。
@@ -3048,7 +3429,7 @@
             refreshBindBtn();
             // 两个出口跟着这一次查询走：条件与人数都变了，地址必须一起变，
             // 否则「去出 Table 1」带过去的还是上一组条件。
-            refreshExports();
+            updateDraft();
             document.getElementById('resultNote').innerHTML =
                 data.note ? CCR.caption(CCR.escape(data.note)) : '';
 
@@ -3079,8 +3460,8 @@
                     : '条件可能过严，放宽后重试。';
                 // 页头两个下游入口此时是禁用的。把原因和恢复动作写在结果区，
                 // 用户才不会把置灰理解成「功能坏了」。
-                if (data.total === 0) {
-                    emptyText += '当前队列为 0 例，已停用「去出 Table 1」与'
+                if (lastTotal === 0) {
+                    emptyText += '当前队列为 0 例，已停用「生成基线表」与'
                         + '「保存为数据集」；放宽或移除部分条件后再查询，即可继续。';
                 }
                 // 多个诊断用「且」时，0 条是最容易被误读的一次：它既可能是
@@ -3158,8 +3539,8 @@
                 ['ward', '病区', '', '104px'], ['inDepart', '入 ICU 日期', 'num', '116px'],
                 ['outDepart', '出 ICU 日期', 'num', '116px'],
                 ['losDays', '停留（天）', 'num', '96px'],
-                ['diagnosis', '主要诊断', '', '',
-                    '住院级：取该次住院的主要诊断；同一次住院的多条 ICU 停留显示同一个诊断（临床上是对的，但按行数点例数会把同一次住院数两遍）；该次住院查不到主要诊断时显示 —：那是数据缺口，不是「这个病人没有诊断」'],
+                ['diagnosis', '推断主诊断', '', '',
+                    '按本院诊断类型优先级推断，同次住院共享。科研使用前请对照病案首页核实。— 表示未找到符合规则的记录。'],
                 ['outcome', '结局', '', '100px']
             ];
 
@@ -3257,7 +3638,7 @@
                 pager.innerHTML = '<span class="pg-info">第 ' +
                     CCR.n(from + 1) + '–' + CCR.n(from + slice.length) + ' 行，共 ' +
                     CCR.n(pageRows.length) + ' 行' +
-                    (data.total > data.rows.length
+                    (lastTotal > data.rows.length
                         ? '（显示前 ' + CCR.n(data.rows.length) + ' 行）' : '') +
                     '</span>' +
                     '<span class="pg-nav">' +
@@ -3309,16 +3690,13 @@
             var slot = document.getElementById('nextSlot');
             if (!slot) { return; }
             slot.innerHTML = '';
-            if (!boundCode) { return; }       // 独立工具模式：不凭空造上下文
-            var saved = typeof savedSnapshotSize === 'number';
+            if (!boundCode || !savedSnapshotSize) return;
             CCR.nextStepBar({
                 slot: slot,
                 code: boundCode,
                 stepKey: 'cohort',
-                done: saved && savedSnapshotSize > 0,
-                note: saved
-                    ? '已存队列 ' + CCR.n(savedSnapshotSize) + ' 例（以服务器记录为准）'
-                    : '这次的筛选条件还没存进课题——不存，下游页面不知道分母是谁'
+                done: true,
+                note: '已保存 ' + CCR.n(savedSnapshotSize) + ' 条 ICU 停留记录。'
             });
         }
 
@@ -3357,7 +3735,7 @@
         // 抄的规则是「暗底三件套」——网格比面板亮一档、轴线比网格亮一档、
         // 刻度字用 --sub 的十六进制值，三者亮度递增，柱子在暗底上才立得起来。
         var OC = {
-            a1: '#64E4CB', ok: '#5ED8A8', warn: '#FFC782', bad: '#FF9995',
+            a1: '#337AC5', ok: '#26967F', warn: '#DE9A36', bad: '#D85A5A',
             none: '#9FB3C6', grid: '#1D2A36', axis: '#2C3F50', tick: '#8C9FB0',
             tip: '#14212D', tipLine: '#2C3F50', tipTitle: '#8C9FB0', tipBody: '#EDF5FA'
         };
@@ -3450,36 +3828,58 @@
             };
         }
 
-        /**
-         * 结果概览：年龄与停留天数分布（直方）、性别与结局构成（环图）。
-         *
-         * <p>口径与下方表格完全一致——同一份 data.rows。队列超过 200 行时
-         * 接口只回前 200 行，概览覆盖的也就是这 200 行，note 里写明分母。
-         */
+        // 完整明细可直接统计。大队列由数据库分组，不能用第一页代替全量。
+        function overviewFromRows(rows) {
+            var summary = {
+                count: rows.length, age: Array(11).fill(0), los: Array(6).fill(0),
+                sex: Object.create(null), outcome: Object.create(null)
+            };
+            rows.forEach(function (row) {
+                var age = Number(row.age);
+                var days = Number(row.losDays);
+                var ageMissing = row.age == null || row.age === '' || !isFinite(age) || age < 0;
+                var losMissing = row.losDays == null || row.losDays === '' || !isFinite(days) || days < 0;
+                var losBand = [3, 7, 14, 30, Infinity].findIndex(function (end) { return days < end; });
+                summary.age[ageMissing ? 10 : Math.min(9, Math.floor(age / 10))]++;
+                summary.los[losMissing ? 5 : losBand]++;
+                var sex = String(row.sex || '').trim() || '未知';
+                var outcome = String(row.outcome || '').trim() || '未知';
+                summary.sex[sex] = (summary.sex[sex] || 0) + 1;
+                summary.outcome[outcome] = (summary.outcome[outcome] || 0) + 1;
+            });
+            return summary;
+        }
+
+        function validOverview(summary, expected) {
+            if (!summary || summary.count !== expected || !Array.isArray(summary.age) || summary.age.length !== 11
+                    || !Array.isArray(summary.los) || summary.los.length !== 6
+                    || !summary.sex || !summary.outcome) return false;
+            return [summary.age, summary.los, summary.sex, summary.outcome].every(function (series) {
+                var counts = Object.values(series);
+                return counts.every(function (n) { return Number.isSafeInteger(n) && n >= 0; })
+                    && counts.reduce(function (sum, n) { return sum + n; }, 0) === expected;
+            });
+        }
+
         function renderOverview(data) {
-            var rows = data.rows || [];
             var box = document.getElementById('overviewCharts');
+            var scope = document.getElementById('resultScope');
+            var expected = data.unitTotal == null ? data.total : data.unitTotal;
+            var unit = data.unitLabel || '条停留';
+            var summary = data.overview;
             killOverview();
-            if (!rows.length) {
-                box.hidden = true;
+            box.hidden = true;
+            if (!summary && data.rows.length === expected) summary = overviewFromRows(data.rows);
+            if (!validOverview(summary, expected)) {
+                scope.textContent = '完整队列统计暂不可用，已隐藏图表。请重新查询。';
                 return;
             }
+            if (!expected) return;
             box.hidden = false;
-
-            // 年龄直方：10 岁一档，缺失单列「未知」
+            box.querySelectorAll('.co-chart-u').forEach(function (node) { node.textContent = unit; });
             var AGE_LABELS = ['0–9', '10–19', '20–29', '30–39', '40–49',
                 '50–59', '60–69', '70–79', '80–89', '90+', '未知'];
-            var ageCounts = AGE_LABELS.map(function () { return 0; });
-            rows.forEach(function (r) {
-                var a = Number(r.age);
-                if (r.age === null || r.age === undefined || r.age === '' || isNaN(a)) {
-                    ageCounts[10]++;
-                } else if (a >= 90) {
-                    ageCounts[9]++;
-                } else {
-                    ageCounts[Math.min(9, Math.floor(Math.max(0, a) / 10))]++;
-                }
-            });
+            var ageCounts = summary.age;
             mkChart('ageChart', {
                 type: 'bar',
                 data: {
@@ -3491,27 +3891,10 @@
 
             // 停留天数直方：ICU 停留的临床分界（72h 转归观察窗、7 天、14 天、30 天）
             var LOS_LABELS = ['0–2', '3–6', '7–13', '14–29', '≥ 30'];
-            var losCounts = LOS_LABELS.map(function () { return 0; });
-            var losUnknown = 0;
-            rows.forEach(function (r) {
-                var v = Number(r.losDays);
-                if (r.losDays === null || r.losDays === undefined || r.losDays === '' || isNaN(v)) {
-                    losUnknown++;
-                } else if (v < 3) {
-                    losCounts[0]++;
-                } else if (v < 7) {
-                    losCounts[1]++;
-                } else if (v < 14) {
-                    losCounts[2]++;
-                } else if (v < 30) {
-                    losCounts[3]++;
-                } else {
-                    losCounts[4]++;
-                }
-            });
-            if (losUnknown > 0) {
+            var losCounts = summary.los.slice(0, 5);
+            if (summary.los[5]) {
                 LOS_LABELS.push('未知');
-                losCounts.push(losUnknown);
+                losCounts.push(summary.los[5]);
             }
             mkChart('losChart', {
                 type: 'bar',
@@ -3523,11 +3906,7 @@
             });
 
             // 性别构成
-            var sexCount = {};
-            rows.forEach(function (r) {
-                var s = (r.sex === null || r.sex === undefined || r.sex === '') ? '未知' : String(r.sex);
-                sexCount[s] = (sexCount[s] || 0) + 1;
-            });
+            var sexCount = summary.sex;
             var sexKeys = Object.keys(sexCount).sort(function (a, b) { return sexCount[b] - sexCount[a]; });
             var SEX_COLOR = { '男': OC.a1, '女': OC.warn };
             mkChart('sexChart', {
@@ -3544,15 +3923,11 @@
             });
 
             // 结局构成：与表格 tag 同一套语义色
-            var outCount = {};
-            rows.forEach(function (r) {
-                var label = (r.outcome === null || r.outcome === undefined || r.outcome === '')
-                    ? '未知' : outcomeLabel(r.outcome);
-                var tone = (r.outcome === null || r.outcome === undefined || r.outcome === '')
-                    ? 'gray' : outcomeTone(r.outcome);
-                var key = label;
-                outCount[key] = (outCount[key] || { n: 0, tone: tone });
-                outCount[key].n++;
+            var outCount = Object.create(null);
+            Object.keys(summary.outcome).forEach(function (raw) {
+                var label = outcomeLabel(raw);
+                if (!outCount[label]) outCount[label] = { n: 0, tone: outcomeTone(raw) };
+                outCount[label].n += summary.outcome[raw];
             });
             var TONE_HEX = { red: OC.bad, green: OC.ok, blue: OC.a1, gray: OC.none };
             var outKeys = Object.keys(outCount).sort(function (a, b) { return outCount[b].n - outCount[a].n; });
@@ -3569,40 +3944,38 @@
                 options: donutOpts()
             });
 
-            var approx = rows.some(function (r) { return r.ageApproximate; });
-            var truncated = data.total > rows.length;
-            // 样本范围写两处：结果标题下的小字（读者一进结果区就看到），
-            // 与四张图下面的注脚（读者看图时要能就地核对分母）。
-            // 只写后一处，标题旁边的大号数字会被当成「图也是按这个数画的」。
-            var scope = document.getElementById('resultScope');
-            if (scope) {
-                scope.textContent = truncated
-                    ? '图表按返回的前 ' + fmtN(rows.length) + ' 条停留绘制'
-                    : '图表按当前 ' + fmtN(rows.length) + ' 条停留绘制';
-            }
+            var denominator = fmtN(expected) + ' ' + unit;
+            scope.textContent = expected !== data.total && !lastFilter?.analysisUnit ? '完整队列 · ' + denominator : '';
             document.getElementById('overviewNote').textContent =
-                (truncated
-                    ? '概览按当前返回的前 ' + fmtN(rows.length) + ' 行绘制（队列共 '
-                        + fmtN(data.total) + ' 例）。'
-                    : '概览按当前队列 ' + fmtN(rows.length) + ' 例绘制。')
-                + (approx ? '年龄含按「入科年 − 出生年」推算的近似值（≈），误差 ≤ 1 岁。' : '');
+                '四图均按 ' + denominator + ' 统计，含未知值。年龄按入科年减出生年估算。';
         }
 
         (async function () {
-            await CCR.shell('cohort');
+            var session = await CCR.shell('cohort');
+            CCR.diagnosisSearch(document.getElementById('diagnosisKeywords'), document.getElementById('diagOptions'));
 
             var form = document.getElementById('filterForm');
             var toggle = document.getElementById('toggleFilter');
+            document.getElementById('analysisRow').addEventListener('change', () => {
+                if (lastFilter && !document.getElementById('criteriaDraft').hidden) updateDraft();
+                else render();
+            });
+            document.getElementById('checkSources').addEventListener('click', checkSources);
+            document.getElementById('logicStart').disabled = true;
+            form.inert = true;
+            document.getElementById('applyScreen').disabled = true;
 
-            // 展开状态记住：研究者连续调条件时不该每次都重新点开
-            var open = sessionStorage.getItem('ccr.cohort.filterOpen') === '1';
+            // 首次进入直接展示常用条件，之后保留用户选择。
+            var open = sessionStorage.getItem('ccr.cohort.filterOpen') !== '0';
             form.hidden = !open;
+            toggle.setAttribute('aria-expanded', String(open));
             toggle.textContent = open ? '收起' : '展开';
 
             toggle.addEventListener('click', function () {
                 var willOpen = form.hidden;
                 form.hidden = !willOpen;
-                toggle.textContent = willOpen ? '收起' : '展开';
+                toggle.setAttribute('aria-expanded', String(willOpen));
+                toggle.textContent = willOpen ? '收起' : '展开筛选条件';
                 sessionStorage.setItem('ccr.cohort.filterOpen', willOpen ? '1' : '0');
             });
 
@@ -3647,33 +4020,14 @@
                 });
             });
 
-            /**
-             * 查询成功后把表单收起，把版面让给结果。
-             *
-             * <p><b>为什么值得自动收</b>：6 行表单摊开约 420px。查完一次之后
-             * 用户的注意力已经在结果表上，表单留在原地会把表头推到首屏之外——
-             * 这正是这一页最初被抱怨的那件事。收起走的是同一个 sessionStorage
-             * 键（写成 '0'），与手动点「收起」完全等价，刷新或下次进来也一致；
-             * 不新造第二个状态，否则 reset / ?code= 进入 / 绑定队列这几条路径
-             * 都要各同步一次，迟早漏一处。
-             *
-             * <p><b>只在成功后调用</b>（见下面的 submit 处理）：条件不合法的 400
-             * 与后端 500 一律保持展开——错误提示就在表单下面，把表单收掉等于
-             * 让人对着一页结果猜自己填错了哪个字段。
-             *
-             * <p><b>不 scrollTo</b>：收起会让下方内容整体上移，读者此刻的视线
-             * 就在结果区；把人拽回页首等于让他再滚一遍。
-             *
-             * <p>已经收起时直接返回：重复写一次状态没有意义，也会把
-             * 「本来就没展开」误记成一次用户操作。
-             */
+            // 成功后暂时收起表单，保留用户手动选择的展开偏好。
             function collapseFilter() {
                 if (form.hidden) {
                     return;
                 }
                 form.hidden = true;
-                toggle.textContent = '展开';
-                sessionStorage.setItem('ccr.cohort.filterOpen', '0');
+                toggle.setAttribute('aria-expanded', 'false');
+                toggle.textContent = '展开筛选条件';
             }
 
             // 从课题工作台进来时带 ?code=；直接点主导航进来则没有。
@@ -3682,11 +4036,38 @@
             // 这个完全正当的用途也堵掉。
             var entryParams = new URLSearchParams(location.search);
             boundCode = entryParams.get('code') || '';
+            let savedWide = null;
+            if (entryParams.get('template')) {
+                try {
+                    savedWide = await CCR.wideTemplates(entryParams.get('template'), boundCode);
+                } catch (e) {
+                    document.getElementById('resultScope').textContent = '模板无法读取，已暂停查询。';
+                    showError('请从当前账号的常用条件重新选择模板。');
+                    return;
+                }
+            }
+            widePanel = CCR.cohortWide(session, boundCode, () => ({
+                filter: lastFilter, total: lastTotal, batch: lastSnapshotBatch, unit: CCR.cohortUnit(lastFilter)
+            }), savedWide);
             if (boundCode) {
-                var bar = document.getElementById('boundBar');
+                const back = document.getElementById('backToProject');
+                back.hidden = false;
+                back.href = '/app/workspace?code=' + encodeURIComponent(boundCode);
+                // 在第一次查询前读取课题，沿用工具页的显式条件、全库和已存队列优先级。
+                projectContext = await CCR.ctx.load();
+                const bar = document.getElementById('boundBar');
                 bar.hidden = false;
-                bar.innerHTML = '<div class="chip">正在为课题 <b class="mono">'
-                    + CCR.escape(boundCode) + '</b> 框队列</div>';
+                const missingFilter = projectContext.size > 0 && !projectContext.filter && entryParams.get('scope') !== 'all';
+                if (projectContext.error || missingFilter) {
+                    bar.textContent = '无法读取课题的筛选条件，请刷新重试或返回工作台核对。';
+                    document.getElementById('resultScope').textContent = '已暂停查询';
+                    document.getElementById('filterSection').hidden = true;
+                    return;
+                }
+                canSaveCohort = !!session?.capabilities?.WRITE;
+                bar.textContent = projectContext.name || boundCode;
+                if (!projectContext.filter) form.hidden = false;
+                document.getElementById('chooseVariables').href = '/app/variables?code=' + encodeURIComponent(boundCode);
                 document.getElementById('bindCohort').addEventListener('click', bindCohort);
             } else {
                 /* 没有课题时，必须说清「这批人现在还无处可归」。
@@ -3698,10 +4079,7 @@
                    写在脸上，并给一个就地建课题的出口。 */
                 var idle = document.getElementById('boundBar');
                 idle.hidden = false;
-                idle.appendChild(CCR.notice('warn', '这批人还没有归属课题',
-                    '存不进任何课题，下游页面也不知道分母是谁。' +
-                    '<a class="link-btn" href="/app/guide">看研究路径</a>' +
-                    '<a class="link-btn" href="/app/projects">先建一个课题</a>'));
+                idle.innerHTML = '临时队列　<a class="link-btn" href="/app/projects">选择课题</a>';
             }
             document.getElementById('saveSearchBtn').addEventListener('click', saveCurrentSearch);
 
@@ -3717,18 +4095,35 @@
             // 样子，可这个链接本来的语义就是「带着这组条件」，原样留着才是
             // 可分享、可复核的。也不写 sessionStorage：那是「表单该不该展开」
             // 的偏好语义，与「这次带了什么条件」不是一回事。
-            var entryFilterRaw = entryParams.get('filter');
+            var entryFilterRaw = savedWide ? JSON.stringify(savedWide.config.filter)
+                : projectContext ? projectContext.filter : entryParams.get('filter');
+            // 首次回填时字典可能仍在加载，阻止表单触发浏览器默认导航。
+            var criteriaReady = false;
+            form.addEventListener('submit', async function (event) {
+                event.preventDefault();
+                if (!criteriaReady) return;
+                var ok = await render();
+                if (ok && document.getElementById('criteriaDraft').hidden) {
+                    if (lastTotal > 0) collapseFilter();
+                    if (window.innerWidth <= 1100) document.getElementById('resultSection').scrollIntoView({ block: 'start' });
+                }
+            });
             var entryFilterPending = null;
+            var queryBlocked = false;
+            let restoredProjectFilter = false;
             if (entryFilterRaw !== null && entryFilterRaw !== '') {
                 var parsed = parseFilterParam(entryFilterRaw);
                 if (!parsed.ok) {
-                    showEntryFilterNotice(parsed.reason);
+                    queryBlocked = !!savedWide || !!boundCode || /logicGroup|analysisUnit|indexCase/.test(entryFilterRaw);
+                    if (queryBlocked) showError('筛选条件未能还原，已暂停查询。' + parsed.reason);
+                    else showEntryFilterNotice(parsed.reason);
                 } else if (!hasScreeningValue(parsed.filter)) {
                     // 只有排序字段，或只带空数组/空串（collect() 不会产出任何
                     // 筛人字段）——两者语义都等于全库。照回填不误，但必须说清，
                     // 否则读者会把「6,623 条」当成筛过的人数。
                     applyFilterToForm(parsed.filter);
-                    showEntryFilterNotice('', true);
+                    restoredProjectFilter = !savedWide && projectContext?.filterFrom === 'project';
+                    if (!restoredProjectFilter) showEntryFilterNotice('', true);
                 } else {
                     entryFilterPending = parsed.filter;
                 }
@@ -3796,11 +4191,10 @@
                 await loadMissingFilterItems(entryFilterPending);
                 var why = filterUnrepresentable(entryFilterPending);
                 if (why) {
-                    // 字典读失败或该模块为空时，条件里的项目建不出行。
-                    // 这里判为不可用而不是「少筛一项照出表」——后者正是
-                    // 本页最不能发生的那件事。
                     resetFilterForm();
-                    showEntryFilterNotice(why);
+                    queryBlocked = !!savedWide || !!boundCode || !!entryFilterPending.logicGroup;
+                    if (!queryBlocked) showEntryFilterNotice(why);
+                    else showError('筛选条件未能还原，已暂停查询。' + why);
                 } else {
                     applyFilterToForm(entryFilterPending);
                     // 第三关：回填后从表单读回来，逐项核对有没有走样。
@@ -3808,9 +4202,12 @@
                     // 绝不带着少了几项的条件去查。
                     if (!filterRoundTripped(entryFilterPending, collect())) {
                         resetFilterForm();
-                        showEntryFilterNotice('部分条件无法在表单里还原');
+                        queryBlocked = !!savedWide || !!boundCode || !!entryFilterPending.logicGroup;
+                        if (queryBlocked) showError('筛选条件未能还原，已暂停查询。');
+                        else showEntryFilterNotice('部分条件无法在表单里还原');
                     } else {
-                        // 表单默认是收起的，带条件进来时必须展开：用户回这一页
+                        restoredProjectFilter = !savedWide && projectContext?.filterFrom === 'project';
+                        // 带条件进来时必须展开：用户回这一页
                         // 的目的就是复核自己筛了什么，一个空白的「当前条件」区
                         // 加上收起态，等于什么都没接回来。
                         // 但不写 sessionStorage——那是用户自己的偏好，
@@ -3824,25 +4221,40 @@
                 // 条件已在表单里（降级时表单已被清空），render() 的 collect()
                 // 读的就是它：请求带条件、lastFilter 同步成同一份、
                 // 两个出口的 data-href 也就能继续把条件带到下一个页面。
-                await render();
+                if (!queryBlocked) await render();
             } else {
-                await render();
+                if (!queryBlocked) await render();
                 await itemsReady;
             }
 
-            form.addEventListener('submit', async function (e) {
-                e.preventDefault();
-                // 收起动作只挂在这里：提交是"用户要的这批人算完了"的唯一入口。
-                // 不能放进 render() 里——reset() 与首屏参数化进入都会调它，
-                // 那样一进页面或一点重置就会把表单收掉。
-                var ok = await render();
-                if (ok) {
-                    collapseFilter();
-                }
-            });
+            if (savedWide && !queryBlocked && widePanel && lastTotal > 0) document.getElementById('wideToggle').click();
+            if (restoredProjectFilter && lastTotal > 0 && lastTotal === projectContext.size &&
+                    (projectContext.snapshotBatch || '') === lastSnapshotBatch) {
+                savedSnapshotSize = lastTotal;
+                updateDraft();
+                renderNextBar();
+            }
+            if (queryBlocked) {
+                form.hidden = false;
+                toggle.textContent = '收起';
+                document.getElementById('resultScope').textContent = '筛选条件待核对';
+            }
+            document.getElementById('logicStart').disabled = false;
+            setupCriteria(form);
+            if (entryFilterPending && (entryFilterPending.observations?.length || entryFilterPending.labs?.length ||
+                    entryFilterPending.excludedDiagnosisKeywords?.length || entryFilterPending.logicGroup)) {
+                document.getElementById('advancedScreen').open = true;
+            }
+            toggle.setAttribute('aria-expanded', String(!form.hidden));
+            toggle.textContent = form.hidden ? '展开筛选条件' : '收起';
+            form.inert = false;
+            document.getElementById('applyScreen').disabled = false;
+            criteriaReady = true;
 
             document.getElementById('resetBtn').addEventListener('click', async function () {
                 form.reset();
+                setVal('analysisRow', 'stay:none');
+                logic.replace(null);
                 // 排序控件已经移到结果区，不在表单里，form.reset() 碰不到它：
                 // 不显式归位，重置后表还是按上一组的排序，而条件已经清空。
                 document.getElementById('sortBy').value = 'inDepart';

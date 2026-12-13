@@ -120,7 +120,11 @@ class CohortFilterJsonCoverageTest {
                 CohortFilter.AnalysisUnit.PATIENT,   // analysisUnit（非默认）
                 CohortFilter.IndexCase.FIRST_ELIGIBLE, // indexCase（非默认）
                 3.5,                         // hospitalDaysMin
-                27.5                         // hospitalDaysMax
+                27.5,                        // hospitalDaysMax
+                List.of("排除甲", "排除乙"),
+                CohortFilterParser.parse("""
+                        {"logicGroup":{"mode":"ANY","rules":[{"ageMax":40},{"sofaMin":5}]}}
+                        """).logicGroup()
         );
     }
 
@@ -227,7 +231,7 @@ class CohortFilterJsonCoverageTest {
                 "losDaysMin", "losDaysMax", "onlyDeceased", "sortBy", "sortDesc",
                 "drugKeyword", "diagnosisKeywords", "diagnosisMode",
                 "observations", "observationMatch", "labs", "labMatch",
-                "analysisUnit", "indexCase", "hospitalDaysMin", "hospitalDaysMax"));
+                "analysisUnit", "indexCase", "hospitalDaysMin", "hospitalDaysMax", "excludedDiagnosisKeywords", "logicGroup"));
 
         @Test
         @DisplayName("组件清单与 KNOWN 一致——新增或移除组件都必须同步本类与 filterJson")
@@ -289,6 +293,7 @@ class CohortFilterJsonCoverageTest {
             Map<String, List<String>> expected = new LinkedHashMap<>();
             expected.put("genders", List.of("男", "女"));
             expected.put("diagnosisKeywords", List.of("脓毒症", "急性肾损伤"));
+            expected.put("excludedDiagnosisKeywords", List.of("排除甲", "排除乙"));
             for (Map.Entry<String, List<String>> e : expected.entrySet()) {
                 for (String v : e.getValue()) {
                     assertTrue(text.contains("\"" + v + "\""),

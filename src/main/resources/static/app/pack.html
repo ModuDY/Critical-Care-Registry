@@ -5,12 +5,13 @@
     <meta name="color-scheme" content="dark">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <!-- 首帧底色兜底：app.css 未到达时，浏览器要能凭这一条把画布直接画成品牌深色。
-         位置必须在 <link rel=stylesheet> 之前。颜色写死为字面量 #0B1118：
+         位置必须在 <link rel=stylesheet> 之前。颜色写死为字面量 #19191B：
          :root{--canvas} 定义在 app.css 里，文件没到时变量根本不存在，写 var() 无意义。
          改色时须同步 app.css 的 --canvas 与此处全部页面，tools/check-inline-canvas.js 会拦住不一致。 -->
-    <style>html{background-color:#0B1118;color-scheme:dark}</style>
+    <style>html{background-color:#19191B;color-scheme:dark}</style>
     <title>研究包 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=7.2">
+    <link rel="stylesheet" href="/css/app.css?v=7.11">
+    <script src="/js/app.js?v=7.12"></script>
 </head>
 <body>
 
@@ -18,11 +19,10 @@
 <main class="main">
     <div class="page-head">
         <div>
-            <div class="eyebrow">研究产出</div>
             <h1 class="page-title">研究包</h1>
-            <p class="page-desc">预检通过后生成研究包。</p>
         </div>
         <div class="page-actions" id="pageActions">
+            <a class="btn" href="/app/workspace?example=los&amp;step=pack">下载示例研究包</a>
             <a class="link-btn" href="/app/datasets" id="toDatasets">看数据集</a>
         </div>
     </div>
@@ -35,21 +35,22 @@
     <!-- 区 2：出包参数 -->
     <section class="card" id="formCard">
         <h2 class="card-title">
-            出包参数
-            <span class="count">预检通过后才能出包</span>
+            确认交付内容
+            <span class="count">基线表、纳排流程、图表数据与分析配置</span>
         </h2>
 
         <form id="packForm" class="fgrid">
             <div class="field w4">
-                <label for="pkDataset">数据集编码 <span class="req">*</span></label>
+                <label for="pkDataset">研究数据集 <span class="req">*</span></label>
                 <input id="pkDataset" type="text" list="dsOptions" maxlength="128"
-                       placeholder="如：DS-20261107-001">
+                       placeholder="选择数据集或输入编码">
                 <datalist id="dsOptions"></datalist>
+                <p id="selectedDataset" class="hint" aria-live="polite" hidden></p>
                 <p class="hint" id="dsHint">可从建议里选，也可直接填编码。</p>
             </div>
 
             <div class="field w4">
-                <label for="pkGroup">分组键</label>
+                <label for="pkGroup">基线表分组</label>
                 <select id="pkGroup"></select>
                 <p class="hint" id="groupHint"></p>
             </div>
@@ -72,7 +73,8 @@
             </div>
 
             <div class="field w12">
-                <label>筛选条件 <span class="label-note">留空表示全院口径</span></label>
+                <details id="packScope">
+                <summary>核对筛选条件 <span class="label-note" id="scopeSummary">全院口径</span></summary>
                 <div class="filter-builder" id="pkFilterBuilder">
                     <div class="fgrid">
                         <div class="field w6">
@@ -91,6 +93,10 @@
                                 <option value="ALL">须同时都有（且）</option>
                                 <option value="ANY">有任一个即可（或）</option>
                             </select>
+                        </div>
+                        <div class="field w12">
+                            <label for="pkExclude">排除住院诊断（命中任一词即排除，无诊断记录时保留）</label>
+                            <input id="pkExclude" type="text" data-filter-key="excludedDiagnosisKeywords" placeholder="选填，多个关键词用逗号分隔">
                         </div>
                         <div class="field w3">
                             <label>年龄（岁）</label>
@@ -142,6 +148,7 @@
                         </div>
                     </details>
                 </div>
+                </details>
                 <div class="notice n-info" id="prefillNote" hidden style="margin-top:10px"></div>
             </div>
 
@@ -150,7 +157,7 @@
                      次操作"清空"在左、主操作"预检"在最右。 -->
                 <a class="link-btn spacer" href="/app/cohort" id="toCohort">去队列检索试条件</a>
                 <button class="btn" type="button" id="resetBtn">清 空</button>
-                <button class="btn btn-primary" type="submit" id="precheckBtn">预 检</button>
+                <button class="btn btn-primary" type="submit" id="precheckBtn">开始质量预检</button>
             </div>
         </form>
 
@@ -193,7 +200,7 @@
             出包历史
             <span class="count" id="auditCount"></span>
         </h2>
-        <div id="auditSlot"></div>
+        <div id="auditSlot" class="table-wrap"></div>
     </section>
 
     <!-- 判定规则说明：必须「点击才加载」。它跑一次完整预检（要全量取数），
@@ -232,6 +239,18 @@
 </div>
 
 <style>
+    #packScope > summary, .pk-status summary { cursor: pointer; color: var(--text-2); }
+    #packScope > summary { padding: 10px 0; font-size: 14px; }
+    #scopeSummary { margin-left: 8px; color: var(--accent); }
+    #selectedDataset { color: var(--ink); overflow-wrap: anywhere; }
+    #auditSlot, #downloadBody, #verdictSlot { overflow-x: auto; }
+    @media (max-width: 600px) {
+        #formCard .card-title { flex-wrap: wrap; }
+        #formCard .card-title .count { margin-left: 0; }
+        #packForm .acts .spacer { flex-basis: 100%; }
+    }
+    .pk-status details { margin-left: auto; }
+    .pk-status details[open] { flex-basis: 100%; }
     /* 表单栅格用全站统一的 .fgrid（见 app.css）。
        本页此前的 .pk-grid / .pk-wide / .pk-hint / .req 副本已删：
        同一套列宽、说明小字、必填星号在 8 个页面各写一遍，
@@ -406,7 +425,6 @@
     .pk-cap { margin-top: 14px; }
 </style>
 
-<script src="/js/app.js?v=7.4"></script>
 <script>
     (function () {
         'use strict';
@@ -517,6 +535,7 @@
                 }
             }
             CCR.filterForm.set(el('pkFilterBuilder'), el('pkFilterExtra'), obj);
+            el('packScope').open = !CCR.filterForm.isEmpty(obj);
             packFilterState.raw = text;
             packFilterState.dirty = false;
         }
@@ -528,6 +547,28 @@
             }
             var obj = CCR.filterForm.collect(el('pkFilterBuilder'), el('pkFilterExtra'));
             return CCR.filterForm.isEmpty(obj) ? '' : JSON.stringify(obj);
+        }
+
+        function updateScope() {
+            var summary = el('scopeSummary');
+            try {
+                var raw = packFilterRaw();
+                var filter = JSON.parse(raw || '{}');
+                if (!filter || typeof filter !== 'object' || Array.isArray(filter)) throw new Error();
+                summary.textContent = CCR.filterForm.isEmpty(filter)
+                    ? '全院口径 · 未设置筛选条件' : '已设置筛选条件，请核对';
+            } catch (e) {
+                summary.textContent = '筛选条件有误，请检查';
+                el('packScope').open = true;
+            }
+        }
+
+        function updateDataset() {
+            var code = el('pkDataset').value.trim();
+            var option = Array.from(el('dsOptions').options).find(item => item.value === code);
+            var selected = el('selectedDataset');
+            selected.hidden = !code;
+            selected.textContent = option ? option.label : '请通过预检核实此编码及数据范围';
         }
 
         function renderContext() {
@@ -565,8 +606,9 @@
                  */
                 rerun: function (filter) {
                     applyPackFilter(filter);
-                    state.precheck = null;
-                    state.precheckKey = '';
+                    updateScope();
+                    el('prefillNote').hidden = true;
+                    invalidatePrecheck();
                     hideDownstream();
                     showFormError('');
                 }
@@ -687,14 +729,12 @@
 
             if (state.workerAlive === true) {
                 slot.innerHTML = '<div class="pk-status">' +
-                    CCR.tag('生成服务运行中', 'green') +
-                    '<span>出包任务在同一台机器上串行执行，先提交的先算。</span>' +
-                    '<span class="d">任务心跳超过 ' + state.staleSeconds + ' 秒未更新即视为失联。</span>' +
                     (active
-                        ? '<span class="d">当前已有一件在生成（任务 #' + active.taskId
-                            + '），新建会被拒绝。</span>'
-                        : '') +
-                    '</div>';
+                        ? CCR.tag('生成中', 'blue') + '<span>任务 #' + CCR.escape(active.taskId)
+                            + ' 完成后可提交下一份研究包。</span>'
+                        : CCR.tag('可生成研究包', 'green')) +
+                    '<details><summary>服务详情</summary>任务按提交顺序执行。心跳超过 '
+                    + CCR.escape(state.staleSeconds) + ' 秒未更新时标记为失联。</details></div>';
                 return;
             }
 
@@ -702,9 +742,7 @@
             slot.innerHTML = '<div class="notice n-bad">' +
                 '<span class="k">生成服务</span>' +
                 '<span class="b"><b>生成服务未启动，无法创建新任务。</b>' +
-                '这与「任务失败」不是同一件事：任务失败是这一次出包没成，改条件可重来；' +
-                '服务未启动是服务器上负责出包的线程没有运行，点多少次都不会被受理，' +
-                '需要联系管理员检查服务状态。</span></div>';
+                '请联系管理员检查生成服务。</span></div>';
         }
 
         async function loadService() {
@@ -846,7 +884,7 @@
                 var mine = [];
                 var others = [];
                 rows.forEach(function (r) {
-                    if (!r.datasetCode) {
+                    if (!r.datasetCode || r.frozenBaseline) {
                         return;
                     }
                     if (projectCode && r.projectCode === projectCode) {
@@ -862,7 +900,7 @@
                     opt.label = (isMine ? '［本课题］'
                             : (r.projectCode ? '［' + r.projectCode + '］' : '［未关联课题］'))
                         + (r.datasetName || '')
-                        + (r.rowCount ? ' · ' + Number(r.rowCount).toLocaleString('zh-CN') + ' 行' : '')
+                        + (r.rowCount != null ? ' · ' + Number(r.rowCount).toLocaleString('zh-CN') + ' 行' : '')
                         + (r.snapshotBatch ? ' · 批 ' + r.snapshotBatch : '')
                         + (r.buildStatus === 'ready' ? '' : '（' + (r.buildStatus || '未就绪') + '）');
                     list.appendChild(opt);
@@ -873,7 +911,7 @@
 
                 if (!projectCode) {
                     el('dsHint').textContent = rows.length
-                        ? '可从建议里选，也可直接填编码。建议里的数据集共 ' + rows.length + ' 个。'
+                        ? '共 ' + rows.length + ' 份数据集，可直接输入编码。'
                         : '当前还没有登记过数据集，可直接填编码。';
                 } else if (mine.length) {
                     el('dsHint').textContent = '本课题有 ' + mine.length + ' 份数据集（已排在最前），'
@@ -1032,7 +1070,17 @@
 
         // ------------------------------------------------ 区 3 预检
 
+        var scopeVersion = 0;
+        function invalidatePrecheck() {
+            scopeVersion++;
+            state.precheck = null;
+            state.precheckKey = '';
+            el('precheckCard').hidden = true;
+            renderLimit(null);
+        }
+
         async function runPrecheck() {
+            var version = scopeVersion;
             var body;
             try {
                 body = currentBody();
@@ -1060,22 +1108,22 @@
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(body)
                 });
+                if (version !== scopeVersion) return;
                 state.precheck = r;
                 state.precheckKey = precheckSignature(body);
                 renderPrecheck(r, body);
             } catch (e) {
+                if (version !== scopeVersion) return;
                 state.precheck = null;
                 state.precheckKey = '';
                 el('precheckCard').hidden = false;
                 el('preMeta').textContent = '';
                 el('precheckBody').innerHTML = '';
-                el('precheckBody').appendChild(CCR.errorNotice(
-                    '预检没有完成：' + (e.detail || e.message)
-                    + '。这不是「校验不通过」，而是这次连校验的前提都不成立（数据集不可用或条件写错）。'));
+                el('precheckBody').appendChild(CCR.errorNotice('预检未完成。' + (e.detail || e.message)));
                 renderLimit(null);
             } finally {
                 btn.disabled = false;
-                btn.textContent = '预 检';
+                btn.textContent = '开始质量预检';
                 showFormNote('');
             }
         }
@@ -1091,7 +1139,7 @@
             var blocks = r.blocks || [];
             var gaps = r.softGaps || [];
             el('preMeta').textContent = r.ok
-                ? '全部校验通过'
+                ? (gaps.length ? '可出包 · 有 ' + gaps.length + ' 项需说明' : '全部校验通过')
                 : ('未通过 · 阻断 ' + blocks.length + ' 项');
 
             var html = '';
@@ -1110,9 +1158,7 @@
                     }).join('') +
                     '</ol>' +
                     '</div>' +
-                    '<p class="caption">以上每一条都是完整原因，逐条列出而不做归纳：' +
-                    '只写「有 ' + blocks.length + ' 项不通过」时，用户无法知道该去改哪一处。' +
-                    '改完条件后请重新预检。</p>';
+                    '<p class="caption">处理以上问题后，请重新预检。</p>';
             }
 
             html += renderDenominators(r.denominators || {});
@@ -1240,9 +1286,7 @@
                 html = '<p class="caption" style="margin-top:0">' +
                     '先做一次预检。这里会列出本次允许出包、但包内必须标注的缺口。</p>';
             } else if (!gaps.length) {
-                html = '<p class="caption" style="margin-top:0">' +
-                    '本次预检没有发现需要标注的缺口（各校验项均为 PASS）。' +
-                    '这不等于「什么都能证明」：下面那句边界说明仍然成立。</p>';
+                html = '<p class="caption" style="margin-top:0">本次预检没有额外的缺口声明。</p>';
             } else {
                 html = '<ol class="pk-list">' +
                     gaps.map(function (g) {
@@ -1428,9 +1472,10 @@
             }).then(function (r) {
                 // 后端把失败（步骤表未建等）放在 200 的 error 字段里，
                 // CCR.api 不会抛；不查这一下，这一步会被当成已记下而实际没有。
-                if (r && r.error) {
-                    throw new Error(r.error);
+                if (r.error || r.ok === false) {
+                    throw new Error(r.error || r.message || '保存失败');
                 }
+                CCR.nextStepBar({ slot: el('nextSlot'), code: projectCode, stepKey: 'pack', done: true });
             }).catch(function (e) {
                 packStepReported.delete(d.taskId);
                 var slot = el('noticeSlot');
@@ -1922,8 +1967,9 @@
          * <p>后端已按角色拒绝（403），但把表单留着、让人填完接收方与用途
          * 再被告知「你不能出包」，等于白填一趟。后端拦是最终保证，前端藏是即时反馈。
          */
-        function gateByRole(role) {
-            if (role === 'ADMIN' || role === 'RESEARCHER') {
+        function gateByRole(session) {
+            var allowed = session.capabilities?.PACK_CREATE;
+            if (allowed == null ? ['ADMIN', 'RESEARCHER'].includes(session.role) : allowed) {
                 return true;
             }
             state.writer = false;
@@ -1933,7 +1979,7 @@
             el('limitCard').hidden = true;
             el('serviceBar').innerHTML = '';
             el('serviceBar').appendChild(CCR.warnNotice(
-                '当前角色不可出包：出包会把数据带出本系统，故只对管理员与研究者开放。只读账号不能把数据带走。'));
+                '当前账号没有生成研究包的权限。如需导出，请联系课题负责人。'));
             return false;
         }
 
@@ -1946,7 +1992,7 @@
             await CCR.ctx.load();
             renderContext();
 
-            if (!gateByRole(session && session.role)) {
+            if (!gateByRole(session)) {
                 return;
             }
 
@@ -1954,6 +2000,13 @@
 
             // 三件事互不依赖，并行取；任一失败只影响它自己那一块
             await Promise.all([loadDatasets(), loadGroups(), loadService()]);
+            updateDataset();
+            updateScope();
+            el('pkDataset').addEventListener('input', function () {
+                updateDataset();
+                invalidatePrecheck();
+            });
+            el('pkGroup').addEventListener('change', invalidatePrecheck);
             await loadAudits();
             renderLimit(null);
 
@@ -1968,6 +2021,9 @@
                 packFilterState.raw = '';
                 packFilterState.dirty = false;
                 el('pkDataset').value = '';
+                updateDataset();
+                updateScope();
+                el('packScope').open = false;
                 el('pkRecipient').value = '';
                 el('pkPurpose').value = '';
                 el('pkNote').value = '';
@@ -1977,10 +2033,8 @@
                 // 会让人以为框里还有一份来自课题快照的条件。
                 el('prefillNote').hidden = true;
                 el('prefillNote').innerHTML = '';
-                state.precheck = null;
-                state.precheckKey = '';
+                invalidatePrecheck();
                 hideDownstream();
-                renderLimit(null);
             });
 
             // 常用表单或高级 JSON 一旦被改动，就放弃预填原文，改由表单重建。
@@ -1988,6 +2042,9 @@
             ['input', 'change'].forEach(function (evt) {
                 el('pkFilterBuilder').addEventListener(evt, function () {
                     packFilterState.dirty = true;
+                    invalidatePrecheck();
+                    el('prefillNote').hidden = true;
+                    updateScope();
                     if (el('formError').textContent.indexOf('筛选条件') >= 0
                             || el('formError').textContent.indexOf('高级条件') >= 0) {
                         showFormError('');

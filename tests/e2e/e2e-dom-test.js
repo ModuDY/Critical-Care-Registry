@@ -105,7 +105,9 @@ function inlineScripts(html) {
     for (const f of pageFiles) {
         const html = fs.readFileSync(path.join(STATIC, 'app', f), 'utf8');
         ok(f + ' 引入共享脚本', html.includes('/js/app.js'));
-        ok(f + ' 调用 CCR.shell', html.includes('CCR.shell('));
+        const scripts = [...html.matchAll(/<script src="(\/js\/gateway\.js)\?v=[^"]+"><\/script>/g)];
+        const source = html + scripts.map(m => fs.readFileSync(path.join(STATIC, m[1]), 'utf8')).join('\n');
+        ok(f + ' 调用 CCR.shell', source.includes('CCR.shell('));
     }
 
     // ---------- 3. 占位数据必须显式标注 ----------
@@ -151,12 +153,7 @@ function inlineScripts(html) {
     const css = fs.readFileSync(path.join(STATIC, 'css/app.css'), 'utf8');
     const cssCode = css.replace(/\/\*[\s\S]*?\*\//g, '');
 
-    // 主题令牌。v6.4 是「深色临床工作台」，唯一强调色是临床青绿 #64E4CB；
-    // v5.1 的医疗蓝 #1A5C97、v5.0 的深青 #0E6E63、v4 的墨蓝 #1B3A5C
-    // 与 v3.1 的亮蓝 #1668DC 都已退役。
-    // 强调色只允许一套——v4 曾在主色之外另挂一套古铜，
-    // 两套并列时"哪个是重点"没有答案。
-    ok('强调色为临床青绿 #64E4CB', /--accent:\s*#64E4CB/.test(cssCode));
+    ok('蓝色操作与深浅外观', /--accent:\s*#71B5FF/.test(cssCode) && /--accent:\s*#0066CC/.test(cssCode));
 
     ok('旧古铜配色已退场', !cssCode.includes('#9A7B3F') && !cssCode.includes('#8F7238'));
     ok('使用系统字体栈', cssCode.includes('Microsoft YaHei'));
@@ -164,19 +161,11 @@ function inlineScripts(html) {
     ok('数字用 Consolas', cssCode.includes('Consolas'));
     ok('未使用外部字体/CDN', !cssCode.includes('@import') && !cssCode.includes('fonts.googleapis') && !cssCode.includes('cdn.'));
     // 悬停档是更亮一档的青绿（不是更暗）：暗底上"加深"读成失效。
-    ok('强调色悬停档更亮而非更深', /--accent-hover:\s*#8BF0DC/.test(cssCode));
-    // 青绿实底上的文字必须取墨绿 #082723：白字在青绿上只有 1.56:1
-    // （v6.4 重算过，v5.x 注释里写的 1.1:1 是估的）。
-    ok('实底文字用墨绿 accent-ink', /--accent-ink:\s*#082723/.test(cssCode));
-    ok('必读说明用 sub', /--sub:\s*#8C9FB0/.test(cssCode));
-
-    // 控件边框是"非文字"元素里唯一有硬门槛的一类：WCAG 2.1 要求
-    // 边界对比度 ≥3:1。v6.4 第一版用了 #4E687C，在面板上只有 2.98:1 ——
-    // 差这一点点，一排筛选框在暗底上就"只有标签没有框"，
-    // 读者不知道该往哪个位置里打字。#637E91 实测 4.08:1。
-    // 这里同时钉住值与下限，避免以后"顺手调暗一档"又跌破门槛。
+    ok('主操作具有独立的悬停色', /--action-hover:\s*#005DBF/.test(cssCode));
+    ok('主操作使用白字', /--accent-ink:\s*#FFF/.test(cssCode) && /--action-primary:\s*#006BD6/.test(cssCode));
+    ok('深浅主题必读说明用 sub', /--sub:\s*#ADADB5/.test(cssCode) && /--sub:\s*#62626B/.test(cssCode));
     const outlineM = cssCode.match(/--control-outline:\s*#([0-9A-Fa-f]{6})/);
-    ok('控件边框取 --control-outline #637E91', !!outlineM && outlineM[1].toUpperCase() === '637E91');
+    ok('控件边框取中性灰', !!outlineM && outlineM[1].toUpperCase() === '82828A');
     if (outlineM) {
         const lum = (hex) => {
             const ch = [0, 2, 4].map(i => parseInt(hex.slice(i, i + 2), 16) / 255)
@@ -202,7 +191,7 @@ function inlineScripts(html) {
 
     // muted 按规范应存在（占位符/时间戳），但不得用于必读说明类
     // 判定方式：找到所有使用 var(--muted) 的声明块，确认其选择器不属于必读文本类
-    ok('定义了 muted token', /--muted:\s*#7F92A3/.test(cssCode));
+    ok('深浅主题均定义 muted token', /--muted:\s*#A0A0AA/.test(cssCode) && /--muted:\s*#6C6C75/.test(cssCode));
     const mutedUses = [];
     const reMuted = /([^{}]*)\{[^{}]*var\(--muted\)[^{}]*\}/g;
     let mm;
@@ -215,22 +204,12 @@ function inlineScripts(html) {
     });
     ok('muted 未用于必读说明', badMuted.length === 0, '违规选择器: ' + badMuted.join(' | '));
 
-    // 字号阶梯：v6.4 的三块基准字号。
-    // v5.0 起按块断言，不再用全文件 includes —— 同一份 CSS 里 28px
-    // 可能来自别处，全局匹配会让断言恒真（v4.x 的「KPI 数值 30px」就是这样）。
-    // 38 是设计规范给的常规页标题（36–42）落在档位上的值；
-    // 26 是 KPI 数值，与 app.css「--fs-*」注释一致。
     const titleBlk = (cssCode.match(/\n\.page-title\s*\{[^}]*\}/) || [''])[0];
-    ok('页面标题 38px', /font-size:\s*38px/.test(titleBlk));
+    ok('页面标题 28px', /font-size:\s*28px/.test(titleBlk));
     const kpiValBlk = (cssCode.match(/\.kpi \.v\s*\{[^}]*\}/) || [''])[0];
     ok('KPI 数值 26px', /font-size:\s*26px/.test(kpiValBlk));
-    const loginH1Blk = (cssCode.match(/\.login-aside h1\s*\{[^}]*\}/) || [''])[0];
-    ok('登录封面 38px', /font-size:\s*38px/.test(loginH1Blk));
-    // 首页问候是规范里唯一的 48–50px 档：它比页标题大一档，
-    // 是靠字号本身在说「这是开始，不是某一页」。
-    const greetBlk = (cssCode.match(/\n\.hero-greet\s*\{[^}]*\}/) || [''])[0]
-        || (cssCode.match(/\n\.greet\s*\{[^}]*\}/) || [''])[0];
-    ok('首页问候 48px', /font-size:\s*48px/.test(greetBlk));
+    ok('登录页使用单一标题', login.includes('<h1 class="login-brand">') && !login.includes('class="login-aside"'));
+    ok('首页沿用全站标题', fs.readFileSync(path.join(STATIC,'app/dashboard.html'),'utf8').includes('class="page-title" id="greet"'));
 
     // 中文界面不得使用"大写 + 宽字距"的英文标签体例：
     // 中文没有大写形态，加宽字距只会把词拆散。
@@ -247,10 +226,10 @@ function inlineScripts(html) {
     // v6.4：底色分四级而不止两级——画布 < 导航面 < 面板 < 抬起层。
     // 深色界面的层级不能靠阴影（暗底上看不见影子），只能靠底色明度；
     // 四级之间各差 3–4 点明度，再小分不出层，再大就像三块拼图。
-    ok('画布与面板分四级', /--canvas:\s*#0B1118/.test(cssCode) &&
-        /--nav:\s*#0E161F/.test(cssCode) &&
-        /--surface:\s*#111B25/.test(cssCode) &&
-        /--surface-raised:\s*#14212D/.test(cssCode));
+    ok('画布与面板分四级', /--canvas:\s*#19191B/.test(cssCode) &&
+        /--nav:\s*#222225/.test(cssCode) &&
+        /--surface:\s*#242427/.test(cssCode) &&
+        /--surface-raised:\s*#2D2D31/.test(cssCode));
 
     const mainBlk = (cssCode.match(/\n\.main\s*\{[^}]*\}/) || [''])[0];
     ok('主区落在画布上而非自带白底', /background:\s*transparent/.test(mainBlk));
@@ -265,14 +244,14 @@ function inlineScripts(html) {
     // 原来把它钉成 `0 1px 2px`，导致调深半档（v6.4 让白面板在带底纹的画布上
     // 真正浮起来）就误报，而那次调整并没有新增档位。
     // 这里改为：恰好定义 3 个 --shadow-*，且模糊半径递增（面板 < 浮层）。
-    const shadowDecls = [...cssCode.matchAll(/--shadow-[a-z0-9]+:\s*([^;]+);/g)].map(m => m[1]);
+    const shadowDecls = new Set([...cssCode.matchAll(/(--shadow-[a-z0-9]+):/g)].map(m => m[1]));
     const blurOf = (v) => {
         const nums = (v.match(/(\d+(?:\.\d+)?)px/g) || []).map(x => parseFloat(x));
         return nums.length >= 2 ? nums[1] : (nums[0] || 0); // 第 2 个长度值是模糊半径
     };
     const s1 = (cssCode.match(/--shadow-1:\s*([^;]+);/) || [])[1] || '';
     const sPop = (cssCode.match(/--shadow-pop:\s*([^;]+);/) || [])[1] || '';
-    ok('阴影阶梯只有三档', shadowDecls.length === 3 &&
+    ok('阴影阶梯只有三档', shadowDecls.size === 3 &&
         blurOf(s1) > 0 && blurOf(sPop) > blurOf(s1) * 2);
 
     // 度量磁贴不再挂彩色图标块（v3.1 的 40×40 单字方块）
@@ -284,33 +263,10 @@ function inlineScripts(html) {
     ok('状态带圆点', /\.tag::before/.test(cssCode) && /border-radius:\s*50%/.test(cssCode));
 
     // 强调色只允许一套。换色改一处令牌，页面里不得再写死第二套主色。
-    ok('强调色为临床青绿 #64E4CB', /--accent:\s*#64E4CB/.test(cssCode));
+    ok('主题切换使用可访问图标', fs.readFileSync(path.join(STATIC, 'js/app.js'), 'utf8').includes("button.setAttribute('aria-label', button.title)"));
     ok('旧铜色不再作为文字色', !/color:\s*var\(--brass\)/.test(cssCode));
 
-    // ---------- 字号阶梯：规范 §3.2 与代码必须逐值一致 ----------
-    // 规范写了"只允许 N 个取值"，就必须能被机器核对。过去 v3.1 文档声称
-    // 八级、代码实际有十七个值，规范因此失去约束力。
-    // v5.0 的阶梯：面板内标题 15、页面标题 26、度量值 28、登录封面 38。
-    // 其余档位来自页面级局部样式（表格里的 10.5、图表侧的 19 等）——
-    // 取值集合必须由「实际扫描」而不是「凭记忆写死」得出，
-    // 否则改一次页面样式就会红一条没有信息量的断言。
-    // 字号阶梯：只收整像素，相邻两档至少差 1px。
-    // 原来允许 9.5 / 10.5 / 11.5 / 12.5 / 13.5 / 16 / 17 这些半像素与碎档，
-    // 实测 11 / 11.5 / 12 / 12.5 / 13 / 13.5 六档挤在 2.5px 里：
-    // 1 倍屏上要么栅格化成一个字重，要么差半像素导致 baseline 对不齐，
-    // 肉眼分辨不出，只觉得"整页有点松散"。
-    //
-    // v6.4 的 12 档（与 app.css 令牌注释一一对应）：
-    //   10 / 11  只给全大写拉丁与扫一眼的注，不承担中文阅读
-    //   12 / 13  12 是表注与图表刻度，13 是正文
-    //   14 / 15  14 是表格数据与长文，15 是面板内小标题
-    //   16       面板标题（设计规范：16–18）
-    //   19 / 22  卡片内的大字与次级度量
-    //   26       KPI 数值
-    //   38       常规页标题（设计规范：36–42）
-    //   48       首页问候（设计规范：48–50）
-    // 26 与 38 同时存在不是冗余：26 是「面板里的一组数」，38 是「页面叫什么」。
-    const SPEC_SIZES = [10, 11, 12, 13, 14, 15, 16, 19, 22, 26, 38, 48];
+    const SPEC_SIZES = [10, 11, 12, 13, 14, 15, 16, 17, 19, 22, 23, 25, 26, 28];
     const used = new Set();
     cssCode.replace(/font-size:\s*([0-9.]+)px/g, (_, v) => used.add(Number(v)));
     // 扫全部页面，而不是挑八页：漏扫的页面一旦引入越界字号，
@@ -425,21 +381,15 @@ function inlineScripts(html) {
     ok('详情页至少有一个页面链接到它', unreachableDetail.length === 0,
         '无任何入口: ' + unreachableDetail.join(','));
 
-    // 步骤页与工作台之间要闭得上环。
-    //
-    // 只要求「有个链接指向工作台」是不够的——队列/变量/基线/出包四页的页头
-    // 本来就有返回链接（面包屑），那条解决的是「怎么回去」，不解决「回去然后呢」。
-    // 真正的缺口在动作完成之后：用户在基线页出完 Table 1、记下这一步，
-    // 第 5 步「出包」的入口在工作台那张卡上，而页面没告诉他。
-    // 这与最初「新建课题后下一步没有操作」是同型缺陷，只是发生在更靠后的位置。
-    //
-    // 所以前三个步骤页要求出现「回工作台，继续第 N 步」这种前进引导；
-    // 出包是最后一步，后面没有下一步，只要求能回去看五步是否已齐。
-    const backTrack = { cohort: '第 3 步', variables: '第 4 步', baseline: '第 5 步' };
-    const noForward = Object.keys(backTrack).filter((p) => {
-        const s = fs.readFileSync(path.join(appDir, p + '.html'), 'utf8');
-        return s.indexOf('回工作台，继续' + backTrack[p]) < 0;
+    // 七步流程使用共享的下一步组件，核对各页传入的步骤键与真实后继。
+    const backTrack = { cohort: 'cohort', variables: 'vars', baseline: 'table' };
+    const noForward = Object.keys(backTrack).filter(p => {
+        const source = fs.readFileSync(path.join(appDir, p + '.html'), 'utf8');
+        const call = (source.match(/CCR\.nextStepBar\(\{[\s\S]*?\}\)/) || [''])[0];
+        return !call.includes("stepKey: '" + backTrack[p] + "'") || !call.includes('code:');
     });
+    ok('下一步按七步顺序解析', appJs.includes("['literature', 'pico', 'cohort', 'vars', 'table', 'fig', 'pack']")
+        && appJs.includes('CCR.nextStepKey(o.stepKey)') && appJs.includes('CCR.stepName(nextKey)'));
     ok('步骤页记下之后给了继续下一步的入口', noForward.length === 0,
         '缺前进引导: ' + noForward.join(','));
     ok('出包页能回到工作台', fs.readFileSync(path.join(appDir, 'pack.html'), 'utf8')
@@ -486,7 +436,7 @@ function inlineScripts(html) {
     // 字号：11.5px 曾同时承担表注与表格编码，读者无法由字号判断"要不要读"
     // v5.8 收编：两档小字改为 13 / 12，与整像素阶梯一致
     ok('定义 --fs-note 令牌', /--fs-note:\s*13px/.test(cssCode));
-    ok('定义 --fs-micro 令牌', /--fs-micro:\s*12px/.test(cssCode));
+    ok('定义 --fs-micro 令牌', /--fs-micro:\s*13px/.test(cssCode));
     ok('表注取 --fs-note', /\.caption\s*\{[^}]*font-size:\s*var\(--fs-note\)/.test(cssCode));
 
     // 基线表：表注 9 行散文 → 三条编号注；缺「缺失率」列时读者要回头算分母
@@ -832,28 +782,23 @@ function inlineScripts(html) {
         const j = homeSrc.indexOf('\n        }', i);
         return homeSrc.slice(i, j < 0 ? homeSrc.length : j);
     };
-    const runSuggestBlk = funcBlock('runSuggest');
+    const searchBlock = appJs.slice(appJs.indexOf('CCR.bindSearch ='), appJs.indexOf('function openSearch('));
+    const runSuggestBlk = searchBlock.slice(searchBlock.indexOf('async function runSuggest'), searchBlock.indexOf('function clearResults'));
     const hotTopicsBlk = funcBlock('loadHotTopics');
-    const initSearchBlk = funcBlock('initSearch');
+    ok('首页和全局对话框复用搜索', funcBlock('initSearch').includes('CCR.bindSearch(')
+        && appJs.includes("CCR.bindSearch(dialog.querySelector('input')") && appJs.includes('dialog.showModal()'));
 
-    ok('首页含 hero 问候带', /class="hero"/.test(homeSrc) && /id="greet"/.test(homeSrc));
-    ok('问候语由会话与角色渲染', /displayName/.test(homeSrc) && /CCR\.roleName/.test(homeSrc));
+    ok('在研课题位于模拟示例之前', homeSrc.indexOf('id="myWork"') >= 0 && homeSrc.indexOf('id="myWork"') < homeSrc.indexOf('class="home-examples"'));
+    ok('首页含三项内置示例', ['los','outcome','score'].every(id => homeSrc.includes('/app/workspace?example=' + id)));
     ok('首页含全局搜索框', /id="homeSearch"/.test(homeSrc));
     ok('搜索并发三路来源', runSuggestBlk.includes("CCR.api('/api/projects')")
         && runSuggestBlk.includes("CCR.api('/api/topics')")
         && runSuggestBlk.includes('/api/literature?'));
-    ok('搜索建议带 300ms 防抖', /setTimeout\([\s\S]*?,\s*300\)/.test(homeSrc));
-    // 慢响应防呆：每次请求递增序号，回来时对不上就丢弃——否则打字快的人
-    // 会看到上一个词的结果盖住当前词的。
-    ok('慢响应不覆盖新结果（序号防呆）', /var seq = \+\+searchSeq;/.test(runSuggestBlk)
-        && /if \(seq !== searchSeq\) return;/.test(runSuggestBlk));
-    // 清空输入必须让在途请求作废：序号只在「发请求」与「清空」两处递增。
-    // 少了清空这一处，清空之前发出的慢请求返回后仍能通过 seq 比对，
-    // 把「回车：到文献检索查 xx」重新弹出来——框已经空了，下拉却自己打开。
-    // 判据落在 if (!kw) { … } 这一段代码块内部：递增挪到块外、或整段删掉都得失败。
-    const emptyBranch = (initSearchBlk.match(/if \(!kw\) \{[\s\S]*?\n                \}/) || [''])[0];
-    ok('清空输入即作废在途请求', /(\+\+searchSeq|searchSeq\+\+)/.test(emptyBranch)
-        && /suggestBox\.hidden = true;/.test(emptyBranch));
+    ok('搜索建议带 300ms 防抖', /setTimeout\(.*runSuggest\(kw, searchSeq\), 300\)/.test(searchBlock));
+    ok('慢响应不覆盖新结果（序号防呆）', runSuggestBlk.includes('if (seq !== searchSeq) return;')
+        && runSuggestBlk.indexOf('if (seq !== searchSeq)') < runSuggestBlk.indexOf('renderSuggest('));
+    ok('清空输入即作废在途请求', /function clearResults\(\) \{\s*clearTimeout\(searchTimer\);\s*searchSeq\+\+;\s*suggestBox.hidden = true;/.test(searchBlock)
+        && /addEventListener\('input', function \(\) \{\s*clearResults\(\);/.test(searchBlock));
     // /api/home/searches 此前是前端零调用的死接口，本轮复活：
     // GET 拉历史、POST 保存，两处缺一就是"接了半根线"。
     ok('复活搜索历史接口（GET）', homeSrc.includes("/api/home/searches?type=projects"));
@@ -881,23 +826,20 @@ function inlineScripts(html) {
     ok('页标题与「首页」定位一致', homeSrc.includes('<title>首页')
         && !homeSrc.includes('全院数据总览'));
 
-    // NAV：3 组 → 6 组（首页/选题/取数/分析/产出/平台），改名仅限 dashboard 一处
     const navGroups = (navBlock.match(/group:\s*'/g) || []).length;
-    ok('导航分六组', navGroups === 6, '实测 ' + navGroups + ' 组');
-    ok('dashboard 条目已改名「首页」', /\['dashboard',\s*'首页'/.test(navBlock));
-    ok('旧导航名已退场', !navBlock.includes('全院数据总览'));
-    const iPlat = navBlock.indexOf("group: '平台'");
-    const iNotify = navBlock.indexOf("['notify'");
-    const iEtl = navBlock.indexOf("['etl'");
-    ok('通知与提醒上提至平台组首位', iPlat > -1 && iNotify > iPlat && iNotify < iEtl);
+    ok('常用入口与四组按需工具', navGroups === 5 && navBlock.includes('direct: true')
+        && appJs.includes('<details class="nav-group"'));
+    ok('首页、我的课题、指南和通知直接可见', ['dashboard','projects','guide','notify'].every(key =>
+        navBlock.slice(0, navBlock.indexOf("group: '文献与选题'")).includes("['" + key + "'")));
+    ok('手机菜单可以展开与关闭', appJs.includes('aria-controls="siteMenu"')
+        && appJs.includes("ev.key === 'Escape'") && cssCode.includes('.side.menu-visible'));
+    ok('首页保留快速创建入口，次要内容默认折叠', homeSrc.includes('/app/projects?new=1')
+        && homeSrc.includes('<details class="ov-fold" id="overviewFold">')
+        && homeSrc.includes('<details class="home-fold" id="updatesFold">'));
+    ok('课题内工具导航保持课题编码', appJs.includes('toolPaths.includes(path) ? context')
+        && appJs.includes('返回课题工作台'));
 
-    // hero 渐变与组件样式沉淀在 app.css。
-    // v6.4 的首次图层不是「主色阶」，是「暗面 + 一团青绿辉光」：
-    // 暗色渐变给底，radial-gradient 的 accent 辉光只落在右上角，
-    // 与右侧的变量空间示意线对齐。整块不得出现第二个强调色。
-    ok('hero 用暗面渐变 + 青绿辉光',
-        /\.hero\s*\{[^}]*radial-gradient\([^)]*100,\s*228,\s*203/.test(cssCode)
-        && /\.hero\s*\{[^}]*linear-gradient\(1[0-9]{2}deg,\s*#0[0-9A-F]{5}/.test(cssCode));
+    ok('首页直接展示课题进度与入口', homeSrc.includes('class="mw-go"') && homeSrc.includes('class="mw-step"') && !homeSrc.includes('class="hero"'));
     ok('时间线组件已沉淀到 app.css', /\.tl-rail/.test(cssCode) && /\.tl-dot/.test(cssCode));
     ok('标签流组件已沉淀到 app.css', /\.tagflow/.test(cssCode) && /\.tf-tag/.test(cssCode));
     ok('搜索建议下拉为浮层', /\.hs-suggest\s*\{[^}]*box-shadow:\s*var\(--shadow-pop\)/.test(cssCode));
@@ -997,29 +939,17 @@ function inlineScripts(html) {
     ok('三块全空时整卡隐藏', /if \(!html\) \{[\s\S]*?card\.hidden = true;/.test(platBlk));
     // 0 条规则算出的 0.0% 会被读成「全都不通过」，与实际相反
     ok('无质量样本时显示「—」而非 0.0%',
-        /denom > 0 \? \(passed \/ denom \* 100\)\.toFixed\(1\) \+ '%' : '—'/.test(homeSrc));
+        /highest === null \? '—' : highest\.toFixed\(1\) \+ '%'/.test(homeSrc));
     ok('平台运行态样式已沉淀', /\.plat-grid\s*\{/.test(cssCode) && /\.plat-cell\s*\{/.test(cssCode));
     ok('快捷入口样式已沉淀', /\.quick-row\s*\{[^}]*repeat\(4/.test(cssCode));
 
-    // CTA 由能力驱动：写死 role 或恒给「去新建课题」都必须判失败。
-    //
-    // 判据必须是 WRITE，不是 PROJECT_WRITE。这两者在后端不是一回事：
-    //   POST /api/projects → ApiController.requireWriter → RolePolicy.can(role, WRITE)
-    //   WRITE       = PI | RA | ANALYST        （RolePolicy.java:161）
-    //   PROJECT_WRITE = 仅 PI                  （RolePolicy.java:153）
-    // 前端若拿 PROJECT_WRITE 判，RA/ANALYST 会在空态里看到「当前账号是浏览权限」，
-    // 而同一屏顶部快捷入口正写着「新建课题」且他们点进去其实能建——
-    // 页面自己打自己脸，这是 v6.4 修掉的 Bug，这条断言守住它不复发。
-    ok('空态 CTA 由 WRITE 能力驱动（与 requireWriter 同源）',
-        /hasCap\(caps, 'WRITE'\)/.test(homeSrc)
-        && !/hasCap\(caps, 'PROJECT_WRITE'\)/.test(homeSrc)
-        && /浏览全院课题/.test(homeSrc));
-    // 老会话没有 capabilities 快照时按角色回落，回落范围必须覆盖
-    // requireWriter 放行的全部三个角色——只认 PI 的话，RA/ANALYST
-    // 在升级前建立的会话里又会掉回「浏览权限」。
-    ok('无能力快照时回落角色覆盖 PI/RA/ANALYST',
-        /var WRITER_ROLES = \['PI', 'RA', 'ANALYST'\]/.test(homeSrc)
-        && /WRITER_ROLES\.indexOf\(session\.role\) > -1/.test(homeSrc));
+    // 创建课题同时经过 ResourceAccessInterceptor 的 PROJECT_WRITE 校验。
+    ok('课题入口与建题页共用创建能力判断',
+        homeSrc.includes('CCR.canCreateProject(session)') && appJs.includes('caps?.PROJECT_WRITE')
+        && fs.readFileSync(path.join(appDir, 'projects.html'), 'utf8').includes('CCR.canCreateProject(session)'));
+    ok('参与课题与新建课题有独立入口',
+        homeSrc.includes('查看已有课题') && homeSrc.includes('去新建课题')
+        && homeSrc.includes('浏览全院课题') && homeSrc.includes("hasCap(session?.capabilities, 'WRITE')"));
     ok('能力判定兼容对象与数组两种形状',
         /Array\.isArray\(caps\)/.test(homeSrc) && /caps\[name\] === true/.test(homeSrc));
 
@@ -1046,8 +976,8 @@ function inlineScripts(html) {
     // 判据是「isHidden 的检查在赋值/渲染之前」——它现在就在 loadMyWork 首行。
     const myWorkBlk = (homeSrc.match(/async function loadMyWork\(prefs, session\) \{[\s\S]*?\n        \}/) || [''])[0];
     ok('hiddenCards 检查在角色编排之前生效',
-        /async function loadMyWork\(prefs, session\) \{\s*\n\s*if \(isHidden\(prefs, 'MY_PROJECTS'\)\) return;/
-            .test(myWorkBlk));
+        /if \(isHidden\(prefs, 'MY_PROJECTS'\)\) \{[^}]+return;/.test(myWorkBlk)
+        && myWorkBlk.indexOf("isHidden(prefs, 'MY_PROJECTS')") < myWorkBlk.indexOf("CCR.api('/api/home/projects')"));
 
     // ---------- 6. 服务端静态资源可达（含实际渲染验证） ----------
     section('[6] 服务端渲染');

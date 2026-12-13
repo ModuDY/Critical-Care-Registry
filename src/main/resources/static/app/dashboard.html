@@ -5,33 +5,72 @@
     <meta name="color-scheme" content="dark">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <!-- 首帧底色兜底：app.css 未到达时，浏览器要能凭这一条把画布直接画成品牌深色。
-         位置必须在 <link rel=stylesheet> 之前。颜色写死为字面量 #0B1118：
+         位置必须在 <link rel=stylesheet> 之前。颜色写死为字面量 #19191B：
          :root{--canvas} 定义在 app.css 里，文件没到时变量根本不存在，写 var() 无意义。
          改色时须同步 app.css 的 --canvas 与此处全部页面，tools/check-inline-canvas.js 会拦住不一致。 -->
-    <style>html{background-color:#0B1118;color-scheme:dark}</style>
+    <style>html{background-color:#19191B;color-scheme:dark}</style>
     <title>首页 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=7.2">
+    <link rel="stylesheet" href="/css/app.css?v=7.11">
+    <script src="/js/app.js?v=7.12"></script>
 </head>
 <body>
 
 <div class="shell">
 <main class="main">
 
-    <!-- ① 问候带 + ② 全局搜索（hero 带，全页唯一视觉焦点）。
-         首屏回答的是「我是谁、我要找什么、我的活干到哪了」。
-         右上角的等高线曲面是「多维临床特征示意」：纯装饰，不承载数据，
-         aria-hidden；它给这一页一个"这是临床数据空间"的隐喻。 -->
-    <section class="hero" id="heroBand">
-        <div class="hero-inner">
-            <p class="hero-eyebrow">临床科研工作台</p>
-            <h1 class="hero-greet" id="greet">你好</h1>
-            <p class="hero-date" id="greetDate"></p>
+    <div class="home-heading">
+        <h1 class="page-title" id="greet">研究工作台</h1>
+        <div class="page-actions">
+            <a class="btn btn-primary" id="createProject" href="/app/projects?new=1" hidden>新建课题</a>
+        </div>
+    </div>
+    <p id="homeHint" role="status"></p>
+    <div id="noticeSlot"></div>
+    <div id="urgentSlot"></div>
 
+    <div id="homeDuo">
+        <section id="myWork" hidden>
+            <h2 class="card-title">
+                在研课题
+                <span class="count" id="myWorkMeta"></span>
+                <a class="more" href="/app/projects">全部课题</a>
+            </h2>
+            <div id="myWorkList"></div>
+        </section>
+
+    </div>
+    <section class="home-examples" aria-label="研究示例">
+        <h2 class="card-title">研究示例 <span class="count">模拟数据</span></h2>
+        <div class="example-links">
+            <a href="/app/workspace?example=los">肺部感染与长住 ICU</a>
+            <a href="/app/workspace?example=outcome">高龄慢病与出科去向</a>
+            <a href="/app/workspace?example=score">连续监测与 SOFA 完整度</a>
+        </div>
+    </section>
+    <details class="home-fold" id="updatesFold">
+        <summary>最新进展与通知</summary>
+        <section class="card" id="feedCard" hidden>
+            <h2 class="card-title">
+                最新进展
+                <a class="more" href="/app/notify">全部通知 ›</a>
+            </h2>
+            <div class="tl" id="feedList"></div>
+        </section>
+    </details>
+
+    <!-- 快捷入口行：按角色的默认编排给出最该走的那几个入口。
+         六种角色共用一个模板会带来两个后果——ADMIN 看到「新建课题」，
+         VIEWER 看到自己点进去吃 403 的入口。这一行就是角色差异的落点，
+         渲染项来自 ROLE_PROFILE[role].quick。
+         注意：这是「默认编排」，不是权限——每个入口背后仍各自鉴权。 -->
+    <details class="home-fold" id="toolsFold">
+        <summary>搜索与常用工具</summary>
+        <div class="home-search-panel">
             <div class="hero-search">
                 <input id="homeSearch" type="search" autocomplete="off"
                        placeholder="搜索课题、主题或文献"
                        aria-label="全局搜索：课题、主题、文献">
-                <div class="hs-suggest" id="hsSuggest" hidden></div>
+                <div class="hs-suggest" id="hsSuggest" aria-live="polite" hidden></div>
             </div>
 
             <!-- 搜索历史：复活 /api/home/searches（此前是前端零调用的死接口）。
@@ -41,61 +80,8 @@
                 <span class="hs-h-tags" id="hsHistoryTags"></span>
             </div>
         </div>
-
-        <!-- 多维临床特征示意：等距网格 + 三条山脊 + 变量锚点。
-             用最简单的 path 画，不引任何图形库；颜色全取令牌。 -->
-        <div class="hero-figure" aria-hidden="true">
-            <svg viewBox="0 0 720 420" preserveAspectRatio="xMidYMid meet">
-                <!-- 底面网格：斜向等距线，制造"平放在空间里的坐标系" -->
-                <g class="hf-grid" opacity=".5">
-                    <path d="M40 300 L360 150 L680 300 L360 450 Z"/>
-                    <path d="M40 300 L360 450" opacity=".6"/>
-                    <path d="M190 375 L510 225" opacity=".5"/>
-                    <path d="M300 330 L620 180" opacity=".4"/>
-                    <path d="M100 265 L420 115" opacity=".4"/>
-                    <path d="M250 340 L250 190 M400 415 L400 265 M550 340 L550 190"/>
-                </g>
-                <!-- 三条山脊：生命体征（主）、器官功能、药疗 -->
-                <path class="hf-ridge"
-                      d="M60 296 C140 292 168 262 214 250 C262 238 288 258 316 244
-                         C348 228 368 176 404 168 C440 160 458 210 492 214
-                         C528 218 552 176 586 170 C616 164 646 186 664 196"/>
-                <path class="hf-ridge" opacity=".62"
-                      d="M60 312 C132 310 176 288 216 282 C262 274 292 292 326 284
-                         C360 276 392 240 428 236 C464 232 486 262 520 264
-                         C556 266 588 240 620 236 C640 234 654 244 664 250"/>
-                <path class="hf-ridge-2"
-                      d="M60 330 C140 330 190 316 232 312 C280 308 306 322 342 316
-                         C378 310 406 288 442 284 C480 280 506 300 540 300
-                         C576 300 604 286 630 282 C648 280 658 286 664 290"/>
-                <!-- 变量锚点：三个可见标记，与右侧图注一一对应 -->
-                <circle class="hf-halo" cx="404" cy="168" r="9"/>
-                <circle class="hf-dot" cx="404" cy="168" r="2.6"/>
-                <circle class="hf-halo" cx="214" cy="250" r="7"/>
-                <circle class="hf-dot" cx="214" cy="250" r="2.2"/>
-                <circle class="hf-halo" cx="596" cy="238" r="7"/>
-                <circle class="hf-dot" cx="596" cy="238" r="2.2"/>
-                <text x="412" y="150">生命体征</text>
-                <text x="222" y="234">器官功能</text>
-                <text x="604" y="224">药疗</text>
-                <text x="470" y="252" opacity=".8">实验室检验</text>
-            </svg>
-            <p class="hero-figcap">多维临床特征示意</p>
-        </div>
-    </section>
-
-    <!-- 快捷入口行：按角色的默认编排给出最该走的那几个入口。
-         六种角色共用一个模板会带来两个后果——ADMIN 看到「新建课题」，
-         VIEWER 看到自己点进去吃 403 的入口。这一行就是角色差异的落点，
-         渲染项来自 ROLE_PROFILE[role].quick。
-         注意：这是「默认编排」，不是权限——每个入口背后仍各自鉴权。 -->
-    <div class="quick-row" id="quickRow" hidden></div>
-
-    <div id="noticeSlot"></div>
-
-    <!-- 待回执的紧急通知：唯一一个「必须先处理再往下看」的块，
-         因此放在快捷入口之下、所有内容之前。 -->
-    <div id="urgentSlot"></div>
+        <div class="quick-row" id="quickRow" hidden></div>
+    </details>
 
     <!-- 平台运行态卡（仅 ADMIN）：ETL 通道、质量规则、未读通知。
          三块各自独立请求、各自吞掉失败（单块失败只隐该块）。
@@ -108,19 +94,9 @@
         <div class="plat-grid" id="platformGrid"></div>
     </section>
 
-    <!-- ③ 全院数据速览：队列与评分覆盖。
-         四块磁贴直接落在画布上（.kpi 自带边界），因为第一屏已经有一块
-         hero 面板，再来一块白底面板会让首屏变成"两层盒子"。
-
-         整块用 <details> 包起来、默认展开：
-         - 默认展开是因为它就在首屏，「全院多少条停留」是打开页面就要知道的数；
-         - 可折叠是因为往下还有在研课题与趋势，看完这几个数的人想把它们收掉腾位置。
-         折叠状态不写偏好——它是当次阅读的临时动作，不是长期设置
-         （长期设置走「我的首页偏好」里的 hiddenCards，那才是真隐藏）。 -->
-    <details class="ov-fold" id="overviewFold" open>
+    <details class="ov-fold" id="overviewFold">
         <summary class="ov-head">
-            全院数据速览
-            <span class="ov-sub">队列与评分覆盖</span>
+            全院数据与研究动态
             <span class="br-r" id="kpiAsOf"></span>
             <span class="ov-more"></span>
         </summary>
@@ -138,20 +114,7 @@
             <div id="kpiNote"></div>
         </section>
     </div>
-    </details>
-
-    <!-- ④ 左「我的在研课题」+ 右「入 ICU 人次」趋势。
-         两块都可能被偏好或接口失败隐藏，剩哪列哪列占满（见 fixDuo）。 -->
-    <div class="home-duo" id="homeDuo">
-        <section class="card" id="myWork" hidden>
-            <h2 class="card-title">
-                我的在研课题
-                <span class="count" id="myWorkMeta"></span>
-                <a class="more" href="/app/projects">全部课题 ›</a>
-            </h2>
-            <div id="myWorkList"></div>
-        </section>
-
+    <div class="home-duo" id="homeDuo2">
         <!-- 入 ICU 人次的时间序列。右上角是最近一个月的值，
              右侧说明栏只放由同一序列算出的三个数。 -->
         <section class="card" id="trendCard" hidden>
@@ -181,18 +144,6 @@
                 <b>纵轴不从零起</b>：为便于分辨月度波动，刻度区间贴合实际取值。
             </p>
         </section>
-    </div>
-
-    <!-- ⑤ 左「最新进展」+ 右「热门主题 / 平台公告与推荐」。
-         右列两块叠在一起：它们的动作都是「扫一眼有没有跟我相关的事」。 -->
-    <div class="home-duo" id="homeDuo2">
-        <section class="card" id="feedCard" hidden>
-            <h2 class="card-title">
-                最新进展
-                <a class="more" href="/app/notify">全部通知 ›</a>
-            </h2>
-            <div class="tl" id="feedList"></div>
-        </section>
 
         <div class="duo-stack">
             <!-- 热门主题标签流：字号即热度（按在研课题数映射字号阶梯） -->
@@ -220,10 +171,61 @@
         <div class="rec-cards" id="recList"></div>
     </section>
 
+    </details>
 </main>
 </div>
 
 <style>
+    .main:has(.home-heading) { max-width:1160px; }
+    .home-heading { display:flex; align-items:center; justify-content:space-between; gap:12px; margin:4px 0 34px; }
+    #homeHint:empty { display:none; }
+    #myWork { margin-bottom:38px; }
+    #myWork .card-title, .home-examples h2 { margin-bottom:10px; }
+    #myWork .more { color:var(--accent); font-size:14px; }
+    #myWork .mywork-row {
+        display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center;
+        padding:20px 0; gap:24px; border-top:1px solid var(--line-2);
+    }
+    #myWork .mw-main { display:grid; grid-template-columns:minmax(0,1fr) minmax(152px,24%); gap:6px 24px; align-items:center; }
+    #myWork .mw-h { margin:0; min-width:0; }
+    #myWork .mw-name { color:var(--ink); font-size:16px; line-height:1.5; font-weight:500; overflow-wrap:anywhere; }
+    #myWork .mw-name:hover { color:var(--accent); }
+    #myWork .mw-h .tag { background:transparent; border:0; color:var(--sub); font-size:12px; padding:0; flex:none; }
+    #myWork .mw-h .tag::before { display:none; }
+    #myWork .mw-foot { grid-column:1; grid-row:2; color:var(--sub); font-size:14px; }
+    #myWork .bar { grid-column:2; grid-row:1 / 3; margin:0; height:5px; background:var(--surface-3); }
+    #myWork .bar i { background:var(--accent); box-shadow:none; }
+    #myWork .mw-go { background:transparent; color:var(--accent); border:0; font-size:14px; height:36px; padding:0 6px; }
+    #myWork .mw-go::after, .example-links a::after, .home-fold > summary::after, #overviewFold > summary::after {
+        content:""; display:inline-block; width:6px; height:6px; border:solid currentColor;
+        border-width:1.5px 1.5px 0 0; transform:rotate(45deg); margin-left:5px; flex:none;
+    }
+    .home-examples { margin:0 0 32px; }
+    .example-links { display:flex; gap:14px 32px; flex-wrap:wrap; }
+    .example-links a { color:var(--accent); font-size:15px; line-height:2; }
+    .example-links a:hover { text-decoration:underline; }
+    .home-fold, #overviewFold { margin:0; border:0; border-top:1px solid var(--line-2); border-radius:0; background:transparent; }
+    .home-fold > summary, #overviewFold > summary { cursor:pointer; color:var(--ink-2); font-size:15px; font-weight:500;
+        padding:16px 4px 16px 0; display:flex; align-items:center; gap:12px; list-style:none; }
+    .home-fold > summary::-webkit-details-marker, #overviewFold summary::-webkit-details-marker { display:none; }
+    .home-fold > summary::after, #overviewFold > summary::after { color:var(--sub); margin-left:auto; }
+    .home-fold[open] > summary::after, #overviewFold[open] > summary::after { transform:rotate(135deg); }
+    #overviewFold .ov-more { display:none; }
+    .home-search-panel { margin-bottom:16px; }
+    .home-search-panel .hero-search { margin:0; }
+    .home-search-panel .hs-history { margin-top:12px; }
+    #homeDuo2 { margin-top:20px; }
+    @media (max-width:760px) {
+        .home-heading { margin-bottom:24px; }
+        .home-heading h1 { font-size:23px; }
+        #myWork .mywork-row { gap:8px; padding:16px 0; }
+        #myWork .mw-main { grid-template-columns:minmax(0,1fr); }
+        #myWork .mw-name { font-size:15px; }
+        #myWork .bar { grid-column:1; grid-row:3; max-width:160px; }
+        .example-links { display:grid; gap:0; }
+        .example-links a { line-height:44px; }
+    }
+
     /* 四项磁贴落在画布上：靠 .kpi 自带的边界成立，不额外套面板。
        这一层只负责"和上下文的间距"。 */
     .kpi-block { margin-bottom: 22px; }
@@ -411,7 +413,6 @@
 </style>
 
 <script src="/js/vendor/chart.umd.js?v=4.7"></script>
-<script src="/js/app.js?v=7.4"></script>
 <script>
     (function () {
         'use strict';
@@ -588,7 +589,7 @@
             },
             PI: {
                 quick: [
-                    { key: 'projects', label: '新建课题', note: '立题并进入五步流程' },
+                    { key: 'projects', label: '新建课题', note: '进入七步研究流程' },
                     { key: 'cohort', label: '队列检索', note: '按条件筛 ICU 停留' },
                     { key: 'baseline', label: '基线表 Table 1', note: '队列基线特征' },
                     { key: 'pack', label: '研究包', note: '出包任务与历史包' }
@@ -598,7 +599,7 @@
             },
             RA: {
                 quick: [
-                    { key: 'projects', label: '新建课题', note: '立题并进入五步流程' },
+                    { key: 'projects', label: '新建课题', note: '进入七步研究流程' },
                     { key: 'cohort', label: '队列检索', note: '按条件筛 ICU 停留' },
                     { key: 'datasets', label: '数据集', note: '构建并登记宽表' },
                     { key: 'pack', label: '研究包', note: '出包任务与历史包' }
@@ -668,7 +669,12 @@
             var items = profile.quick || [];
             if (!items.length) return;
             row.innerHTML = items.map(function (it) {
-                return '<a class="qk" href="/app/' + CCR.escape(it.key) + '">' +
+                var query = '';
+                if (it.key === 'projects') {
+                    if (CCR.canCreateProject(session)) query = '?new=1';
+                    else it = { key: 'projects', label: '我的课题', note: '继续已有研究' };
+                }
+                return '<a class="qk" href="/app/' + CCR.escape(it.key) + query + '">' +
                     '<span class="qk-ico">' + CCR.icon(it.key) + '</span>' +
                     '<span class="qk-body">' +
                     '<span class="qk-t">' + CCR.escape(it.label) + '</span>' +
@@ -732,12 +738,7 @@
                 '</div>';
         }
 
-        /**
-         * 质量规则：通过率 = Σpassed / (Σpassed + Σfailed)。
-         *
-         * <p>规则为空或全 0 时显示「—」而不是 0.0%：0 条样本算出来的
-         * 0.0% 是「没数据」，不是「全都不通过」，两者读数完全相反。
-         */
+        // 与质量页采用同一口径，避免把不同粒度的检查项相加。
         async function loadQualityCell() {
             var d;
             try {
@@ -745,18 +746,22 @@
             } catch (e) {
                 return null;
             }
-            var rules = (d && d.rules) || [];
-            var passed = 0, failed = 0;
-            rules.forEach(function (r) {
-                passed += Number(r.passed) || 0;
-                failed += Number(r.failed) || 0;
+            if (!d || d.error) return null;
+            var rules = d.rules || [];
+            var rates = rules.filter(function (r) {
+                return !r.note && r.passed + r.failed > 0;
+            }).map(function (r) {
+                return r.failed / (r.passed + r.failed) * 100;
             });
-            var denom = passed + failed;
-            var rate = denom > 0 ? (passed / denom * 100).toFixed(1) + '%' : '—';
+            var highest = rates.length ? Math.max.apply(null, rates) : null;
+            var rate = highest === null ? '—' : highest.toFixed(1) + '%';
+            if (highest > 0 && highest < 0.05) rate = '&lt;0.05%';
+            if (highest > 99.95 && highest < 100) rate = '&gt;99.95%';
             return '<div class="plat-cell">' +
-                '<span class="plat-k">质量规则通过率</span>' +
+                '<span class="plat-k">最高单条失败率</span>' +
                 '<span class="plat-v">' + rate + '</span>' +
-                '<span class="plat-n">' + CCR.n(rules.length) + ' 条规则</span>' +
+                '<span class="plat-n">' + CCR.n(rates.length) + ' 条规则有样本 · ' +
+                    CCR.n(rules.length - rates.length) + ' 条未判定</span>' +
                 '<a class="plat-a" href="/app/quality">数据质量</a>' +
                 '</div>';
         }
@@ -782,7 +787,6 @@
 
         // ---------------- ① 问候带 ----------------
 
-        var WEEK_NAMES = ['日', '一', '二', '三', '四', '五', '六'];
 
         function pad2(n) { return (n < 10 ? '0' : '') + n; }
 
@@ -796,149 +800,11 @@
          * <p>角色从问候语里挪到第二行：48px 的问候语后面挂一对括号，
          * 括号会把那一行的字距撑得很难看，而角色与日期本来就是同一层信息。
          */
-        function renderGreeting(session) {
-            var now = new Date();
-            var h = now.getHours();
-            var part = h < 6 ? '凌晨好' : h < 11 ? '上午好' : h < 14 ? '中午好'
-                : h < 18 ? '下午好' : '晚上好';
-            var name = (session && session.displayName) || '';
-            var role = (session && session.role) ? CCR.roleName(session.role) : '';
-            document.getElementById('greet').textContent = part + (name ? '，' + name : '');
-            document.getElementById('greetDate').textContent =
-                (role ? role + ' · ' : '') +
-                now.getFullYear() + ' 年 ' + (now.getMonth() + 1) + ' 月 ' +
-                now.getDate() + ' 日 周' + WEEK_NAMES[now.getDay()];
-        }
 
         // ---------------- ② 全局搜索 ----------------
 
-        var searchInput = document.getElementById('homeSearch');
-        var suggestBox = document.getElementById('hsSuggest');
-        var searchTimer = null;
-        var searchSeq = 0;          // 慢响应不得覆盖新一次输入的结果
-        var projectCache = null;    // /api/projects 全量行，拉一次缓存住
-        var topicCache = null;      // /api/topics 全量行，同上
-
-        /**
-         * 前端包含匹配。课题与主题没有服务端检索参数（两个接口都是全量清单），
-         * 拉全量后按名称/编码过滤；文献有真检索接口，直接带 q 查。
-         */
-        function matchLocal(rows, fields, kw, limit) {
-            var k = kw.toLowerCase();
-            var out = [];
-            (rows || []).forEach(function (r) {
-                if (out.length >= limit) return;
-                var hit = fields.some(function (f) {
-                    return String(r[f] || '').toLowerCase().indexOf(k) > -1;
-                });
-                if (hit) out.push(r);
-            });
-            return out;
-        }
-
-        function suggestItem(href, title, code) {
-            return '<a class="hs-item" href="' + href + '">' +
-                '<span class="hs-t">' + CCR.escape(title) + '</span>' +
-                (code ? '<span class="hs-c">' + CCR.escape(code) + '</span>' : '') +
-                '</a>';
-        }
-
-        function renderSuggest(kw, projects, topics, lits) {
-            var html = '';
-            if (projects.length) {
-                html += '<div class="hs-grp">课题</div>' + projects.map(function (p) {
-                    // 课题列表页没有检索参数，直接进工作台是比列表更有用的落点
-                    return suggestItem('/app/workspace?code=' + encodeURIComponent(p.projectCode),
-                        p.projectName, p.projectCode);
-                }).join('');
-            }
-            if (topics.length) {
-                html += '<div class="hs-grp">主题</div>' + topics.map(function (t) {
-                    return suggestItem('/app/topics?topic=' + encodeURIComponent(t.topicCode),
-                        t.topicName, t.topicCode);
-                }).join('');
-            }
-            if (lits.length) {
-                html += '<div class="hs-grp">文献</div>' + lits.map(function (r) {
-                    return suggestItem('/app/literature?q=' + encodeURIComponent(kw),
-                        r.title, r.journalName || '');
-                }).join('');
-            }
-            if (!html) {
-                html = '<div class="hs-empty">没有匹配的课题 / 主题 / 文献</div>';
-            }
-            html += '<div class="hs-enter">回车：到文献检索查「' + CCR.escape(kw) + '」</div>';
-            suggestBox.innerHTML = html;
-            suggestBox.hidden = false;
-        }
-
-        async function runSuggest(kw) {
-            var seq = ++searchSeq;
-            var projects = [], topics = [], lits = [];
-            try {
-                if (!projectCache) {
-                    projectCache = ((await CCR.api('/api/projects')) || {}).rows || [];
-                }
-                projects = matchLocal(projectCache, ['projectName', 'projectCode'], kw, 5);
-            } catch (e) { projectCache = []; }
-            try {
-                if (!topicCache) {
-                    topicCache = ((await CCR.api('/api/topics')) || {}).topics || [];
-                }
-                topics = matchLocal(topicCache, ['topicName', 'topicCode'], kw, 5);
-            } catch (e) { topicCache = []; }
-            try {
-                var d = await CCR.api('/api/literature?mode=FUZZY&q=' +
-                    encodeURIComponent(kw) + '&page=1&size=5');
-                lits = (d && d.rows) || [];
-            } catch (e) { lits = []; }
-            if (seq !== searchSeq) return;  // 期间又有新输入，丢弃这次结果
-            renderSuggest(kw, projects, topics, lits);
-        }
-
         function initSearch() {
-            // 300ms 防抖：低配机上每敲一个字发三个请求会把页面拖住
-            searchInput.addEventListener('input', function () {
-                var kw = searchInput.value.trim();
-                clearTimeout(searchTimer);
-                if (!kw) {
-                    // 清空必须让在途请求作废：runSuggest 末尾靠 seq 比对丢弃
-                    // 过期结果，而 seq 只在这里递增。
-                    searchSeq++;
-                    suggestBox.hidden = true;
-                    suggestBox.innerHTML = '';
-                    return;
-                }
-                searchTimer = setTimeout(function () { runSuggest(kw); }, 300);
-            });
-
-            searchInput.addEventListener('keydown', async function (ev) {
-                if (ev.key === 'Escape') {
-                    suggestBox.hidden = true;
-                    return;
-                }
-                if (ev.key === 'Enter') {
-                    var kw = searchInput.value.trim();
-                    if (!kw) return;
-                    await saveSearch(kw);
-                    location.href = '/app/literature?q=' + encodeURIComponent(kw);
-                }
-            });
-
-            // 点中某条建议也算一次搜索，记入历史（跳转交给 <a> 本身）
-            suggestBox.addEventListener('click', async function (ev) {
-                var item = ev.target.closest('.hs-item');
-                if (!item) return;
-                ev.preventDefault();
-                await saveSearch(searchInput.value.trim());
-                location.href = item.href;
-            });
-
-            document.addEventListener('click', function (ev) {
-                if (!suggestBox.hidden && !ev.target.closest('.hero-search')) {
-                    suggestBox.hidden = true;
-                }
-            });
+            CCR.bindSearch(document.getElementById('homeSearch'), document.getElementById('hsSuggest'), saveSearch);
         }
 
         // ---------------- ② 最近搜索与保存的常用条件 ----------------
@@ -960,7 +826,7 @@
                 var aTime = a.updateTime || a.createTime || '';
                 var bTime = b.updateTime || b.createTime || '';
                 return String(bTime).localeCompare(String(aTime));
-            }).slice(0, 8);
+            }).filter(function (row) { return row.searchName && row.searchCode; }).slice(0, 8);
             if (!rows.length) {
                 box.hidden = true;
                 return;
@@ -1048,7 +914,9 @@
             var query = String(row.paramsJson || '').replace(/^\?/, '');
             try {
                 var legacy = JSON.parse(query);
-                if (legacy.filter && type === 'cohort') {
+                if (legacy.kind === 'wide-v2' && type === 'cohort') {
+                    query = new URLSearchParams({template:row.searchCode,code:legacy.project || ''}).toString();
+                } else if (legacy.filter && type === 'cohort') {
                     query = new URLSearchParams({ filter: JSON.stringify(legacy.filter) }).toString();
                 } else if (legacy.q && type === 'projects') {
                     query = new URLSearchParams({ q: legacy.q }).toString();
@@ -1072,7 +940,7 @@
             SECURITY: { label: '安全', tone: 'bad' },
             SYSTEM: { label: '系统', tone: 'gray' }
         };
-        var FEED_SIZE = 6;
+        var FEED_SIZE = 3;
 
         /**
          * 里程碑逾期置顶。
@@ -1380,15 +1248,18 @@
          * 「哪些课题、什么顺序」，不该为了补一个进度字段把整套步骤定义搬过来。
          */
         async function loadMyWork(prefs, session) {
-            if (isHidden(prefs, 'MY_PROJECTS')) return;
+            if (isHidden(prefs, 'MY_PROJECTS')) {
+                return;
+            }
             var box = document.getElementById('myWork');
             var list = document.getElementById('myWorkList');
             var meta = document.getElementById('myWorkMeta');
             var d;
             try {
                 d = await CCR.api('/api/home/projects');
+                if (d.error || d.degraded || !Array.isArray(d.rows)) throw new Error('课题列表不可用');
             } catch (e) {
-                // 课题接口挂了不该拖垮首页：这一块是附加通道，不是页面主体。
+                document.getElementById('homeHint').textContent = '在研课题暂时无法读取，请从「我的课题」查看。';
                 return;
             }
             var rows = ((d && d.rows) || []).filter(function (p) {
@@ -1398,28 +1269,22 @@
 
             if (!rows.length) {
                 meta.textContent = '';
-                // 空态 CTA 由<b>能力</b>决定，不由角色字符串决定：
-                // 判据必须与后端 ApiController.requireWriter 同源，也就是
-                // WRITE，<b>不是</b> PROJECT_WRITE：后者只给 PI，而 WRITE 是
-                // PI | RA | ANALYST（RolePolicy.can）。
-                var caps = session && session.capabilities;
-                var WRITER_ROLES = ['PI', 'RA', 'ANALYST'];
-                var canWrite = hasCap(caps, 'WRITE')
-                    || (!caps && !!session && WRITER_ROLES.indexOf(session.role) > -1);
+                var canWrite = CCR.canCreateProject(session);
+                document.getElementById('createProject').hidden = true;
+                var canParticipate = hasCap(session?.capabilities, 'WRITE') || ['RA', 'ANALYST'].includes(session?.role);
                 list.innerHTML =
                     '<div class="empty">' +
                     '<div class="t">还没有在研课题</div>' +
                     '<div class="d">' + (canWrite
-                        ? '新建一个课题后，工作台会带你把' +
-                          '「立题 → 定队列 → 定变量 → 出表 → 出包」走一遍，' +
-                          '每一步都有可核的判据。'
-                        : '当前账号是浏览权限，不产生课题与数据集。' +
-                          '可以先去课题列表看看全院在做什么方向。') +
+                        ? '例如，研究不同年龄组患者的 ICU 住院时长。'
+                        : canParticipate
+                            ? '从已有课题继续研究，或联系课题负责人添加成员。'
+                            : '当前账号为浏览权限，可前往课题列表查看研究方向。') +
                     '</div>' +
                     '<div class="acts">' +
                     (canWrite
-                        ? '<a class="link-btn" href="/app/projects">去新建课题</a>'
-                        : '<a class="link-btn" href="/app/projects">浏览全院课题</a>') +
+                        ? '<a class="btn btn-primary" href="/app/projects?new=1">去新建课题</a>'
+                        : '<a class="link-btn" href="/app/projects">' + (canParticipate ? '查看已有课题' : '浏览全院课题') + '</a>') +
                     '</div>' +
                     '</div>';
                 return;
@@ -1450,7 +1315,8 @@
                 var next = -1;
                 var done = 0;
                 var total = CCR.STEP_ORDER.length;
-                if (full && full.stepKeys && full.stepKeys.length) {
+                var known = full && !full.stepsUnavailable && Array.isArray(full.stepKeys);
+                if (known) {
                     var sp = CCR.stepProgress(full, full.stepKeys, null);
                     done = sp.done;
                     for (var i = 0; i < CCR.STEP_ORDER.length; i++) {
@@ -1459,39 +1325,21 @@
                             break;
                         }
                     }
-                } else if (full && full.stage) {
-                    // 步骤证据表没建（029 未执行）时 stepKeys 为空，拿不到 n/5。
-                    // 这时不能编一个「0/5」——那会被读成"一步都没做"，
-                    // 而实际上是"不知道做了几步"。改报课题自己记的阶段与最近活动，
-                    // 这是同一件事的可信降级。
-                    // （stage 是后端 project.stage 字段，值如 cohort / variables）
                 }
                 var href = '/app/workspace?code=' + encodeURIComponent(code);
                 var pct = Math.round(done / total * 100);
-                /* 进度条只表示"已确认几步"，不表示时间进度——
-                   所以它叫"已确认 n/5 步"，不叫"完成度"。
-
-                   这三段是分开读的，不能先拼成一句话再 replace 掉前缀：
-                   早先的写法是拼「下一步：第 2 步 · 定队列」再把它中途替换成
-                   「定队列」，结果「第 2 步」这个最要紧的编号被自己吃掉了，
-                   屏幕上只剩一个步骤名，读者不知道现在在第几步。 */
-                var stepText;
-                var stepPrefix = '';
-                if (!full || !full.stepKeys || !full.stepKeys.length) {
-                    // 阶段优先取项目清单里的那一条（/api/home/projects 自带的 stage），
-                    // 而不是 full.stage：/api/projects 整条失败时 byCode 是空的，
-                    // 此时 full 不存在，能用的只有清单里的 stage。
-                    var st = (p && p.stage) || (full && full.stage);
-                    stepText = st
-                        ? '阶段：' + CCR.escape(String(st))
-                        : '步骤进度暂不可读';
-                } else if (next < 0) {
-                    // 分母不写死：步数从五步改成七步过一次，写死的「五步已齐」
-                    // 在七步下会让已做完六步的课题被说成「全齐了」。
-                    stepText = CCR.STEP_ORDER.length + ' 步已齐，可以出包交付';
+                var stepText = '';
+                if (!known) {
+                    const stage = (p && p.stage) || (full && full.stage);
+                    const stages = { draft:'方案设计', data_prep:'数据准备', analysis:'统计分析', writing:'论文撰写',
+                        cohort:'筛选患者', vars:'选择研究变量', pico:'明确研究问题' };
+                    stepText = stages[stage] ? '阶段：' + stages[stage] : '进度暂不可读，请进入课题查看';
                 } else {
-                    stepPrefix = '下一步：第 ' + (next + 1) + ' 步 · ';
-                    stepText = CCR.stepName(CCR.STEP_ORDER[next]);
+                    const nextLabel = next < 0 ? '已完成全部步骤' : CCR.stepName(CCR.STEP_ORDER[next]);
+                    const progress = '已确认 ' + done + '/' + total + ' 步';
+                    const detail = next < 0 ? nextLabel : '下一步：第 ' + (next + 1) + ' 步 · ' + nextLabel;
+                    stepText = '<span aria-label="' + CCR.escape(progress + '，' + detail) + '">' +
+                        done + '/' + total + '　' + CCR.escape(nextLabel) + '</span>';
                 }
                 // 置顶用 .tag 而不是自定义徽标：全站只有一种胶囊标签，
                 // 再发明一个"顶置"样式会让同一个语义有两种长相。
@@ -1505,16 +1353,10 @@
                     CCR.escape(p.projectName) + '">' + CCR.escape(p.projectName) + '</a>' +
                     pinHtml +
                     '</div>' +
-                    '<div class="bar"><i style="width:' + pct + '%"></i></div>' +
-                    '<div class="mw-foot">' +
-                    /* 这里不用 <b> 包「1/5 步」：整行只有这一处数字，
-                       加粗不制造层级，只会让数字比中文更重、视线先落在
-                       "1/5"而不是"已确认"——而"已确认"才是这行的主语。
-                       需要强调时用颜色（.mw-step b 的令牌），不靠字重。 */
-                    '<span class="mw-step">已确认 ' + done + '/' + total + ' 步 · '
-                    + stepPrefix + stepText + '</span>' +
-                    '</div></div>' +
-                    '<a class="mw-go" href="' + href + '">' +
+                    (known ? '<div class="bar"><i style="width:' + pct + '%"></i></div>' : '') +
+                    '<div class="mw-foot"><span class="mw-step">' + stepText + '</span></div></div>' +
+                    '<a class="mw-go" href="' + href + '" aria-label="' + CCR.escape(p.projectName) +
+                    '，' + (next < 0 && done === total ? '查看' : '继续') + '">' +
                     (next < 0 && done === total ? '查看' : '继续') + '</a>' +
                     '</div>';
             }).join('');
@@ -1522,17 +1364,8 @@
 
         /** 双列布局校正：一块被隐藏时，剩下的一块占满整行，不留半宽空洞。 */
         function fixDuo() {
-            var duo = document.getElementById('homeDuo');
-            var a = document.getElementById('myWork').hidden;
-            var b = document.getElementById('trendCard').hidden;
-            if (a && b) {
-                duo.hidden = true;
-            } else if (a !== b) {
-                duo.className = 'home-duo solo';
-            }
-
             var duo2 = document.getElementById('homeDuo2');
-            var c = document.getElementById('feedCard').hidden;
+            var c = document.getElementById('trendCard').hidden;
             var d = document.getElementById('topicCard').hidden
                 && document.getElementById('opContent').hidden;
             if (c && d) {
@@ -1574,7 +1407,7 @@
             var session = await CCR.shell('dashboard');
 
             // 问候带只依赖会话，先填上：首屏第一眼是「你是谁」
-            renderGreeting(session);
+            document.getElementById('createProject').hidden = !CCR.canCreateProject(session);
 
             // 角色化编排：快捷入口按角色默认档位渲染；平台运行态
             // 卡只在 ADMIN 分支里才去请求 /api/etl/control。
@@ -1594,6 +1427,13 @@
             loadUrgent().catch(function (e) { console.warn('紧急通知加载失败', e); });
             loadOpContent(prefs).catch(function (e) { console.warn('运营位加载失败', e); });
             var myWorkP = loadMyWork(prefs, session).catch(function (e) { console.warn('我的课题加载失败', e); });
+            Promise.all([myWorkP, feedP]).then(function () {
+                var duo = document.getElementById('homeDuo');
+                var workHidden = document.getElementById('myWork').hidden;
+                var feedHidden = document.getElementById('feedCard').hidden;
+                duo.hidden = workHidden && feedHidden;
+                document.getElementById('updatesFold').hidden = feedHidden;
+            });
             loadRecommendations(prefs).catch(function (e) { console.warn('推荐加载失败', e); });
 
             var slot = document.getElementById('noticeSlot');
@@ -1653,9 +1493,7 @@
                 await loadTrend();
             }
 
-            Promise.all([myWorkP, feedP]).then(function () {
-                try { fixDuo(); } catch (e) { /* 布局校正失败不影响内容 */ }
-            });
+            fixDuo();
         })();
     })();
 </script>

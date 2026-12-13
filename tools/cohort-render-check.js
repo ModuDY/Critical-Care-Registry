@@ -255,9 +255,11 @@ function build(payloads, pageHtml, search, patch) {
     sandbox.window = sandbox;
     vm.createContext(sandbox);
     vm.runInContext(fs.readFileSync('src/main/resources/static/js/app.js', 'utf8'), sandbox);
+    vm.runInContext(fs.readFileSync('src/main/resources/static/js/cohort-logic.js', 'utf8'), sandbox);
+    vm.runInContext(fs.readFileSync('src/main/resources/static/js/cohort-wide.js', 'utf8'), sandbox);
 
     Object.assign(sandbox.CCR, {
-        shell: async () => { },
+        shell: async () => ({ role: 'PI', capabilities: { WRITE: true } }),
         escape: (s) => String(s == null ? '' : s),
         n: (x) => Number(x).toLocaleString('en-US'),
         dash: '—',
@@ -283,6 +285,7 @@ function build(payloads, pageHtml, search, patch) {
         api: async (path) => {
             apiCalls.push(path);
             const clean = path.split('?')[0];
+            if (clean === '/api/projects/D10') return payloads.project || { projectCode: 'D10', cohortFilter: null };
             if (clean === '/api/variables') return payloads.variables;
             if (clean === '/api/variables/observe/stats') return payloads.obsStats;
             if (clean === '/api/variables/lab/stats') return payloads.labStats;
@@ -374,6 +377,32 @@ const COHORT = {
     // 切错的表现是「70 岁的人被算进 60–69」。故用边界值钉：
     // 0/9/10/89/90 与 0.5/3/7/14/30 各卡一次，再验缺失值单列「未知」而不是被当 0。
     await checkOverviewBins();
+
+    // 同一份截断明细，只有四个分布都覆盖完整分析分母时才能出图。
+    const summary = {
+        count: 250, age: [0, 0, 0, 0, 0, 0, 240, 10, 0, 0, 0],
+        los: [12, 20, 120, 98, 0, 0], sex: { 男: 150, 女: 100 },
+        outcome: { discharge: 220, death: 30 }
+    };
+    for (const overview of [summary, undefined, { ...summary, sex: { 男: 150 } }]) {
+        const page = build({
+            variables: VARIABLES, obsStats: OBS_STATS, labStats: LAB_STATS, funnel: FUNNEL,
+            cohort: {
+                total: 350, patientTotal: 280, unitTotal: 250, unitLabel: '例患者',
+                rows: [{ age: 32, sex: '男', losDays: 2 }], filter: [], filterEmpty: false, overview
+            }
+        }, html);
+        await settle();
+        if (overview === summary) {
+            ok(page.chartCalls.length === 4 && page.chartCalls.every(chart =>
+                chart.data.datasets[0].data.reduce((sum, n) => sum + n, 0) === 250),
+                '明细截断后四图均使用完整分析分母');
+            ok(page.get('resultScope').textContent.includes('250 例患者'), '概况显示索引后的单位及数量');
+        } else {
+            ok(page.chartCalls.length === 0 && page.get('overviewCharts').hidden
+                && page.get('resultScope').textContent.includes('暂不可用'), '汇总缺失或分母不匹配时隐藏图表并说明原因');
+        }
+    }
 
     async function checkOverviewBins() {
         // 每个人都在某个边界上：年龄 0、9、10、89、90、缺失；停留 0.5、3、7、14、30、缺失
@@ -609,6 +638,29 @@ const COHORT = {
     ok(f13 && f13.keyword === 'P1', '编码与条件并存时两者都在（不互相顶掉）', dsHref2);
 
     // ====================================================================
+    const projectPage = async project => {
+        const page = build({ variables: VARIABLES, obsStats: OBS_STATS, labStats: LAB_STATS,
+            funnel: FUNNEL, cohort: COHORT, project }, html, '?code=D10');
+        await page.done;
+        await settle();
+        return page;
+    };
+    const restored = await projectPage({ projectName: '测试课题', cohortFilter: '{"ageMin":18}', cohortSize: COHORT.total });
+    const queries = restored.apiCalls.filter(path => path.startsWith('/api/cohort?'));
+    ok(queries.length === 1 && JSON.parse(new URLSearchParams(queries[0].split('?')[1]).get('filter')).ageMin === 18,
+        '从课题进入时首次查询直接使用已保存条件');
+    ok(restored.get('ageMin').value === '18', '课题年龄条件回填到可编辑表单');
+    const failed = await projectPage({ error: '课题读取失败' });
+    ok(!failed.apiCalls.some(path => path.startsWith('/api/cohort')), '读取课题失败时暂停查询');
+    const missing = await projectPage({ cohortSize: 25, cohortFilter: null });
+    ok(!missing.apiCalls.some(path => path.startsWith('/api/cohort')), '已存停留数但缺少条件时暂停查询');
+    const full = await projectPage({ cohortSize: COHORT.total, cohortFilter: '{}' });
+    ok(full.sandbox.CCR.ctx.scopeProjectCode() === 'D10', '明确保存全部停留时保留该课题的数据范围');
+    const unbound = await projectPage({ cohortSize: 0, cohortFilter: '{}' });
+    ok(!unbound.sandbox.CCR.ctx.scopeProjectCode(), '空条件配零条停留时不认作已保存的全库队列');
+    const malformed = await projectPage({ cohortFilter: '{"ageMin":"无效年龄"}' });
+    ok(!malformed.apiCalls.some(path => path.startsWith('/api/cohort')), '课题条件无法还原时不会查询全库');
+
     // 14. 入口 ?filter=：从数据集 / Table 1 页回到本页复核，条件必须接回来。
     //
     // 【为什么这一组断言是本页最要紧的一组】出口 exportHref() 一直会带
@@ -625,6 +677,7 @@ const COHORT = {
             keyword: 'P100231',
             diagnosisKeywords: ['脓毒症', '急性肾损伤'],
             diagnosisMode: 'ANY',
+            excludedDiagnosisKeywords: ['排除甲', '排除乙'],
             drugKeyword: '万古霉素',
             ageMin: 18, ageMax: 80,
             sofaMin: 8,
@@ -698,6 +751,9 @@ const COHORT = {
         const fmF = /filter=([^&]+)/.exec(cohortCallF[0] || '');
         ok(!!fmF, '入口回填后队列请求带 filter（不是 /api/cohort?limit=200）', cohortCallF[0]);
         const sentF = fmF ? JSON.parse(decodeURIComponent(fmF[1])) : {};
+        ok(envF.get('excludedDiagnosisKeywords').value === '排除甲，排除乙'
+            && sentF.excludedDiagnosisKeywords?.join(',') === '排除甲,排除乙',
+            '回填排除条件和纳入条件后，两者独立提交');
         ok(sentF.keyword === 'P100231' && sentF.drugKeyword === '万古霉素'
             && sentF.ageMin === 18 && sentF.sofaMin === 8 && sentF.kdigoMax === 2
             && sentF.onlyDeceased === true,
@@ -718,6 +774,7 @@ const COHORT = {
         ok(envF.get('toDatasets').disabled === false, '入口回填后出口可用（有条件、有结果）');
         ok(hrefF.indexOf('/app/datasets?filter=') === 0, '入口回填后出口仍带 filter', hrefF);
         const outF = JSON.parse(decodeURIComponent((/filter=([^&]+)/.exec(hrefF) || [])[1] || 'null'));
+        ok(outF?.excludedDiagnosisKeywords?.join(',') === '排除甲,排除乙', '保存数据集时保留排除条件');
         ok(outF && outF.keyword === 'P100231' && outF.sofaMin === 8
             && outF.observations && outF.observations[0].itemCode === 'oi_cvp'
             && outF.labs && outF.labs[0].min === 120,
@@ -1152,7 +1209,7 @@ const COHORT = {
             '无 filter 参数时行为不变：无条件查询一次', cNone.join(' | '));
         ok(envNone.get('noticeSlot').children.length === 0,
             '无 filter 参数时不弹任何提示', String(envNone.get('noticeSlot').children.length));
-        ok(envNone.get('filterForm').hidden === true, '无 filter 参数时表单保持收起（不替用户展开）');
+        ok(envNone.get('filterForm').hidden === false, '首次筛选直接显示常用条件');
         ok(envNone.get('q').value === '' && envNone.get('ageMin').value === ''
             && envNone.get('obsRows').querySelectorAll('.item-row').length === 0,
             '无 filter 参数时表单是空的');

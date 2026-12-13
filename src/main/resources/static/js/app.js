@@ -5,6 +5,31 @@
 
     const CCR = {};
 
+    // 主题只保存在当前浏览器，切换时保留页面和正在填写的表单。
+    function updateThemeButton(button, theme) {
+        const light = theme === 'light';
+        button.innerHTML = CCR.tbIcon(light ? 'moon' : 'sun');
+        button.title = light ? '切换到深色外观' : '切换到浅色外观';
+        button.setAttribute('aria-label', button.title);
+    }
+
+    function setTheme(theme) {
+        document.documentElement.dataset.theme = theme;
+        const button = document.getElementById('themeSwitch');
+        if (button) updateThemeButton(button, theme);
+        if (window.Chart) {
+            Object.values(Chart.instances || {}).forEach(chart => chart.update('none'));
+        }
+    }
+
+    if (typeof document !== 'undefined' && document.documentElement?.dataset) {
+        let theme = 'light';
+        try {
+            if (localStorage.getItem('ccr.theme') === 'dark') theme = 'dark';
+        } catch (e) { /* 使用默认外观。 */ }
+        setTheme(theme);
+    }
+
     /**
      * 统一的 API 请求：401 自动跳登录页。
      *
@@ -52,6 +77,7 @@
      * 细节不超过两处。
      */
     CCR.ICONS = {
+        gateway: '<ellipse cx="8" cy="5" rx="6" ry="3"/><path d="M2 5v13c0 4 12 4 12 0V5M2 11c0 4 12 4 12 0M17 8l4 4-4 4M14 12h7"/>',
         // 概览：坐标轴 + 折线。单画折线在小尺寸下太轻，加轴才有"图"的量感
         dashboard: '<path d="M3.5 3.5v17h17"/><path d="M7 15.5l3.6-3.6 3.2 2.6 5.2-6.4"/>',
         cohort: '<path d="M3.5 4.5h17l-6.5 7.8v6.4l-4 2.3v-8.7z"/>',
@@ -133,93 +159,52 @@
         return '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">' + body + '</svg>';
     };
 
-    /**
-     * 品牌章字形。单独取常量是为了让侧栏与登录页共用同一枚字，
-     * 两处各写一个字迟早会一个"症"一个"重"。
-     */
-    CCR.MARK = '症';
+    CCR.MARK = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg>';
 
-    /**
-     * 导航分组（v6.5 按《CCR-全站界面设计规范》§1 归组）。
-     *
-     * <p>与 v6.3 的差别只在组名与两处归属：
-     * <ul>
-     *   <li>「选题」组改为 文献检索 → 科研主题 → 科研课题（原「研究」组）；</li>
-     *   <li>「取数」组改为 队列检索 → 变量字典 → 数据集（原顺序是 队列→变量→数据集，
-     *       规范要求变量在数据集之前，与实际取数动作一致：先定变量再建宽表）；</li>
-     *   <li>「平台」组的通知与提醒提到首位（它是个人待办，不是运维工具）。</li>
-     * </ul>
-     *
-     * <p>组名本身就是流程说明书：首页 = 玄关；选题 = 立题前的输入；
-     * 取数 = 第 2–3 步（定队列、定变量、建成数据集资产）；
-     * 分析 + 产出 = 第 4–5 步（出表、出图、出包）；平台 = 与科研无关的运维。
-     * 组内条目保持原相对顺序，老用户的肌肉记忆只在一处失效：
-     * dashboard 条目的显示名改为「首页」。
-     */
+    // 常用入口始终可见，工具组只展开当前所在组。
     CCR.NAV = [
         {
-            group: '首页',
+            group: '工作台', direct: true,
             items: [
-                ['dashboard', '首页', '问候、全局搜索与我的在研课题', 'dashboard']
+                ['dashboard', '首页', '新建或继续研究'],
+                ['projects', '我的课题', '查找课题和查看进度'],
+                ['entry', '研究录入', '填写授权课题的研究记录'],
+                ['guide', '使用指南', '第一次使用，了解完整流程'],
+                ['notify', '通知与提醒', '查看消息与到期提醒']
             ]
         },
         {
-            group: '选题',
+            group: '文献与选题',
             items: [
-                // 路径放组内首位：它是<b>底层流程的起点</b>。放在末尾的话，
-                // 用户要先经过三页能力入口才看到「一次研究分几步」，等于把
-                // 说明书放在书架最后一格。副标题里写「七步」而不是「流程」，
-                // 是因为「流程」在这个系统里已经被五步工作台占用了语义：
-                // 那个是某个课题内部五步，这个是跨页面的完整路径，两者不是一回事。
-                ['guide', '研究路径', '七步流程、每步留下什么', 'guide'],
-                // 组内顺序 = 真实动作顺序：先看文献，再看方向，然后立题。
-                // 副标题里必须带「离线」：这一页的数据是导入的快照，
-                // 不是实时检索，读者在点进来之前就应该知道这件事。
-                ['literature', '文献检索', '离线文献库，引用数为导入快照', 'literature'],
-                ['topics', '科研主题', '主题树、标签与跨项目成果', 'topics'],
-                // 名称与页面 H1 统一为「科研课题」。真正「我的」是首页那张
-                // 「我的在研课题」卡片，两处不再撞名。
-                ['projects', '科研课题', '新建课题 → 七步研究流程', 'projects']
+                ['literature', '文献检索', '搜索离线文献库'],
+                ['topics', '科研主题', '按主题浏览研究']
             ]
         },
         {
-            group: '取数',
+            group: '患者与数据',
             items: [
-                // 队列 → 变量 → 数据集：流程第 2、3 步与「建成资产」的落点。
-                ['cohort', '队列检索', '按条件筛选 ICU 停留', 'cohort'],
-                ['variables', '变量字典', '变量定义与字段覆盖率', 'variables'],
-                ['datasets', '数据集', '分层资产与已登记宽表', 'datasets']
+                ['cohort', '科研查询', '筛选患者、设计宽表与绘图'],
+                ['variables', '选择研究变量', '查找指标和查看覆盖率'],
+                ['datasets', '数据集', '查看已保存的数据']
             ]
         },
         {
-            group: '分析',
+            group: '分析与导出',
             items: [
-                ['baseline', '基线表 Table 1', '按分组描述队列基线特征', 'baseline'],
-                ['charts', '科研图表', '时长分布、结局构成与评分分项', 'charts'],
-                ['visualize', '自助绘图', '选字段画柱状、折线、散点、饼图', 'visualize']
+                ['baseline', '生成基线表', '比较分组特征，生成 Table 1'],
+                ['charts', '科研图表', '查看队列分布与结局'],
+                ['visualize', '自助绘图', '选择字段绘图'],
+                ['pack', '导出研究包', '生成和下载研究包']
             ]
         },
         {
-            group: '产出',
+            group: '平台管理',
             items: [
-                ['pack', '研究包', '出包任务与历史包', 'pack']
-            ]
-        },
-        {
-            group: '平台',
-            items: [
-                // 通知提到平台组第 1 位：它承载的是「我的课题步骤逾期了、
-                // 我的包出好了」这类个人待办，该长在离手最近的位置，
-                // 而不是和 ETL、血缘排在一起。
-                ['notify', '通知与提醒', '站内消息、提醒规则与短信通道', 'notify'],
-                // 血缘紧跟 ETL：排障的人看完「任务为什么没跑」，
-                // 下一问就是「这条链路的数据从哪来」。
-                ['etl', 'ETL 任务', '抽取通道执行与补跑', 'etl'],
-                ['gateway', '数据接入', '数据源、抽取映射与血缘', 'gateway'],
-                ['quality', '数据质量', 'DQ 规则执行结果', 'quality'],
-                ['admin', '用户与权限', '账号、成员、授权与审计', 'admin'],
-                ['entry', '研究录入', '维护授权课题的研究记录', 'cohort'],
-                ['settings', '系统设置', '运行态、部署约束与数据源', 'settings']
+                ['quality', '数据质量', '核对覆盖率和历史缺口'],
+                ['etl', 'ETL 任务', '查看数据抽取与装载'],
+                ['gateway', '数据接入', '配置来源与映射'],
+                ['admin', '用户与权限', '管理成员与授权'],
+                ['settings', '系统设置', '查看运行状态与部署设置']
             ]
         }
     ];
@@ -260,34 +245,62 @@
      * 文字到位前后高度一致，侧栏内部也不跳。
      */
     CCR.shell = async function (activeKey) {
+        if (window.Chart?.register) {
+            Chart.register({
+                id: 'ccrTheme',
+                beforeUpdate(chart) {
+                    const light = document.documentElement.dataset.theme === 'light';
+                    for (const scale of Object.values(chart.options.scales || {})) {
+                        scale.ticks.color = light ? '#606068' : '#C3C3C9';
+                        scale.grid.color = light ? '#EAEAEF' : '#39393E';
+                        scale.border.color = light ? '#D6D6DC' : '#515157';
+                    }
+                    const legend = chart.options.plugins?.legend;
+                    if (legend?.labels) legend.labels.color = light ? '#47474D' : '#D9D9DF';
+                }
+            });
+        }
         const side = document.createElement('aside');
         side.className = 'side';
 
+        const inWorkspace = location.pathname === '/app/workspace' || location.pathname === '/app/workspace.html';
+        const toolPaths = Object.values(CCR.STEP_TARGET).map(target => target.href).filter(Boolean);
+        const inTool = toolPaths.includes('/app/' + activeKey);
+        const project = inTool || inWorkspace ? new URLSearchParams(location.search).get('code') : '';
+        const example = inWorkspace ? new URLSearchParams(location.search).get('example') || CCR.exampleId(project) : '';
+        const context = project && !example ? '?code=' + encodeURIComponent(project) : '';
         let navHtml = '';
+        if (context && inTool) {
+            navHtml += '<a class="nav-back" href="/app/workspace' + CCR.escape(context) + '">‹ 返回课题工作台</a>';
+        }
         CCR.NAV.forEach(function (g) {
-            navHtml += '<div class="grp">' +
-                '<span class="grp-t">' + CCR.escape(g.group) + '</span>' +
-                '</div>';
-            g.items.forEach(function (n) {
-                const isActive = n[0] === activeKey;
-                // aria-label 带上副标题（如「队列检索，按条件筛选 ICU 停留」），
-                // 读屏时比只念可见文字多一点上下文。
-                // 可见文字必须完整包含在 label 里（WCAG 2.5.3），此处满足。
-                navHtml += '<a' + (isActive ? ' class="active" aria-current="page"' : '') +
-                    ' href="/app/' + n[0] + '"' +
-                    ' aria-label="' + CCR.escape(n[1] + (n[2] ? '，' + n[2] : '')) + '">' +
+            const links = g.items.map(function (n) {
+                const path = '/app/' + n[0];
+                const step = example && Object.keys(CCR.STEP_TARGET).find(key => CCR.STEP_TARGET[key].href === path);
+                const href = step ? '/app/workspace?example=' + encodeURIComponent(example) + '&step=' + step
+                    : path + (toolPaths.includes(path) ? context : '');
+                const active = n[0] === activeKey ? ' class="active" aria-current="page"' : '';
+                return '<a' + active + ' href="' + CCR.escape(href) + '" data-page="' + n[0] + '"' +
+                    ' aria-label="' + CCR.escape(n[1] + '，' + n[2]) + '">' +
                     '<span class="ico">' + CCR.icon(n[0]) + '</span>' +
-                    '<span class="t">' + CCR.escape(n[1]) + '</span>' +
-                    '</a>';
-            });
+                    '<span class="t">' + CCR.escape(n[1]) + '</span></a>';
+            }).join('');
+            if (g.direct) {
+                navHtml += '<div class="nav-main">' + links + '</div>';
+            } else {
+                const open = g.items.some(n => n[0] === activeKey);
+                navHtml += '<details class="nav-group"' + (open ? ' open' : '') + '>' +
+                    '<summary>' + CCR.escape(g.group) + '</summary>' + links + '</details>';
+            }
         });
 
         side.innerHTML =
             '<div class="side-brand">' +
             '<span class="mark">' + CCR.MARK + '</span>' +
-            '<span class="name">重症科研平台<span>CCR Platform</span></span>' +
+            '<span class="name">重症科研平台</span>' +
             '</div>' +
-            '<nav class="side-nav">' + navHtml + '</nav>' +
+            '<button class="menu-close" type="button">关闭</button>' +
+            '<nav id="siteMenu" class="side-nav" aria-label="主菜单">' + navHtml + '</nav>' +
             '<div class="side-user">' +
             '<span class="avatar" id="sideAvatar">&nbsp;</span>' +
             '<span class="who">' +
@@ -305,17 +318,37 @@
             throw new Error('页面缺少 .shell 容器，无法挂载侧栏');
         }
         shell.insertBefore(side, shell.firstChild);
-        // 顶栏与侧栏同时挂载：两块是同一个"框架"，缺一块就是半个框架。
-        // 顶栏在窄屏由 CSS 隐藏（.topbar { display: none }），不影响布局。
-        shell.insertBefore(CCR.topbar(activeKey), side.nextSibling);
+        const bar = CCR.topbar(activeKey);
+        shell.insertBefore(bar, side.nextSibling);
+        const opener = bar.querySelector('#menuOpen');
+        const close = side.querySelector('.menu-close');
+        const backdrop = document.createElement('div');
+        backdrop.className = 'menu-backdrop';
+        side.after(backdrop);
+        const mobile = window.matchMedia('(max-width: 980px)');
+        function setMenu(open) {
+            side.classList.toggle('menu-visible', open);
+            document.body.classList.toggle('menu-visible', open);
+            opener.setAttribute('aria-expanded', String(open));
+            bar.inert = open;
+            shell.querySelector('.main').inert = open;
+            if (open) close.focus();
+            else if (mobile.matches) opener.focus();
+        }
+        opener.addEventListener('click', () => setMenu(true));
+        close.addEventListener('click', () => setMenu(false));
+        backdrop.addEventListener('click', () => setMenu(false));
+        side.addEventListener('keydown', ev => {
+            if (ev.key === 'Escape' && side.classList.contains('menu-visible')) setMenu(false);
+        });
+        mobile.addEventListener('change', () => {
+            if (side.classList.contains('menu-visible')) setMenu(false);
+        });
 
         side.querySelector('#logout').addEventListener('click', async function () {
             await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
             location.href = '/login.html';
         });
-
-        // 侧栏是固定 222px 常显，没有展开/收起这回事，
-        // 所以这里不需要钉住开关，也不需要 Esc 收起。
 
         // 侧栏已经成形，再去取身份。慢的是这一步，但它不再影响宽度与位置。
         const session = await CCR.api('/api/auth/status');
@@ -338,13 +371,13 @@
         if (!session.capabilities?.DATA_ENTRY) side.querySelector('a[href="/app/entry"]')?.remove();
         if (session.role === 'ENTERER') {
             ['dashboard', 'cohort', 'datasets', 'variables', 'baseline', 'charts', 'visualize', 'pack', 'etl', 'quality', 'lineage', 'settings']
-                .forEach(key => side.querySelector('a[href="/app/' + key + '"]')?.remove());
+                .forEach(key => side.querySelector('[data-page="' + key + '"]')?.remove());
             if (activeKey === 'dashboard') window.location.replace('/app/entry');
         }
-        side.querySelectorAll('.grp').forEach(group => {
-            let next = group.nextElementSibling;
-            if (!next || next.classList.contains('grp')) group.remove();
+        side.querySelectorAll('.nav-group').forEach(group => {
+            if (!group.querySelector('a')) group.remove();
         });
+        if (session.role === 'ENTERER') side.querySelector('.nav-back')?.remove();
 
         return session;
     };
@@ -360,7 +393,9 @@
     /** 顶栏里的图标（内联 SVG，与侧栏同一套画法，不引外图）。 */
     CCR.TB_ICONS = {
         search: '<circle cx="11" cy="11" r="7"/><path d="M16.5 16.5 21 21"/>',
-        bell: '<path d="M6 21V3.5"/><path d="M6 4.5h12l-3 4 3 4H6"/>'
+        bell: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/>',
+        moon: '<path d="M20.8 13A9 9 0 0 1 11 3.2a9 9 0 1 0 9.8 9.8Z"/>',
+        sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/>'
     };
 
     CCR.tbIcon = function (key, cls) {
@@ -369,30 +404,176 @@
             (cls ? ' class="' + cls + '"' : '') + '>' + body + '</svg>';
     };
 
-    /**
-     * 构造顶栏。参数 activeKey 决定面包屑与"当前页"。
-     *
-     * <p>面包屑只到两级（组 › 页名）：19 个页面里没有三级结构，
-     * 硬造三级会让"平台 › ETL 任务"这种只有两层的路径看起来缺一层。
-     *
-     * <p>全局搜索按钮不在这里实现跳转逻辑——它派发 {@code ccr:search}
-     * 事件，首页自己监听（首页有建议下拉与历史），其余页收不到事件时
-     * 落到默认行为：直接去文献检索页。这样"各页顶栏维持同一入口行为"
-     * 不需要在 19 个文件里各写一遍搜索实现。
-     */
+    /** 首页内联搜索和全站弹窗共用请求、结果渲染及键盘交互。 */
+    CCR.bindSearch = function (searchInput, suggestBox, saveSearch) {
+        var searchTimer = null;
+        var searchSeq = 0;          // 慢响应不得覆盖新一次输入的结果
+        var projectCache = null;    // /api/projects 全量行，拉一次缓存住
+        var topicCache = null;      // /api/topics 全量行，同上
+
+        /**
+         * 前端包含匹配。课题与主题没有服务端检索参数（两个接口都是全量清单），
+         * 拉全量后按名称/编码过滤；文献有真检索接口，直接带 q 查。
+         */
+        function matchLocal(rows, fields, kw, limit) {
+            var k = kw.toLowerCase();
+            var out = [];
+            (rows || []).forEach(function (r) {
+                if (out.length >= limit) return;
+                var hit = fields.some(function (f) {
+                    return String(r[f] || '').toLowerCase().indexOf(k) > -1;
+                });
+                if (hit) out.push(r);
+            });
+            return out;
+        }
+
+        function suggestItem(href, title, code) {
+            return '<a class="hs-item" href="' + href + '">' +
+                '<span class="hs-t">' + CCR.escape(title) + '</span>' +
+                (code ? '<span class="hs-c">' + CCR.escape(code) + '</span>' : '') +
+                '</a>';
+        }
+
+        function renderSuggest(kw, projects, topics, lits, failed) {
+            var html = '';
+            if (projects.length) {
+                html += '<div class="hs-grp">课题</div>' + projects.map(function (p) {
+                    // 课题列表页没有检索参数，直接进工作台是比列表更有用的落点
+                    return suggestItem('/app/workspace?code=' + encodeURIComponent(p.projectCode),
+                        p.projectName, p.projectCode);
+                }).join('');
+            }
+            if (topics.length) {
+                html += '<div class="hs-grp">主题</div>' + topics.map(function (t) {
+                    return suggestItem('/app/topics?topic=' + encodeURIComponent(t.topicCode),
+                        t.topicName, t.topicCode);
+                }).join('');
+            }
+            if (lits.length) {
+                html += '<div class="hs-grp">文献</div>' + lits.map(function (r) {
+                    return suggestItem('/app/literature?q=' + encodeURIComponent(kw),
+                        r.title, r.journalName || '');
+                }).join('');
+            }
+            if (failed.length) {
+                html += '<div class="hs-empty">' + failed.join('、') + '暂时无法查询，请稍后重试。</div>';
+            } else if (!html) {
+                html = '<div class="hs-empty">没有匹配的课题、主题或文献</div>';
+            }
+            html += '<div class="hs-enter">回车：到文献检索查「' + CCR.escape(kw) + '」</div>';
+            suggestBox.innerHTML = html;
+            suggestBox.hidden = false;
+        }
+
+        async function runSuggest(kw, seq) {
+            const results = await Promise.allSettled([
+                projectCache || CCR.api('/api/projects').then(d => d.rows || []),
+                topicCache || CCR.api('/api/topics').then(d => d.topics || []),
+                CCR.api('/api/literature?mode=FUZZY&q=' + encodeURIComponent(kw) + '&page=1&size=5')
+            ]);
+            if (seq !== searchSeq) return;
+            projectCache = results[0].value;
+            topicCache = results[1].value;
+            const projects = matchLocal(projectCache, ['projectName', 'projectCode'], kw, 5);
+            const topics = matchLocal(topicCache, ['topicName', 'topicCode'], kw, 5);
+            const failed = ['课题', '主题', '文献'].filter((name, i) => results[i].status === 'rejected');
+            renderSuggest(kw, projects, topics, results[2].value?.rows || [], failed);
+        }
+
+        function clearResults() {
+            clearTimeout(searchTimer);
+            searchSeq++;
+            suggestBox.hidden = true;
+            suggestBox.innerHTML = '';
+        }
+        searchInput.addEventListener('input', function () {
+            clearResults();
+            const kw = searchInput.value.trim();
+            if (!kw) return;
+            suggestBox.hidden = false;
+            suggestBox.innerHTML = '<div class="hs-empty">正在搜索…</div>';
+            searchTimer = setTimeout(() => runSuggest(kw, searchSeq), 300);
+        });
+
+        const container = searchInput.closest('.hero-search, dialog');
+        container.addEventListener('keydown', async function (ev) {
+            if (ev.isComposing || ev.target.tagName === 'BUTTON') return;
+            if (ev.key === 'Escape') {
+                clearResults();
+                return;
+            }
+            const links = Array.from(suggestBox.querySelectorAll('a'));
+            if (links.length && (ev.key === 'ArrowDown' || ev.key === 'ArrowUp')) {
+                ev.preventDefault();
+                const current = links.indexOf(ev.target);
+                const next = ev.key === 'ArrowDown' ? current + 1 : (current < 0 ? links.length - 1 : current - 1);
+                (links[next] || searchInput).focus();
+            }
+            if (ev.key === 'Enter' && ev.target === searchInput) {
+                ev.preventDefault();
+                const kw = searchInput.value.trim();
+                if (!kw) return;
+                if (saveSearch) await saveSearch(kw);
+                location.href = '/app/literature?q=' + encodeURIComponent(kw);
+            }
+        });
+        if (saveSearch) {
+            suggestBox.addEventListener('click', async function (ev) {
+                const item = ev.target.closest('.hs-item');
+                if (!item || ev.ctrlKey || ev.metaKey || ev.shiftKey) return;
+                ev.preventDefault();
+                await saveSearch(searchInput.value.trim());
+                location.href = item.href;
+            });
+        }
+        document.addEventListener('click', function (ev) {
+            if (!container.contains(ev.target)) clearResults();
+        });
+        container.addEventListener('close', function () {
+            clearResults();
+            projectCache = null;
+            topicCache = null;
+        });
+    };
+
+    function openSearch() {
+        let dialog = document.getElementById('globalSearch');
+        if (!dialog) {
+            dialog = document.createElement('dialog');
+            dialog.id = 'globalSearch';
+            dialog.setAttribute('aria-label', '全局搜索');
+            dialog.innerHTML = '<div class="search-line">' + CCR.tbIcon('search') +
+                '<input type="search" autofocus autocomplete="off" maxlength="160" ' +
+                'aria-label="搜索课题、主题或文献" placeholder="搜索课题、主题或文献">' +
+                '<button type="button" class="btn btn-sm">关闭</button></div>' +
+                '<div class="hs-suggest" aria-live="polite" hidden></div>';
+            document.body.appendChild(dialog);
+            dialog.querySelector('button').addEventListener('click', () => dialog.close());
+            dialog.addEventListener('click', ev => {
+                if (ev.target === dialog) dialog.close();
+            });
+            CCR.bindSearch(dialog.querySelector('input'), dialog.querySelector('.hs-suggest'));
+        }
+        dialog.querySelector('input').value = '';
+        dialog.showModal();
+    }
+
     CCR.topbar = function (activeKey) {
         const bar = document.createElement('header');
         bar.className = 'topbar';
 
-        const group = CCR.navGroupOf(activeKey);
-        const name = CCR.navNameOf(activeKey) || document.title.split('·')[0].trim();
+        const workspace = /^\/app\/workspace(?:\.html)?$/.test(location.pathname);
+        const group = workspace ? '我的课题' : CCR.navGroupOf(activeKey);
+        const name = workspace ? '课题工作台' : CCR.navNameOf(activeKey) || document.title.split('·')[0].trim();
 
         // 首页的组名与页名同为「首页」，两级写出来就是「首页 › 首页」。
         // 只在两者不同时才补上级：面包屑的作用是指出「你在哪一层」，
         // 重复一遍不提供任何信息。
-        const hasParent = group && group !== name;
+        const hasParent = group && group !== name && group !== '工作台';
 
         bar.innerHTML =
+            '<button id="menuOpen" class="menu-open" type="button" aria-controls="siteMenu" aria-expanded="false">菜单</button>' +
             '<div class="tb-crumb">' +
             (hasParent ? '<span>' + CCR.escape(group) + '</span>' +
                 '<span class="tb-sep" aria-hidden="true">›</span>' : '') +
@@ -400,22 +581,23 @@
             '</div>' +
             '<div class="tb-right">' +
             '<button class="tb-search" id="tbSearch" type="button" ' +
-            'aria-label="全局搜索：课题、主题、文献">' +
-            CCR.tbIcon('search') +
-            '<span class="tb-ph">全局搜索</span>' +
-            '<span class="tb-kbd" aria-hidden="true">Ctrl K</span>' +
+                'aria-label="全局搜索：课题、主题、文献" title="搜索课题、主题或文献">' +
+                CCR.tbIcon('search') +
+                '<span class="tb-ph">搜索</span>' +
             '</button>' +
-            '<button class="tb-icon" id="tbBell" type="button" aria-label="通知与提醒">' +
+            '<button type="button" class="tb-icon theme-switch" id="themeSwitch"></button>' +
+            '<button class="tb-icon" id="tbBell" type="button" title="通知与提醒" aria-label="通知与提醒">' +
             CCR.tbIcon('bell') +
             '</button>' +
             '</div>';
 
-        bar.querySelector('#tbSearch').addEventListener('click', function () {
-            if (activeKey === 'dashboard') {
-                const box = document.getElementById('homeSearch');
-                if (box) { box.focus(); box.select(); return; }
-            }
-            location.href = '/app/literature';
+        bar.querySelector('#tbSearch').addEventListener('click', openSearch);
+        const toggle = bar.querySelector('#themeSwitch');
+        updateThemeButton(toggle, document.documentElement.dataset.theme);
+        toggle.addEventListener('click', () => {
+            const theme = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
+            setTheme(theme);
+            try { localStorage.setItem('ccr.theme', theme); } catch (e) { /* 本页仍可切换。 */ }
         });
 
         bar.querySelector('#tbBell').addEventListener('click', function () {
@@ -425,16 +607,13 @@
         // Ctrl+K / ⌘K：只在没有焦点在输入控件里时接管，
         // 否则会把"在文本框里按 Ctrl+K 删到行尾"这类习惯改掉。
         document.addEventListener('keydown', function (ev) {
+            if (bar.inert) return;
             if (!(ev.ctrlKey || ev.metaKey) || String(ev.key).toLowerCase() !== 'k') return;
             const el = document.activeElement;
             const editing = el && (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.isContentEditable);
             if (editing) return;
             ev.preventDefault();
-            if (activeKey === 'dashboard') {
-                const box = document.getElementById('homeSearch');
-                if (box) { box.focus(); box.select(); return; }
-            }
-            location.href = '/app/literature';
+            if (!document.getElementById('globalSearch')?.open) openSearch();
         });
 
         return bar;
@@ -457,6 +636,16 @@
         link.appendChild(b);
     };
 
+
+    CCR.exampleId = function (code) {
+        return /^DEMO-(LOS|OUTCOME|SCORE)$/.test(code) ? code.slice(5).toLowerCase() : '';
+    };
+
+    CCR.canCreateProject = function (session) {
+        const caps = session?.capabilities;
+        if (Array.isArray(caps)) return caps.includes('PROJECT_WRITE');
+        return caps?.PROJECT_WRITE ?? ['ADMIN', 'PI'].includes(session?.role);
+    };
 
     CCR.roleName = function (role) {
         return {
@@ -705,7 +894,7 @@
         const NUMBER_KEYS = ['ageMin', 'ageMax', 'sofaMin', 'sofaMax'];
         const DATE_KEYS = ['inDepartFrom', 'inDepartTo'];
         const KNOWN = {
-            diagnosisKeywords: 1, diagnosisMode: 1,
+            diagnosisKeywords: 1, diagnosisMode: 1, excludedDiagnosisKeywords: 1,
             drugKeyword: 1, ageMin: 1, ageMax: 1, sofaMin: 1, sofaMax: 1,
             inDepartFrom: 1, inDepartTo: 1, onlyDeceased: 1
         };
@@ -757,11 +946,11 @@
                 }
             });
 
-            const diag = field(root, 'diagnosisKeywords');
-            if (diag && obj.diagnosisKeywords) {
-                diag.value = Array.isArray(obj.diagnosisKeywords)
-                    ? obj.diagnosisKeywords.join('，')
-                    : String(obj.diagnosisKeywords);
+            for (const key of ['diagnosisKeywords', 'excludedDiagnosisKeywords']) {
+                const diag = field(root, key);
+                if (diag && obj[key]) {
+                    diag.value = Array.isArray(obj[key]) ? obj[key].join('，') : String(obj[key]);
+                }
             }
             const mode = field(root, 'diagnosisMode');
             if (mode && obj.diagnosisMode === 'ANY') {
@@ -813,6 +1002,8 @@
                 }
             }
 
+            const excluded = splitDiags(field(root, 'excludedDiagnosisKeywords')?.value);
+            if (excluded.length) out.excludedDiagnosisKeywords = excluded;
             const drug = field(root, 'drugKeyword');
             if (drug && trim(drug.value)) out.drugKeyword = trim(drug.value);
 
@@ -888,13 +1079,13 @@
      * 各写一份就一定会有一处把「定队列」写成「建队列」。
      */
     CCR.STEP_NAME = {
-        literature: '看文献',
-        pico: '立题',
-        cohort: '定队列',
-        vars: '定变量',
-        table: '出表',
-        fig: '出图',
-        pack: '出包'
+        literature: '查阅文献',
+        pico: '明确研究问题',
+        cohort: '筛选患者',
+        vars: '选择研究变量',
+        table: '生成基线表',
+        fig: '绘制图表',
+        pack: '导出研究包'
     };
 
     /** 步骤键取中文名；未知键原样返回（宁可露出键名，也不要显示成空白） */
@@ -1040,8 +1231,24 @@
         if (!slot || !o.code) {
             return null;
         }
+        slot.innerHTML = '';
         const nextKey = CCR.nextStepKey(o.stepKey);
         const curName = CCR.stepName(o.stepKey);
+
+        // 进入工具页本身不能确认步骤已完成。
+        if (o.done !== true) {
+            const box = document.createElement('div');
+            box.className = 'card next-step is-pending';
+            box.innerHTML = '<div class="ns-h">第 ' + CCR.stepNo(o.stepKey) + ' 步 · ' + CCR.escape(curName) + '</div>' +
+                '<div class="ns-b">' + CCR.escape(o.note || '完成本页操作后，回到课题工作台核对进度并继续。') + '</div>';
+            const link = document.createElement('a');
+            link.className = 'btn btn-sm';
+            link.href = '/app/workspace?code=' + encodeURIComponent(o.code) + '&step=' + encodeURIComponent(o.stepKey);
+            link.textContent = '返回课题工作台';
+            box.appendChild(link);
+            slot.appendChild(box);
+            return box;
+        }
 
         // 最后一步（出包）之后没有下一步：此时的正确指引是回工作台确认整条链路，
         // 硬编一个「下一步」会指向空的 /app/。
@@ -1049,12 +1256,12 @@
             const wrap = document.createElement('div');
             wrap.className = 'card next-step';
             wrap.innerHTML = '<div class="ns-h">' + CCR.escape(curName) + '已完成</div>'
-                + '<div class="ns-b">这是流程最后一步。回工作台确认七步是否都留下了证据，'
-                + '再决定这一轮是否可以交付。</div>';
+                + '<div class="ns-b">回到工作台，检查七个步骤是否都已完成，'
+                + '核对研究包内容后再交付。</div>';
             const a = document.createElement('a');
             a.className = 'btn btn-sm';
             a.href = '/app/workspace?code=' + encodeURIComponent(o.code);
-            a.textContent = '回工作台核对整条链路';
+            a.textContent = '返回课题工作台';
             wrap.appendChild(a);
             slot.appendChild(wrap);
             return wrap;
@@ -1063,10 +1270,8 @@
         const tgt = (CCR.STEP_TARGET || {})[nextKey] || {};
         const no = CCR.stepNo(nextKey);
         const wrap = document.createElement('div');
-        wrap.className = 'card next-step' + (o.done === false ? ' is-pending' : '');
-        const head = o.done === false
-            ? '<span class="ns-warn">这一步还没记下</span>'
-            : '<span class="ns-ok">' + CCR.escape(curName) + '已记下</span>';
+        wrap.className = 'card next-step';
+        const head = '<span class="ns-ok">' + CCR.escape(curName) + '已记下</span>';
         wrap.innerHTML = '<div class="ns-h">' + head + '，下一步：第 ' + no + ' 步「'
             + CCR.escape(CCR.stepName(nextKey)) + '」</div>'
             + '<div class="ns-b">' + CCR.escape(tgt.why || '') + '</div>'
@@ -1097,20 +1302,29 @@
      * 两处若分叉，守卫（{@code StepCaliberConsistencyTest}）会报出来。
      */
     CCR.STEP_TARGET = {
-        literature: { href: '/app/literature', cta: '去看文献',
-            why: '先确认这个问题别人做到哪、还剩什么空白，再决定主终点怎么写。' },
-        pico: { href: '', cta: '在下面填写',
-            why: '主终点、证据层级、「本课题不做」三项，在工作台里填。' },
-        cohort: { href: '/app/cohort', cta: '去筛队列',
-            why: '把纳入排除条件落成一份带例数的队列快照，后面所有分母都以它为准。' },
-        vars: { href: '/app/variables', cta: '去查变量',
-            why: '核关键变量的实测覆盖率，并把缺项分成「源里没有」与「未装载」两类。' },
-        table: { href: '/app/baseline', cta: '去出基线表',
-            why: '出 Table 1，让这批人长什么样、组间有没有差异有个可核的底稿。' },
-        fig: { href: '/app/charts', cta: '去出图',
-            why: '用一张图把结论说清，图注要能脱离正文读懂（n、口径、时间窗）。' },
-        pack: { href: '/app/pack', cta: '去出研究包',
-            why: '出研究包，让这个结果能被别人复现到同一张表。' }
+        literature: { href: '/app/literature', cta: '查找相关文献',
+            why: '先看看已有研究回答了哪些问题。' },
+        pico: { href: '', cta: '在工作台填写',
+            why: '写清主要观察指标、证据层级和研究范围。' },
+        cohort: { href: '/app/cohort', cta: '筛选并保存患者',
+            why: '筛选符合研究条件的患者，核对人数并保存到课题。' },
+        vars: { href: '/app/variables', cta: '选择研究变量',
+            why: '选择要分析的指标，查看有多少记录可用。' },
+        table: { href: '/app/baseline', cta: '生成基线表',
+            why: '查看这组患者的基本情况，核对样本量和缺失数。' },
+        fig: { href: '/app/charts', cta: '绘制科研图表',
+            why: '选择适合的图表，检查样本量、图例和单位。' },
+        pack: { href: '/app/pack', cta: '查看并生成研究包',
+            why: '核对课题和数据范围，生成研究包并下载。' }
+    };
+
+    CCR.cohortUnit = function (filter) {
+        if (typeof filter === 'string' && filter.trim()) {
+            try { filter = JSON.parse(filter); } catch { return '条记录'; }
+        }
+        if (filter?.analysisUnit === 'patient') return '位患者';
+        if (filter?.analysisUnit === 'admission') return '次住院';
+        return '条停留';
     };
 
     CCR.ctx = (function () {
@@ -1201,24 +1415,11 @@
             return isFinite(n) ? n : null;
         }
 
-        /**
-         * 快照条件里有没有「真在筛人」的内容。
-         *
-         * <p>契约说有快照时给原文字符串、没快照时给 null。除此之外还有一种
-         * 退化情形要挡住：原文是 {@code "{}"}。它作为 Sql 条件等于「不筛」，
-         * 而 {@code cohort_size} 可能写着 0——照字面认会得到「分母是本课题队列
-         * 0 例」配一张 6,623 行的表，两边都"正常"，合起来是谎话。
-         * 故空对象按「没有快照」处理，口径条会明说「本课题还没有队列快照」。
-         *
-         * <p>只判 {@code {}}，不去解析更细的键：哪些键算条件、哪些键只是排序，
-         * 最终解释权在后端 {@code CohortFilterParser}，前端再理解一遍必然分叉。
-         */
-        function snapshotHasCondition(raw) {
-            if (!raw) {
-                return false;
-            }
-            var t = String(raw).replace(/\s+/g, '');
-            return t !== '{}' && t !== 'null';
+        // 保存全部停留时，筛选条件是空对象。必须同时有正数规模才认作已存队列。
+        function snapshotHasCondition(raw, size) {
+            if (!raw) return false;
+            const text = String(raw).replace(/\s+/g, '');
+            return text !== 'null' && (text !== '{}' || size > 0);
         }
 
         async function doLoad() {
@@ -1247,13 +1448,8 @@
                         f = JSON.stringify(f);
                     }
                     state.name = p.projectName || p.name || '';
-                    // <b>null 与 "" 都不是条件：</b>后端用 null 表示「该课题没绑过队列」。
-                    // 若把 null 当成空条件（= 全库），无快照的课题就会被静默按全库算，
-                    // 而页头还写着课题名——读者会把它当成课题队列的 523 例。
-                    // 这里一律落成空串，由 hasSnapshot() 判「有没有快照」，页面据此选口径条的写法。
-                    // 退化的 "{}"（等于不筛）也按没有快照处理，理由见 snapshotHasCondition。
-                    state.projectFilter = snapshotHasCondition(f) ? String(f) : '';
                     state.size = numOrNull(p.cohortSize);
+                    state.projectFilter = snapshotHasCondition(f, state.size) ? String(f) : '';
                     state.topics = Array.isArray(p.topics) ? p.topics : [];
                     // 课题最后一次被修改的时刻（updateTime，可能为 null）。
                     // **故意只认 updateTime，不探测 cohortUpdatedAt 之类**：
@@ -1409,75 +1605,38 @@
          *   <li>没有课题 —— 独立工具，不显示（凭空出现一个空课题比不显示更糟）</li>
          * </ul>
          *
-         * @param {{verb?:string}} opts verb 是「出表 / 出图 / 出包 / 建数据集」，
-         *        由各页传入：同一个口径条在四页共用，但动词不该由 app.js 猜。
          * @returns {string} HTML；空串表示这一页不该显示口径条
          */
-        function barHtml(opts) {
-            var o = opts || {};
-            var verb = o.verb ? CCR.escape(String(o.verb)) : '出结果';
-
+        function barHtml() {
             if (!state.code) {
                 return '';          // 独立工具：保持现状，不显示
             }
 
             var nm = state.name ? CCR.escape(state.name) : CCR.escape(state.code);
             var queueHref = '/app/cohort?code=' + encodeURIComponent(state.code);
-            var sizeText = '本课题队列 ' + CCR.n(state.size) + ' 例';
-            // 日期只在接口真的给了时刻时才写。措辞必须是「课题最后修改」而不是
-            // 「队列条件存于」：那个时间来自 update_time，改标题也会刷新它
-            // （理由见 doLoad 里那一段）
-            var atDate = state.updatedAt
-                ? CCR.escape(CCR.time(state.updatedAt).substring(0, 10))
-                : '';
-            // 两种写法：独立成句用括号，已经在一层括号里时用「·」，
-            // 否则会排出「（本课题队列 523 例（课题最后修改 11-09））」这种套娃。
-            var at = atDate ? '（课题最后修改 ' + atDate + '）' : '';
-            var atInline = atDate ? ' · 课题最后修改 ' + atDate : '';
-            var head = '<span class="lead-label">口径</span>';
-
-            if (state.error) {
-                // 读不到课题，不等于「课题不存在」：也可能只是表没建/库没连上。
-                // 两种都按「这次没带条件」处理，但说清原因，别让读者以为是全库的结论。
-                return head +
-                    '<span>正在为课题 <b>' + nm + '</b> 工作 · 课题信息读取失败（' +
-                    CCR.escape(state.error) + '），本次按<b>全库</b>计算</span>' +
-                    '<a class="link-btn" href="' + queueHref + '">去队列页</a>';
-            }
-
-            if (!hasSnapshot()) {
-                return head +
-                    '<span>正在为课题 <b>' + nm + '</b> 工作 · 本课题还没有队列快照</span>' +
-                    '<a class="link-btn" href="' + queueHref + '">去筛队列</a>';
-            }
-
-            if (state.filterFrom === 'project') {
-                return head +
-                    '<span>正在为课题 <b>' + nm + '</b> ' + verb + ' · 分母是' +
-                    queueText(sizeText) + at + '</span>' +
-                    barBtn('all', '切回全库', '本次按全库计算；课题里存的队列快照不会被改动');
-            }
+            const updated = state.updatedAt ? ' title="课题最后修改时间 ' + CCR.escape(CCR.time(state.updatedAt)) + '"' : '';
+            const heading = '<span class="lead-label">当前课题</span><b' + updated + '>' + nm + '</b>';
+            const size = state.size == null ? '规模未知' : CCR.n(state.size) + ' ' + CCR.cohortUnit(state.projectFilter);
+            const screen = '<a class="link-btn" href="' + queueHref + '">筛选患者</a>';
 
             if (state.filterFrom === 'url') {
-                // URL 条件优先是正确判断，但读者仍需知道课题快照是多少——
-                // 否则他会把「URL 条件算出来的 3,849」当成课题的那 523 例。
-                return head +
-                    '<span>正在为课题 <b>' + nm + '</b> ' + verb +
-                    ' · 分母按<b>URL 带来的条件</b>计算（本课题队列 ' + CCR.n(state.size) + ' 例' + atInline + '）</span>' +
+                return heading + '<span>' + (state.error ? '课题读取失败，' : '') + '本次使用临时筛选条件</span>' +
                     '<button class="link-btn" type="button" data-ctx-dropfilter="1">' +
                     (hasSnapshot() ? '改用课题队列' : '切回全库') + '</button>';
             }
-
-            // 有快照但正在按全库算（?scope=all）
-            return head +
-                '<span>正在为课题 <b>' + nm + '</b> 工作 · 当前按<b>全库</b>计算（本课题队列 ' +
-                CCR.n(state.size) + ' 例）</span>' +
-                barBtn('cohort', '改回队列', '按课题里存的队列快照重新计算');
-        }
-
-        /** 「分母是<b>本课题队列 523 例</b>」里的加粗范围，抽出来免得模板里再拼一次。 */
-        function queueText(s) {
-            return '<b>' + CCR.escape(s) + '</b>';
+            if (state.error) {
+                return heading + '<span>课题读取失败，当前按全库计算。</span>' + screen;
+            }
+            if (!hasSnapshot()) {
+                return heading + '<span>尚未保存队列，当前按全库计算。</span>' + screen;
+            }
+            if (state.filterFrom === 'project') {
+                const all = state.projectFilter.replace(/\s+/g, '') === '{}';
+                return heading + '<span>· 已保存 ' + (all ? '全部 ICU 停留（' + size + '）' : size) + '</span>' +
+                    barBtn('all', '切回全库', '临时查看全库数据，保留课题中已保存的筛选条件');
+            }
+            return heading + '<span>当前按全库计算 · 课题已保存 ' + size + '</span>' +
+                barBtn('cohort', '改回队列', '用课题里保存的条件重新计算');
         }
 
         /**
@@ -1488,14 +1647,14 @@
          * 用户会以为「切回全库」坏了。
          *
          * @param slot  容器元素（各页页头那一处）
-         * @param opts  {verb, rerun(filter)：切换口径后重新查询的回调}
+         * @param opts  {rerun(filter)：切换数据范围后重新查询的回调}
          */
         function mountBar(slot, opts) {
             if (!slot) {
                 return '';
             }
             var o = opts || {};
-            var html = barHtml(o);
+            var html = barHtml();
             slot.innerHTML = html;
             slot.hidden = !html;
             if (!html) {

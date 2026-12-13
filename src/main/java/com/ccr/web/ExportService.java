@@ -208,8 +208,14 @@ public class ExportService {
     public void insertAudit(String exportCode, String datasetCode, Proposed meta,
                             String format, String recipient, String purpose,
                             String note, String user, String ip) throws SQLException {
-        try (Connection c = registry.getResearch().getConnection();
-             PreparedStatement ps = c.prepareStatement(
+        try (Connection c = registry.getResearch().getConnection()) {
+            insertAudit(c, exportCode, datasetCode, meta, format, recipient, purpose, note, user, ip);
+        }
+    }
+
+    private void insertAudit(Connection c, String exportCode, String datasetCode, Proposed meta, String format,
+                             String recipient, String purpose, String note, String user, String ip) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement(
                      "INSERT INTO " + db + ".research_export "
                              + "(export_code, dataset_code, table_name, row_count, column_count, "
                              + " file_format, file_size, recipient, purpose, desensitize_note, "
@@ -229,6 +235,100 @@ public class ExportService {
             ps.setTimestamp(12, java.sql.Timestamp.from(Instant.now()));
             ps.executeUpdate();
         }
+    }
+
+    record Tab(String code, String name, String title, String table, List<String> fields, List<String> labels) {}
+    record Workbook(String id, Map<String, Prepared> sources, List<Tab> tabs, List<String[]> notes) {}
+
+    Workbook prepareWorkbook(List<String> codes, boolean split, String recipient, String purpose)
+            throws SQLException, IOException {
+        var sources = new LinkedHashMap<String, Prepared>();
+        var tabs = new ArrayList<Tab>();
+        var notes = new ArrayList<String[]>();
+        for (String code : codes) {
+            var source = prepare(code, recipient, purpose);
+            sources.put(code, source);
+            var fields = source.columns();
+            if (fields.stream().anyMatch(f -> !f.matches("[a-zA-Z0-9_]+"))) throw new ExportException("物理列名无效");
+            List<String> labels;
+            try (var c = openConnection()) {
+                labels = BaselineSnapshots.exportHeaders(c, db, code, source.tableName(), fields);
+            }
+            var idColumns = new ArrayList<Integer>();
+            var groups = new LinkedHashMap<String, List<Integer>>();
+            for (int i = 0; i < fields.size(); i++) {
+                String field = fields.get(i).toLowerCase(java.util.Locale.ROOT);
+                if (split && List.of("stay_id_key","subject_id","enrollment_time","main_diagnosis",
+                        "c_age","c_gender","age","gender","in_depart_time").contains(field)) {
+                    idColumns.add(i);
+                } else {
+                    String item = split ? labels.get(i).split(" · ", 2)[0] : source.datasetName();
+                    groups.computeIfAbsent(item, ignored -> new ArrayList<>()).add(i);
+                }
+            }
+            if (groups.isEmpty()) groups.put("患者信息", List.of());
+            for (var group : groups.entrySet()) {
+                var indices = new ArrayList<>(idColumns);
+                indices.addAll(group.getValue());
+                String title = code + " · " + source.datasetName() + (split ? " · " + group.getKey() : "");
+                String name = (tabs.size() + 1) + " " + group.getKey().replaceAll("[^\\p{L}\\p{N} ._-]", "_");
+                if (name.length() > 31) name = name.substring(0, 31);
+                tabs.add(new Tab(code, name, title, source.tableName(), indices.stream().map(fields::get).toList(),
+                        indices.stream().map(labels::get).toList()));
+            }
+            notes.add(new String[]{"数据集", code + " · " + source.datasetName()});
+            notes.addAll(manifestRows(code));
+        }
+        if (tabs.isEmpty() || tabs.size() > 100) throw new ExportException("一次可导出 1 至 100 张工作表，请减少项目");
+        return new Workbook("EX-" + java.util.UUID.randomUUID(), sources, tabs, notes);
+    }
+
+    void auditWorkbook(Workbook book, String recipient, String purpose, String user, String ip) throws SQLException {
+        try (var c = openConnection()) {
+            c.setAutoCommit(false);
+            try {
+                int i = 0;
+                for (var entry : book.sources().entrySet()) {
+                    var source = entry.getValue();
+                    insertAudit(c, book.id() + "-" + (++i), entry.getKey(),
+                            new Proposed(source.tableName(), source.columns()), "xlsx", recipient, purpose,
+                            desensitizeNote(source.columns()), user, ip);
+                }
+                c.commit();
+            } catch (SQLException | RuntimeException e) {
+                c.rollback();
+                throw e;
+            }
+        }
+    }
+
+    Map<String, Long> writeWorkbook(Workbook book, OutputStream out) throws SQLException, IOException {
+        var counts = new LinkedHashMap<String, Long>();
+        var first = book.tabs().getFirst();
+        var names = book.tabs().stream().map(Tab::name).toList();
+        try (var c = openConnection();
+             var writer = new XlsxWriter(out, first.labels(), book.notes(), names, first.title())) {
+            for (var tab : book.tabs()) {
+                if (tab != first) writer.nextSheet(tab.labels(), tab.title());
+                String sql = "SELECT " + String.join(",", tab.fields()) + " FROM " + db + "." + tab.table();
+                if (tab.fields().stream().anyMatch(f -> f.equalsIgnoreCase("stay_id_key"))) sql += " ORDER BY stay_id_key";
+                long rows = 0;
+                try (var ps = c.prepareStatement(sql)) {
+                    ps.setFetchSize(FETCH_SIZE);
+                    try (var rs = ps.executeQuery()) {
+                        while (rs.next()) {
+                            Object[] values = new Object[tab.fields().size()];
+                            for (int i = 0; i < values.length; i++) values[i] = rs.getObject(i + 1);
+                            writer.writeRow(values);
+                            rows++;
+                        }
+                    }
+                }
+                Long previous = counts.putIfAbsent(tab.code(), rows);
+                if (previous != null && previous != rows) throw new SQLException("导出过程中数据集行数发生变化");
+            }
+        }
+        return counts;
     }
 
     /** 审计元数据。与 Prepared 分开，因为 Prepared 未携带数据集编码 */
@@ -266,8 +366,9 @@ public class ExportService {
      *
      * @param datasetCode 数据集编码；为 null 时不写证据注释头（供无 manifest 的旧路径）
      */
-    public long writeCsv(Connection c, String tableName, List<String> columns,
+    public long writeCsv(Connection c, String tableName, List<String> physicalColumns,
                          OutputStream out, String datasetCode) throws SQLException, IOException {
+        var columns = BaselineSnapshots.exportHeaders(c, db, datasetCode, tableName, physicalColumns);
         out.write(UTF8_BOM); // 三字节 UTF-8 BOM：EF BB BF
         if (datasetCode != null) {
             out.write(csvEvidenceHeader(datasetCode).getBytes(StandardCharsets.UTF_8));
@@ -280,7 +381,7 @@ public class ExportService {
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     final ResultSet rr = rs;
-                    out.write(CsvFormatter.row(columns, col -> valueOf(rr, col))
+                    out.write(CsvFormatter.row(physicalColumns, col -> valueOf(rr, col))
                             .getBytes(StandardCharsets.UTF_8));
                     rows++;
                 }
@@ -313,7 +414,8 @@ public class ExportService {
                           OutputStream out, String datasetCode) throws SQLException, IOException {
         long rows = 0;
         List<String[]> notes = datasetCode == null ? List.of() : manifestRows(datasetCode);
-        try (XlsxWriter x = new XlsxWriter(out, columns, notes);
+        var headers = BaselineSnapshots.exportHeaders(c, db, datasetCode, tableName, columns);
+        try (XlsxWriter x = new XlsxWriter(out, headers, notes);
              PreparedStatement ps = c.prepareStatement("SELECT * FROM " + db + "." + tableName)) {
             ps.setFetchSize(FETCH_SIZE);
             try (ResultSet rs = ps.executeQuery()) {

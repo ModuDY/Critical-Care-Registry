@@ -89,6 +89,11 @@ public class VariableService {
      * 这与事实表的统计是两回事 —— 后者才是必须拆开的。
      */
     public Map<String, Object> list() {
+        return list(false);
+    }
+
+    /** 变量中心在浏览器分批渲染，需要完整字典才能搜索和还原已选编码。 */
+    public Map<String, Object> list(boolean complete) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("placeholder", false);
         List<Map<String, Object>> groups = new ArrayList<>();
@@ -126,7 +131,7 @@ public class VariableService {
                 List<Map<String, Object>> list = buckets.computeIfAbsent(module,
                         k -> new ArrayList<>());
                 counts.merge(module, 1L, Long::sum);
-                if (list.size() >= MAX_ITEMS_PER_MODULE) {
+                if (!complete && list.size() >= MAX_ITEMS_PER_MODULE) {
                     continue;
                 }
                 Map<String, Object> row = variableRow(rs);
@@ -174,6 +179,7 @@ public class VariableService {
         String mod = module == null ? "" : module.trim().toLowerCase(java.util.Locale.ROOT);
         String term = query == null ? "" : query.trim();
         Set<String> allowed = new LinkedHashSet<>(VariableDefService.modules());
+        allowed.add("measure");
         if (!allowed.contains(mod)) {
             out.put("error", "未知的数据类型模块：" + mod);
             out.put("items", List.of());
@@ -338,6 +344,8 @@ public class VariableService {
         v.put("code", code);
         v.put("name", rs.getString("item_name"));
         v.put("unit", unit);
+        // 界面别名和展示单位允许覆盖，取数必须使用原始字典单位。
+        v.put("sourceUnit", unit);
         v.put("type", VariableCatalog.valueType(isNumber, unit != null && !unit.isBlank()));
         v.put("referenceRange", VariableCatalog.referenceRange(
                 rs.getString("val_min"), rs.getString("val_max"),

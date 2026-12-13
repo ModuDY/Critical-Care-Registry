@@ -7,6 +7,9 @@ import com.ccr.web.cohort.CohortFilterSql;
 import com.ccr.web.cohort.DerivedSnapshot;
 import com.ccr.web.cohort.ItemFilter;
 import com.ccr.web.cohort.MetricRegistry;
+import com.ccr.web.stats.Table1Plan;
+import com.ccr.web.stats.WideScope;
+import com.ccr.web.stats.Table1Service;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -61,6 +64,8 @@ public class DatasetBuilderService {
     private final DataSourceRegistry registry;
     private final ManifestService manifest;
     private final String db;
+    private final Table1Service tables;
+    private final BaselineSnapshots snapshots;
 
     /**
      * 通知引擎。可空（setter 注入）：数据集构建与通知是两件事，
@@ -75,9 +80,17 @@ public class DatasetBuilderService {
 
     public DatasetBuilderService(DataSourceRegistry registry, DataSourceProperties props,
                                  ManifestService manifest) {
+        this(registry, props, manifest, new Table1Service(registry, props));
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public DatasetBuilderService(DataSourceRegistry registry, DataSourceProperties props,
+                                 ManifestService manifest, Table1Service tables) {
         this.registry = registry;
         this.manifest = manifest;
         this.db = props.getResearch().getSchemas().getResearch();
+        this.tables = tables;
+        this.snapshots = new BaselineSnapshots(db, manifest, tables);
     }
 
     /**
@@ -118,7 +131,59 @@ public class DatasetBuilderService {
     public Map<String, Object> build(String datasetName, String projectCode,
                                      CohortFilter filter, String description,
                                      String projectBatch) {
-        Map<String, Object> m = new LinkedHashMap<>();
+        return build(datasetName, projectCode, filter, description, projectBatch, null);
+    }
+
+    record FreezeRequest(List<?> keys, String group, String expected, String actor,
+                         List<?> rules, String previewKey, WideScope scope) {
+        FreezeRequest(List<?> keys, String group, String expected, String actor, List<?> rules, String previewKey) {
+            this(keys, group, expected, actor, rules, previewKey, WideScope.DEFAULT);
+        }
+        FreezeRequest(List<?> keys, String group, String expected, String actor) {
+            this(keys, group, expected, actor, List.of(), null);
+        }
+    }
+
+    private String previewKey(CohortFilter filter, Table1Plan plan, String batch, String project, WideScope scope) {
+        return ManifestService.sha256("wide-v1\n" + project + "\n" + batch + "\n" + filterJson(filter)
+                + "\n" + scope.definition() + "\n" + plan.columns().stream().map(v -> v.key()).toList());
+    }
+
+    Map<String, Object> previewWide(CohortFilter filter, String project, String projectBatch, List<?> keys, List<?> rules) {
+        return previewWide(filter, project, projectBatch, keys, rules, WideScope.DEFAULT, 1, 20);
+    }
+
+    Map<String, Object> previewWide(CohortFilter filter, String project, String projectBatch, List<?> keys, List<?> rules,
+                                    WideScope scope, int page, int size) {
+        return queryWide(filter, project, projectBatch, keys, rules, scope, page, size, "", null, null);
+    }
+
+    Map<String, Object> queryWide(CohortFilter filter, String project, String projectBatch, List<?> keys, List<?> rules,
+                                  WideScope scope, int page, int size, String diagnosis, Map<?, ?> chart, String expectedKey) {
+        if (batchFormatError(projectBatch) != null) return fail("课题批次无效，请核对队列");
+        try (Connection c = registry.getResearch().getConnection()) {
+            String batch = projectBatch;
+            if (batch != null && !batch.isBlank()) {
+                if (!DerivedSnapshot.missingFor(c, db, batch).isEmpty()) return fail("课题批次不完整，请核对队列");
+            } else {
+                batch = DerivedSnapshot.resolve(c, db);
+                if (batch == null || batch.isBlank()) return fail("缺少完整的派生批次，请核对队列");
+            }
+            Table1Plan plan = tables.outputPlan(c, keys, "", project, rules, scope);
+            String key = previewKey(filter, plan, batch, project, scope);
+            if ((chart != null || !diagnosis.isEmpty()) && !key.equals(expectedKey)) return fail("查询条件或批次已变化，请重新预览");
+            if (chart != null) return tables.chartWide(c, filter, batch, plan, chart);
+            var data = new LinkedHashMap<>(tables.previewWide(c, filter, batch, plan, page, size, diagnosis));
+            data.put("previewKey", key);
+            return data;
+        } catch (SQLException e) {
+            log.warn("宽表预览失败", e);
+            return fail("宽表预览失败，请缩小范围并核对数据来源");
+        }
+    }
+
+    Map<String, Object> build(String datasetName, String projectCode, CohortFilter filter,
+                              String description, String projectBatch, FreezeRequest freeze) {
 
         String name = datasetName == null ? null : datasetName.trim();
         if (name == null || name.isEmpty()) {
@@ -140,7 +205,7 @@ public class DatasetBuilderService {
         // lower_case_table_names 不一致时会把中文名折叠得面目全非，
         // 而 DM8 的标识符规则又完全不同。用 code 而非 name 做表名是唯一稳的选择。
         String code = nextDatasetCode();
-        String tableName = "research_ds_" + code.replace("-", "").toLowerCase()
+        String tableName = (freeze == null ? "research_ds_" : "research_ds_t1_") + code.replace("-", "").toLowerCase()
                 + "_" + LocalDateTime.now().format(TABLE_SUFFIX);
         // 表名要参与 DDL，必须自己先校验：它由本方法生成而非外部输入，
         // 但一旦有人把逻辑改成「让用户填表名」，这里是最后一道闸
@@ -151,6 +216,7 @@ public class DatasetBuilderService {
         String filterJson = filterJson(filter);
 
         try (Connection c = registry.getResearch().getConnection()) {
+            Table1Plan plan = freeze == null ? null : tables.outputPlan(c, freeze.keys(), freeze.group(), projectCode, freeze.rules(), freeze.scope());
             boolean mysql = QueryDialect.isMysql(c);
             // 【批次只解析这一次，之后一律用这个值】
             // 宽表的每一列、筛选条件、以及随后写进 research_dataset / manifest 的
@@ -174,10 +240,27 @@ public class DatasetBuilderService {
                 batch = DerivedSnapshot.resolve(c, db);
                 batchSource = batch == null ? "none" : "derived";
             }
+            if (plan != null) {
+                if (freeze.previewKey() != null && !freeze.previewKey().equals(previewKey(filter, plan, batch, projectCode, freeze.scope()))) {
+                    return fail("列、条件或批次已变化，请重新预览后再生成宽表");
+                }
+                if (batch == null || batch.isBlank()) {
+                    return fail("缺少公共派生批次，无法冻结基线表");
+                }
+                try {
+                    BaselineSnapshots.checkSchema(c, db);
+                } catch (SQLException e) {
+                    return fail("快照表不可用，请核对 053_baseline_snapshot.sql 和数据库权限");
+                }
+            }
             CohortFilterSql.Compiled where = CohortFilterSql.compile(filter, db, mysql, batch);
 
             // 条件与课题快照是否同一组：现在说，比出包那一刻再拦便宜一个数量级
             String scopeWarning = projectScopeWarning(c, projectCode, filter);
+
+            if (freeze != null && freeze.expected() != null && scopeWarning != null) {
+                return fail("课题队列条件已变化，请刷新后复核再冻结");
+            }
 
             // 先登记为 building，成功后再改 ready。倒过来不行：
             // 若建表成功但登记失败，库里会多一张没人知道的表。
@@ -185,19 +268,30 @@ public class DatasetBuilderService {
                     description, "building", batch);
 
             try {
-                createWideTable(c, tableName, where, mysql, batch);
+                String select = plan == null ? wideSelect(where, mysql, batch)
+                        : tables.wideSelect(mysql, where, batch, plan);
+                List<Object> params = plan == null ? where.params() : plan.bindParams(where.params());
+                createWideTable(c, tableName, params, select);
                 long rows = countRows(c, tableName);
-                int cols = countColumns(c, tableName);
-
-                markReady(c, code, rows, cols);
-
-                // 快照 manifest 必须紧跟 markReady：此时宽表已存在、行数已确定，
-                // 哈希才有对象可算。提前调用等于对一张还不存在的表取指纹。
-                //
-                // 【证据缺失不得使构建失败】record() 内部吞掉 SQL 异常：
-                // 数据集已经建好，因为「自证材料」取不到就报失败，等于让研究者
-                // 无法使用数据。缺失会挂在数据集的 evidence_status 上，导出可见。
-                recordManifest(c, code, tableName, filterJson, where, batch);
+                int cols;
+                if (plan == null) {
+                    cols = countColumns(c, tableName);
+                    markReady(c, code, rows, cols);
+                    recordManifest(c, code, tableName, filterJson, where, batch);
+                } else {
+                    // 只在宽表、清单与汇总结果全部落盘后开放预览、导出与回放。
+                    if (rows < 1 || rows > Table1Service.MAX_ROWS) {
+                        throw new IllegalStateException("冻结版本须包含 1 至 " + Table1Service.MAX_ROWS + " 行，请调整队列");
+                    }
+                    if (!freeze.scope().selected().isEmpty() && rows != freeze.scope().selected().size()) {
+                        throw new IllegalStateException("勾选的记录已变化，请重新查询");
+                    }
+                    var columns = snapshots.columns(c, tableName);
+                    cols = columns.size();
+                    manifest.record(c, code, tableName, filterJson, where, columns, "web", batch);
+                    snapshots.save(c, code, tableName, plan, freeze, filter, batch, rows);
+                    markReady(c, code, rows, cols);
+                }
 
                 // 数据集就绪 → 通知课题成员。
                 // 【为什么在这里】此刻宽表已存在、行数已确定，通知里说的"共 N 行"
@@ -227,6 +321,7 @@ public class DatasetBuilderService {
 
                 Map<String, Object> ok = new LinkedHashMap<>();
                 ok.put("datasetCode", code);
+                ok.put("frozenBaseline", plan != null);
                 ok.put("tableName", tableName);
                 ok.put("rowCount", rows);
                 ok.put("columnCount", cols);
@@ -249,9 +344,13 @@ public class DatasetBuilderService {
                         + "条件可能过严，或对应数据尚未装载。"
                         : "已生成宽表，可在数据集列表下载或直接查询。");
                 return ok;
-            } catch (SQLException e) {
+            } catch (IllegalStateException e) {
+                markFailed(c, code, e.getMessage());
+                return fail("版本 " + code + " 构建失败：" + e.getMessage());
+            } catch (RuntimeException | SQLException e) {
                 markFailed(c, code, e.toString());
                 log.error("构建数据集失败: code={}, table={}", code, tableName, e);
+                if (plan != null) return fail("版本 " + code + " 冻结失败，请核对建表权限和快照清单");
                 return fail("构建失败：" + e.getMessage()
                         + "（已登记的记录标记为失败，重建会生成新表名，不会覆盖旧数据）");
             }
@@ -421,19 +520,22 @@ public class DatasetBuilderService {
      * 患者号，只有 HMAC 后的 {@code patient_hash}。这是本方案的天然优势 ——
      * 宽表从设计上就拿不到明文标识。
      */
+    public Map<String, Object> frozenBaseline(String code) {
+        try (Connection c = registry.getResearch().getConnection()) {
+            return snapshots.read(c, code);
+        } catch (IllegalStateException e) {
+            return fail(e.getMessage());
+        } catch (SQLException | RuntimeException e) {
+            log.warn("读取冻结基线表失败：{}", code, e);
+            return fail("无法读取或校验冻结版本，请核对快照表和宽表");
+        }
+    }
+
     private void createWideTable(Connection c, String tableName,
-                                 CohortFilterSql.Compiled where, boolean mysql, String batch)
-            throws SQLException {
-        String from = " FROM " + db + ".dim_stay s"
-                + " LEFT JOIN " + db + ".dim_patient p ON p.id = s.patient_id"
-                + " WHERE s.del_flag = '0'"
-                + (where.hasWhere() ? " AND (" + where.whereClause() + ")" : "");
-
-        String ddl = "CREATE TABLE " + db + "." + tableName + " AS "
-                + wideSelect(where, mysql, batch);
-
+                                 List<Object> params, String select) throws SQLException {
+        String ddl = "CREATE TABLE " + db + "." + tableName + " AS " + select;
         try (PreparedStatement ps = c.prepareStatement(ddl)) {
-            bindAll(ps, where.params());
+            bindAll(ps, params);
             ps.execute();
         }
     }
@@ -712,6 +814,10 @@ public class DatasetBuilderService {
      * filter_json 无法再解析，「复现」就落空了。
      */
     static String filterJson(CohortFilter f) {
+        return filterJson(f, false);
+    }
+
+    private static String filterJson(CohortFilter f, boolean nested) {
         List<String> kv = new ArrayList<>();
         put(kv, "keyword", f.keyword());
         put(kv, "ageMin", f.ageMin());
@@ -740,21 +846,32 @@ public class DatasetBuilderService {
         if (f.onlyDeceased()) {
             kv.add("\"onlyDeceased\":true");
         }
-        put(kv, "sortBy", f.sortBy());
-        kv.add("\"sortDesc\":" + f.sortDesc());
+        if (!nested) {
+            put(kv, "sortBy", f.sortBy());
+            kv.add("\"sortDesc\":" + f.sortDesc());
+        }
         put(kv, "drugKeyword", f.drugKeyword());
         putStrings(kv, "diagnosisKeywords", f.diagnosisKeywords());
+        putStrings(kv, "excludedDiagnosisKeywords", f.excludedDiagnosisKeywords());
         // MatchMode 是唯一写 name() 的枚举：parser 侧按 name 反查，见方法注释
-        put(kv, "diagnosisMode", f.diagnosisMode().name());
+        if (!nested) put(kv, "diagnosisMode", f.diagnosisMode().name());
         putItems(kv, "observations", f.observations());
-        put(kv, "observationMatch", f.observationMatch().name());
+        if (!nested) put(kv, "observationMatch", f.observationMatch().name());
         putItems(kv, "labs", f.labs());
-        put(kv, "labMatch", f.labMatch().name());
+        if (!nested) put(kv, "labMatch", f.labMatch().name());
         // 分析单位与索引病例：必须 wire()，见方法注释。
         // 缺省值（stay / none）也照写 —— 它是一个已作出的口径声明，
         // 而「没写」与「写了默认」在证据文本里应当是同一个字节序列。
-        kv.add("\"analysisUnit\":\"" + esc(f.analysisUnit().wire()) + "\"");
-        kv.add("\"indexCase\":\"" + esc(f.indexCase().wire()) + "\"");
+        if (!nested) {
+            kv.add("\"analysisUnit\":\"" + esc(f.analysisUnit().wire()) + "\"");
+            kv.add("\"indexCase\":\"" + esc(f.indexCase().wire()) + "\"");
+        }
+        if (f.logicGroup() != null) {
+            var group = f.logicGroup();
+            var rules = group.rules().stream().map(rule -> filterJson(rule, true)).toList();
+            kv.add("\"logicGroup\":{\"mode\":\"" + group.mode().name()
+                    + "\",\"rules\":[" + String.join(",", rules) + "]}");
+        }
         return "{" + String.join(",", kv) + "}";
     }
 
@@ -908,7 +1025,7 @@ public class DatasetBuilderService {
         try (Connection c = registry.getResearch().getConnection();
              PreparedStatement ps = c.prepareStatement(
                      "SELECT table_name FROM " + db + ".research_dataset "
-                     + "WHERE dataset_code = ? AND del_flag = '0'")) {
+                     + "WHERE dataset_code = ? AND del_flag = '0' AND build_status <> 'building'")) {
             ps.setString(1, code);
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) {
@@ -995,7 +1112,7 @@ public class DatasetBuilderService {
         try (Connection c = registry.getResearch().getConnection();
              PreparedStatement ps = c.prepareStatement(
                      "SELECT table_name FROM " + db + ".research_dataset "
-                     + "WHERE dataset_code = ? AND del_flag = '0'")) {
+                     + "WHERE dataset_code = ? AND del_flag = '0' AND build_status = 'ready'")) {
             ps.setString(1, code);
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) {

@@ -49,7 +49,8 @@ public class Table1Controller {
     public Map<String, Object> table1(@RequestParam(defaultValue = "") String q,
                                       @RequestParam(defaultValue = "") String filter,
                                       @RequestParam(defaultValue = "") String groupBy,
-                                      @RequestParam(defaultValue = "") String projectCode) {
+                                      @RequestParam(defaultValue = "") String projectCode,
+                                      @RequestParam(required = false) String variables) {
         try {
             CohortFilter parsed = CohortFilterParser.parse(filter);
             // 批次只从课题行取，绝不接受页面手填：一个手填的批号能造出一份
@@ -60,6 +61,9 @@ public class Table1Controller {
             // 退让路径，不是默认路径。前端只在「按课题快照算」时才会带 projectCode。
             String batch = projectCode == null || projectCode.isBlank()
                     ? null : projects.cohortBatchOf(projectCode);
+            if (variables != null) {
+                return service.build(parsed.withKeyword(q), groupBy, batch, List.of(variables.split(",", -1)), projectCode);
+            }
             return service.build(parsed.withKeyword(q), groupBy.isBlank() ? null : groupBy, batch);
         } catch (CohortFilterParser.InvalidFilterException e) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
@@ -102,31 +106,35 @@ public class Table1Controller {
      * 若让前端从 table1 的 rows 反推，空队列时就渲染不出任何东西。
      */
     @GetMapping("/table1/variables")
-    public Map<String, Object> variables() {
+    public Map<String, Object> variables(@RequestParam(defaultValue = "") String projectCode) {
         Map<String, Object> m = new LinkedHashMap<>();
         List<Map<String, Object>> out = new java.util.ArrayList<>();
-        for (String group : Table1Variables.orderedGroups()) {
-            Map<String, Object> g = new LinkedHashMap<>();
-            g.put("group", group);
-            List<Map<String, Object>> vs = new java.util.ArrayList<>();
-            for (Table1Variables.Variable v : Table1Variables.byGroup(group)) {
-                Map<String, Object> o = new LinkedHashMap<>();
-                o.put("key", v.key());
-                o.put("label", v.label());
-                o.put("kind", v.kind().name().toLowerCase());
-                o.put("unit", v.unit());
-                o.put("note", v.note());
-                vs.add(o);
+        int total = Table1Variables.all().size();
+        try {
+            var project = service.projectVariables(projectCode);
+            if (!project.isEmpty()) {
+                out.add(variableGroup("课题变量", project));
+                total += project.size();
             }
-            g.put("variables", vs);
-            out.add(g);
+        } catch (IllegalArgumentException e) {
+            m.put("projectWarning", e.getMessage());
+        }
+        for (String group : Table1Variables.orderedGroups()) {
+            out.add(variableGroup(group, Table1Variables.byGroup(group)));
         }
         m.put("groups", out);
-        m.put("total", Table1Variables.all().size());
-        // 被排除的分组变量行：前端据此提前预留「少一行」的位置，
-        // 而不是等拿到 table1 的 rows 才发现数量和骨架对不上
-        m.put("note", "含 " + Table1Variables.all().size() + " 个已登记变量。"
-                + "指定 groupBy 时，该分组变量自身不重复成行（其分布见分组列标题）。");
+        m.put("freezeAvailable", service.freezeAvailable());
+        m.put("total", total);
+        m.put("note", "含 " + total + " 个已登记变量。分组变量自身不重复成行。");
+        return m;
+    }
+
+    private static Map<String, Object> variableGroup(String label, List<Table1Variables.Variable> variables) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("group", label);
+        m.put("variables", variables.stream().map(v -> Map.of(
+                "key", v.key(), "label", v.label(), "unit", v.unit(), "note", v.note(),
+                "kind", v.kind().name().toLowerCase())).toList());
         return m;
     }
 }

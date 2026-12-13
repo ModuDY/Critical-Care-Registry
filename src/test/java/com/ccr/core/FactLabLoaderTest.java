@@ -73,6 +73,52 @@ class FactLabLoaderTest {
         verify(f.insert, never()).addBatch();
     }
 
+    @Test
+    @DisplayName("首次跨批消费只清理当前任务残留，保留历史事实和未关联的有效检验")
+    void firstConsumptionPreservesOtherBatches() throws Exception {
+        var ds = new org.h2.jdbcx.JdbcDataSource();
+        ds.setURL("jdbc:h2:mem:" + java.util.UUID.randomUUID() + ";MODE=MySQL");
+        try (var c = ds.getConnection(); var st = c.createStatement()) {
+            st.execute("CREATE TABLE job_etl_watermark(task_code VARCHAR,src_table VARCHAR,watermark VARCHAR,"
+                    + "watermark_type VARCHAR,loaded_count BIGINT,del_flag CHAR,create_time TIMESTAMP,update_time TIMESTAMP)");
+            st.execute("CREATE TABLE job_etl_checkpoint(task_code VARCHAR,load_batch VARCHAR,watermark VARCHAR,"
+                    + "loaded_count BIGINT,del_flag CHAR,create_time TIMESTAMP,update_time TIMESTAMP)");
+            st.execute("CREATE TABLE stg_patient_info_lis_item(id BIGINT,load_batch VARCHAR,src_record_id VARCHAR,"
+                    + "in_hospital_serial_no VARCHAR,lis_item_code VARCHAR,lis_item_result VARCHAR,"
+                    + "lis_item_unit VARCHAR,check_time TIMESTAMP,src_del_flag CHAR)");
+            st.execute("INSERT INTO stg_patient_info_lis_item VALUES"
+                    + "(1,'20260101@s0','new','known','L','5','unit','2026-01-01','0'),"
+                    + "(2,'20260102@s1','filtered','unknown','L','5','unit','2026-01-02','0'),"
+                    + "(3,'20260102@s2','inactive','known','X','5','unit','2026-01-02','0')");
+            st.execute("CREATE TABLE map_encounter(in_hospital_serial_no VARCHAR,patient_id INT,match_status VARCHAR,del_flag CHAR)");
+            st.execute("INSERT INTO map_encounter VALUES('known',1,'matched','0')");
+            st.execute("CREATE TABLE dim_encounter(id INT,in_hospital_serial_no VARCHAR,patient_id INT,del_flag CHAR)");
+            st.execute("INSERT INTO dim_encounter VALUES(2,'known',1,'0')");
+            st.execute("CREATE TABLE dim_item(item_code VARCHAR,id INT,source_module VARCHAR,del_flag CHAR)");
+            st.execute("INSERT INTO dim_item VALUES('L',3,'lab','0'),('X',4,'lab','1')");
+            st.execute("CREATE TABLE fact_lab(patient_id INT,encounter_id INT,item_id INT,check_time TIMESTAMP,"
+                    + "store_time TIMESTAMP,item_value DECIMAL,item_json_value VARCHAR,item_unit VARCHAR,raw_value VARCHAR,"
+                    + "comparator VARCHAR,parse_status VARCHAR,lis_item_code VARCHAR,source_type VARCHAR,del_flag CHAR,"
+                    + "src_record_id VARCHAR,load_batch VARCHAR)");
+            st.execute("INSERT INTO fact_lab(src_record_id,load_batch) VALUES('history','20260101'),('partial','20260102')");
+            var loader = new FactLabLoader(() -> ds, "PUBLIC", true);
+            var rec = loader.load("20260102");
+            assertTrue(rec.balanced());
+            assertEquals(1, rec.loadedCount());
+            assertEquals(2, rec.filteredCount());
+            assertEquals(0, loader.load("20260102").loadedCount());
+            try (var rs = st.executeQuery("SELECT src_record_id,load_batch FROM fact_lab ORDER BY load_batch")) {
+                assertTrue(rs.next());
+                assertEquals("history", rs.getString(1));
+                assertEquals("20260101", rs.getString(2));
+                assertTrue(rs.next());
+                assertEquals("new", rs.getString(1));
+                assertEquals("20260102", rs.getString(2));
+                assertFalse(rs.next());
+            }
+        }
+    }
+
     /** 小型 JDBC 替身：验证 SQL 流程，不冒充真实数据库兼容性或性能测试。 */
     /**
      * SQL 里的 {@code load_batch} 谓词是不是「区间」——识别两种正确写法。

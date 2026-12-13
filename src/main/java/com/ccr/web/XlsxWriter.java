@@ -39,7 +39,10 @@ public final class XlsxWriter implements AutoCloseable {
     private static final int MAX_COLS = 16_384;
 
     private final ZipOutputStream zip;
-    private final List<String> columns;
+    private List<String> columns;
+    private final List<String> sheetNames;
+    private int sheetIndex;
+    private String merges = "";
     /**
      * 「数据说明」sheet 的内容：每行是 {标签, 值}。
      *
@@ -60,6 +63,11 @@ public final class XlsxWriter implements AutoCloseable {
 
     public XlsxWriter(OutputStream out, List<String> columns, List<String[]> notes)
             throws IOException {
+        this(out, columns, notes, List.of("数据"), null);
+    }
+
+    XlsxWriter(OutputStream out, List<String> columns, List<String[]> notes, List<String> names, String heading)
+            throws IOException {
         if (columns == null || columns.isEmpty()) {
             throw new IllegalArgumentException("列不能为空");
         }
@@ -67,12 +75,12 @@ public final class XlsxWriter implements AutoCloseable {
             throw new IllegalArgumentException("列数 " + columns.size()
                     + " 超过 Excel 上限 " + MAX_COLS + "，请改用 CSV");
         }
-        this.columns = List.copyOf(columns);
+        this.sheetNames = List.copyOf(names);
         this.notes = notes == null ? List.of() : List.copyOf(notes);
         this.zip = new ZipOutputStream(out);
         this.zip.setLevel(6);
         writePackageSkeleton();
-        writeHeaderRow();
+        openSheet(columns, heading);
     }
 
     /**
@@ -85,7 +93,7 @@ public final class XlsxWriter implements AutoCloseable {
             throw new IllegalArgumentException("行宽与表头不一致：期望 "
                     + columns.size() + "，实际 " + (values == null ? 0 : values.length));
         }
-        if (rowIndex + 1 > MAX_ROWS) {
+        if (rowIndex + 2 > MAX_ROWS) {
             throw new IllegalStateException("数据超过 Excel 上限 " + MAX_ROWS
                     + " 行，请改用 CSV 导出（CSV 无行数上限）");
         }
@@ -188,9 +196,9 @@ public final class XlsxWriter implements AutoCloseable {
     }
 
     private void writeHeaderRow() throws IOException {
-        StringBuilder sb = new StringBuilder("<row r=\"1\">");
+        StringBuilder sb = new StringBuilder("<row r=\"" + (rowIndex + 1) + "\">");
         for (int i = 0; i < columns.size(); i++) {
-            sb.append("<c r=\"").append(colName(i)).append("1\" t=\"inlineStr\">")
+            sb.append("<c r=\"").append(colName(i)).append(rowIndex + 1).append("\" t=\"inlineStr\">")
                     .append("<is><t xml:space=\"preserve\">")
                     .append(xmlEscape(columns.get(i))).append("</t></is></c>");
         }
@@ -208,19 +216,29 @@ public final class XlsxWriter implements AutoCloseable {
      * 内容为空都会被 Excel 判为损坏。
      */
     private void writePackageSkeleton() throws IOException {
-        boolean hasNotes = !notes.isEmpty();
+        var names = new java.util.ArrayList<>(sheetNames);
+        if (!notes.isEmpty()) names.add("数据说明");
+        var types = new StringBuilder();
+        var sheets = new StringBuilder();
+        var relationships = new StringBuilder();
+        for (int i = 1; i <= names.size(); i++) {
+            String rid = "rId" + (i == 1 ? 1 : i + 1);
+            String path = "worksheets/sheet" + i + ".xml";
+            types.append("<Override PartName=\"/xl/").append(path)
+                    .append("\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>");
+            sheets.append("<sheet name=\"").append(xmlEscape(names.get(i - 1))).append("\" sheetId=\"")
+                    .append(i).append("\" r:id=\"").append(rid).append("\"/>");
+            relationships.append("<Relationship Id=\"").append(rid)
+                    .append("\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"")
+                    .append(path).append("\"/>");
+        }
         entry("[Content_Types].xml", """
                 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
                 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
                   <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
                   <Default Extension="xml" ContentType="application/xml"/>
                   <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
-                  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
-                """
-                + (hasNotes ? """
-                  <Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
-                """ : "")
-                + """
+                """ + types + """
                   <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
                 </Types>
                 """);
@@ -236,15 +254,8 @@ public final class XlsxWriter implements AutoCloseable {
                 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
                 <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
                           xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
-                  <sheets><sheet name="数据" sheetId="1" r:id="rId1"/>
-                """
-                // 「说明」放第二个 sheet 且置于数据之前可见的位置不可行（顺序即 tab 顺序），
-                // 故仍在数据之后；但名称用「数据说明」而非「说明」，
-                // 让使用者在 tab 栏上就能看出这是关于数据的证据
-                + (hasNotes ? """
-                    <sheet name="数据说明" sheetId="2" r:id="rId3"/>
-                """ : "")
-                + """
+                  <sheets>
+                """ + sheets + """
                   </sheets>
                 </workbook>
                 """);
@@ -252,13 +263,8 @@ public final class XlsxWriter implements AutoCloseable {
         entry("xl/_rels/workbook.xml.rels", """
                 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
                 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-                  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
                   <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
-                """
-                + (hasNotes ? """
-                  <Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>
-                """ : "")
-                + """
+                """ + relationships + """
                 </Relationships>
                 """);
 
@@ -275,14 +281,40 @@ public final class XlsxWriter implements AutoCloseable {
                 </styleSheet>
                 """);
 
-        // sheet1.xml 的头部在这里打开，数据行持续追加，close() 时收尾
-        ZipEntry sheet = new ZipEntry("xl/worksheets/sheet1.xml");
-        zip.putNextEntry(sheet);
-        zip.write("""
+    }
+
+    void nextSheet(List<String> headers, String heading) throws IOException {
+        finishSheet();
+        openSheet(headers, heading);
+    }
+
+    private void openSheet(List<String> headers, String heading) throws IOException {
+        if (++sheetIndex > sheetNames.size() || headers.isEmpty() || headers.size() > MAX_COLS) {
+            throw new IllegalArgumentException("工作表数量或列数无效");
+        }
+        columns = List.copyOf(headers);
+        rowIndex = 0;
+        merges = "";
+        zip.putNextEntry(new ZipEntry("xl/worksheets/sheet" + sheetIndex + ".xml"));
+        zip.write(("""
                 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
                 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-                  <sheetData>
-                """.getBytes(StandardCharsets.UTF_8));
+                """ + "<cols><col min=\"1\" max=\"" + columns.size()
+                + "\" width=\"22\" customWidth=\"1\"/></cols><sheetData>").getBytes(StandardCharsets.UTF_8));
+        if (heading != null) {
+            var title = new Object[headers.size()];
+            title[0] = heading;
+            writeRow(title);
+            if (headers.size() > 1) {
+                merges = "<mergeCells count=\"1\"><mergeCell ref=\"A1:" + colName(headers.size() - 1) + "1\"/></mergeCells>";
+            }
+        }
+        writeHeaderRow();
+    }
+
+    private void finishSheet() throws IOException {
+        zip.write(("</sheetData>" + merges + "</worksheet>").getBytes(StandardCharsets.UTF_8));
+        zip.closeEntry();
     }
 
     private void entry(String name, String content) throws IOException {
@@ -306,8 +338,7 @@ public final class XlsxWriter implements AutoCloseable {
         }
         finished = true;
         try {
-            zip.write("</sheetData></worksheet>".getBytes(StandardCharsets.UTF_8));
-            zip.closeEntry();
+            finishSheet();
             // 说明 sheet 必须在 sheet1 关闭之后写：ZIP 是顺序流，
             // 先关 sheet1 再开 sheet2 才能保证条目顺序与内容类型声明一致
             if (!notes.isEmpty()) {
@@ -327,7 +358,7 @@ public final class XlsxWriter implements AutoCloseable {
      * 任何需要点击/计算的呈现方式都会削弱这一点。
      */
     private void writeNotesSheet() throws IOException {
-        ZipEntry sheet2 = new ZipEntry("xl/worksheets/sheet2.xml");
+        ZipEntry sheet2 = new ZipEntry("xl/worksheets/sheet" + (sheetNames.size() + 1) + ".xml");
         zip.putNextEntry(sheet2);
         StringBuilder sb = new StringBuilder();
         sb.append("""

@@ -1208,6 +1208,8 @@ for (const dialect of ['mysql', 'dm']) {
     // （该取值 0 行）—— 下一个人会照着旧注释把写死字符串的 bug 装回来。
     // 不建表，故不进 KEY_TABLES。
     '052_diag_primary_semantics.sql',
+    '053_baseline_snapshot.sql',
+    '054_study_examples.sql',
   ];
   const miss = expected.filter((f) => !files.includes(f));
   if (miss.length) die(`sql/${dialect} 缺脚本: ${miss.join(', ')}`);

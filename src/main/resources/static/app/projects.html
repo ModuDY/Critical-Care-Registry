@@ -5,22 +5,21 @@
     <meta name="color-scheme" content="dark">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <!-- 首帧底色兜底：app.css 未到达时，浏览器要能凭这一条把画布直接画成品牌深色。
-         位置必须在 <link rel=stylesheet> 之前。颜色写死为字面量 #0B1118：
+         位置必须在 <link rel=stylesheet> 之前。颜色写死为字面量 #19191B：
          :root{--canvas} 定义在 app.css 里，文件没到时变量根本不存在，写 var() 无意义。
          改色时须同步 app.css 的 --canvas 与此处全部页面，tools/check-inline-canvas.js 会拦住不一致。 -->
-    <style>html{background-color:#0B1118;color-scheme:dark}</style>
-    <title>科研课题 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=7.2">
+    <style>html{background-color:#19191B;color-scheme:dark}</style>
+    <title>我的课题 · 重症科研数据平台</title>
+    <link rel="stylesheet" href="/css/app.css?v=7.11">
+    <script src="/js/app.js?v=7.12"></script>
 </head>
 <body>
 
 <div class="shell">
     <main class="main">
-        <div class="page-head">
+        <div class="page-head" id="projectHeading">
             <div>
-                <div class="eyebrow">研究管理</div>
-                <h1 class="page-title">科研课题</h1>
-                <p class="page-desc">课题进度与阶段管理。</p>
+                <h1 class="page-title">我的课题</h1>
             </div>
             <div class="page-actions">
                 <!-- 里程碑扫描：接口限 ADMIN，故按钮也只对管理员出现。
@@ -30,7 +29,7 @@
                 <select id="projectTagFilter" title="按主题标签筛选课题">
                     <option value="">全部主题标签</option>
                 </select>
-                <button class="btn btn-primary" id="newBtn" type="button">新建课题</button>
+                <button class="btn btn-primary" id="newBtn" type="button" hidden>新建课题</button>
             </div>
         </div>
 
@@ -41,14 +40,11 @@
              这一块由脚本按 rows.length === 0 控制显隐，静态 HTML 默认隐藏，
              避免加载瞬间闪一下「你还没有课题」。 -->
         <div class="card" id="firstRun" hidden style="margin-top:24px">
-            <h2 class="card-title">先从一条路径开始</h2>
-            <p class="page-desc" style="margin:0 0 12px">
-                路径上的每一步都归属一个课题。没有课题，队列筛完也存不回来，
-                下游页面也不知道分母是谁。名字可以先随便取，后面能改。
-            </p>
+            <h2 class="card-title">还没有课题</h2>
+            <p class="page-desc" id="firstRunHint">创建课题后，工作台会引导你完成从选题到导出的研究流程。</p>
             <div class="acts">
-                <a class="btn primary" href="/app/guide">看七步路径</a>
-                <button class="btn" type="button" id="firstRunNew">直接新建课题</button>
+                <button class="btn btn-primary" type="button" id="firstRunNew" hidden>新建第一个课题</button>
+                <a class="btn" href="/app/guide">查看使用指南</a>
             </div>
         </div>
 
@@ -57,16 +53,22 @@
              最想看的就是那句「有 N 条没能送达」。 -->
         <div id="scanNote"></div>
 
-        <div class="kpis" id="kpis"></div>
-        <div id="kpiNote"></div>
+        <details id="projectStats">
+            <summary>查看课题统计</summary>
+            <div class="kpis" id="kpis"></div>
+            <div id="kpiNote"></div>
+        </details>
 
-        <section class="card" id="formCard" hidden style="margin-top:40px">
+        <section class="card" id="formCard" hidden>
             <h2 class="card-title" id="formTitle">新建课题</h2>
-            <form id="projectForm" class="fgrid">
-                <div class="field w6">
+            <form id="projectForm">
+                <div class="field">
                     <label for="pName">课题名称 <span class="req">*</span></label>
-                    <input id="pName" type="text" maxlength="255" placeholder="如：脓毒症早期乳酸清除率与预后">
+                    <input id="pName" type="text" maxlength="255" required placeholder="如：脓毒症早期乳酸清除率与预后">
                 </div>
+                <details id="projectOptional">
+                    <summary>补充课题信息（选填）</summary>
+                    <div class="fgrid">
                 <div class="field">
                     <label for="pOwner">负责人</label>
                     <input id="pOwner" type="text" maxlength="64" placeholder="姓名">
@@ -84,7 +86,7 @@
                 <div class="field">
                     <!-- 这个数只能自己填，也只被自己参考。列表里的「已确认 n/5 步」
                          才是判据（每步要留一行证据），两者不要混起来读。 -->
-                    <label for="pProgress">自报进度（%）<span class="label-note">不作判据</span></label>
+                    <label for="pProgress">自报进度（%）</label>
                     <input id="pProgress" type="number" min="0" max="100" step="1" value="0">
                 </div>
                 <div class="field">
@@ -95,15 +97,17 @@
                     <label for="pDesc">课题说明</label>
                     <input id="pDesc" type="text" maxlength="2000" placeholder="研究目的、入排标准要点">
                 </div>
+                    </div>
+                </details>
                 <div class="acts">
-                    <button class="btn" type="submit" id="saveBtn">保 存</button>
-                    <button class="btn" type="button" id="cancelBtn">取 消</button>
+                    <button class="btn btn-primary" type="submit" id="saveBtn">创建并进入工作台</button>
+                    <button class="btn" type="button" id="cancelBtn">取消</button>
                 </div>
             </form>
             <div id="formError" class="filter-error" hidden></div>
         </section>
 
-        <section class="card">
+        <section class="card" id="projectList">
             <h2 class="card-title">
                 课题清单
                 <span class="count" id="total"></span>
@@ -121,6 +125,27 @@
 </div>
 
 <style>
+    #formCard { max-width:760px; margin:24px auto; padding:clamp(18px, 4vw, 36px); }
+    #formCard h2 { font-size:22px; margin:0; }
+    #formCard .page-desc { margin-bottom:24px; }
+    #projectOptional, #projectStats { margin:16px 0; }
+    #projectOptional summary, #projectStats summary { cursor:pointer; padding:8px 0; font-size:14px; color:var(--sub); }
+    #projectOptional .fgrid { margin:12px 0; }
+    #projectForm .acts { display:flex; gap:10px; flex-wrap:wrap; margin-top:20px; }
+    .main:has(#formCard:not([hidden])) > :is(#projectHeading,#projectStats,#projectList,#firstRun,#scanNote),
+    .main:has(#firstRun:not([hidden])) > :is(#projectStats,#projectList),
+    .main:has(#firstRun:not([hidden])) #newBtn { display:none; }
+    .p-title a { color:var(--accent); }
+    .p-title a:hover { text-decoration:underline; }
+    #projectTagFilter {
+        background: var(--input-bg); border: 1px solid var(--line-strong);
+        border-radius: var(--r-sm); color: var(--text); font: inherit; padding: 7px 10px;
+    }
+    .project-actions { white-space: nowrap; }
+    .project-actions > a { font-weight: 600; }
+    .project-actions summary { cursor: pointer; color: var(--sub); font-size: 13px; margin-top: 6px; }
+    .project-actions details[open] { display: grid; gap: 6px; justify-items: start; }
+    .project-actions [data-del] { color: var(--bad-text); }
     /* 表单栅格走 app.css 的 .fgrid（12 列 + 显式 span）。
        本页原先自带 .pf-grid（auto-fit minmax(220px)）：1080px 下摊成 4 列，
        而首行有 5 个字段 → 第 5 个换行，第二行只剩 1 格 + 3 格空白。
@@ -166,7 +191,21 @@
     /* 课题列需要容纳「课题名 + 说明 + 编码」三层信息。窄屏时列宽一旦被
        其余定宽列挤到几十像素，中文就会逐字竖排；给表格一个可读下限，
        放不下时让外层横向滚动，而不是继续压扁内容。 */
-    .project-table { min-width: 760px; }
+    .project-table { min-width: 620px; }
+    .project-table .project-info { font-size:12px; line-height:1.9; margin-top:6px; color:var(--sub); }
+    .project-info summary { cursor:pointer; color:var(--sub); }
+    .project-table .progress-line { font-size:12px; color:var(--sub); margin-top:6px; }
+    .project-info .stage-sel { padding-left:0; }
+    @media (max-width:760px) {
+        .project-table, .project-table tbody { display:block; min-width:0; width:100%; }
+        .project-table thead { display:none; }
+        .project-table tr { display:grid; grid-template-columns:1fr auto; gap:10px; padding:16px 0; border-bottom:1px solid var(--line); }
+        .project-table tr td { padding:0; min-width:0; border:0; }
+        .project-table tr td:first-child { grid-column:1/-1; min-width:0; }
+        .project-table tr td.project-actions { grid-row:2; grid-column:2; }
+        .project-table td.num { text-align:left; }
+        .project-table td.num::before { content:'队列规模　'; color:var(--sub); }
+    }
     .project-table th:first-child,
     .project-table td:first-child { min-width: 220px; }
 
@@ -206,7 +245,6 @@
     .due-filter:focus { outline: none; border-color: var(--navy); }
 </style>
 
-<script src="/js/app.js?v=7.4"></script>
 <script>
     (function () {
         'use strict';
@@ -243,13 +281,14 @@
 
         function openForm() {
             resetForm();
-            document.getElementById('formTitle').innerHTML = '新建课题';
+            document.getElementById('projectOptional').open = false;
             document.getElementById('formCard').hidden = false;
             document.getElementById('pName').focus();
         }
 
         function closeForm() {
             document.getElementById('formCard').hidden = true;
+            if (new URLSearchParams(location.search).get('new') === '1') history.replaceState(null, '', '/app/projects');
             resetForm();
         }
 
@@ -290,6 +329,7 @@
         }
 
         async function load() {
+            document.getElementById('firstRun').hidden = true;
             CCR.skeleton.band(document.getElementById('kpis'), 4);
             CCR.skeleton.table(document.getElementById('tableSlot'), 6,
                 [26, 14, 12, 16, 10, 12]);
@@ -304,25 +344,23 @@
                 data = await CCR.api('/api/projects' +
                     (params.toString() ? '?' + params.toString() : ''));
             } catch (e) {
-                document.getElementById('noticeSlot').innerHTML = '';
-                document.getElementById('noticeSlot').appendChild(
-                    CCR.errorNotice('课题列表加载失败：' + (e.detail || e.message)));
-                return;
+                data = { error: e.detail || e.message };
             }
 
             var slot = document.getElementById('noticeSlot');
             slot.innerHTML = '';
 
-            // 演示数据提示：课题登记尚未接真实数据
-            slot.appendChild(CCR.placeholderNotice(
-                '课题登记为演示数据，用于验证阶段流转与进度展示。'));
+            if (data.placeholder) slot.appendChild(CCR.placeholderNotice('当前显示演示课题。'));
 
             // 表未创建时给出可执行提示，而不是让用户面对一个空列表
-            if (data.degraded && data.note) {
-                slot.appendChild(CCR.warnNotice(data.note));
+            if (data.degraded) {
+                slot.appendChild(CCR.warnNotice(data.note || '课题列表暂不可用，请稍后重试。'));
             }
-            if (data.error) {
-                slot.appendChild(CCR.errorNotice('课题列表加载失败：' + data.error));
+            if (data.error || !Array.isArray(data.rows) || (data.degraded && !data.rows.length)) {
+                document.getElementById('tableSlot').innerHTML = '<div class="empty">暂时无法读取课题，请稍后刷新。</div>';
+                document.getElementById('kpis').innerHTML = '';
+                document.getElementById('total').textContent = '';
+                if (data.error) slot.appendChild(CCR.errorNotice('课题列表加载失败，请稍后刷新。'));
                 return;
             }
 
@@ -337,7 +375,7 @@
             if (firstRun) {
                 var noFilter = !document.getElementById('dueFilter').value
                     && !document.getElementById('projectTagFilter').value;
-                firstRun.hidden = !(noFilter && rows.length === 0);
+                firstRun.hidden = data.degraded || !(noFilter && rows.length === 0);
             }
 
             // 度量：只放三件事——总数、在研、结题。
@@ -350,6 +388,7 @@
             // 阈值 = 步数的一半（向上取整）：七步时是 4，凑够四步才算「过半」。
             // 写死 3 在七步下就是「不足一半」，标签会和判据对不上。
             var half = Math.ceil(CCR.STEP_ORDER.length / 2);
+            var unknownProgress = rows.some(p => p.projectStatus === 'active' && p.stepsUnavailable);
             var lagging = rows.filter(function (p) {
                 if (p.projectStatus !== 'active') {
                     return false;
@@ -363,9 +402,9 @@
                 { label: '已结题', value: CCR.n(byStatus.closed || 0), note: '已归档' },
                 {
                     label: '进度不足一半',
-                    value: CCR.n(lagging),
-                    note: lagging > 0 ? '在研且已确认 < ' + half + '/' + CCR.STEP_ORDER.length + ' 步' : '无',
-                    tone: lagging > 0 ? 'down' : ''
+                    value: unknownProgress ? '—' : CCR.n(lagging),
+                    note: unknownProgress ? '进度暂不可读' : lagging > 0 ? '在研且已确认 < ' + half + '/' + CCR.STEP_ORDER.length + ' 步' : '无',
+                    tone: !unknownProgress && lagging > 0 ? 'down' : ''
                 }
             ]);
 
@@ -394,14 +433,9 @@
             // 外层 table-wrap 与 min-width 是窄屏兜底：表格宁可横向滚动，
             // 也不能把「课题」列压到只剩一个汉字的宽度（逐字竖排）。
             var html = '<div class="table-wrap"><table class="project-table"><thead><tr>' +
-                '<th>课题</th>' +
-                '<th style="width:88px">负责人</th>' +
-                '<th style="width:132px">阶段</th>' +
-                '<th style="width:150px">进度</th>' +
-                '<th style="width:84px">状态</th>' +
-                '<th style="width:88px" class="num">队列规模</th>' +
-                '<th style="width:124px">伦理批件</th>' +
-                '<th style="width:128px" class="num">登记时间</th>' +
+                '<th>课题名称</th>' +
+                '<th style="width:215px">研究进度</th>' +
+                '<th style="width:110px" class="num">队列规模</th>' +
                 '<th style="width:112px">操作</th>' +
                 (due ? '<th style="width:150px">里程碑</th>' : '') +
                 '</tr></thead><tbody>';
@@ -409,60 +443,58 @@
             rows.forEach(function (p) {
                 var code = p.projectCode;
                 var closed = p.projectStatus === 'closed';
+                if (CCR.exampleId(code)) {
+                    if (due) return;
+                    html += '<tr><td><span class="p-title"><a href="/app/workspace?code=' + code + '">' +
+                        CCR.escape(p.projectName) + '</a></span></td><td>7/7 步 · 完整示例</td>' +
+                        '<td class="num">模拟数据</td><td class="project-actions"><a class="link-btn" href="/app/workspace?code=' +
+                        code + '">查看示例</a></td></tr>';
+                    return;
+                }
 
                 // 阶段可原地改：科研进度天天变，每次都要点进详情太慢
-                var sel = '<select class="stage-sel" data-code="' + CCR.escape(code) + '">' +
+                const stageLabel = STAGE_LABEL[p.stage]?.[0] ||
+                    (CCR.STEP_ORDER.includes(p.stage) ? CCR.stepName(p.stage) : p.stage || '未填写');
+                var sel = '<select aria-label="课题阶段" class="stage-sel" data-code="' + CCR.escape(code) + '">' +
+                    (STAGE_LABEL[p.stage] ? '' : '<option selected disabled>' + CCR.escape(stageLabel) + '</option>') +
                     Object.keys(STAGE_LABEL).map(function (k) {
                         return '<option value="' + k + '"' +
                             (k === p.stage ? ' selected' : '') + '>' +
                             STAGE_LABEL[k][0] + '</option>';
                     }).join('') + '</select>';
 
-                // 这一列的排序语义是「做到哪一步了」，所以主行必须是客观的
-                // 五步 n/5：它的每一格都对应 029 表里的一行证据，换台机器、
-                // 换个人打开都一样。自报百分比降到副行并标明「自报」——
-                // 它与主行不是同一件事（一个是证据，一个是本人的说法），
-                // 并排等重时那个更大的数字会盖过证据。
-                // 用 CCR.stepProgress 而不是在这里再数一遍：判据只有一处实现，
-                // 否则这一行与工作台的「已完成 n/5」迟早对不上。
+                if (!canManageProjects) sel = CCR.escape(stageLabel);
                 var sp = CCR.stepProgress(p, p.stepKeys || [], null);
                 var dots = '';
                 for (var di = 0; di < sp.total; di++) {
-                    dots += '<i' + (di < sp.done ? ' class="on"' : '') + '></i>';
+                    dots += '<i' + (sp.keys.includes(CCR.STEP_ORDER[di]) ? ' class="on"' : '') + '></i>';
                 }
+                const next = CCR.STEP_ORDER.find(key => !sp.keys.includes(key));
+                const progressLabel = closed ? '已结题' : p.stepsUnavailable ? '进度暂不可读' : next ? '下一步 · ' + CCR.stepName(next) : '已完成全部步骤';
                 html += '<tr' + (closed ? ' class="is-closed"' : '') + '>' +
-                    '<td><span class="p-title">' + CCR.escape(p.projectName) + '</span>' +
-                    (p.description
-                        ? '<div class="cell-sub">' + CCR.escape(p.description) + '</div>'
-                        : '') +
-                    ((p.tags || []).length
-                        ? '<div class="cell-sub">' + p.tags.map(function (tag) {
-                            return '<span class="tag tag-' + CCR.escape(tag.tagColor || 'gray') + '">' +
-                                CCR.escape(tag.tagName) + '</span>';
-                        }).join(' ') + '</div>' : '') +
-                    '<div class="cell-code">' + CCR.escape(code) + '</div></td>' +
-                    '<td>' + (p.ownerName ? CCR.escape(p.ownerName) : CCR.dash) + '</td>' +
-                    '<td>' + sel + '</td>' +
-                    '<td>' +
-                    '<div class="stepdots">' + dots +
-                        '<b>' + sp.done + '/' + sp.total + '</b></div>' +
-                    '<div class="cell-sub">自报 ' + (p.progress || 0) + '%</div></td>' +
-                    '<td>' + tagOf(STATUS_LABEL, p.projectStatus) + '</td>' +
+                    '<td><span class="p-title"><a href="/app/workspace?code=' + encodeURIComponent(code) +
+                        '">' + CCR.escape(p.projectName) + '</a></span>' +
+                    '<details class="project-info"><summary>课题信息</summary>' +
+                    '<div>负责人　' + CCR.escape(p.ownerName || '未填') + '　' + tagOf(STATUS_LABEL, p.projectStatus) + '</div>' +
+                    '<div>阶段　' + sel + '　自报 ' + CCR.n(p.progress || 0) + '%</div>' +
+                    '<div>课题编码　' + CCR.escape(code) + '</div>' +
+                    '<div>伦理批件　' + CCR.escape(p.ethicNo || '未填') + '</div>' +
+                    '<div>登记时间　' + (p.createTime ? CCR.escape(CCR.time(p.createTime)) : '—') + '</div>' +
+                    (p.description ? '<div>' + CCR.escape(p.description) + '</div>' : '') +
+                    (p.tags || []).map(tag => CCR.tag(tag.tagName, CCR.escape(tag.tagColor || 'gray'))).join(' ') +
+                    '</details></td>' +
+                    '<td>' + (p.stepsUnavailable ? '' :
+                        '<div class="stepdots">' + dots + '<b>' + sp.done + '/' + sp.total + '</b></div>') +
+                    '<div class="progress-line">' + progressLabel + '</div></td>' +
                     '<td class="num">' + (p.cohortSize != null
                         ? '<span class="num">' + Number(p.cohortSize).toLocaleString('zh-CN') + '</span>'
                         : '<span class="muted">未绑定</span>') + '</td>' +
-                    '<td>' + (p.ethicNo
-                        ? '<span class="num" style="font-size:12px">' + CCR.escape(p.ethicNo) + '</span>'
-                        : CCR.dash) + '</td>' +
-                    '<td class="num">' + (p.createTime
-                        ? '<span class="num" style="font-size:12px">'
-                            + CCR.escape(CCR.time(p.createTime)) + '</span>'
-                        : CCR.dash) + '</td>' +
-                    '<td><a class="link-btn" href="/app/workspace?code='
-                        + encodeURIComponent(code) + '">工作台</a>'
-                        + ' <a class="link-btn" href="/app/topics?tagProject='
+                    '<td class="project-actions"><a class="link-btn" href="/app/workspace?code='
+                        + encodeURIComponent(code) + '">' + (closed ? '查看' : '继续研究') + '</a>'
+                        + '<details><summary>更多</summary><a class="link-btn" href="/app/topics?tagProject='
                         + encodeURIComponent(code) + '#resourceTagCard">标签</a>'
-                        + ' <button class="link-btn" data-del="' + CCR.escape(code) + '">删除</button></td>' +
+                        + (canDeleteProjects ? '<button class="link-btn" data-del="' + CCR.escape(code) + '">删除</button>' : '')
+                        + '</details></td>' +
                     // 里程碑列只在筛选时出现：不筛选时这一列全是空的，
                     // 白占 150px 并把「进度」挤出首屏。
                     (due ? '<td>' + milestoneCell(p) + '</td>' : '') +
@@ -560,22 +592,17 @@
             }
         }
 
+        var canDeleteProjects = false;
+        var canManageProjects = false;
         (async function () {
             var session = await CCR.shell('projects');
-            document.getElementById('newBtn').hidden = !session.capabilities || !session.capabilities.PROJECT_WRITE;
-            try {
-                var topicData = await CCR.api('/api/topics');
-                var tagSelect = document.getElementById('projectTagFilter');
-                tagSelect.innerHTML = '<option value="">全部主题标签</option>' +
-                    (topicData.tags || []).map(function (tag) {
-                        return '<option value="' + CCR.escape(tag.tagCode) + '">' +
-                            CCR.escape(tag.tagName) + '</option>';
-                    }).join('');
-            } catch (e) {
-                document.getElementById('projectTagFilter').hidden = true;
+            if (!session) return;
+            canManageProjects = CCR.canCreateProject(session);
+            canDeleteProjects = !!session.capabilities?.PROJECT_DELETE;
+            document.getElementById('newBtn').hidden = !canManageProjects;
+            if (!canManageProjects) {
+                document.getElementById('firstRunHint').textContent = '请联系课题负责人将你加入课题。';
             }
-            await load();
-
             if (session && session.role === 'ADMIN') {
                 var scanBtn = document.getElementById('scanBtn');
                 scanBtn.hidden = false;
@@ -583,10 +610,12 @@
             }
 
             document.getElementById('newBtn').addEventListener('click', openForm);
+            if (canManageProjects && new URLSearchParams(location.search).get('new') === '1') openForm();
             // 首次引导里的「直接新建」与页头那个是同一个动作，绑同一个处理函数，
             // 不另写一份——两份实现迟早一份会被改漏，表现是其中一个按钮点了没反应。
             var firstRunNew = document.getElementById('firstRunNew');
             if (firstRunNew) {
+                firstRunNew.hidden = !canManageProjects;
                 firstRunNew.addEventListener('click', openForm);
             }
             document.getElementById('cancelBtn').addEventListener('click', closeForm);
@@ -600,6 +629,7 @@
             document.getElementById('projectForm').addEventListener('submit', async function (e) {
                 e.preventDefault();
                 var name = document.getElementById('pName').value.trim();
+                if (!canManageProjects) return;
                 if (!name) {
                     showError('课题名称不能为空');
                     return;
@@ -609,9 +639,10 @@
                     ownerName: document.getElementById('pOwner').value.trim(),
                     stage: document.getElementById('pStage').value,
                     progress: document.getElementById('pProgress').value,
-                    ethicNo: document.getElementById('pEthic').value.trim(),
                     description: document.getElementById('pDesc').value.trim()
                 };
+                const ethicNo = document.getElementById('pEthic').value.trim();
+                if (ethicNo) payload.ethicNo = ethicNo;
                 var btn = document.getElementById('saveBtn');
                 btn.disabled = true;
                 try {
@@ -638,6 +669,19 @@
                     btn.disabled = false;
                 }
             });
+
+            try {
+                var topicData = await CCR.api('/api/topics');
+                var tagSelect = document.getElementById('projectTagFilter');
+                tagSelect.innerHTML = '<option value="">全部主题标签</option>' +
+                    (topicData.tags || []).map(function (tag) {
+                        return '<option value="' + CCR.escape(tag.tagCode) + '">' +
+                            CCR.escape(tag.tagName) + '</option>';
+                    }).join('');
+            } catch (e) {
+                document.getElementById('projectTagFilter').hidden = true;
+            }
+            await load();
         })();
     })();
 </script>

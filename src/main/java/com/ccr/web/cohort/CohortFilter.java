@@ -166,8 +166,53 @@ public record CohortFilter(
          */
         IndexCase indexCase,
         Double hospitalDaysMin,
-        Double hospitalDaysMax
+        Double hospitalDaysMax,
+        List<String> excludedDiagnosisKeywords,
+        LogicGroup logicGroup
 ) {
+    public record LogicGroup(MatchMode mode, List<CohortFilter> rules) {
+        public LogicGroup {
+            rules = List.copyOf(rules);
+            if (mode == null || rules.isEmpty() || rules.stream().anyMatch(CohortFilter::isEmpty)) {
+                throw new IllegalArgumentException("组合条件不能为空");
+            }
+        }
+
+        public String describe() {
+            List<String> parts = rules.stream().map(r -> String.join(" 且 ", r.describe())).toList();
+            return "（" + String.join(" " + mode.label() + " ", parts) + "）";
+        }
+    }
+
+    public CohortFilter(String keyword, Integer ageMin, Integer ageMax, Set<String> genders,
+                        Double sofaMin, Double sofaMax, Double apache2Min, Double apache2Max,
+                        Integer kdigoMin, Integer kdigoMax, String inDepartFrom, String inDepartTo,
+                        Double losDaysMin, Double losDaysMax, boolean onlyDeceased, String sortBy,
+                        boolean sortDesc, String drugKeyword, List<String> diagnosisKeywords,
+                        MatchMode diagnosisMode, List<ItemFilter> observations, MatchMode observationMatch,
+                        List<ItemFilter> labs, MatchMode labMatch, AnalysisUnit analysisUnit, IndexCase indexCase,
+                        Double hospitalDaysMin, Double hospitalDaysMax, List<String> excludedDiagnosisKeywords) {
+        this(keyword, ageMin, ageMax, genders, sofaMin, sofaMax, apache2Min, apache2Max,
+                kdigoMin, kdigoMax, inDepartFrom, inDepartTo, losDaysMin, losDaysMax, onlyDeceased,
+                sortBy, sortDesc, drugKeyword, diagnosisKeywords, diagnosisMode, observations,
+                observationMatch, labs, labMatch, analysisUnit, indexCase, hospitalDaysMin, hospitalDaysMax,
+                excludedDiagnosisKeywords, null);
+    }
+
+    /** 兼容没有诊断排除条件的调用方。 */
+    public CohortFilter(String keyword, Integer ageMin, Integer ageMax, Set<String> genders,
+                        Double sofaMin, Double sofaMax, Double apache2Min, Double apache2Max,
+                        Integer kdigoMin, Integer kdigoMax, String inDepartFrom, String inDepartTo,
+                        Double losDaysMin, Double losDaysMax, boolean onlyDeceased, String sortBy,
+                        boolean sortDesc, String drugKeyword, List<String> diagnosisKeywords,
+                        MatchMode diagnosisMode, List<ItemFilter> observations, MatchMode observationMatch,
+                        List<ItemFilter> labs, MatchMode labMatch, AnalysisUnit analysisUnit, IndexCase indexCase,
+                        Double hospitalDaysMin, Double hospitalDaysMax) {
+        this(keyword, ageMin, ageMax, genders, sofaMin, sofaMax, apache2Min, apache2Max,
+                kdigoMin, kdigoMax, inDepartFrom, inDepartTo, losDaysMin, losDaysMax, onlyDeceased,
+                sortBy, sortDesc, drugKeyword, diagnosisKeywords, diagnosisMode, observations,
+                observationMatch, labs, labMatch, analysisUnit, indexCase, hospitalDaysMin, hospitalDaysMax, List.of());
+    }
 
     public CohortFilter(String keyword, Integer ageMin, Integer ageMax, Set<String> genders,
                         Double sofaMin, Double sofaMax, Double apache2Min, Double apache2Max,
@@ -420,6 +465,7 @@ public record CohortFilter(
         // 而实际条件只有一个，复核的人按它重跑会开始怀疑自己的实现。
         // 归一放在唯一的必经之路（紧凑构造器）上，才对所有入口成立。
         diagnosisKeywords = normalizeDiagKeywords(diagnosisKeywords);
+        excludedDiagnosisKeywords = normalizeDiagKeywords(excludedDiagnosisKeywords);
         // 列表为空时这个字段无害；但为 null 会让 describe() / 研究包回显里出现 null，
         // 所以一律落到 ALL，让「没有诊断条件」只有一种表示。
         diagnosisMode = diagnosisMode == null ? MatchMode.ALL : diagnosisMode;
@@ -531,7 +577,7 @@ public record CohortFilter(
                 // withKeyword 是重排整个参数表的地方，漏一个字段不会报错
                 // （编译器只查 arity），只会让「按患者去重」的口径在带 URL 关键词时
                 // 静默消失——而那正是分母错，且页面上看不出来。
-                analysisUnit, indexCase, hospitalDaysMin, hospitalDaysMax);
+                analysisUnit, indexCase, hospitalDaysMin, hospitalDaysMax, excludedDiagnosisKeywords, logicGroup);
     }
 
     /** 条件是否全部为空——用于区分「没筛选」与「筛出 0 条」 */
@@ -547,7 +593,7 @@ public record CohortFilter(
                 && drugKeyword == null
                 // 同理：只按诊断筛的查询若被 isEmpty() 判成「没筛选」，
                 // 返回的会是全部停留，而页面看不出任何异常
-                && diagnosisKeywords.isEmpty()
+                && diagnosisKeywords.isEmpty() && excludedDiagnosisKeywords.isEmpty() && logicGroup == null
                 // 观察项与检验同理。这里漏一条，就有一条筛选被静默绕开：
                 // 某些按空条件短路取全量的路径会直接返回 6,623 条，
                 // 而用户以为自己筛过了——人数还很大，正好「看起来合理」。
@@ -643,6 +689,10 @@ public record CohortFilter(
         } else if (!diagnosisKeywords.isEmpty()) {
             out.add("诊断：" + String.join(" " + diagnosisMode.label() + " ", diagnosisKeywords));
         }
+        if (!excludedDiagnosisKeywords.isEmpty()) {
+            out.add("排除本次住院诊断含：" + String.join(" 或 ", excludedDiagnosisKeywords)
+                    + "（无诊断记录时保留）");
+        }
         // 【观察项与检验：回显里最不能省的是「时间口径」】
         // 同一个数值配不同的时间窗就是不同的队列，而页面上除了这一行
         // 没有别处能让人核对当初填的是哪一种。两者的「全程」含义不同：
@@ -660,7 +710,7 @@ public record CohortFilter(
             out.add("年龄 " + range(ageMin, ageMax) + " 岁");
         }
         if (!genders.isEmpty()) {
-            out.add("性别：" + String.join("、", genders));
+            out.add("性别：" + String.join("、", genders.stream().sorted().toList()));
         }
         // 按注册表回显：新指标自动出现，不必在这里补一行
         for (MetricRegistry.Metric m : MetricRegistry.all()) {
@@ -687,6 +737,7 @@ public record CohortFilter(
         // 漏斗标签若只写「去重」，读者无法判断是「按患者」还是「按住院」、
         // 更无法判断是「先取索引再筛」还是「先筛再取索引」——
         // 而这两者人数不同，正是研究者最需要当场核对的地方。
+        if (logicGroup != null) out.add(logicGroup.describe());
         if (analysisUnit != AnalysisUnit.STAY || indexCase != IndexCase.NONE) {
             out.add(unitNote());
         }

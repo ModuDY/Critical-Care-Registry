@@ -5,12 +5,13 @@
     <meta name="color-scheme" content="dark">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <!-- 首帧底色兜底：app.css 未到达时，浏览器要能凭这一条把画布直接画成品牌深色。
-         位置必须在 <link rel=stylesheet> 之前。颜色写死为字面量 #0B1118：
+         位置必须在 <link rel=stylesheet> 之前。颜色写死为字面量 #19191B：
          :root{--canvas} 定义在 app.css 里，文件没到时变量根本不存在，写 var() 无意义。
          改色时须同步 app.css 的 --canvas 与此处全部页面，tools/check-inline-canvas.js 会拦住不一致。 -->
-    <style>html{background-color:#0B1118;color-scheme:dark}</style>
+    <style>html{background-color:#19191B;color-scheme:dark}</style>
     <title>科研图表 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=7.2">
+    <link rel="stylesheet" href="/css/app.css?v=7.11">
+    <script src="/js/app.js?v=7.12"></script>
 </head>
 <body>
 
@@ -18,11 +19,10 @@
 <main class="main">
     <div class="page-head">
         <div>
-            <div class="eyebrow">群体构成</div>
             <h1 class="page-title">科研图表</h1>
-            <p class="page-desc">停留、结局与评分分布。</p>
         </div>
         <div class="page-actions" id="pageActions">
+            <a class="btn" href="/app/workspace?example=los&amp;step=fig">查看绘图示例</a>
             <a class="btn" href="/app/baseline" id="toBaseline">看基线表</a>
         </div>
     </div>
@@ -35,7 +35,7 @@
 
     <section class="card">
         <h2 class="card-title">图目录<span class="meta" id="catalogMeta"></span></h2>
-        <div id="catalogSlot"></div>
+        <div id="catalogSlot" class="table-wrap"></div>
     </section>
 
     <!-- 图 1：停留时长分布 -->
@@ -161,6 +161,8 @@
     }
 
     .outcome-wrap { height: 300px; }
+    #catalogSlot .cat-table th { white-space:normal; overflow-wrap:anywhere; }
+    #catalogSlot .cat-table { min-width:480px; }
 
     /* 参考线图例：与数据系列用不同形态（虚线 vs 实线），
        不靠颜色区分——内网打印机常是黑白的。 */
@@ -293,7 +295,6 @@
 </style>
 
 <script src="/js/vendor/chart.umd.js?v=4.7"></script>
-<script src="/js/app.js?v=7.4"></script>
 <script>
     (function () {
         'use strict';
@@ -303,8 +304,8 @@
         // 暗底重配：柱用青绿主系列，参考线用灰蓝（不与任何系列抢色相），
         // 网格与轴线比底色亮一档才可见，刻度字压暗到 muted。
         var C = {
-            bar: '#64E4CB',
-            barSoft: 'rgba(100, 228, 203, .18)',
+            bar: '#337AC5',
+            barSoft: 'rgba(51, 122, 197, .16)',
             ref: '#9FB3C6',
             grid: '#1D2A36',
             axis: '#2C3F50',

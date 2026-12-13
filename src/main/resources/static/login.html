@@ -5,52 +5,20 @@
     <meta name="color-scheme" content="dark">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <!-- 首帧底色兜底：app.css 未到达时，浏览器要能凭这一条把画布直接画成品牌深色。
-         位置必须在 <link rel=stylesheet> 之前。颜色写死为字面量 #0B1118：
+         位置必须在 <link rel=stylesheet> 之前。颜色写死为字面量 #19191B：
          :root{--canvas} 定义在 app.css 里，文件没到时变量根本不存在，写 var() 无意义。
          改色时须同步 app.css 的 --canvas 与此处全部页面，tools/check-inline-canvas.js 会拦住不一致。 -->
-    <style>html{background-color:#0B1118;color-scheme:dark}</style>
+    <style>html{background-color:#19191B;color-scheme:dark}</style>
     <title>登录 · 重症医学科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=7.2">
+    <link rel="stylesheet" href="/css/app.css?v=7.11">
+    <script src="/js/app.js?v=7.12"></script>
 </head>
 <body>
 
 <div class="login-wrap">
-
-    <!-- 左侧：机构封面。用一组平台能力的事实陈述撑住这一栏，
-         不用插画、不用图标、不用渐变——这一栏本身就是这份材料的分量。
-         注意：登录页在未登录态渲染，鉴权拦截器不放行业务接口，
-         这里不能写死任何规模数字——那会随部署变化而变成假话。 -->
-    <aside class="login-aside">
-        <div class="top">
-            <span class="mark">症</span>
-            <span>重症医学科 · 科研数据组</span>
-        </div>
-
-        <div class="mid">
-            <div class="cap">Critical Care Research Database</div>
-            <h1>重症科研<br>数据平台</h1>
-            <div class="rule"></div>
-            <p class="desc">
-                把 ICU 住院过程整理成可检索、可导出、可复现的研究队列。
-                所有指标带口径说明，导出留审批痕迹。
-            </p>
-
-            <div class="facts">
-                <div><b>全程可检索</b>覆盖 ICU 住院全过程的研究队列</div>
-                <div><b>口径可溯源</b>每项指标附口径与覆盖率说明</div>
-                <div><b>分层可导出</b>分层数据资产，导出经审批留痕</div>
-            </div>
-        </div>
-    </aside>
-
-    <!-- 右侧：表单。没有卡片外框，直接落在白纸上。
-         品牌名只出现在左侧封面一次，这里不再重复——同一屏说两遍产品名，
-         读者会以为这是两份不同的东西。 -->
     <main class="login-main">
         <div class="login-card">
-            <div class="cap">入口</div>
-            <h2 class="login-brand">使用院内账号登录</h2>
-            <p class="login-sub">权限按角色分配：管理员可执行 ETL 与导出审批，科研人员可检索与建库</p>
+            <h1 class="login-brand"><span class="mark" id="loginMark"></span>重症科研平台</h1>
 
             <div class="login-error" id="err">
                 <span id="errText"></span>
@@ -59,20 +27,18 @@
             <form id="loginForm" autocomplete="off">
                 <div class="field">
                     <label for="username">账号</label>
-                    <input id="username" name="username" type="text" placeholder="请输入账号"
+                    <input id="username" name="username" type="text"
                            autocomplete="username" required>
                 </div>
                 <div class="field">
                     <label for="password">密码</label>
-                    <input id="password" name="password" type="password" placeholder="请输入密码"
+                    <input id="password" name="password" type="password"
                            autocomplete="current-password" required>
                 </div>
-                <button class="btn btn-primary btn-block" id="submitBtn" type="submit">登 录</button>
+                <button class="btn btn-primary btn-block" id="submitBtn" type="submit">登录</button>
             </form>
+            <div class="login-foot">数据不出平台，导出需审批</div>
 
-            <div class="login-foot">
-                <span>数据不出平台</span><span>导出需审批</span><span>违规使用将追究责任</span>
-            </div>
         </div>
     </main>
 </div>
@@ -82,6 +48,7 @@
         var form = document.getElementById('loginForm');
         var err = document.getElementById('err');
         var errText = document.getElementById('errText');
+        document.getElementById('loginMark').innerHTML = CCR.MARK;
         var btn = document.getElementById('submitBtn');
 
         function showError(msg) {
@@ -111,7 +78,7 @@
                 if (!resp.ok) {
                     showError(data.message || '登录失败，请重试');
                     btn.disabled = false;
-                    btn.textContent = '登 录';
+                    btn.textContent = '登录';
                     return;
                 }
 
@@ -119,7 +86,7 @@
             } catch (ex) {
                 showError('网络异常，无法连接服务');
                 btn.disabled = false;
-                btn.textContent = '登 录';
+                btn.textContent = '登录';
             }
         });
     })();

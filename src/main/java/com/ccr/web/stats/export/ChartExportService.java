@@ -165,12 +165,16 @@ public class ChartExportService {
                     "restamp 需要一份已取数的构建结果，收到 null。"
                             + "包内图件必须复用同一快照的取数结果，不得重新取数。");
         }
+        return renderSnapshot(fetched.key(), fetched.source(), stamp);
+    }
+
+    public Built renderSnapshot(String key, Map<String, Object> source, Stamp stamp) {
         String stampLine = stamp == null ? null : stamp.line();
-        return switch (fetched.key()) {
-            case "los" -> renderLos(fetched.source(), stampLine, stamp);
-            case "outcome" -> renderOutcome(fetched.source(), stampLine, stamp);
-            case "score" -> renderScore(fetched.source(), stampLine, stamp);
-            default -> throw new ExportRefused("不支持的图表「" + fetched.key() + "」");
+        return switch (key) {
+            case "los" -> renderLos(source, stampLine, stamp);
+            case "outcome" -> renderOutcome(source, stampLine, stamp);
+            case "score" -> renderScore(source, stampLine, stamp);
+            default -> throw new ExportRefused("不支持的图表「" + key + "」");
         };
     }
 
@@ -268,7 +272,11 @@ public class ChartExportService {
         csv.append("# 时长缺失,").append(missing).append("\n");
         csv.append("# 时长≤0,").append(nonPositive).append("\n");
         csv.append("# 超").append(maxDays).append("天,").append(overMax).append("\n");
-        csv.append("# 说明,超过 ").append(maxDays).append(" 天并入末档不展开（实测最长 641 天）\n");
+        if (Boolean.TRUE.equals(r.get("synthetic"))) {
+            csv.append("# 说明,达到 ").append(maxDays).append(" 天的记录并入末档\n");
+        } else {
+            csv.append("# 说明,超过 ").append(maxDays).append(" 天并入末档不展开（实测最长 641 天）\n");
+        }
         csv.append("档位,区间小时数下限,区间小时数上限,例数,占分母比%\n");
         appendLosRows(csv, buckets, total);
 
@@ -469,7 +477,8 @@ public class ChartExportService {
                 .append(",次停留（该筛选条件下的全部）\n");
         csv.append("# 队列有评分,").append(num(r.get("cohortScored")))
                 .append(",次停留（其中有任一 SOFA 评分）\n");
-        csv.append("# 分母,").append(n).append(",次停留（缺项 ≤1）\n");
+        csv.append("# 分母,").append(n).append(Boolean.TRUE.equals(r.get("synthetic"))
+                ? ",次代表停留（六项齐全）\n" : ",次停留（缺项 ≤1）\n");
         csv.append("# 满分,").append(fullMark).append(",单项上限\n");
         csv.append("# 说明,value 为空表示该子集内该项无任何取值；0 分表示该项正常，两者不可互换\n");
         csv.append("器官系统,子分均值,有值例数,该项满分\n");

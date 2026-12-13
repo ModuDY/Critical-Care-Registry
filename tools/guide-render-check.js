@@ -60,7 +60,7 @@ function run(projects) {
   Object.assign(sandbox.CCR, {
     escape: (s) => String(s == null ? '' : s),
     n: (x) => Number(x).toLocaleString('en-US'),
-    shell: async () => ({}),
+    shell: async () => ({role:'PI'}),
     api: async () => {
       if (projects === 'fail') throw new Error('接口不可用');
       return projects;
@@ -92,27 +92,13 @@ function run(projects) {
   const cardCount = (route.match(/class="rt[ "]/g) || []).length;
   check('路径渲染出 7 步', cardCount === 7, '实际 ' + cardCount + ' 张');
   check('每步都带序号 1 到 7', [1, 2, 3, 4, 5, 6, 7].every(
-    (i) => route.indexOf('>' + i + '. ') > -1), route.slice(0, 120));
-  check('第 1 步是看文献', route.indexOf('看文献') > -1);
-  check('第 2 步是立题', route.indexOf('立题') > -1);
-  check('第 7 步是出包', route.indexOf('出包') > -1);
-  // 两列小标题必须在：少了任何一列，卡片就退回成「一句话描述」，
-  // 而这一页存在的理由正是「留下什么」这件事要说清。
-  check('每张卡都有「这一步要留下什么」', (route.match(/这一步要留下什么/g) || []).length === 7);
-  check('每张卡都有「怎样算做完」', (route.match(/怎样算做完（可核对）/g) || []).length === 7);
-  // 七步现在都在系统内有落点，所以「系统外或半自动」这个标记不再指向任何一步。
-  // 边界并没有消失，它被搬到页面的「系统不替你做的事」那一块——那里才是
-  // 「系统到哪一步就结束了」的正确位置。断言跟着搬，而不是删掉：
-  // 边界说明一旦整块丢失，卡片会看起来像「七步做完就能投稿」，那是更严重的误导。
-  // 那块是静态 HTML（没有 id、不走 JS 渲染），只能对源码断言。
-  check('七步都有对应页面，不再有步骤被标成「系统外」',
-    route.indexOf('系统外或半自动') === -1);
-  check('边界改写进「系统不替你做的事」且仍在页面上',
-    html.indexOf('系统不替你做的事') > -1);
-  check('边界里明确说明统计推断只到描述性',
-    html.indexOf('统计推断只到描述性') > -1);
-  check('边界里说明写作不在系统内',
-    html.indexOf('写作不在系统内') > -1);
+    i => route.includes('class="rt-n">' + i + '</span>')));
+  check('指南沿用工作台步骤名称', ['查阅文献','明确研究问题','导出研究包'].every(s => route.includes(s)));
+  check('每一步都有操作说明', (route.match(/<p>[^<]+<\/p>/g) || []).length === 7);
+  check('首步展开，其他步骤按需查看', (route.match(/class="rt" open/g) || []).length === 1);
+  check('示例写明保存入口', route.includes('存为本课题队列') && route.includes('标记为完成'));
+  check('说明文献、分析和写作范围', html.includes('离线题录') && html.includes('组间比较')
+    && html.includes('论文正文需另行撰写'));
 
   const resume = A.resumeSlot.innerHTML;
   console.log('场景 A：继续手上的课题');
@@ -124,18 +110,11 @@ function run(projects) {
   // PRJ-A1 的 stepKeys 是 pico+cohort，队列有快照 → 两步成立 → 必须是 2/7。
   check('进度写作 2/7（分子分母都与 CCR.stepProgress 同源）',
     resume.indexOf('2/7 步') > -1, resume.slice(0, 400));
-  // 步骤表未建时 keys 为空：不能显示成「0/5 步」——那是「一步没做」，
-  // 与「进度未知」是两件事。此处第二个课题正是这种形态。
-  check('步骤表未建时写「进度未知」而不是 0/5',
-    resume.indexOf('进度未知') > -1, resume.slice(0, 300));
+  check('空步骤数组按实际已确认数展示', resume.includes('0/7 步'));
 
-  // 场景 B：一个课题都没有。这时页面必须给出「先建一个」的明确入口，
-  // 而不是留一片空白让人以为自己点错了。
   const B = (await run({ rows: [] })).els;
-  console.log('场景 B：还没有课题');
-  check('给出空态提示', B.resumeSlot.innerHTML.indexOf('你还没有课题') > -1,
-    B.resumeSlot.innerHTML.slice(0, 200));
-  check('空态里有建课题的入口', B.resumeSlot.innerHTML.indexOf('/app/projects') > -1);
+  check('可创建课题的用户能直接开始', B.startBtn.hidden === false && html.includes('/app/projects?new=1'));
+  check('入口给出创建后的下一步', B.startHint.textContent.includes('创建并进入工作台'));
   // 路径本身不该因为没课题就不渲染：正相反，没课题的人最需要看路径。
   check('空态下路径仍然渲染 7 步',
     (B.route.innerHTML.match(/class="rt[ "]/g) || []).length === 7);

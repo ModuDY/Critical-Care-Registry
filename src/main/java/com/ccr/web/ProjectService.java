@@ -359,8 +359,12 @@ public class ProjectService {
         // 两边迟早对不上（列表说 2/5、工作台说 3/5）。
         Map<String, List<String>> stepKeys = loadStepKeys(c);
         for (Map<String, Object> r : rows) {
-            r.put("stepKeys", stepKeys.getOrDefault(
-                    String.valueOf(r.get("projectCode")), List.of()));
+            if (stepKeys == null) {
+                r.put("stepsUnavailable", true);
+                r.put("stepKeys", List.of());
+            } else {
+                r.put("stepKeys", stepKeys.getOrDefault(String.valueOf(r.get("projectCode")), List.of()));
+            }
         }
 
         // ---- 里程碑筛选（批次 2） ----
@@ -467,19 +471,12 @@ public class ProjectService {
     /**
      * 全部课题的步骤键，按课题编码分组。
      *
-     * <p><b>为什么可以全量取而不按课题逐个查：</b>这张表一行代表「某课题的某一步
-     * 被确认过」，受唯一键 {@code uq_research_project_step} 约束，一个课题最多 5 行，
-     * 全站行数上限就是课题数 × 5——与课题表同一个量级。反过来说，按行查是
-     * N+1：课题列表一页几十行，就会多出几十次往返，而每次只取回几条短字符串。
-     * 全量取回后在内存里分组，既少往返，读的也只是一张自己维护的小表。
-     *
-     * <p><b>失败一律退化成空：</b>步骤表是 029 才建的，升级后先看列表页是很自然的
-     * 顺序。这里抛出去会让 {@code /api/projects} 整个 500，列表打不开——
-     * 而这只是「哪几步确认过」这一条附属信息，与 {@link #steps(String)} 的降级口径一致。
+     * 每个课题最多七行。一次读取避免逐课题查询，失败返回 null 以区分尚未完成和无法读取。
      */
     private Map<String, List<String>> loadStepKeys(Connection c) {
+        // 仅排期也会插入步骤行，只有确认后才有完成时间。
         String sql = "SELECT project_code, step_key FROM " + db + ".research_project_step "
-                + "WHERE del_flag = '0'";
+                + "WHERE del_flag = '0' AND done_time IS NOT NULL";
         List<String[]> pairs = new ArrayList<>();
         try (Statement st = c.createStatement();
              ResultSet rs = st.executeQuery(sql)) {
@@ -488,11 +485,11 @@ public class ProjectService {
             }
         } catch (SQLException e) {
             if (isMissingTable(e)) {
-                log.debug("步骤证据表尚未创建，列表页的步骤进度一律按未确认显示");
+                log.debug("步骤证据表尚未创建，列表页暂不显示步骤进度");
             } else {
-                log.warn("读取课题步骤键失败，列表页的步骤进度将按未确认显示", e);
+                log.warn("读取课题步骤键失败，列表页暂不显示步骤进度", e);
             }
-            return Map.of();
+            return null;
         }
         return groupStepKeys(pairs);
     }
@@ -1678,7 +1675,7 @@ public class ProjectService {
     private List<String> stepKeysOf(Connection c, String code) {
         List<String> keys = new ArrayList<>();
         String sql = "SELECT step_key FROM " + db + ".research_project_step "
-                + "WHERE project_code = ? AND del_flag = '0'";
+                + "WHERE project_code = ? AND del_flag = '0' AND done_time IS NOT NULL";
         try (PreparedStatement ps = c.prepareStatement(sql)) {
             ps.setString(1, code);
             try (ResultSet rs = ps.executeQuery()) {
@@ -1817,6 +1814,16 @@ public class ProjectService {
         String table = db + ".research_project_step";
 
         try (Connection c = registry.getResearch().getConnection()) {
+            if ("vars".equals(key)) {
+                try {
+                    com.ccr.web.stats.ProjectVariables.validate(c, db, evidence);
+                } catch (IllegalArgumentException e) {
+                    return fail(e.getMessage());
+                } catch (SQLException e) {
+                    log.warn("核对课题变量字典失败", e);
+                    return fail("无法核对变量定义，请检查字典表与变量配置");
+                }
+            }
             // 先探存在性并读出旧值，再决定 跳过 / UPDATE / INSERT。
             // 不用「UPDATE 影响 0 行就 INSERT」：MySQL 的 executeUpdate 返回的是
             // **实际改变的行数**，内容完全相同的重复提交会返回 0，被误判成
@@ -1834,9 +1841,10 @@ public class ProjectService {
                 try (ResultSet rs = q.executeQuery()) {
                     if (rs.next()) {
                         exists = true;
-                        active = !"1".equals(rs.getString(1));
                         same = eqNullSafe(evidence, rs.getString(2)) && eqNullSafe(note, rs.getString(3));
                         Timestamp stored = rs.getTimestamp(4);
+                        // 只排期的行也处于启用状态，首次确认仍需写入完成时间。
+                        active = stored != null && !"1".equals(rs.getString(1));
                         if (stored != null) {
                             doneAt = stored;
                         }
@@ -1979,7 +1987,9 @@ public class ProjectService {
         try (Connection c = registry.getResearch().getConnection()) {
             int n = 0;
             try (PreparedStatement u = c.prepareStatement(
-                    "UPDATE " + table + " SET plan_date = ?, del_flag = '0',"
+                    // 撤销后重新排期时，旧的确认时间不能随记录一起恢复。
+                    "UPDATE " + table + " SET plan_date = ?,"
+                            + " done_time = CASE WHEN del_flag = '1' THEN NULL ELSE done_time END, del_flag = '0',"
                             + " update_by = ?, update_time = ?"
                             + " WHERE project_code = ? AND step_key = ?")) {
                 u.setDate(1, target);

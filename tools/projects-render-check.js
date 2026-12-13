@@ -165,6 +165,15 @@ function proj(o) {
   check('降级为 0/7 而不是 undefined', D.tableSlot.innerHTML.includes('<b>0/7</b>'));
   check('页面上不出现 undefined', !D.tableSlot.innerHTML.includes('undefined'));
 
+  const unknown = (await run({
+    rows: [proj({ stepsUnavailable: true, stepKeys: [] })], total: 1, byStatus: { active: 1 },
+  })).els;
+  check('步骤表不可读时不报告零进度', unknown.tableSlot.innerHTML.includes('进度暂不可读') &&
+    !unknown.tableSlot.innerHTML.includes('0/7'));
+  check('步骤表不可读时不推断落后课题数', byLabel(unknown.kpis.kpis, '进度不足一半').value === '—');
+  const failed = (await run({ error: '课题列表不可读', rows: [] })).els;
+  check('列表失败不会引导重复建题', failed.firstRun.hidden && failed.tableSlot.innerHTML.includes('暂时无法读取课题'));
+
   // 场景 E：空列表
   const E = (await run({ rows: [], total: 0, byStatus: {} })).els;
   console.log('场景 E：空列表');

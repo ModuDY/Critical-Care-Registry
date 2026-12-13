@@ -73,7 +73,7 @@ public final class CohortFilterParser {
             // filter_json 会被原样存进 research_dataset（DatasetBuilderService:109），
             // 老数据集重建时会原样拿它再过一次 parser。若不认这个字段，
             // 那些数据集在重建时直接 400 —— 数据一行没坏，却从此打不开。
-            "diagnosisKeyword", "diagnosisKeywords", "diagnosisMode",
+            "diagnosisKeyword", "diagnosisKeywords", "diagnosisMode", "excludedDiagnosisKeywords",
             // 观察项与检验：结构与诊断不同——它们不是「一串词」，而是
             // 「若干个 {项目编码, 数值区间, 时间窗}」。名称、单位、参考区间
             // 都在 dim_item 里，条件本身只带编码与显示名。
@@ -83,7 +83,7 @@ public final class CohortFilterParser {
             //（它们本来就不带这两个键），但新前端一旦传了就会撞
             // 「未知的筛选字段」400 —— 那正是本类要的硬报错行为：
             // 拼错的字段名必须当场拒绝，而不是被静默跳过。
-            "analysisUnit", "indexCase");
+            "analysisUnit", "indexCase", "logicGroup");
 
     /**
      * 单个列表的条数上限（诊断 / 观察项 / 检验各自独立计）。
@@ -172,6 +172,54 @@ public final class CohortFilterParser {
      * 列出的头号危险。
      */
     private static CohortFilter fromNode(JsonNode root) {
+        return fromNode(root, 0, new RuleLimit());
+    }
+
+    private static final class RuleLimit {
+        int leaves;
+    }
+
+    private static final List<Set<String>> RULE_FIELDS = List.of(
+            Set.of("diagnosisKeywords"), Set.of("excludedDiagnosisKeywords"), Set.of("drugKeyword"),
+            Set.of("genders"), Set.of("ageMin", "ageMax"), Set.of("sofaMin", "sofaMax"),
+            Set.of("apache2Min", "apache2Max"), Set.of("kdigoMin", "kdigoMax"),
+            Set.of("losDaysMin", "losDaysMax"), Set.of("hospitalDaysMin", "hospitalDaysMax"),
+            Set.of("observations"), Set.of("labs"));
+
+    private static CohortFilter.LogicGroup group(JsonNode group, int depth, RuleLimit limit) {
+        if (group == null) return null;
+        if (depth >= 3 || !group.isObject() || group.size() != 2
+                || !Set.of("ALL", "ANY").contains(group.path("mode").asText(""))
+                || !group.path("rules").isArray() || group.path("rules").isEmpty()
+                || group.path("rules").size() > MAX_LIST_ITEMS) {
+            throw new InvalidFilterException("每组须指定 ALL 或 ANY，最多 3 层、共 1 至 8 条规则");
+        }
+        List<CohortFilter> children = new ArrayList<>();
+        for (JsonNode rule : group.get("rules")) {
+            if (!rule.isObject() || rule.isEmpty()) throw new InvalidFilterException("组合条件中有空规则");
+            if (rule.has("logicGroup")) {
+                if (rule.size() != 1) throw new InvalidFilterException("子组不能与单条规则混写");
+            } else {
+                Set<String> fields = new LinkedHashSet<>();
+                rule.fieldNames().forEachRemaining(fields::add);
+                if (++limit.leaves > MAX_LIST_ITEMS || RULE_FIELDS.stream().noneMatch(f -> f.containsAll(fields))) {
+                    throw new InvalidFilterException("组合最多 8 条，每条只允许一种筛选条件");
+                }
+                for (String field : fields) {
+                    JsonNode value = rule.get(field);
+                    if (value.isNull() || (value.isArray() && value.size() != 1)) {
+                        throw new InvalidFilterException("每条组合规则只能选一个值或项目");
+                    }
+                }
+            }
+            CohortFilter child = fromNode(rule, depth + 1, limit);
+            if (child.isEmpty()) throw new InvalidFilterException("请补全组合条件中的每条规则");
+            children.add(child);
+        }
+        return new CohortFilter.LogicGroup(matchMode(group, "mode"), children);
+    }
+
+    private static CohortFilter fromNode(JsonNode root, int depth, RuleLimit limit) {
         if (root == null || root.isNull()) {
             return CohortFilter.empty();
         }
@@ -306,7 +354,9 @@ public final class CohortFilterParser {
                 diagnosisKeywords, diagnosisMode,
                 observations, matchMode(root, "observationMatch"),
                 labs, matchMode(root, "labMatch"),
-                unitEff, indexEff, hospitalMin, hospitalMax);
+                unitEff, indexEff, hospitalMin, hospitalMax,
+                diagnosisList(root.get("excludedDiagnosisKeywords"), "excludedDiagnosisKeywords"),
+                group(root.get("logicGroup"), depth, limit));
     }
 
     /**
@@ -336,21 +386,25 @@ public final class CohortFilterParser {
             String single = textField(root, "diagnosisKeyword");
             return single == null ? List.of() : List.of(single);
         }
+        return diagnosisList(n, "diagnosisKeywords");
+    }
+
+    private static List<String> diagnosisList(JsonNode n, String field) {
+        if (n == null || n.isNull()) return List.of();
         if (!n.isArray()) {
-            // 只说「应为数组」会让只筛一个诊断的人反复试错，所以给出示例
-            throw new InvalidFilterException("字段「diagnosisKeywords」应为字符串数组"
+            throw new InvalidFilterException("字段「" + field + "」应为字符串数组"
                     + "（只筛一个诊断也请传数组，如 [\"脓毒症\"]），实际是 " + n.getNodeType());
         }
         // 上限先于遍历判断：一是报文可预测（说清「最多 8 个」而不是只说参数错），
         // 二是别让人用一个十万元素的数组先把内存撑起来，再被告知「太多了」
         if (n.size() > MAX_LIST_ITEMS) {
             throw new InvalidFilterException("诊断最多 " + MAX_LIST_ITEMS + " 个，实际 "
-                    + n.size() + " 个。若要查「这几个病任意一个」，请把连接方式改成「或」");
+                    + n.size() + " 个，请减少「" + field + "」中的关键词");
         }
         List<String> out = new ArrayList<>(n.size());
         for (JsonNode e : n) {
             if (!e.isTextual()) {
-                throw new InvalidFilterException("字段「diagnosisKeywords」的元素应为字符串，实际是 "
+                throw new InvalidFilterException("字段「" + field + "」的元素应为字符串，实际是 "
                         + e.getNodeType());
             }
             out.add(e.asText());

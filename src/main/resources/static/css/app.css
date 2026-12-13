@@ -1,132 +1,61 @@
-/*
-   重症医学临床科研数据平台 · 视觉规范 v6.4「深色临床工作台」
-
-   这是 v5.1「浅色仪表盘」的反向重做，依据《CCR-全站界面设计规范》V1.0。
-
-   为什么换方向：浅色版把内容装进白面板浮在灰画布上，读起来像一份后台
-   管理系统；而这一层产品的真实使用场景是夜班、值班室、阅片位——
-   长时间盯屏幕，白底会把瞳孔一直收着，看久了表格行会串行。
-   深色不是为了"显得高级"，是因为这张屏幕上要同时出现三十行化验值和
-   一条趋势线，暗底能把发光留给数据本身。
-
-   三条硬约束（改样式前先读）：
-   1. 类名不改。19 个页面共用这一套，改类名等于改 19 个文件。
-   2. 颜色只用令牌。页面里允许出现写死的十六进制，只限图表配色。
-   3. 侧栏常显 222px，顶栏 62px。栅格列宽与视觉宽度是同一个值，
-      不允许出现"展开时盖住内容"的覆盖层。
-*/
-
-/* ============================================================
-   1. 令牌
-   ============================================================ */
+/* 共用外观。首次访问默认浅色，用户选择由 app.js 记住。 */
 :root {
-    /* ---- 四级底色：画布 < 侧栏/顶栏 < 面板 < 抬起层 ----
-       深色界面的层级不能靠阴影（暗底上看不见影子），只能靠底色明度。
-       四级之间各差 3–4 点明度：再小就分不出层，再大就会像三块拼图。 */
-    --canvas: #0B1118;
-    --nav: #0E161F;            /* 侧栏与顶栏共用的导航面 */
-    --surface: #111B25;        /* 面板、表格底 */
-    --surface-raised: #14212D; /* 内嵌分区、选中行 */
-    --surface-2: #0E1620;      /* 表头、次级块 */
-    --surface-3: #1A2836;      /* 更深的槽：进度轨道、骨架填充 */
-
-    /* ---- 线三级 ----
-       line 是面板边界，line-2 是面板内的行分隔，line-strong 是控件边框。
-       深色下"线比底亮"才看得见，所以三者都比 surface 亮而不是暗。 */
-    --line: #263543;
-    --line-2: #1D2A36;
-    --line-strong: #35485A;
-    /* 依赖轮廓识别的输入与控件。
-       取 #637E91：在面板上 4.08:1、在画布上 4.30:1。
-       这不是"随便亮一档"——WCAG 2.1 对非文字控件边界要求 3:1，
-       而 #4E687C 在面板上只有 2.98:1，刚好差一点点。
-       差这一点点的后果是：一排筛选框在暗底上"只有标签没有框"，
-       读者不知道该往哪个位置里打字。 */
-    --control-outline: #637E91;
-
-    /* ---- 文字四级 ----
-       strong 给标题与数值，body 给正文，sub 给标签与口径，muted 只给占位。
-       实测对比（WCAG 2.1 公式）：strong 15.8:1、body 10.2:1、
-       sub 6.4:1、muted 5.1:1，全部过 AA 的 4.5:1。 */
-    --ink: #EDF5FA;
-    --ink-2: #DCE8F1;
-    --text: #CFDDE8;
-    --text-2: #B8C9D6;
-    --sub: #8C9FB0;
-    --muted: #7F92A3;
-
-    /* ---- 唯一强调色：临床青绿 ----
-       #64E4CB 在 surface 上 11.2:1、在画布上 12.2:1，能承载文字；
-       但它同时是发光的读数色，所以只给导航选中、焦点、主系列与关键数值。
-       青绿在监护仪上是"生命体征正常"的颜色，放这里是行业语义，不是装饰。 */
-    --accent: #64E4CB;
-    --accent-hover: #8BF0DC;
-    --accent-ink: #082723;     /* 青绿实底上的文字：10.2:1 */
-    --accent-tint: rgba(100, 228, 203, .12);
-    --accent-tint-2: rgba(100, 228, 203, .06);
-    --accent-line: rgba(100, 228, 203, .34);
-    --accent-ring: rgba(100, 228, 203, .24);
-
-    /* 主按钮：比强调色再亮一点，因为它是"要按下去"的那一块 */
-    --action-primary: #70E5CD;
-
-    /* ---- 次系列 ----
-       次系列不能也取青绿：两个青叠在一起，读者只看到"同一类东西画了两遍"。
-       紫（#A6A4FF）与蓝（#7CAFF1）在暗底上都能与青绿分开，
-       灰度明度分别为 6.9 / 7.6，黑白打印也分得清。 */
-    --series-2: #A6A4FF;
-    --series-3: #7CAFF1;
-
-    /* ---- 语义三色 ----
-       只用于状态与结果，不参与装饰；文字一律取 -text 档（暗底上更亮）。 */
-    --ok: #5ED8A8;
-    --ok-bg: rgba(94, 216, 168, .13);
-    --ok-text: #8FE9C6;
-    --warn: #FFC782;
-    --warn-bg: rgba(255, 199, 130, .13);
-    --warn-text: #FFD9AC;
-    --bad: #FF9995;
-    --bad-bg: rgba(255, 153, 149, .13);
-    --bad-text: #FFB8B5;
-
-    /* ---- 图表色序 ----
-       暗底上的顺序原则与亮底相反：先给高明度，再给高饱和。
-       青绿第一位与强调色同源（主系列），紫、蓝、琥珀、玫红依次退开。 */
-    --c1: #64E4CB;
-    --c2: #A6A4FF;
-    --c3: #7CAFF1;
-    --c4: #FFC782;
+    --canvas: #19191B;
+    --nav: #222225;
+    --surface: #242427;
+    --surface-raised: #2D2D31;
+    --surface-2: #202023;
+    --surface-3: #39393E;
+    --line: #3D3D42;
+    --line-2: #35353A;
+    --line-strong: #515157;
+    --control-outline: #82828A;
+    --ink: #F5F5F7;
+    --ink-2: #E7E7EB;
+    --text: #E1E1E5;
+    --text-2: #CCCCD1;
+    --sub: #ADADB5;
+    --muted: #A0A0AA;
+    --accent: #71B5FF;
+    --accent-hover: #96C9FF;
+    --accent-ink: #FFF;
+    --action-primary: #006BD6;
+    --action-hover: #005DBF;
+    --accent-tint: rgba(72, 155, 255, .16);
+    --accent-tint-2: rgba(72, 155, 255, .08);
+    --accent-line: rgba(97, 170, 255, .4);
+    --accent-ring: rgba(72, 155, 255, .3);
+    --series-2: #B3A2F8;
+    --series-3: #59C6BD;
+    --ok: #50CE90;
+    --ok-bg: rgba(72, 202, 139, .12);
+    --ok-text: #80DCA9;
+    --warn: #FFC167;
+    --warn-bg: rgba(255, 174, 50, .12);
+    --warn-text: #FFD092;
+    --bad: #FF827A;
+    --bad-bg: rgba(255, 91, 86, .13);
+    --bad-text: #FFA6A0;
+    --c1: var(--accent);
+    --c2: var(--series-2);
+    --c3: var(--series-3);
+    --c4: var(--warn);
     --c5: #FF9BB8;
-    --c6: #9FB3C6;
-
-    /* ---- 形状 ----
-       12px 是面板，8px 是控件，999px 是状态胶囊。三档之外不再新增半径。 */
-    --r-lg: 12px;
-    --r: 10px;
-    --r-sm: 8px;
-    --r-xs: 6px;
-
-    /* ---- 阴影：只给会浮起的层 ----
-       暗底上阴影几乎不可见，所以阴影只承担"浮层与页面拉开"这一件事，
-       面板的层级交给底色。三档，模糊半径递增。 */
-    --shadow-1: 0 1px 2px rgba(0, 0, 0, .28);
-    --shadow-2: 0 4px 12px rgba(0, 0, 0, .32);
-    --shadow-pop: 0 26px 64px rgba(0, 0, 0, .62);
-
-    /* ---- 字号阶梯（13 档）----
-       10 / 11 只给全大写拉丁与扫一眼的注，不承担中文阅读；
-       13 是正文，14 是表格数据与长文，38 是页标题，48 只在首页问候出现。
-       相邻两档至少差 1px：半像素档在 1 倍屏上要么被栅格化，要么 baseline 对不齐。 */
+    --c6: #A4A4AD;
+    --r-lg: 8px;
+    --r: 8px;
+    --r-sm: 7px;
+    --r-xs: 5px;
+    --shadow-1: 0 1px 3px rgba(0, 0, 0, .12);
+    --shadow-2: 0 4px 16px rgba(0, 0, 0, .15);
+    --shadow-pop: 0 16px 48px rgba(0, 0, 0, .4);
     --fs-note: 13px;
-    --fs-micro: 12px;
-
-    /* ---- 骨架尺寸 ---- */
+    --fs-micro: 13px;
     --side-w: 222px;
-    --top-h: 62px;
-
-    --sans: "HarmonyOS Sans SC", "Microsoft YaHei", "PingFang SC", "Noto Sans SC",
-        "Hiragino Sans GB", system-ui, sans-serif;
-    --mono: "IBM Plex Mono", Consolas, "Cascadia Mono", "Courier New", monospace;
+    --top-h: 56px;
+    --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei UI",
+        "Microsoft YaHei", system-ui, sans-serif;
+    --mono: "SFMono-Regular", "IBM Plex Mono", Consolas, monospace;
 
     /* v5.0 取消衬线显示字。变量名保留是为了让页面里既有的
        font-family: var(--serif) 自动跟随新风格，而不是逐页去改。 */
@@ -137,31 +66,82 @@
        换风格不必改页面；定义只在这里一份，别名不产生新的色值。 */
     --a1: var(--accent);
     --a1-hover: var(--accent-hover);
-    --a1-active: #4FD0B8;
+    --a1-active: #0052A9;
     --a1-tint: var(--accent-tint);
     --a1-tint-2: var(--accent-tint-2);
     --a1-line: var(--accent-line);
     --a1-ring: var(--accent-ring);
     --navy: var(--accent);
     --navy-hover: var(--accent-hover);
-    --navy-active: #4FD0B8;
+    --navy-active: #0052A9;
     --navy-tint: var(--accent-tint);
     --navy-line: var(--accent-line);
     --brass: var(--accent);
     --brass-text: var(--accent);
     --brass-soft: var(--accent);
     --teal: var(--accent);
-    --teal-deep: #4FD0B8;
+    --teal-deep: #0052A9;
     --paper: var(--surface);
     --paper-2: var(--surface-2);
     --card: var(--surface);
-    --input-bg: #0C1520;
+    --input-bg: #1C1C1F;
     --side-bg: var(--nav);
     --side-line: var(--line);
     --side-text: var(--text-2);
     --side-text-dim: var(--sub);
     --side-active-text: var(--accent);
 }
+
+html[data-theme="light"] {
+    color-scheme: light;
+    --canvas: #FFFFFF;
+    --nav: #F5F5F7;
+    --surface: #FFFFFF;
+    --surface-raised: #F5F5F7;
+    --surface-2: #F8F8FA;
+    --surface-3: #E8E8ED;
+    --input-bg: #FFFFFF;
+    --line: #DEDEE3;
+    --line-2: #EAEAEF;
+    --line-strong: #CBCBD1;
+    --control-outline: #909099;
+    --ink: #1D1D1F;
+    --ink-2: #29292C;
+    --text: #303035;
+    --text-2: #47474D;
+    --sub: #62626B;
+    --muted: #6C6C75;
+    --accent: #0066CC;
+    --accent-hover: #004EAA;
+    --accent-tint: #E3EFFF;
+    --accent-tint-2: #F1F7FF;
+    --accent-line: #ABCDF6;
+    --accent-ring: rgba(0, 113, 227, .24);
+    --ok: #127754;
+    --ok-bg: #E6F6EE;
+    --ok-text: #146246;
+    --warn: #9C5808;
+    --warn-bg: #FFF3DD;
+    --warn-text: #814905;
+    --bad: #B8373E;
+    --bad-bg: #FFF0F0;
+    --bad-text: #9E2830;
+    --series-2: #594DB3;
+    --series-3: #097F78;
+    --c1: var(--accent);
+    --c2: var(--series-2);
+    --c3: var(--series-3);
+    --c4: var(--warn);
+    --c5: #AE3560;
+    --c6: #516D83;
+    --shadow-pop: 0 12px 44px rgba(0, 0, 0, .14);
+}
+[data-theme="light"] .hero { background: linear-gradient(110deg, #FFF, #DCEFEF); }
+[data-theme="light"] .hero-figure { filter: brightness(.58); }
+[data-theme="light"] .tag-blue,
+[data-theme="light"] .bul-item .bul-k.k-blue { color: var(--series-3); }
+[data-theme="light"] .btn-primary { box-shadow: none; }
+[data-theme="light"] * { scrollbar-color: #ACC1CC transparent; }
 
 * { box-sizing: border-box; }
 
@@ -207,14 +187,7 @@ html, body {
  * color-scheme 是继承属性，写在 html 上即可被 body 与全部后代继承；
  * 不要在两处都声明，重复声明会让后来者以为其中一处有什么特殊用意。 */
 html {
-    /* 画布底色 + 极淡网格：这张网格只让大面积暗底不"死"，
-       强度压到 1.5%，在面板之间能感觉到"精密仪器"的底纹，
-       面板落下时被遮住，不干扰读数。 */
-    background-color: var(--canvas);
-    background-image:
-        linear-gradient(rgba(140, 175, 200, .016) 1px, transparent 1px),
-        linear-gradient(90deg, rgba(140, 175, 200, .016) 1px, transparent 1px);
-    background-size: 24px 24px;
+    background: var(--canvas);
     color-scheme: dark;
 }
 
@@ -300,60 +273,27 @@ a:hover { color: var(--accent-hover); }
 
 /* ---- 品牌：方章 + 全称 ---- */
 .side-brand {
-    position: relative;
-    flex: 0 0 64px;
-    height: 64px;
-    border-bottom: 1px solid var(--line-2);
-    overflow: hidden;
+    display:flex;
+    align-items:center;
+    gap:10px;
+    min-height:68px;
+    padding:0 20px;
+    color:var(--ink);
 }
-
-/* 方章用青绿描边 + 极淡青底，而不是实底：
-   实底方块在暗侧栏上是一块最亮的色，会把视线钉死在左上角，
-   而这里只是标识，不该抢首屏。 */
-.side-brand .mark {
-    position: absolute;
-    left: 16px;
-    top: 15px;
-    width: 34px;
-    height: 34px;
-    border-radius: var(--r-sm);
-    background: var(--accent-tint);
-    border: 1px solid var(--accent-line);
-    color: var(--accent);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-family: var(--sans);
-    font-size: 15px;
-    font-weight: 600;
+.side-brand .mark, .login-brand .mark {
+    display:inline-grid;
+    place-items:center;
+    width:30px;
+    height:30px;
+    border-radius:8px;
+    background:var(--action-primary);
+    color:white;
 }
-
-.side-brand .name {
-    position: absolute;
-    left: 58px;
-    top: 50%;
-    transform: translateY(-50%);
-    /* 222 - 58 - 10 = 154 可用，留 6px 余量。
-       "CCR PLATFORM" 12 字符大写英文在 10px + .06em 下约 74px，
-       第二行最长，所以宽度按它定。 */
-    width: 148px;
-    font-size: 13px;
-    font-weight: 600;
-    line-height: 1.3;
-    color: var(--ink);
-    white-space: nowrap;
+.side-brand .mark svg, .login-brand .mark svg {
+    width:20px; height:20px; fill:none; stroke:currentColor;
+    stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round;
 }
-
-.side-brand .name span {
-    display: block;
-    font-size: 10px;
-    letter-spacing: .06em;
-    text-transform: uppercase;
-    color: var(--sub);
-    font-family: var(--sans);
-    font-weight: 400;
-    margin-top: 2px;
-}
+.side-brand .name { font-size:16px; font-weight:600; }
 
 /* ---- 导航 ---- */
 .side-nav {
@@ -364,25 +304,25 @@ a:hover { color: var(--accent-hover); }
     padding: 8px 0 12px;
 }
 
-/* 分组标题：常显。它是导航里唯一的层级信号，
-   一旦藏起来，16 个入口就成了一串没有段落的菜单项。 */
-.side-nav .grp {
-    position: relative;
-    display: flex;
-    align-items: center;
-    height: 22px;
-    margin: 12px 0 2px;
-    padding-left: 20px;
-    overflow: hidden;
+/* 常用入口直接可见，单项工具按任务归组。 */
+.nav-main { margin:8px 0 14px; padding-bottom:14px; border-bottom:1px solid var(--line); }
+.nav-group summary {
+    display:flex; align-items:center; justify-content:space-between;
+    cursor:pointer; list-style:none; padding:12px 22px; color:var(--ink-2);
+    font-weight:500; font-size:14px;
 }
-
-.side-nav .grp-t {
-    font-size: 11px;
-    font-weight: 500;
-    letter-spacing: .08em;
-    color: var(--muted);
-    white-space: nowrap;
+.nav-group summary::-webkit-details-marker { display:none; }
+.nav-group summary::after {
+    content:""; width:6px; height:6px; border:solid var(--muted); border-width:0 1.5px 1.5px 0;
+    transform:rotate(-45deg);
 }
+.nav-group[open] summary::after { transform:rotate(45deg); }
+.nav-group summary:hover, .nav-group[open] summary { color:var(--accent); }
+.nav-group[open] { padding-bottom:8px; }
+.side-nav .nav-main a { height:43px; }
+.side-nav .nav-main a .t { font-size:14px; }
+.side-nav .nav-back { height:auto; margin:10px; padding:10px; background:var(--accent-tint); color:var(--accent); }
+.menu-open, .menu-close, .menu-backdrop { display:none; }
 
 .side-nav a {
     position: relative;
@@ -428,30 +368,9 @@ a:hover { color: var(--accent-hover); }
     white-space: nowrap;
 }
 
-.side-nav a:hover { background: rgba(255, 255, 255, .045); color: var(--ink-2); }
-.side-nav a:hover .ico { color: var(--text); }
-
-/* 当前页：青绿左标记 + 选中底色 + 青绿字。
-   左标记是深度导航里最省事的"你在这里"：它不占用行内宽度，
-   也不会像色块那样把一行的明度整体抬高。 */
-.side-nav a.active {
-    background: var(--accent-tint);
-    color: var(--accent);
-    font-weight: 500;
-}
-
-.side-nav a.active::before {
-    content: "";
-    position: absolute;
-    left: 0;
-    top: 9px;
-    bottom: 9px;
-    width: 2px;
-    border-radius: 0 2px 2px 0;
-    background: var(--accent);
-}
-
-.side-nav a.active .ico { color: var(--accent); }
+.side-nav a:hover { background:var(--surface-3); color:var(--ink); }
+.side-nav a.active { background:var(--accent-tint); color:var(--accent); font-weight:600; }
+.side-nav a.active .ico { color:var(--accent); }
 
 /* 导航项右侧的计数徽标（未读通知等）。由 JS 按需插入。 */
 .side-nav a .badge {
@@ -565,7 +484,8 @@ a:hover { color: var(--accent-hover); }
     align-items: center;
     gap: 18px;
     padding: 0 32px;
-    background: var(--nav);
+    background: color-mix(in srgb, var(--canvas) 91%, transparent);
+    backdrop-filter: saturate(150%) blur(16px);
     border-bottom: 1px solid var(--line-2);
 }
 
@@ -578,7 +498,7 @@ a:hover { color: var(--accent-hover); }
     color: var(--sub);
 }
 
-.tb-crumb .tb-sep { color: #3A4C5D; }
+.tb-crumb .tb-sep { color: var(--sub); }
 
 .tb-crumb .tb-here { color: var(--ink-2); font-weight: 500; }
 
@@ -601,11 +521,11 @@ a:hover { color: var(--accent-hover); }
     gap: 9px;
     height: 34px;
     padding: 0 10px 0 12px;
-    min-width: 232px;
-    border: 1px solid var(--line-strong);
+    min-width: 188px;
+    border: 1px solid transparent;
     border-radius: var(--r-sm);
-    background: var(--input-bg);
-    color: var(--muted);
+    background: var(--surface-raised);
+    color: var(--sub);
     font-family: inherit;
     font-size: 13px;
     cursor: pointer;
@@ -669,68 +589,34 @@ a:hover { color: var(--accent-hover); }
 
 /* ---- 主区 ---- */
 .main {
-    grid-column: 2;
-    grid-row: 2;
-    min-width: 0;
-    padding: 26px 32px 96px;
-    max-width: 1600px;
-    background: transparent;
+    grid-column:2;
+    grid-row:2;
+    min-width:0;
+    width:100%;
+    padding:26px 32px 76px;
+    max-width:1600px;
+    margin-inline:auto;
+    background:transparent;
 }
 
-/* 换页时的入场：只动整体一层，不给每个子块加动画——
-   19 页里有表格、图表、弹层，逐块动画会在数据到达时叠加成抖动。 */
-@media (prefers-reduced-motion: no-preference) {
-    .main { animation: ccr-enter .26s cubic-bezier(.2, .7, .3, 1) both; }
-}
-
-@keyframes ccr-enter {
-    from { opacity: 0; transform: translateY(6px); }
-    to { opacity: 1; transform: none; }
-}
-
-/* ============================================================
-   3. 页头
-   ============================================================ */
-/* 页头 = 小标签、大标题、一句说明，动作区在右。
-   常规页标题取 38px：这是"这一页是什么"的唯一锚点，
-   在 1080p 的暗底上，26px 会被下方的表格吃掉。 */
+/* 页头 */
 .page-head {
-    display: flex;
-    align-items: flex-end;
-    justify-content: space-between;
-    gap: 24px;
-    margin-bottom: 22px;
-    flex-wrap: wrap;
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    gap:16px;
+    margin-bottom:22px;
+    flex-wrap:wrap;
 }
-
-.page-head .eyebrow {
-    display: inline-flex;
-    align-items: center;
-    gap: 7px;
-    font-size: 11px;
-    font-weight: 500;
-    letter-spacing: .1em;
-    color: var(--accent);
-    margin-bottom: 9px;
-}
-
-.page-head .eyebrow::before {
-    content: "";
-    width: 5px;
-    height: 5px;
-    border-radius: 1px;
-    background: var(--accent);
-    flex: 0 0 5px;
-}
-
+.page-head .eyebrow { font-size:13px; color:var(--sub); margin-bottom:4px; }
 .page-title {
-    font-family: var(--sans);
-    font-size: 38px;
-    line-height: 1.18;
-    font-weight: 600;
-    letter-spacing: -.025em;
-    color: var(--ink);
-    margin: 0;
+    font-family:var(--sans);
+    font-size: 28px;
+    line-height:1.35;
+    font-weight:600;
+    letter-spacing:0;
+    color:var(--ink);
+    margin:0;
 }
 
 .page-desc {
@@ -811,23 +697,31 @@ a:hover { color: var(--accent-hover); }
 /* ============================================================
    4. 分节（面板）
    ============================================================ */
-/* 一节 = 一块面板。深色界面的分节靠"比画布亮一档"的底色 + 1px 边线，
-   不靠阴影：暗底上的阴影只有在该暗的地方才看得见，起不到分节作用。 */
 .card {
     background: var(--surface);
     border: 1px solid var(--line);
     border-radius: var(--r-lg);
-    padding: 18px 20px 20px;
-    margin-bottom: 16px;
-    box-shadow: none;
+    padding:20px;
+    margin-bottom:18px;
+    box-shadow:none;
 }
+.main > section.card, .main > div.card:not(.ws-flow),
+.home-fold > .card, .card .card {
+    border:0;
+    border-radius:0;
+    padding-inline:0;
+    box-shadow:none;
+}
+.main > section.card + section.card { border-top:1px solid var(--line); }
+.main > section.card .card { padding-block:12px; }
+.card-title .count, .card-title .meta { font-variant-numeric:tabular-nums; }
 
 .card-title {
     font-family: var(--sans);
-    font-size: 16px;
+    font-size: 17px;
     line-height: 1.4;
     font-weight: 600;
-    letter-spacing: -.01em;
+    letter-spacing: 0;
     color: var(--ink);
     margin: 0 0 14px;
     padding: 0;
@@ -839,9 +733,9 @@ a:hover { color: var(--accent-hover); }
 
 .card-title .meta,
 .card-title .count {
-    font-family: var(--mono);
+    font-family: var(--sans);
     font-variant-numeric: tabular-nums;
-    font-size: 12px;
+    font-size: 13px;
     font-weight: 400;
     color: var(--sub);
 }
@@ -849,7 +743,7 @@ a:hover { color: var(--accent-hover); }
 /* 面板右上角的次要动作（"全部课题 ›"这类） */
 .card-title .more {
     margin-left: auto;
-    font-size: 12px;
+    font-size: 13px;
     font-weight: 400;
     color: var(--sub);
     text-decoration: none;
@@ -1006,11 +900,11 @@ table {
 thead th {
     text-align: left;
     font-family: var(--sans);
-    font-size: 12px;
-    font-weight: 600;
-    letter-spacing: .02em;
+    font-size: 13px;
+    font-weight: 500;
+    letter-spacing: 0;
     color: var(--sub);
-    height: 34px;
+    height: 38px;
     padding: 0 14px;
     background: var(--surface-raised);
     border-bottom: 1px solid var(--line);
@@ -1187,14 +1081,14 @@ td.num, th.num { text-align: right; }
 .btn:hover,
 .btn-sm:hover,
 .btn-xs:hover {
-    background: #1B2B3A;
+    background: var(--surface-3);
     border-color: var(--control-outline);
     color: var(--ink);
 }
 
 .btn:active,
 .btn-sm:active,
-.btn-xs:active { background: #16232F; }
+.btn-xs:active { background: var(--surface-raised); }
 
 .btn:focus-visible,
 .btn-sm:focus-visible,
@@ -1203,31 +1097,20 @@ td.num, th.num { text-align: right; }
     box-shadow: 0 0 0 3px var(--accent-ring);
 }
 
-/* 主操作：青绿实底 + 深墨字。深色界面里"主操作"必须是全页最亮的一块，
-   因为暗底上再也借不到"更白"这个信号。文字用 #082723 而不是白：
-   青绿底上放白字只有 1.1:1，放墨绿字有 10.2:1。 */
 .btn-primary {
     background: var(--action-primary);
     border-color: var(--action-primary);
     color: var(--accent-ink);
-    font-weight: 600;
-    box-shadow: 0 0 0 1px rgba(112, 229, 205, .18), 0 2px 10px rgba(100, 228, 203, .16);
+    font-weight: 500;
+    box-shadow: none;
 }
-
-.btn.btn-primary { height: 38px; padding: 0 18px; font-size: 14px; }
-
+.btn.btn-primary { height:36px; padding:0 17px; font-size:14px; }
 .btn-primary:hover {
-    background: #8BF0DC;
-    border-color: #8BF0DC;
-    color: var(--accent-ink);
-    box-shadow: 0 0 0 1px rgba(139, 240, 220, .26), 0 3px 16px rgba(100, 228, 203, .26);
+    background:var(--action-hover);
+    border-color:var(--action-hover);
+    color:var(--accent-ink);
 }
-
-.btn-primary:active {
-    background: #4FD0B8;
-    border-color: #4FD0B8;
-    box-shadow: 0 0 0 1px rgba(79, 208, 184, .3);
-}
+.btn-primary:active { background:var(--a1-active); border-color:var(--a1-active); }
 
 .btn-primary:disabled,
 .btn:disabled,
@@ -1259,7 +1142,7 @@ td.num, th.num { text-align: right; }
 .btn-danger:hover {
     background: rgba(255, 153, 149, .2);
     border-color: var(--bad);
-    color: #FFC9C6;
+    color: var(--bad-text);
 }
 
 /* ============================================================
@@ -1524,7 +1407,7 @@ td.num, th.num { text-align: right; }
     .fgrid > .w6,
     .fgrid > .w8,
     .fgrid > .w12 { grid-column: 1 / -1; }
-    .fgrid > .acts { justify-content: flex-start; }
+    .fgrid > .acts { grid-column: 1 / -1; justify-content: flex-start; flex-wrap: wrap; }
     .fgrid > .acts.w6 { grid-column: 1 / -1; }
 }
 
@@ -1750,145 +1633,7 @@ td.num, th.num { text-align: right; }
 /* ============================================================
    14. 登录
    ============================================================ */
-/* 左侧是深色特征曲面封面、右侧是表单。
-   不居中放一张卡片——那是最容易被读成"模板生成"的登录形态。 */
-.login-wrap {
-    min-height: 100vh;
-    display: grid;
-    grid-template-columns: minmax(0, 1.15fr) minmax(400px, .85fr);
-    background: var(--canvas);
-}
-
-.login-aside {
-    position: relative;
-    overflow: hidden;
-    background:
-        radial-gradient(120% 90% at 78% 22%, rgba(100, 228, 203, .16) 0%, rgba(100, 228, 203, 0) 58%),
-        linear-gradient(160deg, #0D1A24 0%, #0A1219 100%);
-    color: var(--text-2);
-    padding: 48px 56px 40px;
-    display: flex;
-    flex-direction: column;
-    border-right: 1px solid var(--line-2);
-}
-
-/* 封面底纹：等距细网格。极低对比，只让深底不"死"，
-   不参与任何信息表达，也不做成渐变。 */
-.login-aside::before {
-    content: "";
-    position: absolute;
-    inset: 0;
-    background-image:
-        linear-gradient(rgba(100, 228, 203, .055) 1px, transparent 1px),
-        linear-gradient(90deg, rgba(100, 228, 203, .055) 1px, transparent 1px);
-    background-size: 44px 44px;
-    mask-image: radial-gradient(90% 70% at 60% 40%, #000 20%, transparent 78%);
-    -webkit-mask-image: radial-gradient(90% 70% at 60% 40%, #000 20%, transparent 78%);
-    pointer-events: none;
-}
-
-.login-aside::after {
-    content: "";
-    position: absolute;
-    width: 760px;
-    height: 760px;
-    right: -300px;
-    bottom: -420px;
-    border-radius: 50%;
-    border: 1px solid rgba(100, 228, 203, .12);
-    pointer-events: none;
-}
-
-.login-aside .top {
-    position: relative;
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    font-size: 13px;
-    color: var(--sub);
-}
-
-.login-aside .top .mark {
-    width: 32px;
-    height: 32px;
-    border-radius: var(--r-sm);
-    background: var(--accent-tint);
-    border: 1px solid var(--accent-line);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-family: var(--sans);
-    font-size: 14px;
-    font-weight: 600;
-    color: var(--accent);
-}
-
-.login-aside .mid {
-    position: relative;
-    margin: auto 0;
-    padding-bottom: 20px;
-    max-width: 480px;
-}
-
-.login-aside .cap {
-    position: relative;
-    font-size: var(--fs-micro);
-    letter-spacing: .1em;
-    color: var(--accent);
-    margin-bottom: 16px;
-}
-
-.login-aside h1 {
-    position: relative;
-    font-family: var(--sans);
-    font-size: 38px;
-    line-height: 1.32;
-    font-weight: 600;
-    letter-spacing: -.025em;
-    color: var(--ink);
-    margin: 0;
-}
-
-.login-aside .rule {
-    position: relative;
-    width: 40px;
-    height: 3px;
-    border-radius: 2px;
-    background: var(--accent);
-    margin: 26px 0 20px;
-    box-shadow: 0 0 18px rgba(100, 228, 203, .55);
-}
-
-.login-aside .desc {
-    position: relative;
-    font-size: 13px;
-    line-height: 1.9;
-    color: var(--sub);
-    max-width: 400px;
-    margin: 0;
-}
-
-.login-aside .facts {
-    position: relative;
-    display: flex;
-    gap: 44px;
-    margin-top: 36px;
-    padding-top: 20px;
-    border-top: 1px solid var(--line-2);
-}
-
-.login-aside .facts div { font-size: var(--fs-micro); color: var(--sub); line-height: 1.8; }
-
-.login-aside .facts b {
-    display: block;
-    font-family: var(--sans);
-    font-size: 14px;
-    font-weight: 600;
-    color: var(--ink);
-    letter-spacing: 0;
-    margin-bottom: 5px;
-}
-
+.login-wrap { min-height:100vh; display:grid; background:var(--canvas); }
 .login-main {
     display: flex;
     align-items: center;
@@ -1897,40 +1642,9 @@ td.num, th.num { text-align: right; }
     background: var(--canvas);
 }
 
-.login-card {
-    width: 348px;
-    max-width: 100%;
-    background: var(--surface);
-    border: 1px solid var(--line);
-    border-radius: var(--r-lg);
-    padding: 32px 30px 26px;
-    box-shadow: var(--shadow-2);
-}
-
-.login-card .cap {
-    font-size: var(--fs-micro);
-    font-weight: 500;
-    letter-spacing: .08em;
-    color: var(--accent);
-    margin-bottom: 8px;
-}
-
-.login-brand {
-    font-family: var(--sans);
-    font-size: 22px;
-    line-height: 1.4;
-    font-weight: 600;
-    letter-spacing: -.02em;
-    color: var(--ink);
-    margin: 0 0 6px;
-}
-
-.login-sub {
-    font-size: 13px;
-    color: var(--sub);
-    margin: 0 0 26px;
-}
-
+.login-card { width:340px; max-width:100%; }
+.login-brand { display:flex; align-items:center; gap:12px; margin:0 0 32px; font-size:25px; font-weight:600; color:var(--ink); }
+.login-card .btn-primary { margin-top:12px; height:42px; }
 .login-card .field { margin-bottom: 16px; }
 .login-card .field input { height: 40px; }
 
@@ -2048,7 +1762,12 @@ td.num, th.num { text-align: right; }
     margin: -8px 0 18px;
     padding-top: 0;
     border-top: 0;
+    font-size: 14px;
+    line-height: 1.65;
+    overflow-wrap: anywhere;
 }
+.ctx-bar > b { color: var(--ink); font-weight: 600; }
+.ctx-bar .link-btn { white-space: normal; }
 
 /* ============================================================
    17. 自适应
@@ -2072,14 +1791,12 @@ td.num, th.num { text-align: right; }
     .login-main { padding: 40px 24px; }
 }
 
-/* 窄屏降级：侧栏收成顶部横条，顶栏与横条合并成一条。
-   这不是设计目标，只保证可用——所以横条里只留图标，
-   当前页单独展开成"图标 + 文字"，让人知道自己在哪。 */
+/* 手机用文字菜单，页面只留一条顶栏。 */
 @media (max-width: 980px) {
     .shell {
         grid-template-columns: minmax(0, 1fr);
-        grid-template-rows: 56px auto;
-        background: var(--nav);
+        grid-template-rows: 54px auto;
+        background: var(--canvas);
     }
 
     .main {
@@ -2088,90 +1805,34 @@ td.num, th.num { text-align: right; }
         padding: 18px 16px 56px;
         background: var(--canvas);
     }
-
-    /* 顶栏在窄屏取消常驻：横条已经占掉一行，再叠一行就吃掉首屏 */
-    .topbar { display: none; }
-
+    .topbar {
+        grid-column:1; grid-row:1; min-width:0; height:54px; padding:0 14px; gap:12px;
+    }
+    .tb-crumb { white-space:nowrap; overflow:hidden; }
+    .tb-crumb > :not(.tb-here) { display:none; }
+    .tb-here { overflow:hidden; text-overflow:ellipsis; }
+    .tb-right { gap:6px; }
+    .menu-open, .menu-close {
+        display:inline-flex; align-items:center; justify-content:center; gap:7px;
+        color:var(--ink); background:transparent; border:0; padding:6px 2px; font:inherit;
+        cursor:pointer; flex-shrink:0; font-size:14px; min-height:40px;
+    }
+    .menu-open::before {
+        content:""; width:15px; height:2px; background:currentColor;
+        box-shadow:0 -5px currentColor, 0 5px currentColor;
+    }
+    .menu-close { position:absolute; right:15px; top:12px; color:var(--accent); }
     .side {
-        grid-column: 1;
-        grid-row: 1;
-        width: 100%;
-        min-width: 0;
-        height: 56px;
-        position: sticky;
-        flex-direction: row;
-        align-items: center;
-        border-right: 0;
-        border-bottom: 1px solid var(--line-2);
+        position:fixed; inset:0 auto 0 0; width:min(300px, 88vw); min-width:0;
+        height:100vh; height:100dvh; z-index:1050; display:none;
     }
-
-    .side-brand { flex: 0 0 56px; height: 56px; border-bottom: 0; }
-    .side-brand .mark { left: 11px; top: 11px; width: 34px; height: 34px; }
-    .side-brand .name { display: none; }
-
-    .side-nav {
-        display: flex;
-        align-items: center;
-        gap: 2px;
-        padding: 0 4px;
-        flex: 1 1 auto;
-        min-width: 0;
-        overflow-x: auto;
-        overflow-y: hidden;
+    .side.menu-visible { display:flex; }
+    .side.menu-visible + .menu-backdrop {
+        display:block; position:fixed; inset:0; z-index:1049; background:rgba(3,13,22,.58);
     }
-
-    .side-nav .grp { display: none; }
-
-    .side-nav a {
-        margin: 0;
-        height: 40px;
-        width: 40px;
-        flex: 0 0 40px;
-        border-radius: var(--r-sm);
-    }
-
-    .side-nav a .ico {
-        left: 50%;
-        transform: translate(-50%, -50%);
-    }
-
-    .side-nav a .t { display: none; }
-    .side-nav a .badge { display: none; }
-    .side-nav a.active::before { display: none; }
-
-    /* 当前页单独展开：横条里只放图标的话，读者连自己在哪一页都认不出 */
-    .side-nav a.active {
-        width: auto;
-        flex: 0 0 auto;
-        padding-left: 34px;
-        padding-right: 12px;
-    }
-
-    .side-nav a.active .ico {
-        left: 11px;
-        transform: translateY(-50%);
-    }
-
-    .side-nav a.active .t {
-        display: block;
-        position: static;
-        transform: none;
-        font-size: 13px;
-    }
-
-    .side-user {
-        flex: 0 0 auto;
-        height: 56px;
-        display: flex;
-        align-items: center;
-        padding: 0 10px;
-        border-top: 0;
-        border-left: 1px solid var(--line-2);
-    }
-
-    .side-user .avatar { position: static; flex: 0 0 30px; width: 30px; height: 30px; font-size: 12px; }
-    .side-user .who,
-    .side-user .link-btn { display: none; }
+    body.menu-visible { overflow:hidden; }
+    .side-nav a { height:44px; }
+    .side-nav a .t { font-size:14px; }
 
     .page-title { font-size: 26px; }
     .page-head { margin-bottom: 16px; }
@@ -2395,102 +2056,20 @@ td.num, th.num { text-align: right; }
    它是"玄关"：进门第一眼看到的是"你是谁、现在几点、要干什么"。
    底纹是一张等距网格 + 一条青绿等高线，隐喻临床变量的多维曲面，
    与规范里的「多维临床特征示意」对应。 */
-.hero {
-    position: relative;
-    margin-bottom: 18px;
-    padding: 32px 34px 30px;
-    border-radius: var(--r-lg);
-    border: 1px solid var(--line);
-    background:
-        radial-gradient(120% 150% at 88% 18%, rgba(100, 228, 203, .13) 0%, rgba(100, 228, 203, 0) 62%),
-        linear-gradient(128deg, #0F1B26 0%, #0C141C 74%);
+.hs-h-tags { display: flex; flex-wrap: wrap; gap: 8px; }
+#feedList .tl-text {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
     overflow: hidden;
 }
-
-/* 网格底纹：只在右上角可见（遮罩把左侧压掉），
-   让文字区保持干净、图形区有"示波器"的坐标感。 */
-.hero::before {
-    content: "";
-    position: absolute;
-    inset: 0;
-    background-image:
-        linear-gradient(rgba(100, 228, 203, .07) 1px, transparent 1px),
-        linear-gradient(90deg, rgba(100, 228, 203, .07) 1px, transparent 1px);
-    background-size: 38px 38px;
-    mask-image: radial-gradient(70% 120% at 92% 30%, #000 8%, transparent 72%);
-    -webkit-mask-image: radial-gradient(70% 120% at 92% 30%, #000 8%, transparent 72%);
-    pointer-events: none;
+#homeDuo:not(.solo) { grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); }
+#myWork .mw-title { font-size: 15px; }
+#myWork .mw-go { background: var(--accent-tint); color: var(--accent); }
+@media (max-width: 1080px) {
+    #homeDuo:not(.solo) { grid-template-columns: minmax(0, 1fr); }
 }
 
-/* 曲面示意：用 SVG 画的等高线山形，由 JS 在需要时插入。
-   纯装饰，不承载数据——所以 aria-hidden，且不理会 reduced-motion
-   （它是静态图，本来就没有动画）。 */
-.hero-figure {
-    position: absolute;
-    right: -4%;
-    top: 50%;
-    transform: translateY(-50%);
-    width: 58%;
-    max-width: 720px;
-    height: 118%;
-    pointer-events: none;
-    opacity: .92;
-}
-
-.hero-figure svg { width: 100%; height: 100%; display: block; }
-
-.hero-figure .hf-grid { stroke: rgba(100, 228, 203, .16); stroke-width: 1; fill: none; }
-.hero-figure .hf-ridge { fill: none; stroke: rgba(100, 228, 203, .5); stroke-width: 1.2; }
-.hero-figure .hf-ridge-2 { fill: none; stroke: rgba(124, 175, 241, .34); stroke-width: 1; }
-.hero-figure .hf-dot { fill: var(--accent); }
-.hero-figure .hf-halo { fill: rgba(100, 228, 203, .16); }
-.hero-figure text {
-    font-family: var(--sans);
-    font-size: 10px;
-    fill: var(--sub);
-}
-
-.hero-inner { position: relative; z-index: 1; max-width: 62%; }
-
-.hero-eyebrow {
-    margin: 0 0 10px;
-    display: inline-flex;
-    align-items: center;
-    gap: 7px;
-    font-size: 11px;
-    font-weight: 500;
-    letter-spacing: .1em;
-    color: var(--accent);
-}
-
-.hero-eyebrow::before {
-    content: "";
-    width: 5px;
-    height: 5px;
-    border-radius: 1px;
-    background: var(--accent);
-}
-
-/* 问候语 48px：规范 §2 定的 48–50 档，全站唯一一处这么大。
-   它是"玄关"上的第一句话，级别高于页标题（38px），
-   两者相差 10px 才读得出"这是首页"而不是"又一个工作页"。 */
-.hero-greet {
-    margin: 0;
-    font-size: 48px;
-    font-weight: 600;
-    line-height: 1.16;
-    letter-spacing: -.035em;
-    color: var(--ink);
-}
-
-.hero-date {
-    margin: 8px 0 0;
-    font-size: 13px;
-    color: var(--sub);
-}
-
-/* 搜索框：凹槽底 + 描边，与页面其余输入控件同族，
-   但它比它们大一号（46px），因为它承载的是全站入口。 */
 .hero-search {
     position: relative;
     max-width: 480px;
@@ -2546,6 +2125,44 @@ td.num, th.num { text-align: right; }
     text-align: left;
     overflow: hidden;
 }
+
+.hero-search .hs-suggest { max-height: min(50vh, 420px); overflow-y: auto; }
+.theme-switch { color:var(--text-2); }
+.tb-icon:hover { background:var(--surface-3); color:var(--ink); }
+.tb-icon:focus-visible, .side-nav a:focus-visible, summary:focus-visible {
+    outline:2px solid var(--accent); outline-offset:2px;
+}
+#globalSearch {
+    margin: 12vh auto 0;
+    width: min(620px, 93vw);
+    padding: 0;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--r-lg);
+    color: var(--text);
+    background: var(--surface);
+    box-shadow: var(--shadow-pop);
+}
+#globalSearch::backdrop { background: rgba(4, 12, 20, .55); }
+.search-line { display: flex; align-items: center; gap: 14px; padding: 14px 18px; }
+.search-line input {
+    flex: 1;
+    min-width: 0;
+    border: 0;
+    background: transparent;
+    color: var(--ink);
+    font: 16px var(--sans);
+    outline: none;
+}
+.search-line:focus-within { box-shadow: inset 0 -2px var(--accent); }
+#globalSearch .hs-suggest {
+    position: static;
+    max-height: 62vh;
+    overflow-y: auto;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+}
+.hs-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
 .hs-grp {
     padding: 8px 14px 4px;
@@ -2687,7 +2304,15 @@ td.num, th.num { text-align: right; }
     color: var(--accent);
 }
 
-.qk .qk-ico svg { width: 17px; height: 17px; }
+.qk .qk-ico svg, .search-line svg {
+    width: 18px;
+    height: 18px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.7;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
 
 .qk-body { flex: 1 1 auto; min-width: 0; }
 

@@ -71,11 +71,142 @@ public class ResearchQueryService {
 
     private final DataSourceRegistry registry;
     private final String db;
+    private final String taskSchema;
 
     public ResearchQueryService(DataSourceRegistry registry,
                                 com.ccr.config.DataSourceProperties props) {
         this.registry = registry;
         this.db = props.getResearch().getSchemas().getCore();
+        this.taskSchema = props.getResearch().getSchemas().getStg();
+    }
+
+    /** 仅在主动查看时核对全库来源。超过上限就报告未统计，不能把抽样结果当成全库覆盖。 */
+    public Map<String, Object> sourceCoverage() {
+        return sourceCoverage(false);
+    }
+
+    public Map<String, Object> labCoverageReview() {
+        try (Connection c = registry.getResearch().getConnection()) {
+            return LabCoverageReview.read(c, taskSchema, db);
+        } catch (SQLException e) {
+            log.warn("检验覆盖核对失败，SQLState={}", e.getSQLState());
+            return Map.of("error", "检验抽样未完成，请稍后重试。");
+        }
+    }
+
+    public Map<String, Object> historyGaps(String module, String position) {
+        HistoryGapReview.Source source = switch (module) {
+            case "lab" -> HistoryGapReview.Source.LAB;
+            case "observe" -> HistoryGapReview.Source.OBSERVE;
+            case "drug" -> HistoryGapReview.Source.DRUG;
+            default -> throw new IllegalArgumentException("请选择检验、观测或用药");
+        };
+        if (!List.of("earliest", "recent").contains(position)) {
+            throw new IllegalArgumentException("请选择最早或最近写入的样本");
+        }
+        try (Connection c = registry.getResearch().getConnection()) {
+            return HistoryGapReview.read(c, taskSchema, db, source, position);
+        } catch (SQLException e) {
+            log.warn("历史缺口核对失败，来源={}，SQLState={}", module, e.getSQLState());
+            return Map.of("error", "本次核对未完成，请稍后重试。");
+        }
+    }
+
+    public Map<String, Object> qualityPipeline() {
+        try (Connection c = registry.getResearch().getConnection()) {
+            return QualityPipeline.read(c, taskSchema);
+        } catch (SQLException e) {
+            return Map.of("error", "无法读取批次任务，请核对任务表访问权限或稍后重试。");
+        }
+    }
+
+    Map<String, Object> sourceCoverage(boolean includeQualitySources) {
+        try (Connection c = registry.getResearch().getConnection()) {
+            boolean mysql = QueryDialect.isMysql(c);
+            String base = QueryDialect.limit("SELECT encounter_id FROM " + db
+                    + ".dim_stay WHERE del_flag='0'", 10001, mysql);
+            long stays;
+            long admissions;
+            try (var ps = c.prepareStatement("SELECT COUNT(*), COUNT(DISTINCT encounter_id) FROM (" + base + ") b")) {
+                ps.setQueryTimeout(4);
+                try (var rs = ps.executeQuery()) {
+                    rs.next();
+                    stays = rs.getLong(1);
+                    admissions = rs.getLong(2);
+                }
+            }
+            if (stays > 10000) return Map.of("error", "全库停留超过快速核对上限，请在变量字典中按课题核对。");
+            List<Map<String, Object>> rows = new ArrayList<>();
+            for (String module : List.of("lab", "drug", "abs")) {
+                var grain = VariableCatalog.grain(module, null);
+                String key = grain.grainColumn();
+                boolean lab = key.equals("encounter_id");
+                String fact = QueryDialect.limit("SELECT " + key + ", patient_id FROM " + db + "."
+                        + grain.factTable() + " WHERE del_flag='0'", 10001, mysql);
+                String sql = "SELECT COUNT(*), COUNT(DISTINCT CASE WHEN EXISTS (SELECT 1 FROM "
+                        + db + ".dim_stay s WHERE s." + (lab ? "encounter_id" : "id") + "=f." + key
+                        + " AND s.patient_id=f.patient_id AND s.del_flag='0') THEN f." + key
+                        + " ELSE NULL END) FROM (" + fact + ") f";
+                Map<String, Object> row = new LinkedHashMap<>();
+                row.put("module", module);
+                row.put("unit", lab ? "次住院" : "次停留");
+                long total = lab ? admissions : stays;
+                row.put("total", total);
+                try (var ps = c.prepareStatement(sql)) {
+                    ps.setQueryTimeout(4);
+                    try (var rs = ps.executeQuery()) {
+                        rs.next();
+                        long n = rs.getLong(1);
+                        long covered = rs.getLong(2);
+                        if (n > 10000) row.put("note", "超过 1 万条，未统计");
+                        else if (covered > total || total == 0) row.put("note", "分母待核对");
+                        else {
+                            row.put("covered", covered);
+                            row.put("records", n);
+                        }
+                    }
+                } catch (SQLException e) {
+                    row.put("note", "查询失败，覆盖未知");
+                }
+                rows.add(row);
+            }
+            if (includeQualitySources) {
+                // 观测、诊断等大表只按维表键查是否存在记录，避免统计整张事实表。
+                String sample = QueryDialect.limit("SELECT id, encounter_id, patient_id FROM " + db
+                        + ".dim_stay WHERE del_flag='0'", 10001, mysql);
+                rows.add(indexedCoverage(c, sample, "observe", "fact_observation", false, stays));
+                rows.add(indexedCoverage(c, sample, "diagnosis", "fact_diagnosis", true, admissions));
+                rows.add(indexedCoverage(c, sample, "score", "fact_score", false, stays));
+            }
+            return Map.of("rows", rows);
+        } catch (SQLException e) {
+            return Map.of("error", "无法核对全库分母，请稍后重试");
+        }
+    }
+
+    private Map<String, Object> indexedCoverage(Connection c, String sample, String module, String table,
+                                                boolean admission, long total) {
+        String key = admission ? "s.encounter_id" : "s.id";
+        String foreignKey = admission ? "f.encounter_id" : "f.stay_id";
+        var row = new LinkedHashMap<String, Object>();
+        row.put("module", module);
+        row.put("unit", admission ? "次住院" : "次停留");
+        row.put("total", total);
+        String sql = "SELECT COUNT(DISTINCT " + key + ") FROM (" + sample + ") s WHERE EXISTS"
+                + " (SELECT 1 FROM " + db + "." + table + " f WHERE " + foreignKey + "=" + key
+                + " AND f.patient_id=s.patient_id AND f.del_flag='0')";
+        try (var ps = c.prepareStatement(sql)) {
+            ps.setQueryTimeout(4);
+            try (var rs = ps.executeQuery()) {
+                rs.next();
+                long covered = rs.getLong(1);
+                if (total == 0 || covered > total) row.put("note", "分母待核对");
+                else row.put("covered", covered);
+            }
+        } catch (SQLException e) {
+            row.put("note", "查询失败，覆盖未知");
+        }
+        return row;
     }
 
     /** 首页 KPI：全部来自真实表，每个数值都写明它代表什么 */
@@ -595,6 +726,14 @@ public class ResearchQueryService {
             }
 
             m.put("rows", rows);
+            // 明细有上限。仅在截断时追加一次分组查询，沿用相同的索引、批次和绑定参数。
+            if (unitTotal > rows.size()) {
+                try {
+                    m.put("overview", cohortOverview(c, mysql, fromUnit, whereUnit.params()));
+                } catch (SQLException ex) {
+                    log.warn("队列概况汇总失败，保留明细并停用图表", ex);
+                }
+            }
             // total 是停留数，patientTotal 是同一份筛选条件下的去重患者数。
             // 两者并排给出，读者才能自己看出「一条停留 ≠ 一个病人」，
             // 而不是靠一句话去解释。
@@ -618,7 +757,7 @@ public class ResearchQueryService {
             m.put("note", cohortNote(total, rows.size(), filter, diagCovered));
         } catch (SQLException e) {
             log.error("队列查询失败", e);
-            m.put("error", "数据库查询失败：" + e.getMessage());
+            m.put("error", "队列查询失败，请稍后重试或联系管理员。");
             m.put("rows", List.of());
             m.put("total", 0);
             // 出错时两个计数一起归零：只归零一个会让前端显示
@@ -830,6 +969,48 @@ public class ResearchQueryService {
         }
     }
 
+    record CohortOverview(long count, long[] age, long[] los, Map<String, Long> sex,
+                          Map<String, Long> outcome) {}
+
+    static CohortOverview cohortOverview(Connection c, boolean mysql, String fromUnit,
+                                         List<Object> params) throws SQLException {
+        // 同明细，缺少已算时长时按分钟折算，并以展示的一位小数分档。
+        String minutes = (mysql ? "TIMESTAMPDIFF" : "DATEDIFF")
+                + "(MINUTE, s.in_depart_time, s.out_depart_time)";
+        String values = "SELECT YEAR(s.in_depart_time) - p.birth_year AS age_years,"
+                + " ROUND(COALESCE(s.los_hours / 24.0, " + minutes + " / 1440.0), 1) AS days_in_icu,"
+                + " p.gender, s.outcome" + fromUnit;
+        String bands = "SELECT CASE WHEN age_years IS NULL OR age_years < 0 THEN 10"
+                + " WHEN age_years >= 90 THEN 9 ELSE FLOOR(age_years / 10.0) END AS age_band,"
+                + " CASE WHEN days_in_icu IS NULL OR days_in_icu < 0 THEN 5"
+                + " WHEN days_in_icu < 3 THEN 0 WHEN days_in_icu < 7 THEN 1"
+                + " WHEN days_in_icu < 14 THEN 2 WHEN days_in_icu < 30 THEN 3 ELSE 4 END AS los_band,"
+                + " gender, outcome FROM (" + values + ") cohort_values";
+        String sql = "SELECT age_band, los_band, gender, outcome, COUNT(*) FROM (" + bands
+                + ") cohort_bands GROUP BY age_band, los_band, gender, outcome";
+        long[] age = new long[11];
+        long[] los = new long[6];
+        Map<String, Long> sex = new LinkedHashMap<>();
+        Map<String, Long> outcome = new LinkedHashMap<>();
+        long count = 0;
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
+            bindAll(ps, params);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    long n = rs.getLong(5);
+                    count += n;
+                    age[rs.getInt(1)] += n;
+                    los[rs.getInt(2)] += n;
+                    String gender = gender(rs.getString(3));
+                    String result = rs.getString(4);
+                    sex.merge(gender == null || gender.isBlank() ? "未知" : gender, n, Long::sum);
+                    outcome.merge(result == null || result.isBlank() ? "未知" : result, n, Long::sum);
+                }
+            }
+        }
+        return new CohortOverview(count, age, los, sex, outcome);
+    }
+
     private long countCohort(Connection c, String sql, List<Object> params) throws SQLException {
         try (PreparedStatement ps = c.prepareStatement(sql)) {
             bindAll(ps, params);
@@ -921,12 +1102,7 @@ public class ResearchQueryService {
      * 「你们的诊断列是不是全都有」。前端兜底行按数字判重，
      * 后端说了它就自动让位，因此 100% 也说不会造成重复。
      *
-     * <p><b>覆盖率偏低时要主动解释年份断层</b>：
-     * 只给一个「覆盖 412/1,306 条停留（31.5%，按 ICU 停留计）」的数字，
-     * 读者会以为是本平台在丢数据，
-     * 或者去查自己的筛选条件。真实原因是源系统 2025 年才上线诊断。
-     * 而覆盖率低于 50% 时这句话尤其要紧：**按诊断筛选会把早年病人整段排除**，
-     * 纳排流程里必须写明时间窗，否则这篇论文的队列定义无法被复现。
+     * <p>覆盖率偏低时提醒核对本院数据来源与时间窗。单院历史比例不能用来解释其他批次。
      *
      * <p><b>分母必须写明「按 ICU 停留计」，这不是措辞偏好：</b>
      * {@code total} 是 {@code dim_stay} 的行数（停留数），{@code diagCovered} 是其中
@@ -954,21 +1130,7 @@ public class ResearchQueryService {
                     + "请放宽条件后重试，不要据此判断库中没有这类患者";
         }
         if (f.isEmpty()) {
-            sb.append("未设置筛选条件，列出的是全部「未逻辑删除」的 ICU 停留；")
-                    // 【这句话此前写错了，必须说清现状】
-                    // 原文是「诊断与结局当前事实层无来源，故留空而不是填示例值」——
-                    // 诊断已经有来源了（fact_diagnosis，6.9 万行）。留着那句话，
-                    // 页面会在诊断列明明有值的时候告诉用户「没有来源」，自相矛盾。
-                    .append("结局列在未结算时为空（is_finalized=0 时 outcome 是 unknown）；")
-                    // 【「住院窗内」四个字不能省】源表 patient_info_diagnosis 按停留 id
-                    // 存的是该患者**历次住院**的诊断档案（实测 59% 的配对 diag_time
-                    // 早于本次入院时间），装载期只保留本次住院窗 [admit, discharge+1d]
-                    // 内的那批。于是「源库有诊断、但都不属于这次住院」是常见且正确的情形。
-                    // 只说「源库没有诊断记录」会把这种情况说成源侧缺失，是假话。
-                    .append("诊断为空表示该次住院的住院窗内在源库没有诊断记录")
-                    .append("（源系统 2025 年才上线诊断，2020–2023 年普遍为空；")
-                    .append("源表按停留 id 存的是该患者历次住院的档案，")
-                    .append("本次住院窗之外的诊断不计入），不是本平台丢弃");
+            sb.append("未设置筛选条件，统计全部有效 ICU 停留。结局未结算时标为未结算。");
         } else if (total > returned) {
             sb.append("符合条件共 ").append(total).append(" 条，已按排序返回前 ")
                     .append(returned).append(" 条；调整上限或加严条件可缩小范围");
@@ -981,7 +1143,7 @@ public class ResearchQueryService {
             // 千分位沿用本类既有的 String.format("%,d", …) 写法（见 quality 那一段）。
             // 不加千分位的话，后端是「412/1306」而前端兜底行是「412/1,306」——
             // 同一页两处数字长得不一样，读者第一反应是「这两个不是同一个数」。
-            sb.append("本队列主要诊断覆盖 ")
+            sb.append("本队列推断主诊断覆盖 ")
                     .append(String.format("%,d", diagCovered)).append("/")
                     .append(String.format("%,d", total))
                     // 【逐字对齐前端兜底行】src/main/resources/static/app/cohort.html 的
@@ -993,77 +1155,9 @@ public class ResearchQueryService {
                     // 【percentText 而不是裸 double】整数不留 .0：同一段文字里
                     // 「31.5%」与「100.0%」并列出现两种精度，会被问「保留几位」。
                     .append(" 条停留（").append(percentText(percent)).append("%，按 ICU 停留计）。");
-            // 【这里的 50 是覆盖率阈值，与上面是否打印覆盖率无关】
-            // 100% 走不到这一支（100 < 50 为假），故「覆盖率偏低」不会在
-            // 满分队列里出现——这句话若误出现在 100% 上方，读者会去查一个不存在的问题。
+            sb.append("诊断按住院时间窗和本院类型优先级推断，空值表示未匹配到符合规则的记录。用于研究前请与病案首页核对。");
             if (percent < 50.0) {
-                // 【数字是实测的，不是估的】A 院 2026-11、批号 20261109，
-                // 口径是**按各年入 ICU 的全部停留**（不是出院年份、不是患者数）：
-                // 分母是 dim_stay 行数，分子是其中带 is_primary_final='1' 的**停留**数，
-                // 且已含住院窗过滤。
-                //   2020    5 条 /     0 →  0%    2024 1,236 条 /     13 → 1.1%
-                //   2021  506 条 /     0 →  0%    2025 1,592 条 /    602 → 37.8%
-                //   2022  766 条 /     0 →  0%    2026 1,410 条 /  1,326 → 94%
-                //   2023 1,108 条 /    0 →  0%    合计 6,623 条 / 1,941 条 → 29.3%
-                //
-                // 【合计行那两个数由逐行相加得出，任何读者可当场验】
-                //   分母 5 + 506 + 766 + 1,108 + 1,236 + 1,592 + 1,410 = 6,623
-                //   分子 0 +   0 +   0 +     0 +    13 +   602 + 1,326 = 1,941
-                // 百分比同法（13/1,236 = 1.05%、602/1,592 = 37.81%、1,326/1,410 = 94.04%）。
-                //
-                // 【这决定了「哪些数可以写进注释」】本类注释里的数分两类：能被读者自己加出来
-                // 的（6,623 / 1,941 / 6,483 / 1,832 及其加减）留下；只能从别人嘴里听到的
-                // （本轮撤掉的 1,982 / 41 / 1,836 / 4）一律不写——它们看起来像实测，
-                // 却无从复算，后来的人会引用、甚至据此判断「这坑值不值得修」。
-                //
-                // 【1,941 是「条停留」，不是「个住院」；分母不同，不能混算，也不能换算】
-                // 同一份数据换住院做分母是另一组数：1,832 个住院 / 6,483 个住院 = 28.3%。
-                // 两者相差 109，来源不是「丢了数据」：dim_stay 里 118 个住院有 2 次 ICU
-                // 停留、11 个有 3 次（6,354×1 + 118×2 + 11×3 = 6,623 条停留，
-                // 对应 6,354 + 118 + 11 = 6,483 个住院）。同一次住院的多次停留共享同一份
-                // 出院诊断，故同一次住院的第二次入 ICU 也计「有主要诊断」。
-                // 单位必须写全：否则下一个人一减 1,941 − 1,832 就会去找那「缺的 109」。
-                //
-                // 【另一组容易混的量：两个差不能并进同一个减法】
-                // 本表之内：「有行」比「有 is_primary_final='1' 的行」宽。差的成因是窗内
-                // 只有非主要诊断（FactDiagnosisMapper 不按类别取舍，这类行会入表但 flag 全 '0'），
-                // 加上列宽隔离（对账分组里 quarantined 的列宽档，本批 0 条）。
-                // 本表之外：「窗内有诊断」比「本表有行」宽。差的成因是窗外过滤、停留不在 dim_stay。
-                // 两个差都存在，但不在同一层：跨层相减得到的数没有任何含义。
-                // 曾写过的「1,982 / 41」溯源不到任何探针输出，已撤；不要在别处补回来。
-                //
-                // 【列表显示「—」的真正原因与规模】某停留的「主要诊断」为空，成因有两类：
-                // 该住院在本表里一行都没有；或有一行或多行，但没有一行带 is_primary_final='1'。
-                // 规模可复算：6,623 − 1,941 = 4,682 条停留（同一分母两数相减）。
-                //
-                // 【2020–2023 必须写「一条都没有」，不能写「几乎没有」】
-                // 实测是 0，不是很少。写「几乎没有」会让读者以为还能筛出几个人，
-                // 于是按诊断筛选筛出 0 人时回头怀疑自己的条件写错了。
-                // 整段为空这件事必须说成整段为空。
-                //
-                // 【为什么这些数字可以写死】它们只用于解释「为什么早年没有诊断」这一
-                // 历史事实，不参与任何计算；实时值由上面那句覆盖率给出。
-                // 装载口径若再变，这几个数需要重测——这是写死数字的代价，故在此标明
-                // 测量时点与批号，让后来的人知道该在什么条件下重跑。
-                // 【不要改回「以实时值为准」这类免责句】那会把一句可引用的事实降级成
-                // 一段「可能是错的」的说明，读者只会不知道该信哪个数。口径写在句子里、
-                // 来源写在这段注释里，出现「这次和上次不一样」就意味着要重测。
-                // 【这些数属于「全院逐年」，不属于「本队列」——必须在句子里说出来】
-                // 本句挂在「本队列主要诊断覆盖 X/Y」后面，而它的分母是**全院各年
-                // 入 ICU 的全部停留**（6,623 那一层），不是上面那个 Y（筛选后的 total）。
-                // 用户把队列筛到 500 条、覆盖率 40% 时，这句话照样打印
-                // 「2020–2023 年入 ICU 的 2,385 条停留一条诊断都没有」——
-                // 不加限定，读者只能理解成「我这 500 条里有 2,385 条」。
-                // 这与本轮反复处理的是同一类错：数是对的，分母不是这段话的。
-                //
-                // 不删数、也不改成实时查询：这组数是「源系统上线晚」这一口径的
-                // **唯一测量证据**，删掉就只剩说法；而实时算要再加一次分组查询，
-                // 换来的是同一批数据换个时点重算。故取限定做法：写明它是哪一层的。
-                sb.append("覆盖率偏低主要来自源系统的上线时间（以下为全院逐年实测，不是本队列的数）：")
-                        .append("2020–2023 年入 ICU 的 2,385 条停留一条诊断都没有，")
-                        .append("2024 年 1,236 条里只有 13 条（1.1%），")
-                        .append("2025 年 37.8%，2026 年 94%。")
-                        .append("按诊断筛选会把早年病人整段排除，纳排流程里必须写明时间窗。");
+                sb.append("覆盖率偏低，请核对各年份诊断来源及完整性，评估按诊断筛选可能引入的偏差。");
             }
         }
         return sb.toString();
@@ -1090,6 +1184,27 @@ public class ResearchQueryService {
             return String.valueOf((long) percent);
         }
         return String.valueOf(percent);
+    }
+
+    /** 只返回去重后的诊断词条与住院次数，输入中的通配符按字面量匹配。 */
+    public List<Map<String, Object>> diagnosisOptions(String term) {
+        if (term == null || term.strip().length() < 2 || term.length() > 80) return List.of();
+        String pattern = "%" + term.strip().replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%";
+        String sql = "SELECT TRIM(diag_name), COUNT(DISTINCT encounter_id) FROM " + db
+                + ".fact_diagnosis WHERE del_flag='0' AND diag_name LIKE ? ESCAPE '!'"
+                + " GROUP BY TRIM(diag_name) ORDER BY COUNT(DISTINCT encounter_id) DESC, TRIM(diag_name)";
+        try (var c = registry.getResearch().getConnection();
+             var ps = c.prepareStatement(QueryDialect.limit(sql, 30, QueryDialect.isMysql(c)))) {
+            ps.setString(1, pattern);
+            ps.setQueryTimeout(5);
+            var result = new ArrayList<Map<String, Object>>();
+            try (var rs = ps.executeQuery()) {
+                while (rs.next()) result.add(Map.of("name", rs.getString(1), "admissions", rs.getLong(2)));
+            }
+            return result;
+        } catch (SQLException e) {
+            throw new IllegalStateException("诊断词条读取失败", e);
+        }
     }
 
     private Map<String, Object> cohortRow(ResultSet rs) throws SQLException {
@@ -1180,190 +1295,76 @@ public class ResearchQueryService {
     // 没有单位、类型、参考区间，等于字典只做了索引没做正文。
     // 两个实现并存会让「同一个变量在两处显示不同名称」成为可能，故整体迁走。
 
-    /**
-     * 数据质量：全部按真实数据算，不用固定分数。
-     *
-     * <p><b>为什么不用「82 分」这种单一评分：</b>一个分数既不告诉人哪条规则不过，
-     * 也无法验证。这里每条规则都给出「已通过 / 不通过」的实际行数和口径说明，
-     * 评审时可以逐条对照 SQL。
-     *
-     * <p>规则选取的是<b>当前事实层真能算的</p>：评分缺项率、SOFA 缺项率、
-     * 血气三项配对完整率、停留-患者比。不能算的（如外键完整性需 LIS 数据）
-     * 不出现在列表里，而不是给个 0/0 的假通过。
-     */
+    /** 各规则分别取分子、分母，单项不可读时仍保留其他规则的证据。 */
     public Map<String, Object> quality() {
-        Map<String, Object> m = new LinkedHashMap<>();
-        m.put("placeholder", false);
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("placeholder", false);
         List<Map<String, Object>> rules = new ArrayList<>();
-
+        data.put("rules", rules);
         try (Connection c = registry.getResearch().getConnection()) {
-            boolean mysql = QueryDialect.isMysql(c);
+            String batch = DerivedSnapshot.resolve(c, db);
+            boolean aligned = DerivedSnapshot.isSafeBatch(batch);
+            if (aligned) data.put("derivedBatch", batch);
 
-            // 【先钉批次，再谈通过/不通过】本方法有 2 条规则读派生表（SOFA、APACHE II）。
-            // 派生表按批次累积（DerivedLoadTemplate 只删本批），同一 stay 在历次装载里
-            // 各有一行、取值可能不同。不钉批次时：
-            //   · COUNT(DISTINCT stay_id) 的分母是对的（收得住人数），
-            //   · 但「齐全 / 体征全取到」的分子是「任意一批里成立过」，
-            // 于是通过率被系统性抬高，而失败数 = 分母 − 分子 仍然算得出来、
-            // 看起来完全合理。这就是「去重手段兼任了取值口径」的具体后果。
-            String b = DerivedSnapshot.resolve(c, db);
-
-            // 1. 评分解析成功率。
-            //
-            // 【实测纠正】成功取值不是单一的 'ok'，而是四种：
-            //   coded(228,719) / numeric(271,138) / text(68,287) / coded_partial(47)
-            // 若按 parse_status='ok' 判定，全部 57 万行都会被计成「不通过」——
-            // 一个看起来异常严重、实际是判据写错的结论。失败取值才是三种：
-            //   empty(2,346) / out_of_range(3)。
-            long scoreTotal = scalar(c, "SELECT COUNT(*) FROM " + db + ".fact_score");
-            long scoreBad = scalar(c, "SELECT COUNT(*) FROM " + db + ".fact_score"
-                    + " WHERE parse_status IN ('empty','out_of_range')");
-            rules.add(rule("评分解析成功率",
-                    scoreTotal - scoreBad, scoreBad,
-                    "成功=coded/numeric/text/coded_partial；失败=empty(空值)、"
-                            + "out_of_range(数值越界)"));
-
-            // 2. SOFA 完整性：六项齐全才算完整。
-            //
-            // 【实测纠正】原写「缺项 ≤1 视为可用」，但实测缺项分布是
-            // 4 项=120、5 项=2,821、6 项=3,682 —— 全是 4 项以上，
-            // 因为呼吸/神经两项有数据、其余四项（凝血/肝/循环/肾）
-            // 依赖尚未装载的实验室与观测事实层。所以「≤1 项」永远是 0，
-            // 那个阈值在当前数据下没有意义。改为按「六项齐全」判定，
-            // 让 0 这个结果如实指向真实原因（事实层未装载），而不是阈值错觉。
-            //
-            // 【钉批次】分母(sofaTotal)与分子(sofaUsable)必须来自同一批装载，
-            // 否则分子可能来自 B 批、分母来自 A+B+C 三批，通过率既不是单批值也无法核对。
-            long sofaTotal = scalar(c, "SELECT COUNT(DISTINCT stay_id) FROM " + db
-                    + ".derived_sofa" + derivedBatchPredicate("derived_sofa", b));
-            long sofaUsable = scalar(c, "SELECT COUNT(DISTINCT stay_id) FROM " + db
-                    + ".derived_sofa WHERE missing_item_count = " + SOFA_COMPLETE_MISSING
-                    + DerivedSnapshot.filter(db + ".derived_sofa", b));
-            rules.add(rule("SOFA 完整性",
-                    sofaUsable, sofaTotal - sofaUsable,
-                    "六项齐全为通过；缺项数按 stay_id 去重统计（派生表可能存多个批次）"));
-
-            // 3. 血气三项配对：同一 (停留, 时点) 上 PaO2 与 FiO2 同时存在。
-            //    拼接方式按方言分开：MySQL 的 CONCAT 支持多参，DM8 只认 2 参，
-            //    直接写三参 CONCAT 在 B 院会报「参数个数不匹配」。
-            long bgTotal = scalar(c, mysql
-                    ? "SELECT COUNT(DISTINCT CONCAT(stay_id, '|', item_time))"
-                            + " FROM " + db + ".fact_bloodgas WHERE del_flag = '0'"
-                    : "SELECT COUNT(DISTINCT (CAST(stay_id AS VARCHAR) || '|'"
-                            + " || TO_CHAR(item_time, 'YYYY-MM-DD HH24:MI:SS')))"
-                            + " FROM " + db + ".fact_bloodgas WHERE del_flag = '0'");
-            long bgPaired = pairedBloodgas(c);
-            rules.add(rule("PaO2/FiO2 配对率",
-                    bgPaired, Math.max(0, bgTotal - bgPaired),
-                    "同一停留同一时点上两项同时存在，否则算不出氧合指数"));
-
-            // 4. 停留-患者比：一个患者多次入 ICU 是正常的，但比值异常说明维表有问题
-            long stays = scalar(c, "SELECT COUNT(*) FROM " + db + ".dim_stay WHERE del_flag = '0'");
-            long patients = scalar(c, "SELECT COUNT(DISTINCT patient_id) FROM " + db
-                    + ".dim_stay WHERE del_flag = '0'");
-            rules.add(rule("停留归属唯一性",
-                    patients, Math.max(0, stays - patients),
-                    "同一患者多次入 ICU 属正常；此处「不通过」数是多停留人次，供交叉核对"));
-
-            // 5. 检验数值解析：raw_value 能解析成数字的比例。
-            //    fact_lab 保留 raw_value 原值（可能是 "阴性"、"<0.5" 这类文本），
-            //    item_value 为空就是「解析不出」，这直接决定 KDIGO 分期能否取到肌酐。
-            //
-            // 【实测纠正 2026-11-05】这里原先写的是 value_num —— 该列在
-            // fact_lab 上根本不存在（1054 Unknown column），导致整个质量页打不开。
-            // 实际列名是 item_value（DECIMAL(12,4)），见 LabParseStatus 的说明：
-            // item_value 非空 ⇔ parse_status 属于 numeric/below_limit/above_limit，
-            // 即"可无损入库"，与这里是同一判据。
-            long labTotal = scalar(c, "SELECT COUNT(*) FROM " + db + ".fact_lab");
-            if (labTotal > 0) {
-                long labParsed = scalar(c, "SELECT COUNT(*) FROM " + db
-                        + ".fact_lab WHERE item_value IS NOT NULL");
-                rules.add(rule("检验数值解析率", labParsed, labTotal - labParsed,
-                        "item_value 非空表示能做数值计算；空的仍然保留 raw_value 原文"));
-            }
-
-            // 6. 出入量方向分流：dim_item.io_type 只应有 i / o 两种取值。
-            //    出现其它值意味着字典同步把描述项也写进来了，那些项会进不了任何一张事实表。
-            long ioTotal = scalar(c, "SELECT COUNT(*) FROM " + db + ".dim_item"
-                    + " WHERE del_flag = '0' AND source_module = 'io'");
-            if (ioTotal > 0) {
-                long ioDirectional = scalar(c, "SELECT COUNT(*) FROM " + db + ".dim_item"
-                        + " WHERE del_flag = '0' AND source_module = 'io'"
-                        + " AND io_type IN ('i','o')");
-                rules.add(rule("出入量方向完整", ioDirectional, ioTotal - ioDirectional,
-                        "io_type=i 进入量、o 进出量；其它取值（描述项）不产事实"));
-            }
-
-            // 7. APACHE II 体征完整度。
-            //    判据用「四项体征全部取到」，而<b>不用</b> 12 项齐全：
-            //    pH / 钠 / 钾 / 压积 / 白细胞在事实层没有数据源，
-            //    用 12 项当分母会让通过数恒为 0，看起来像装载失败。
-            //    四项体征是这套评分里数据可得性最好的一组，用它才能反映
-            //    「观测事实层装了多少」这个真正在变的量。
-            //
-            //    【钉批次】四个 *_value 列是逐行取值，跨批时同一停留可能在一批里
-            //    四项都取到、另一批缺一项；不钉批次会让分子变成「任意一批里取全过」，
-            //    通过率被抬高而失败数依然算得出来 —— 唯一能看出问题的是去查原始批次。
-            long apacheTotal = scalar(c, "SELECT COUNT(DISTINCT stay_id) FROM " + db
-                    + ".derived_apache2" + derivedBatchPredicate("derived_apache2", b));
-            if (apacheTotal > 0) {
-                long apacheVitals = scalar(c, "SELECT COUNT(DISTINCT stay_id) FROM " + db
-                        + ".derived_apache2 WHERE temp_value IS NOT NULL"
-                        + " AND map_value IS NOT NULL AND hr_value IS NOT NULL"
-                        + " AND rr_value IS NOT NULL"
-                        + DerivedSnapshot.filter(db + ".derived_apache2", b));
-                rules.add(rule("APACHE II 体征完整度",
-                        apacheVitals, apacheTotal - apacheVitals,
-                        "四项体征（体温/平均动脉压/心率/呼吸）全部取到为通过；"
-                                + "不用 12 项齐全作判据，因 pH/钠/钾/压积/白细胞无数据源"));
-            }
-
-            m.put("rules", rules);
-            m.put("note", "每条规则均可对照 SQL 复核；未装载的数据源对应的规则不在此列出，"
-                    + "而不是以 0/0 显示为通过");
+            checkRule(c, rules, "评分解析成功率", "有效评分记录中，解析状态为编码、数值、文本或部分编码的比例。",
+                    "SELECT COUNT(*), COUNT(CASE WHEN parse_status IN ('" + String.join("','", PARSE_OK)
+                            + "') THEN 1 END) FROM " + db + ".fact_score WHERE del_flag='0'");
+            checkRule(c, rules, "停留与住院关联", "每次有效停留须匹配同一患者的有效住院记录。多次入 ICU 分别核对。",
+                    "SELECT COUNT(*), COUNT(e.id) FROM " + db + ".dim_stay s LEFT JOIN " + db
+                            + ".dim_encounter e ON e.id=s.encounter_id AND e.patient_id=s.patient_id"
+                            + " AND e.del_flag='0' WHERE s.del_flag='0'");
+            checkRule(c, rules, "检验数值解析率", "按有效检验记录统计数值字段非空比例，含带上下限的数值。",
+                    "SELECT COUNT(*), COUNT(item_value) FROM " + db + ".fact_lab WHERE del_flag='0'");
+            checkRule(c, rules, "出入量方向完整", "按有效出入量字典项统计，方向为 i 或 o 的项目计入通过。",
+                    "SELECT COUNT(*), COUNT(CASE WHEN io_type IN ('i','o') THEN 1 END) FROM " + db
+                            + ".dim_item WHERE del_flag='0' AND source_module='io'");
+            checkRule(c, rules, "PaO2/FiO2 配对率", "按有效血气记录的停留和采样时点分组，同组内两项均有数值才计入通过。",
+                    "SELECT COUNT(*), COUNT(CASE WHEN paired=2 THEN 1 END) FROM ("
+                            + "SELECT f.stay_id, f.item_time, COUNT(DISTINCT CASE WHEN f.item_value IS NOT NULL"
+                            + " AND i.item_code IN ('" + com.ccr.derived.SofaItemCodes.PAO2 + "','"
+                            + com.ccr.derived.SofaItemCodes.FIO2_BLOODGAS + "') THEN i.item_code END) AS paired"
+                            + " FROM " + db + ".fact_bloodgas f LEFT JOIN " + db + ".dim_item i"
+                            + " ON i.id=f.item_id AND i.del_flag='0' WHERE f.del_flag='0'"
+                            + " GROUP BY f.stay_id, f.item_time) pairs");
+            checkRule(c, rules, "SOFA 完整性", "按派生批次内的停留去重，六项齐全计入通过。",
+                    aligned ? "SELECT COUNT(DISTINCT stay_id), COUNT(DISTINCT CASE WHEN missing_item_count="
+                            + SOFA_COMPLETE_MISSING + " THEN stay_id END) FROM " + db
+                            + ".derived_sofa d WHERE d.del_flag='0'" + DerivedSnapshot.filter("d", batch) : null);
+            checkRule(c, rules, "APACHE II 体征完整度", "按派生批次内的停留去重，核对体温、平均动脉压、心率和呼吸四项。",
+                    aligned ? "SELECT COUNT(DISTINCT stay_id), COUNT(DISTINCT CASE WHEN temp_value IS NOT NULL"
+                            + " AND map_value IS NOT NULL AND hr_value IS NOT NULL AND rr_value IS NOT NULL"
+                            + " THEN stay_id END) FROM " + db + ".derived_apache2 d WHERE d.del_flag='0'"
+                            + DerivedSnapshot.filter("d", batch) : null);
+            data.put("degraded", rules.stream().anyMatch(r -> r.containsKey("note")));
         } catch (SQLException e) {
-            log.error("质量统计失败", e);
-            m.put("error", "数据库查询失败：" + e.getMessage());
-            m.put("rules", List.of());
+            data.put("error", "无法连接科研库，请稍后重试。");
         }
-        return m;
+        return data;
     }
 
-    /**
-     * 同一停留同一时点上 PaO2 与 FiO2 都存在的血气泡数。
-     *
-     * <p><b>本条不读派生表</b>，只读 {@code fact_bloodgas} + {@code dim_item}，
-     * 因此不需要派生批次谓词。判断依据：SQL 里出现的表名只有这两张，
-     * 且没有任何 {@code derived_*} 字样 —— 本轮「先钉批次」只对读 {@code derived_*}
-     * 的语句生效，给事实表加批次条件会改掉完全不同的语义（事实表按批次覆盖写入，
-     * 但不能假定 load_batch 一定存在）。
-     */
-    private long pairedBloodgas(Connection c) throws SQLException {
-        // 注意：两个 CASE 拼串时不能有裸露的换行缩进，否则会把 SQL 拆断
-        String sql = "SELECT COUNT(*) FROM ("
-                + " SELECT f.stay_id, f.item_time,"
-                + " SUM(CASE WHEN i.item_code = '" + com.ccr.derived.SofaItemCodes.PAO2
-                + "' THEN 1 ELSE 0 END) AS pao2,"
-                + " SUM(CASE WHEN i.item_code = '" + com.ccr.derived.SofaItemCodes.FIO2_BLOODGAS
-                + "' THEN 1 ELSE 0 END) AS fio2"
-                + " FROM " + db + ".fact_bloodgas f JOIN " + db + ".dim_item i ON i.id = f.item_id"
-                + " WHERE f.del_flag = '0'"
-                + " GROUP BY f.stay_id, f.item_time) t"
-                + " WHERE t.pao2 > 0 AND t.fio2 > 0";
-        try (Statement st = c.createStatement();
-             ResultSet rs = st.executeQuery(sql)) {
-            return rs.next() ? rs.getLong(1) : 0;
+    private static void checkRule(Connection c, List<Map<String, Object>> rules,
+                                  String name, String definition, String sql) {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("name", name);
+        row.put("definition", definition);
+        rules.add(row);
+        if (sql == null) {
+            row.put("note", "无可核实的共同派生批次");
+            return;
         }
-    }
-
-    private static Map<String, Object> rule(String name, long passed, long failed,
-                                            String definition) {
-        Map<String, Object> m = new LinkedHashMap<>();
-        m.put("name", name);
-        m.put("passed", passed);
-        m.put("failed", failed);
-        m.put("definition", definition);
-        return m;
+        try (var ps = c.prepareStatement(sql)) {
+            ps.setQueryTimeout(SCALAR_TIMEOUT_SECONDS);
+            try (var rs = ps.executeQuery()) {
+                rs.next();
+                long total = rs.getLong(1);
+                long passed = rs.getLong(2);
+                row.put("passed", passed);
+                row.put("failed", total - passed);
+            }
+        } catch (SQLException e) {
+            log.warn("质量规则查询失败：{}，SQLState={}", name, e.getSQLState());
+            row.put("note", "查询未完成，请稍后重试");
+        }
     }
 
     /**

@@ -5,12 +5,13 @@
     <meta name="color-scheme" content="dark">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <!-- 首帧底色兜底：app.css 未到达时，浏览器要能凭这一条把画布直接画成品牌深色。
-         位置必须在 <link rel=stylesheet> 之前。颜色写死为字面量 #0B1118：
+         位置必须在 <link rel=stylesheet> 之前。颜色写死为字面量 #19191B：
          :root{--canvas} 定义在 app.css 里，文件没到时变量根本不存在，写 var() 无意义。
          改色时须同步 app.css 的 --canvas 与此处全部页面，tools/check-inline-canvas.js 会拦住不一致。 -->
-    <style>html{background-color:#0B1118;color-scheme:dark}</style>
+    <style>html{background-color:#19191B;color-scheme:dark}</style>
     <title>数据质量 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=7.2">
+    <link rel="stylesheet" href="/css/app.css?v=7.11">
+    <script src="/js/app.js?v=7.12"></script>
 </head>
 <body>
 
@@ -18,464 +19,457 @@
     <main class="main">
         <div class="page-head">
             <div>
-                <div class="eyebrow">平台运维</div>
                 <h1 class="page-title">数据质量</h1>
-                <p class="page-desc">六项 DQ 规则执行结果。</p>
             </div>
+            <button class="btn" id="refresh" type="button">刷新状态</button>
         </div>
 
-        <div id="noticeSlot"></div>
-
-        <div class="kpis" id="kpis"></div>
-        <div id="kpiNote"></div>
-
-        <!-- 本批构成：左环图给「整体通过/失败」的规模感，右条图按规则拆开
-             （与下方明细表同一顺序同一口径），两张图互为总览与拆解。 -->
-        <section class="card" style="margin-top:40px" id="chartCard" hidden>
-            <h2 class="card-title">
-                本批构成
-                <span class="count">左＝整体通过/失败 · 右＝按规则拆解（与明细表同序）</span>
-            </h2>
-            <div class="dq-charts">
-                <div>
-                    <div class="dq-chart-t">整体构成</div>
-                    <div class="chart-wrap dq-donut"><canvas id="donutChart"></canvas></div>
-                </div>
-                <div>
-                    <div class="dq-chart-t">各规则检查量（通过 / 失败）</div>
-                    <div class="chart-wrap"><canvas id="ruleChart"></canvas></div>
-                </div>
+        <section class="card" aria-labelledby="flowTitle">
+            <div class="dq-head">
+                <h2 class="card-title" id="flowTitle">采集与装载</h2>
+                <label id="batchField" hidden>任务批次 <select id="batch"></select></label>
+                <button class="btn btn-primary" id="checkCoverage" type="button">核对全库覆盖</button>
             </div>
+            <div id="pipeline" aria-live="polite"></div>
+            <div id="coverageNote" class="caption" role="status"></div>
+            <div id="sourceTable"></div>
+            <p class="caption">批次按登记顺序列出，最近成功按全部已记录批次取值。全库覆盖按患者和住院或停留标识匹配，未限定课题时间窗。</p>
         </section>
 
-        <section class="card" style="margin-top:40px">
-            <h2 class="card-title">
-                规则明细
-                <span class="count" id="ruleCount"></span>
-            </h2>
-            <div id="tableSlot"></div>
+        <section class="card" aria-labelledby="gapTitle">
+            <div class="dq-head">
+                <h2 class="card-title" id="gapTitle">历史缺口与补采预览</h2>
+                <form class="gap-controls" id="gapForm">
+                    <label>来源
+                        <select id="gapSource">
+                            <option value="lab">检验</option>
+                            <option value="observe">观测</option>
+                            <option value="drug">用药</option>
+                        </select>
+                    </label>
+                    <label>取样
+                        <select id="gapPosition">
+                            <option value="earliest">最早写入</option>
+                            <option value="recent">最近写入</option>
+                        </select>
+                    </label>
+                    <button class="btn btn-primary" id="previewGaps" type="submit">生成预览</button>
+                </form>
+            </div>
+            <p class="caption" id="gapScope"></p>
+            <div id="gapResult" aria-live="polite" role="status"></div>
+        </section>
+
+        <section class="card" aria-labelledby="rulesTitle">
+            <div class="dq-head">
+                <h2 class="card-title" id="rulesTitle">质量规则</h2>
+                <span id="snapshot"></span>
+            </div>
+            <div class="kpis" id="kpis"></div>
+            <div id="tableSlot" aria-live="polite"></div>
         </section>
     </main>
 </div>
 
 <style>
-    .dq-bar {
-        display: flex;
-        align-items: center;
-        gap: 10px;
+    .card + .card { margin-top: 24px; }
+    .gap-controls { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+    .gap-controls label { display:flex; align-items:center; gap:6px; }
+    .gap-controls select { min-height:34px; }
+    #gapScope { margin:0; }
+    #gapResult:not(:empty) { margin-top:18px; }
+    #gapResult .hint { margin:4px 0 14px; }
+    #gapResult .kpi .d { white-space:normal; }
+    .gap-meta { display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px;
+        margin-bottom:18px; color:var(--sub); font-size:12px; }
+    .gap-meta b { color:var(--ink); font-weight:600; font-size:14px; }
+    .gap-distribution { display:flex; overflow:hidden; border-radius:3px; margin:20px 0 10px; height:8px; }
+    .gap-lines { display:grid; grid-template-columns:1fr 1fr; column-gap:28px; }
+    .gap-line { display:grid; grid-template-columns:8px 91px 54px 1fr; align-items:baseline; gap:8px;
+        font-size:13px; padding:11px 0; border-bottom:1px solid var(--line); }
+    .gap-line i { width:8px; height:8px; border-radius:2px; }
+    .gap-line small { color:var(--sub); font-size:12px; line-height:1.6; }
+    .gap-line b { font-weight:600; }
+    #gapResult .summary { margin-top:16px; }
+    @media (max-width:1200px) { .gap-lines { grid-template-columns:1fr; } }
+    @media (max-width:600px) {
+        .gap-controls { width:100%; gap:10px; }
+        .gap-controls label { flex:1 1 auto; }
+        .gap-controls select { flex:1; }
+        .gap-controls button { width:100%; }
+        .gap-line { grid-template-columns:8px 1fr auto; gap:4px 8px; }
+        .gap-line small { grid-column:2/-1; }
     }
-    .dq-bar .track {
-        position: relative;
-        width: 108px;
-        height: 4px;
-        /* 轨道比底色再深一档：暗底上"挖一个槽"比"画一条灰线"更像刻度 */
-        background: var(--surface-3);
-        border-radius: 2px;
-        flex: 0 0 108px;
+    .dq-head { display:flex; align-items:center; flex-wrap:wrap; gap:12px; margin-bottom:16px; }
+    .dq-head .card-title { margin:0 auto 0 0; }
+    .dq-head label, #snapshot, .hint, .evidence { font-size:12px; color:var(--sub); line-height:1.65; }
+    .dq-head select { font:13px var(--mono); padding:6px 9px; border:1px solid var(--line); border-radius:6px;
+        background:var(--surface); color:var(--ink); max-width:180px; }
+    .summary { padding:12px 16px; border-radius:var(--r-sm); background:var(--surface-2); font-size:13px; line-height:1.7; }
+    .summary.issue { background:var(--warn-bg); }
+    .summary b { font-weight:600; }
+    .summary .cause { color:var(--bad-text); }
+    .summary summary { cursor:pointer; color:var(--sub); font-size:12px; margin-top:4px; }
+    .evidence { display:grid; grid-template-columns:minmax(125px,1fr) minmax(150px,2fr) auto; gap:12px;
+        padding:6px 0; border-bottom:1px solid var(--line); }
+    .evidence:last-child { border:0; }
+    .evidence span:first-child { color:var(--ink); }
+    #coverageNote:empty { display:none; }
+    #sourceTable, #tableSlot { margin-top:16px; }
+    .hint { display:block; margin-top:2px; }
+    .src-title { font-weight:600; }
+    .stage { white-space:nowrap; display:inline-flex; align-items:center; gap:6px; font-size:13px; }
+    .stage + .stage { margin-left:10px; }
+    .stage::before { content:""; width:6px; height:6px; border-radius:50%; background:currentColor; }
+    .stage.success { color:var(--ok-text); }
+    .stage.failed, .stage.imbalance, .negative { color:var(--bad-text); }
+    .stage.blocked, .stage.paused { color:var(--warn-text); }
+    .stage.missing, .stage.unknown, .stage.skipped { color:var(--muted); }
+    .numbers { font-variant-numeric:tabular-nums; font-family:var(--mono); font-size:12px; }
+    .meter { display:inline-block; width:76px; height:5px; border-radius:5px; overflow:hidden;
+        background:var(--surface-3); margin-right:10px; vertical-align:middle; }
+    .meter > i { display:block; height:100%; background:var(--accent); }
+    .meter.risk > i { background:var(--bad); }
+    .meter.loss > i { background:var(--warn); }
+    .rate { white-space:nowrap; }
+    .dq-table th, .dq-table td { padding:12px 10px; overflow-wrap:anywhere; }
+    .dq-table .desc { width:46%; }
+    .dq-table .coverage { width:26%; }
+    #kpis:empty { display:none; }
+    #snapshot { overflow-wrap:anywhere; }
+    @media (max-width:1150px) {
+        .meter { width:48px; margin-right:6px; }
+        .dq-table .desc { width:39%; }
+        .stage + .stage { margin-left:0; display:flex; }
     }
-    .dq-bar .fill {
-        position: absolute;
-        left: 0;
-        top: 0;
-        bottom: 0;
-        border-radius: 2px;
-        background: var(--warn);
-    }
-    .dq-bar .fill.zero { background: var(--line); }
-    .dq-bar .fill.bad { background: var(--bad); }
-    .dq-bar .pct {
-        font-family: var(--mono);
-        font-variant-numeric: tabular-nums;
-        font-size: 12px;
-        color: var(--sub);
-        min-width: 52px;
-        text-align: right;
-    }
-
-    /* 规则名与口径：口径是这个规则到底在查什么，
-       放在名字下面而不是单独一列，让"规则 + 它查的东西"读成一句话。 */
-    .rule-name { color: var(--text); font-weight: 500; }
-    .rule-def {
-        display: block;
-        margin-top: 3px;
-        font-size: 12px;
-        line-height: 1.6;
-        color: var(--sub);
-        font-weight: 400;
-    }
-
-    /* 本批构成：环图占 1/3 即可（两个扇区没有信息量压力），
-       规则拆解条图给 2/3——六个规则的名字要完整放得下。 */
-    .dq-charts {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
-        gap: 28px;
-        align-items: start;
-    }
-    .dq-chart-t {
-        font-size: 12px;
-        color: var(--sub);
-        margin-bottom: 6px;
-    }
-    .dq-donut { height: 240px; }
-
-    @media (max-width: 980px) {
-        .dq-charts { grid-template-columns: 1fr; }
+    @media (max-width:860px) {
+        .dq-head { gap:10px; }
+        .dq-head .card-title { flex-basis:100%; }
+        #batchField { margin-right:auto; }
+        .dq-head select { max-width:130px; }
+        .evidence { grid-template-columns:1fr; gap:0; }
+        .dq-table, .dq-table tbody { display:block; width:100%; min-width:0; }
+        .dq-table thead { display:none; }
+        .dq-table tr { display:grid; grid-template-columns:1fr 1fr; gap:10px 12px;
+            border-bottom:1px solid var(--line); padding:14px 0; }
+        .dq-table tr:last-child { border-bottom:0; }
+        .dq-table tr td { padding:0; border:0; text-align:left; white-space:normal; min-width:0; }
+        .dq-table td:first-child, .dq-table .desc { grid-column:1/-1; width:100%; }
+        .dq-table td.coverage { width:100%; }
+        .dq-table td[data-label]::before { content:attr(data-label); display:block; font:12px var(--sans); color:var(--muted); margin-bottom:4px; }
+        .summary { padding:12px; }
+        .dq-table .numbers { white-space:normal; }
+        .stage + .stage { display:flex; margin:3px 0 0; }
     }
 </style>
 
-<script src="/js/vendor/chart.umd.js?v=4.7"></script>
-<script src="/js/app.js?v=7.4"></script>
 <script>
-    (function () {
-        'use strict';
+(async function () {
+    'use strict';
+    await CCR.shell('quality');
+    const el = id => document.getElementById(id);
+    const esc = CCR.escape;
+    const statusNames = {
+        success:'成功', failed:'失败', imbalance:'对账未通过', blocked:'前置阻断',
+        ready:'待执行', running:'执行中', paused:'已暂停', skipped:'已跳过', unknown:'未知', missing:'无记录'
+    };
+    let flow = null;
+    let coverage = null;
 
-        // 图表配色与 dashboard 同一套令牌值，两边看起来是一个系统。
-        // 暗底配色与亮底是反着来的：网格线与轴线要"比底亮"才看得见，
-        // 刻度字要"比正文暗"才不会和图形抢眼睛。亮底那套（#EEF2F6 网格）
-        // 搬过来会变成一片白线，把图直接糊掉。
-        var C = {
-            ok: '#5ED8A8', bad: '#FF9995', warn: '#FFC782',
-            grid: '#1D2A36', axis: '#2C3F50', tick: '#8C9FB0',
-            tip: '#14212D', tipLine: '#2C3F50', tipTitle: '#8C9FB0', tipBody: '#EDF5FA'
-        };
+    function stage(task, prefix) {
+        const state = task && Object.hasOwn(statusNames, task.status) ? task.status : task ? 'unknown' : 'missing';
+        return '<span class="stage ' + state + '">' + esc(prefix || '') + statusNames[state] + '</span>';
+    }
 
-        function fmtNum(n) {
-            return Number(n).toLocaleString('zh-CN');
+    function renderBatch() {
+        const detailsOpen = el('pipeline').querySelector('details')?.open;
+        const selected = flow?.batches[el('batch').selectedIndex];
+        const tasks = selected?.tasks || {};
+        if (selected) {
+            const all = Object.values(tasks);
+            const failures = all.filter(t => t.status === 'failed' || t.status === 'imbalance');
+            const blocked = all.filter(t => t.status === 'blocked');
+            const success = all.filter(t => t.status === 'success').length;
+            const issue = failures.length || blocked.length;
+            const causes = failures.map(t => esc(t.label) + ' · ' + esc(t.detail || '执行失败')).join('，');
+            const headline = causes || (blocked.length ? '有前置任务未成功' : '已成功 ' + success + ' / ' + all.length + ' 项');
+            const core = tasks[flow.core];
+            const evidence = all.filter(t => t.status !== 'success').map(t =>
+                '<div class="evidence"><span>' + esc(t.label) + '</span><span>' +
+                esc(t.detail || statusNames[t.status] || '未知') +
+                (t.counts ? '<span class="hint">' + esc(t.counts) + '</span>' : '') +
+                '</span><span>' + esc(t.ended || '—') + '</span></div>').join('');
+            el('pipeline').innerHTML = '<div class="summary' + (issue ? ' issue' : '') + '">' +
+                '<b class="' + (failures.length ? 'cause' : '') + '">' + headline + '</b>' +
+                '　核心维表 ' + stage(core) + (blocked.length ? '　共 ' + blocked.length + ' 项因前置条件未满足而跳过' : '') +
+                (evidence ? '<details' + (detailsOpen ? ' open' : '') + '><summary>查看未成功的任务（' + (all.length - success) + '）</summary>' + evidence + '</details>' : '') +
+                '</div>';
         }
+        renderSources(tasks);
+    }
 
-        /** 坐标轴用紧凑格式：1,000,000 写成「100万」才放得下 */
-        function fmtAxis(v) {
-            if (v >= 10000) return (v / 10000) + '万';
-            return String(v);
+    function percent(value) {
+        if (value > 0 && value < 0.005) return '&lt;0.01';
+        if (value > 99.95 && value < 100) return '&gt;99.95';
+        return value.toFixed(value > 0 && value < 1 ? 2 : 1);
+    }
+
+    function meter(value, tone) {
+        return '<span class="rate numbers"><span class="meter ' + tone + '"><i style="width:' +
+            value + '%"></i></span>' + percent(value) + '%</span>';
+    }
+
+    function coverageCell(row) {
+        if (!row) return '<span class="muted">' + (coverage ? '未统计' : '待核对') + '</span>';
+        if (row.note || !Number.isFinite(row.covered) || !(row.total > 0)) return esc(row.note || '覆盖未知');
+        return meter(row.covered / row.total * 100, '') +
+            '<span class="hint">' + CCR.n(row.covered) + ' / ' + CCR.n(row.total) + ' ' + esc(row.unit) + '</span>';
+    }
+
+    function renderSources(tasks) {
+        const sources = flow?.sources || [];
+        if (!sources.length) {
+            const labels = { lab:'检验', abs:'血气', drug:'用药', diagnosis:'诊断', score:'评分', observe:'观测' };
+            el('sourceTable').innerHTML = (coverage || []).map(row => '<p><b>' + esc(labels[row.module]) +
+                '</b>　' + coverageCell(row) + '</p>').join('');
+            return;
         }
+        const rows = sources.map(source => {
+            const extracts = source.extracts.map((code, index) => {
+                const prefix = source.extracts.length > 1 ? ['执行 ', '明细 '][index] : '';
+                return stage(tasks[code], prefix);
+            }).join('');
+            const last = flow.lastSuccess[source.load];
+            const row = coverage?.find(r => r.module === source.module);
+            return '<tr><td class="src-title">' + esc(source.label) + '</td>' +
+                '<td data-label="抽取">' + extracts + '</td>' +
+                '<td data-label="装载">' + stage(tasks[source.load]) + '</td>' +
+                '<td data-label="最近装载成功" class="numbers">' + esc(last || '—') + '</td>' +
+                '<td data-label="全库覆盖" class="coverage">' + coverageCell(row) + '</td></tr>';
+        }).join('');
+        el('sourceTable').innerHTML = '<table class="dq-table"><thead><tr><th>数据来源</th><th>抽取</th>' +
+            '<th>装载</th><th>最近装载成功</th><th>全库覆盖</th></tr></thead><tbody>' + rows + '</tbody></table>';
+    }
 
-        /**
-         * 整体构成环图 + 各规则堆叠条图。
-         *
-         * <p>环图中心写整体通过率：环图本身只有两个扇区，单看形状
-         * 读不出 1.9% 和 5% 的差别，中心数字是它真正的读数。
-         * 条图按失败率降序（与明细表同序），读图和读表不用换算顺序。
-         */
-        function renderCharts(displayRules, totalPassed, totalFailed) {
-            var totalChecked = totalPassed + totalFailed;
-            if (totalChecked === 0) {
-                return; // 本批没检查任何行：留空比画一个 0 饼更诚实
-            }
-            document.getElementById('chartCard').hidden = false;
-
-            var passRate = totalPassed / totalChecked * 100;
-            // 99.96% 若按一位小数显示成 100.0%，读者会以为没有失败项——
-            // 越接近满分越要多给小数位，区分「很高」与「全过」。
-            var passText = passRate >= 99.9 ? passRate.toFixed(2) : passRate.toFixed(1);
-            var centerText = {
-                id: 'dqCenterText',
-                afterDraw: function (ch) {
-                    var meta = ch.getDatasetMeta(0);
-                    if (!meta || !meta.data || !meta.data[0]) {
-                        return;
-                    }
-                    var x = meta.data[0].x, y = meta.data[0].y;
-                    var ctx = ch.ctx;
-                    ctx.save();
-                    ctx.textAlign = 'center';
-                    ctx.textBaseline = 'middle';
-                    ctx.fillStyle = totalFailed === 0 ? C.ok : C.bad;
-                    ctx.font = '600 22px ' + (CCR.fontMono || 'monospace');
-                    ctx.fillText(passText + '%', x, y - 8);
-                    ctx.fillStyle = C.tick;
-                    ctx.font = '11px sans-serif';
-                    ctx.fillText('整体通过率', x, y + 14);
-                    ctx.restore();
-                }
-            };
-
-            new Chart(document.getElementById('donutChart').getContext('2d'), {
-                type: 'doughnut',
-                data: {
-                    labels: ['通过', '失败'],
-                    datasets: [{
-                        data: [totalPassed, totalFailed],
-                        backgroundColor: [C.ok, C.bad],
-                        borderWidth: 0
-                    }]
-                },
-                options: {
-                    responsive: true,
-                    maintainAspectRatio: false,
-                    animation: { duration: 0 },
-                    cutout: '64%',
-                    plugins: {
-                        legend: {
-                            position: 'bottom',
-                            labels: { color: C.tick, font: { size: 11 }, boxWidth: 10, boxHeight: 10 }
-                        },
-                        tooltip: {
-                            padding: 10,
-                            displayColors: false,
-                            backgroundColor: C.tip,
-                            borderColor: C.tipLine,
-                            borderWidth: 1,
-                            titleColor: C.tipTitle,
-                            bodyColor: C.tipBody,
-                            callbacks: {
-                                label: function (c) {
-                                    var v = c.parsed;
-                                    return c.label + ' ' + fmtNum(v) + ' 项（'
-                                        + (v / totalChecked * 100).toFixed(1) + '%）';
-                                }
-                            }
-                        }
-                    }
-                },
-                plugins: [centerText]
-            });
-
-            // 条图只画有检查量的规则；与明细表同序（失败率降序）。
-            // 分组条 + 对数轴：观察项 172 万 vs SOFA 1910，线性轴下小规则的
-            // 条只剩几个像素、红段完全不可见——那恰恰是最需要处理的一条。
-            var rows = displayRules.filter(function (r) {
-                return (r.passed || 0) + (r.failed || 0) > 0;
-            });
-            new Chart(document.getElementById('ruleChart').getContext('2d'), {
-                type: 'bar',
-                data: {
-                    labels: rows.map(function (r) { return r.name; }),
-                    datasets: [
-                        {
-                            label: '通过',
-                            // 0 值用 null：对数轴上没有 0 的位置，硬画 1 是撒谎
-                            data: rows.map(function (r) {
-                                return (r.passed || 0) > 0 ? r.passed : null;
-                            }),
-                            backgroundColor: C.ok,
-                            borderWidth: 0
-                        },
-                        {
-                            label: '失败',
-                            data: rows.map(function (r) {
-                                return (r.failed || 0) > 0 ? r.failed : null;
-                            }),
-                            backgroundColor: C.bad,
-                            borderWidth: 0
-                        }
-                    ]
-                },
-                options: {
-                    responsive: true,
-                    maintainAspectRatio: false,
-                    animation: { duration: 0 },
-                    indexAxis: 'y',
-                    plugins: {
-                        legend: {
-                            position: 'bottom',
-                            labels: { color: C.tick, font: { size: 11 }, boxWidth: 10, boxHeight: 10 }
-                        },
-                        tooltip: {
-                            padding: 10,
-                            displayColors: false,
-                            backgroundColor: C.tip,
-                            borderColor: C.tipLine,
-                            borderWidth: 1,
-                            titleColor: C.tipTitle,
-                            bodyColor: C.tipBody,
-                            callbacks: {
-                                label: function (c) {
-                                    return c.dataset.label + ' ' + fmtNum(c.parsed.x) + ' 项';
-                                }
-                            }
-                        }
-                    },
-                    scales: {
-                        x: {
-                            type: 'logarithmic',
-                            grid: { color: C.grid },
-                            border: { color: C.axis },
-                            // 只留 10 的幂次刻度：默认对数刻度含 2/3/4…9，
-                            // 几十个标签挤在一排谁也读不了。
-                            afterBuildTicks: function (axis) {
-                                axis.ticks = axis.ticks.filter(function (t) {
-                                    return Math.log10(t.value) % 1 === 0;
-                                });
-                            },
-                            ticks: {
-                                color: C.tick,
-                                font: { size: 11 },
-                                callback: function (v) { return fmtAxis(v); }
-                            }
-                        },
-                        y: {
-                            grid: { display: false },
-                            border: { color: C.axis },
-                            ticks: { color: C.tick, font: { size: 11 } }
-                        }
-                    }
-                }
-            });
+    async function loadFlow() {
+        const previous = el('batch').value;
+        const wasLatest = el('batch').selectedIndex <= 0;
+        el('batchField').hidden = true;
+        el('pipeline').textContent = '正在读取任务批次…';
+        el('sourceTable').replaceChildren();
+        flow = null;
+        try {
+            const result = await CCR.api('/api/quality/pipeline');
+            if (result.error || !Array.isArray(result.batches)) throw new Error();
+            flow = result;
+            el('batch').replaceChildren(...flow.batches.map(b => new Option(b.batch, b.batch)));
+            if (!wasLatest && flow.batches.some(b => b.batch === previous)) el('batch').value = previous;
+            el('batchField').hidden = !flow.batches.length;
+            if (!flow.batches.length) el('pipeline').textContent = '暂无可核对的任务批次。';
+        } catch (e) {
+            el('pipeline').textContent = '批次状态读取失败，可刷新重试。仍可单独核对全库覆盖。';
         }
+        renderBatch();
+    }
 
-        (async function () {
-            await CCR.shell('quality');
-            var slot = document.getElementById('noticeSlot');
-
-            // 接口在真实库上要 2–3 秒。先铺骨架，别让首屏是一整片纯白。
-            CCR.skeleton.band(document.getElementById('kpis'), 4);
-            CCR.skeleton.table(document.getElementById('tableSlot'), 6, [50, 22, 10, 10, 12]);
-
-            var data = await CCR.api('/api/quality');
-
-            if (data.error) {
-                slot.appendChild(CCR.errorNotice('质量统计加载失败：' + data.error));
+    async function checkCoverage() {
+        const button = el('checkCoverage');
+        button.disabled = true;
+        el('previewGaps').disabled = true;
+        button.textContent = '核对中…';
+        el('refresh').disabled = true;
+        coverage = null;
+        renderBatch();
+        el('coverageNote').textContent = '正在按住院和停留核对全库记录…';
+        try {
+            const result = await CCR.api('/api/quality/coverage');
+            if (result.error || !Array.isArray(result.rows) || !result.rows.length) {
+                el('coverageNote').textContent = result.error || '覆盖核对未完成，请重试。';
                 return;
             }
+            coverage = result.rows;
+            const measured = coverage.filter(row => !row.note && Number.isFinite(row.covered) && row.total > 0);
+            el('coverageNote').textContent = '已核对 ' + measured.length + ' / ' + coverage.length + ' 类来源 · ' +
+                new Date().toLocaleTimeString('zh-CN', {hour12:false}) + '　覆盖表示至少匹配一条有效记录。';
+            renderBatch();
+        } catch (e) {
+            el('coverageNote').textContent = '覆盖核对失败，请重试。';
+        } finally {
+            button.disabled = false;
+            el('previewGaps').disabled = false;
+            button.textContent = coverage ? '重新核对覆盖' : '核对全库覆盖';
+            el('refresh').disabled = false;
+        }
+    }
 
-            var rules = data.rules || [];
+    function resetPreview() {
+        el('gapResult').replaceChildren();
+        const scope = el('gapSource').value === 'lab'
+            ? '按暂存 ID 选择批次，每个检验分片最多取 500 行。'
+            : '按暂存 ID 顺序取最多 500 行，可跨批次。';
+        el('gapScope').textContent = scope + '仅做只读抽样，范围独立于上方任务批次。';
+    }
 
-            var totalPassed = 0, totalFailed = 0;
-            rules.forEach(function (r) {
-                totalPassed += (r.passed || 0);
-                totalFailed += (r.failed || 0);
-            });
-            var totalChecked = totalPassed + totalFailed;
+    function renderPreview(data, module, position) {
+        const slot = el('gapResult');
+        const isLab = module === 'lab';
+        const unit = isLab ? '住院' : '停留';
+        const link = isLab ? '住院映射' : '停留记录';
+        const unmatched = {
+            lab: '未匹配有效住院映射或检验项目',
+            observe: '项目未匹配或观测时点未落入停留窗口',
+            drug: '缺少执行时点、上级执行记录或有效停留'
+        };
+        const lines = [
+            ['matched','已匹配','var(--accent)','患者及业务键与科研记录一致'],
+            ['gaps','疑似缺口','var(--warn)','同批装载成功，当前满足初筛条件且未匹配'],
+            ['pending','装载待确认','var(--muted)','未查到同批装载成功的结束时间'],
+            ['repeated','重复待核','var(--ink-2)','未匹配，暂存表内有相同来源标识的其他记录'],
+            ['conflicts','关联冲突','var(--bad)','关联不唯一、身份不一致或业务键已被占用'],
+            ['unlinked','关联不足','var(--line)',unmatched[module]],
+            ['excluded','未通过初筛','var(--surface-3)','记录已失效，或标识、时点、字段值不符合条件']
+        ];
+        const counts = lines.map(([key]) => data[key]);
+        const total = counts.reduce((sum, count) => sum + count, 0);
+        if (![...counts, data.affected, data.late, data.undated].every(n => Number.isSafeInteger(n) && n >= 0) ||
+                total <= 0 || total !== data.sampled || data.affected > data.gaps || data.late + data.undated > data.gaps) {
+            throw new Error('核对计数不完整');
+        }
+        const label = {lab:'检验', observe:'观测', drug:'用药'}[module];
+        const batch = data.batch ? '批次 ' + esc(data.batch) : CCR.n(data.groups) + ' 个暂存批次';
+        slot.innerHTML = '<div class="gap-meta"><b>' + label + ' · ' +
+            (position === 'earliest' ? '最早写入' : '最近写入') + '</b><span>' + batch +
+            '</span><span>样本 ' + CCR.n(total) + ' 行</span>' +
+            (data.ended ? '<span>装载结束 ' + esc(data.ended) + '</span>' : '') +
+            '</div><div class="kpis"></div>';
+        const awaitingLoad = data.pending > 0 && !data.gaps && !data.matched;
+        CCR.renderKpiBand(slot.querySelector('.kpis'), [
+            {label:awaitingLoad ? '装载待确认' : '疑似缺口', value:CCR.n(awaitingLoad ? data.pending : data.gaps),
+                note:awaitingLoad ? '缺少同批成功记录' : '样本内待复核行数', tone:data.gaps ? 'down' : ''},
+            {label:'涉及' + unit, value:awaitingLoad ? '—' : CCR.n(data.affected), note:'疑似缺口按' + unit + '去重'},
+            {label:link + '晚到', value:data.gaps > data.undated ? CCR.n(data.late) : '—',
+                note:data.gaps ? '缺口中时间未知 ' + CCR.n(data.undated) + ' 行' : '当前无可判定缺口'},
+            {label:'重复与冲突', value:CCR.n(data.repeated + data.conflicts), note:'已从疑似缺口中排除'}
+        ]);
+        const bars = lines.map(([key,,color]) => '<i style="width:' + data[key] / total * 100 +
+            '%;background:' + color + '"></i>').join('');
+        const rows = lines.map(([key,title,color,reason]) =>
+            '<div class="gap-line"><i style="background:' + color + '"></i><span>' + title +
+            '</span><b class="numbers">' + CCR.n(data[key]) + '</b><small>' + reason + '</small></div>').join('');
+        slot.insertAdjacentHTML('beforeend', '<div class="gap-distribution" aria-hidden="true">' + bars +
+            '</div><div class="gap-lines">' + rows + '</div>');
+        const finding = document.createElement('div');
+        finding.className = 'summary' + (data.conflicts || data.repeated || data.gaps || data.pending ? ' issue' : '');
+        const notes = [];
+        if (data.conflicts) notes.push('优先核对关联冲突和现有科研记录。');
+        if (data.repeated) notes.push('重复来源需要跨批次核对。');
+        if (data.pending) notes.push('装载待确认的记录需先查同批任务状态。');
+        if (data.late) notes.push('有 ' + CCR.n(data.late) + ' 行的' + link + '建于同批装载结束之后。');
+        if (data.gaps) notes.push('补采前需复核当时的映射和过滤条件。');
+        notes.push('各行只计入一类，样本结果不外推到全库。');
+        finding.textContent = notes.join('');
+        slot.appendChild(finding);
+    }
 
-            /** 单条规则的失败率。分母为 0 时返回 null（不是 0）。 */
-            function rateOf(r) {
-                var checked = (r.passed || 0) + (r.failed || 0);
-                return checked > 0 ? (r.failed || 0) / checked * 100 : null;
+    async function previewGaps(event) {
+        event.preventDefault();
+        if (el('previewGaps').disabled) return;
+        const slot = el('gapResult');
+        const module = el('gapSource').value;
+        const position = el('gapPosition').value;
+        const controls = ['previewGaps','gapSource','gapPosition','refresh','checkCoverage'];
+        controls.forEach(id => el(id).disabled = true);
+        slot.textContent = '正在核对暂存样本、关联和科研记录…';
+        try {
+            const query = new URLSearchParams({module, position});
+            const data = await CCR.api('/api/quality/history-gaps?' + query);
+            if (data.error || data.note) slot.textContent = data.error || data.note;
+            else renderPreview(data, module, position);
+        } catch (e) {
+            slot.textContent = '本次核对未完成，请稍后重试。';
+        } finally {
+            controls.forEach(id => el(id).disabled = false);
+        }
+    }
+
+    function rateOf(rule) {
+        const total = rule.passed + rule.failed;
+        return !rule.note && total > 0 ? rule.failed / total * 100 : null;
+    }
+
+    function renderRules(data) {
+        const rules = data.rules.slice().sort((a,b) => (rateOf(b) ?? -1) - (rateOf(a) ?? -1));
+        const measured = rules.filter(r => rateOf(r) !== null);
+        const severe = measured.filter(r => rateOf(r) >= 30);
+        const worst = measured[0];
+        const unknown = rules.filter(r => r.note).length;
+        el('snapshot').textContent = 'SOFA / APACHE II · ' + (data.derivedBatch ? '派生批次 ' + data.derivedBatch : '共同批次待核实');
+        CCR.renderKpiBand(el('kpis'), [
+            { label:'最高单条失败率', value:worst ? percent(rateOf(worst)) + '<small>%</small>' : '—',
+                note:worst && worst.failed ? worst.name : '按有样本的规则计算', tone:severe.length ? 'down' : '' },
+            { label:'有失败项', value:measured.filter(r => r.failed > 0).length, note:'共 ' + measured.length + ' 条可判定' },
+            { label:'无样本', value:rules.length - measured.length - unknown, note:'分母为零' },
+            { label:'未完成', value:unknown, note:'批次或查询待核实' }
+        ]);
+        const rows = rules.map(r => {
+            const rate = rateOf(r);
+            const high = rate !== null && rate >= 30;
+            let result;
+            if (r.note) result = CCR.tag('未完成');
+            else if (rate === null) result = CCR.tag('无样本');
+            else if (!r.failed) result = CCR.tag('通过','green');
+            else result = high ? CCR.tag('高风险','red') : CCR.tag('有失败项','amber');
+            return '<tr><td class="desc"><b>' + esc(r.name) + '</b><span class="hint">' + esc(r.definition) +
+                '</span>' + (r.note ? '<span class="hint negative">' + esc(r.note) + '</span>' : '') + '</td>' +
+                '<td data-label="失败率">' + (rate === null ? '—' : meter(rate, high ? 'risk' : 'loss')) + '</td>' +
+                '<td data-label="结果">' + result + '</td><td data-label="通过" class="num">' + CCR.n(r.passed) +
+                '</td><td data-label="失败" class="num">' + CCR.n(r.failed) + '</td></tr>';
+        }).join('');
+        el('tableSlot').innerHTML = '<table class="dq-table"><thead><tr><th>规则与口径</th><th>失败率</th><th>结果</th>' +
+            '<th class="num">通过</th><th class="num">失败</th></tr></thead><tbody>' + rows + '</tbody></table>' +
+            CCR.caption('按各规则自身的样本计算失败率，达到 30% 标为高风险。规则读取当前库和共同派生批次，切换任务批次仅更新上方任务状态。');
+    }
+
+    async function loadRules() {
+        el('snapshot').textContent = '';
+        CCR.skeleton.band(el('kpis'), 4);
+        el('tableSlot').textContent = '正在核对质量规则…';
+        try {
+            const data = await CCR.api('/api/quality');
+            if (data.error || !Array.isArray(data.rules)) throw new Error();
+            if (data.rules.length) renderRules(data);
+            else {
+                el('kpis').replaceChildren();
+                el('tableSlot').textContent = '暂无质量规则。';
             }
+        } catch (e) {
+            el('kpis').replaceChildren();
+            el('tableSlot').textContent = '质量统计读取失败，请刷新重试。';
+        }
+    }
 
-            // 按失败率从高到低读。规则之间检查的对象不同，不能互相抵消：
-            // 一个 95% 的 SOFA 缺失，不能被几个 0.01% 的规则平均成“整体良好”。
-            var displayRules = rules.slice().sort(function (a, b) {
-                return (rateOf(b) || 0) - (rateOf(a) || 0);
-            });
-            var maxRate = 0;
-            var topRule = null;
-            displayRules.forEach(function (r) {
-                var v = rateOf(r);
-                if (v !== null && v > maxRate) {
-                    maxRate = v;
-                    topRule = r;
-                }
-            });
-            var severe = displayRules.filter(function (r) {
-                var v = rateOf(r);
-                return v !== null && v >= 30;
-            }).length;
+    async function refresh() {
+        resetPreview();
+        el('previewGaps').disabled = true;
+        el('refresh').disabled = true;
+        el('checkCoverage').disabled = true;
+        coverage = null;
+        el('coverageNote').textContent = '';
+        el('checkCoverage').textContent = '核对全库覆盖';
+        await Promise.allSettled([loadFlow(), loadRules()]);
+        el('previewGaps').disabled = false;
+        el('refresh').disabled = false;
+        el('checkCoverage').disabled = false;
+    }
 
-            // 度量：规则数、检查总量、失败总量、最高单条失败率。
-            // 原先第四格是“整体失败率”，但 1.92% 这种均值会让人先松一口气，
-            // 而真正需要处理的是某一条规则的 95.2%。整体值降到下方注释。
-            CCR.renderKpiBand(document.getElementById('kpis'), [
-                { label: '规则数', value: CCR.n(rules.length), note: '全部已执行' },
-                { label: '检查项合计', value: CCR.n(totalChecked), note: '各规则行数之和' },
-                {
-                    label: '失败项',
-                    value: CCR.n(totalFailed),
-                    note: totalFailed > 0 ? '逐条列在下方' : '全部通过',
-                    tone: totalFailed > 0 ? 'down' : ''
-                },
-                {
-                    label: '最高单条失败率',
-                    value: topRule ? maxRate.toFixed(1) + '<small>%</small>' : '—',
-                    note: topRule ? '最需先处理：' + CCR.escape(topRule.name) : '没有失败项',
-                    tone: severe > 0 ? 'down' : ''
-                }
-            ]);
-
-            if (totalChecked > 0) {
-                document.getElementById('kpiNote').innerHTML = CCR.caption(
-                    '整体失败率为 ' + (totalFailed / totalChecked * 100).toFixed(2)
-                    + '%，仅作规模参考：各规则检查对象不同，不能用平均值互相抵消。'
-                    + (severe > 0
-                        ? '当前有 ' + severe + ' 条规则失败率达到 30% 以上，已按严重程度排在表首。'
-                        : ''));
-            }
-
-            // 顶部只留一条说明，把「口径」与「本批严重情况」并成一段。
-            // 原来这是两条独立的黄色警示条，各占约 48px，首屏 100px 全被
-            // 「说明」占掉，KPI 数字被推到折叠线附近——而这一页要给的正是数字。
-            // 两条的内容也不是并列关系：前一条讲「未装载不等于 0 / 可核对」，
-            // 后一条讲「本批有几条超阈值」，本来就是同一段话的两句。
-            var noteParts = [];
-            if (data.note) noteParts.push(CCR.escape(data.note));
-            if (severe > 0) {
-                noteParts.push('有 ' + severe + ' 条规则的失败率达到 30% 以上，'
-                    + '这类缺口会直接影响可分析样本与论文口径，建议先处理表首的规则。');
-            }
-            if (noteParts.length) {
-                slot.appendChild(CCR.warnNotice(noteParts.join(' ')));
-            }
-
-            document.getElementById('ruleCount').textContent =
-                rules.length + ' 条 · 失败 ' + CCR.n(totalFailed) + ' 项';
-
-            /* 条长的基准是「本批最严重的规则」，不是 100%。
-               原因：失败率集中在 0–5% 区间，按 100% 归一后每条只剩几个像素，
-               六行看起来一模一样，读者反而无法判断哪条最需要处理。
-               按最大值归一并把基准写进图注，形状就恢复了比较能力，
-               同时百分比数字仍然给出绝对值，两者不冲突。 */
-
-            // 列序：规则（含口径）→ 失败率 → 通过/失败 → 结论。
-            // 结局状态放最后一列，因为它是"读完之后"的判定，不是入口信息。
-            var html = '<table><thead><tr>' +
-                '<th>规则</th>' +
-                '<th style="width:196px">失败率</th>' +
-                '<th style="width:88px" class="num">通过</th>' +
-                '<th style="width:88px" class="num">失败</th>' +
-                '<th style="width:96px">结果</th>' +
-                '</tr></thead><tbody>';
-
-            displayRules.forEach(function (r) {
-                var passed = r.passed || 0;
-                var failed = r.failed || 0;
-                var checked = passed + failed;
-                var rate = checked > 0 ? failed / checked * 100 : 0;
-                var ok = failed === 0;
-
-                // 条长相对本批最差的一条；0 失败仍是空条
-                var width = (maxRate > 0 && failed > 0)
-                    ? Math.max(2, rate / maxRate * 100)
-                    : 0;
-                var fillCls = failed === 0 ? 'fill zero' : 'fill';
-
-                html += '<tr>' +
-                    '<td>' +
-                        '<span class="rule-name">' + CCR.escape(r.name) + '</span>' +
-                        '<span class="rule-def">' + CCR.escape(r.definition || '') + '</span>' +
-                    '</td>' +
-                    '<td>' +
-                        '<div class="dq-bar">' +
-                            '<div class="track"><div class="' + fillCls +
-                                '" style="width:' + width + '%"></div></div>' +
-                            '<span class="pct">' + (checked === 0 ? '—'
-                                : rate.toFixed(rate < 1 ? 2 : 1) + '%') + '</span>' +
-                        '</div>' +
-                    '</td>' +
-                    '<td class="num"><span class="num">' + CCR.n(passed) + '</span></td>' +
-                    '<td class="num">' + (failed === 0
-                        ? '<span class="muted">0</span>'
-                        : '<span class="num" style="color:var(--bad-text)">' + CCR.n(failed) + '</span>') +
-                    '</td>' +
-                    '<td>' + (ok ? CCR.tag('通过', 'green')
-                        : (rate >= 30 ? CCR.tag('高风险', 'red') : CCR.tag('有失败项', 'amber'))) +
-                    '</td>' +
-                    '</tr>';
-            });
-
-            html += '</tbody></table>';
-
-            if (maxRate > 0) {
-                html += CCR.caption(
-                    '失败率条的长度按本批最严重的一条（' + maxRate.toFixed(1) +
-                    '%）归一，用于比较各规则的相对严重程度；具体数值以右侧百分数为准。');
-            }
-
-            document.getElementById('tableSlot').innerHTML = html;
-
-            renderCharts(displayRules, totalPassed, totalFailed);
-        })();
-    })();
+    el('gapForm').addEventListener('submit', previewGaps);
+    el('gapSource').addEventListener('change', resetPreview);
+    el('gapPosition').addEventListener('change', resetPreview);
+    el('batch').addEventListener('change', renderBatch);
+    el('checkCoverage').addEventListener('click', checkCoverage);
+    el('refresh').addEventListener('click', refresh);
+    await refresh();
+})();
 </script>
 </body>
 </html>

@@ -67,7 +67,7 @@ function run(project, search, steps) {
       }
       return { rows: [project] };
     },
-    shell: async () => ({}),
+    shell: async () => ({role:'PI',capabilities:{WRITE:true}}),
     notice: (kind, label, text) => ({ textContent: label + text, kind }),
     errorNotice: (text) => ({ textContent: text }),
   });
@@ -89,14 +89,14 @@ function run(project, search, steps) {
   }, '?code=PRJ-TEST', [])).els;
   const A = a.bodySlot.innerHTML;
   console.log('场景 A：已存队列、立题未填、无步骤记录');
-  check('头部显示队列 1,807 例', a.wsHead.innerHTML.includes('1,807 例'));
-  check('队列那步显示「已存队列 1,807 例（以服务器记录为准…）」', A.includes('已存队列 1,807 例（以服务器记录为准'));
+  check('头部显示队列 1,807 条停留', a.wsHead.innerHTML.includes('1,807 条停留'));
+  check('队列那步显示「已存队列 1,807 条停留（以服务器记录为准…）」', A.includes('已存队列 1,807 条停留（以服务器记录为准'));
   check('队列那步不再提供「标记完成」按钮', !A.includes('data-toggle="cohort"'));
   check('队列链接带上课题编码', A.includes('href="/app/cohort?code=PRJ-TEST"'));
   check('已完成计数为 1/7', A.includes('已完成 1/7 步'));
   // 第一步现在是「看文献」：它未确认时，当前步就停在它，不应跳过直接指向立题。
-  check('当前步指向第 1 步「看文献」', A.includes('下一步：第 1 步「看文献」'));
-  check('第 3 步链接带上课题编码', A.includes('href="/app/variables?code=PRJ-TEST"'));
+  check('当前步指向第 1 步「看文献」', A.includes('id="task-literature" class="ws-detail"><div class="ws-step-state">第 1 步 · 建议下一步'));
+  check('选择研究变量链接带上课题编码', A.includes('href="/app/variables?code=PRJ-TEST"'));
 
   // 场景 B：未存队列
   const b = (await run({
@@ -105,7 +105,12 @@ function run(project, search, steps) {
   }, '?code=PRJ-TEST', [])).els;
   console.log('场景 B：未存队列');
   check('头部显示「未定」', b.wsHead.innerHTML.includes('未定'));
-  check('队列那步仍提供「标记完成」按钮', b.bodySlot.innerHTML.includes('data-toggle="cohort"'));
+  check('队列须进入筛选页保存，禁止用空标记代替', !b.bodySlot.innerHTML.includes('data-toggle="cohort"')
+    && b.bodySlot.innerHTML.includes('/app/cohort?code=PRJ-TEST'));
+  const planned = (await run({projectCode:'PRJ-TEST', projectName:'排期', cohortSize:null},
+    '?code=PRJ-TEST', [{stepKey:'literature',doneAt:null,planDate:'2027-01-01'}])).els;
+  check('计划日期不计为完成', planned.bodySlot.innerHTML.includes('已完成 0/7 步') &&
+    planned.bodySlot.innerHTML.includes('2027-01-01') && planned.bodySlot.innerHTML.includes('data-toggle="literature">标记为完成'));
   check('已完成计数为 0/7（第一步未填）',
     b.bodySlot.innerHTML.includes('已完成 0/7 步'));
 
@@ -115,10 +120,10 @@ function run(project, search, steps) {
     ownerName: '张三', cohortSize: 0, ethicNo: null,
   }, '?code=PRJ-TEST', [])).els;
   console.log('场景 C：队列 0 例');
-  check('标签如实显示「已存队列 0 例」', c.bodySlot.innerHTML.includes('已存队列 0 例'));
+  check('标签如实显示「已存队列 0 条停留」', c.bodySlot.innerHTML.includes('已存队列 0 条停留'));
   check('但不计入已完成（仍是 0/7）', c.bodySlot.innerHTML.includes('已完成 0/7 步'));
   check('当前步仍是第 1 步「看文献」（队列那步并未完成，不会跳过去）',
-    c.bodySlot.innerHTML.includes('下一步：第 1 步「看文献」'));
+    c.bodySlot.innerHTML.includes('id="task-literature" class="ws-detail"><div class="ws-step-state">第 1 步 · 建议下一步'));
 
   // 场景 D：服务器上已有 vars 证据行 —— 必须算完成，且不再是「标记为完成」按钮
   const d = (await run({
@@ -130,13 +135,14 @@ function run(project, search, steps) {
   const D = d.bodySlot.innerHTML;
   console.log('场景 D：服务器已有 vars 证据');
   check('已完成计数变成 2/7（队列 + 定变量）', D.includes('已完成 2/7 步'));
-  check('第 3 步的三条判据全部点亮（class="on"）', D.includes('<li class="on">每个关键变量都有实测覆盖率'));
-  check('第 3 步按钮变成「撤销完成」而不是「标记为完成」',
+  const varsPanel = D.match(/<section id="task-vars"[\s\S]*?<\/section>/)?.[0] || '';
+  check('选择研究变量的三条完成标准全部点亮', (varsPanel.match(/<li class="on">/g) || []).length === 3);
+  check('选择研究变量后可撤销完成',
     D.includes('data-toggle="vars">撤销完成'));
   // 定变量有证据，但「看文献」「立题」都还没有 —— 当前步必须停在第一个未完成的，
   // 不能因为后面的步骤有证据就跳过去，否则用户会以为前面不用做了。
   check('当前步停在第一个未完成的「看文献」，不因后面有证据而跳过',
-    D.includes('下一步：第 1 步「看文献」'));
+    D.includes('id="task-literature" class="ws-detail"><div class="ws-step-state">第 1 步 · 建议下一步'));
 
   // 场景 E：steps 返回 degraded（表未建）—— 页面不能白，也不能假装完成
   const eRun = await run({

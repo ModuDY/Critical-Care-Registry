@@ -5,16 +5,17 @@
     <meta name="color-scheme" content="dark">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <!-- 首帧底色兜底：app.css 未到达时，浏览器要能凭这一条把画布直接画成品牌深色。
-         位置必须在 <link rel=stylesheet> 之前。颜色写死为字面量 #0B1118：
+         位置必须在 <link rel=stylesheet> 之前。颜色写死为字面量 #19191B：
          :root{--canvas} 定义在 app.css 里，文件没到时变量根本不存在，写 var() 无意义。
          改色时须同步 app.css 的 --canvas 与此处全部页面，tools/check-inline-canvas.js 会拦住不一致。 -->
-    <style>html{background-color:#0B1118;color-scheme:dark}</style>
+    <style>html{background-color:#19191B;color-scheme:dark}</style>
     <title>研究录入 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=7.2">
+    <link rel="stylesheet" href="/css/app.css?v=7.11">
+    <script src="/js/app.js?v=7.12"></script>
 </head>
 <body>
 <div class="shell"><main class="main">
-    <div class="page-head"><div><div class="eyebrow">研究管理</div>
+    <div class="page-head"><div>
         <h1 class="page-title">研究录入</h1>
         <p class="page-desc">维护授权课题的研究记录。请使用去标识化研究编号，不填写姓名、证件号或联系电话。</p>
     </div></div>
@@ -41,7 +42,6 @@
     <section class="card"><h2 class="card-title">最近记录 <span class="count">最多显示 100 条</span></h2>
         <div class="table-wrap" id="records"></div></section>
 </main></div>
-<script src="/js/app.js?v=7.4"></script>
 <script>
 (async function () {
     var session = await CCR.shell('entry');

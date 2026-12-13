@@ -5,12 +5,15 @@
     <meta name="color-scheme" content="dark">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <!-- 首帧底色兜底：app.css 未到达时，浏览器要能凭这一条把画布直接画成品牌深色。
-         位置必须在 <link rel=stylesheet> 之前。颜色写死为字面量 #0B1118：
+         位置必须在 <link rel=stylesheet> 之前。颜色写死为字面量 #19191B：
          :root{--canvas} 定义在 app.css 里，文件没到时变量根本不存在，写 var() 无意义。
          改色时须同步 app.css 的 --canvas 与此处全部页面，tools/check-inline-canvas.js 会拦住不一致。 -->
-    <style>html{background-color:#0B1118;color-scheme:dark}</style>
+    <style>html{background-color:#19191B;color-scheme:dark}</style>
     <title>数据集 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=7.2">
+    <link rel="stylesheet" href="/css/app.css?v=7.11">
+    <link rel="stylesheet" href="/css/baseline-picker.css?v=2">
+    <script src="/js/app.js?v=7.12"></script>
+    <script src="/js/baseline-picker.js?v=3"></script>
 </head>
 <body>
 
@@ -18,9 +21,7 @@
     <main class="main">
         <div class="page-head">
             <div>
-                <div class="eyebrow">数据资产</div>
                 <h1 class="page-title">数据集</h1>
-                <p class="page-desc">数据分层与研究宽表。</p>
             </div>
             <div class="page-actions" id="pageActions">
                 <select id="datasetTagFilter" title="按主题标签筛选数据集">
@@ -43,7 +44,7 @@
                 <span class="count">由筛选条件生成宽表</span>
             </h2>
             <p class="page-desc" style="margin:0 0 20px">
-                条件会保存，可复现同一批患者。
+                每次构建生成独立版本。选择自定义宽表，可同时冻结基线表。
             </p>
             <div class="notice n-info" id="buildNote" hidden style="margin-bottom:16px"></div>
             <form id="buildForm" class="fgrid">
@@ -54,6 +55,21 @@
                 <div class="field w6">
                     <label for="bProject">所属课题编码</label>
                     <input id="bProject" type="text" maxlength="64" placeholder="可留空（独立数据集）">
+                </div>
+                <div class="field w6">
+                    <label for="bType">宽表类型</label>
+                    <select id="bType">
+                        <option value="standard">标准宽表 · 可生成完整研究包</option>
+                        <option value="baseline">自定义宽表 · 冻结表 1</option>
+                    </select>
+                </div>
+                <div class="field w6" id="bGroupField" hidden>
+                    <label for="bGroup">表 1 分组变量</label>
+                    <select id="bGroup"><option value="">不分组（仅整体列）</option></select>
+                </div>
+                <div class="w12" id="bCustom" hidden>
+                    <details class="baseline-picker" id="bVariables" open></details>
+                    <p class="hint">另含停留键和脱敏受试者标识。每版支持 1 至 50,000 行，可导出宽表、复现表 1。</p>
                 </div>
                 <div class="field w12">
                     <label for="bDesc">说明</label>
@@ -79,6 +95,10 @@
                                     <option value="ALL">须同时都有（且）</option>
                                     <option value="ANY">有任一个即可（或）</option>
                                 </select>
+                            </div>
+                            <div class="field w12">
+                                <label for="bExclude">排除住院诊断（命中任一词即排除，无诊断记录时保留）</label>
+                                <input id="bExclude" type="text" data-filter-key="excludedDiagnosisKeywords" placeholder="选填，多个关键词用逗号分隔">
                             </div>
                             <div class="field w3">
                                 <label for="bAgeMin">年龄（岁）</label>
@@ -203,7 +223,6 @@
 </style>
 
 <script src="/js/vendor/chart.umd.js?v=4.7"></script>
-<script src="/js/app.js?v=7.4"></script>
 <script>
     (function () {
         'use strict';
@@ -517,7 +536,9 @@
 
             // 9 列固定宽度合计约 1116px，窄屏（≤1100px）时浏览器会把列压到极限，
             // 「预览/导出/删除」被挤成逐字竖排。给表一个下限、让容器横向滚动即可。
-            var h2 = '<div class="table-wrap"><table class="ds-table"><thead><tr>' +
+            var batchEnabled = canExportWorkbook && rows.some(r => r.buildStatus === 'ready' && r.tableName && r.accessLevel !== 'READ');
+            var h2 = (batchEnabled ? '<div class="page-actions"><button class="btn btn-sm" id="openWorkbook" disabled>勾选数据集后合并导出 Excel</button></div>' : '') +
+                '<div class="table-wrap"><table class="ds-table"><thead><tr>' +
                 '<th>数据集</th>' +
                 '<th style="width:104px">所属课题</th>' +
                 '<th style="width:168px">物理表</th>' +
@@ -535,7 +556,9 @@
                 var code = r.datasetCode;
                 var hasTable = r.buildStatus === 'ready' && r.tableName;
                 h2 += '<tr>' +
-                    '<td>' + CCR.escape(r.datasetName) +
+                    '<td>' + (batchEnabled && hasTable && r.accessLevel !== 'READ'
+                        ? '<input type="checkbox" data-book value="' + CCR.escape(code) + '" aria-label="合并导出 ' + CCR.escape(r.datasetName) + '"> '
+                        : '') + CCR.escape(r.datasetName) +
                     (r.description
                         ? '<div class="cell-sub">' + CCR.escape(r.description) + '</div>'
                         : '') +
@@ -544,7 +567,9 @@
                             return '<span class="tag tag-' + CCR.escape(tag.tagColor || 'gray') + '">' +
                                 CCR.escape(tag.tagName) + '</span>';
                         }).join(' ') + '</div>' : '') +
-                    '<div class="cell-code">' + CCR.escape(code) + '</div></td>' +
+                    '<div class="cell-code">' + CCR.escape(code) + '</div>' +
+                    (r.frozenBaseline ? '<a class="link-btn" href="/app/baseline?datasetCode='
+                        + encodeURIComponent(code) + '">复现表 1</a>' : '') + '</td>' +
                     '<td>' + (r.projectCode
                         ? '<span class="num" style="font-size:12px">' + CCR.escape(r.projectCode) + '</span>'
                         : '<span class="muted">独立</span>') + '</td>' +
@@ -558,7 +583,7 @@
                         ? '<span class="num">' + r.columnCount + '</span>'
                         : '<span class="muted">未知</span>') + '</td>' +
                     '<td>' + statusTag(r.buildStatus) + '</td>' +
-                    '<td>' + packCell(packIndex, code) + '</td>' +
+                    '<td>' + (r.frozenBaseline ? '仅表 1' : packCell(packIndex, code)) + '</td>' +
                     '<td class="num">' + (r.lastBuildTime
                         ? '<span class="num" style="font-size:12px">'
                             + CCR.escape(CCR.time(r.lastBuildTime)) + '</span>'
@@ -708,9 +733,55 @@
             slot.innerHTML = html;
         }
 
+        var picker = null;
+        var pickerProject = '';
+        var pickerVersion = 0;
+        async function selectType() {
+            var custom = document.getElementById('bType').value === 'baseline';
+            document.getElementById('bGroupField').hidden = !custom;
+            document.getElementById('bCustom').hidden = !custom;
+            showBuildError('');
+            var project = document.getElementById('bProject').value.trim();
+            var version = ++pickerVersion;
+            var submit = document.getElementById('bSaveBtn');
+            submit.disabled = custom;
+            if (!custom) return;
+            if (picker && pickerProject === project) {
+                submit.disabled = !picker.freezeAvailable;
+                if (submit.disabled) showBuildError('快照表不可读，请核对 053 脚本和权限。');
+                return;
+            }
+            picker = null;
+            var host = document.getElementById('bVariables');
+            host.textContent = '正在读取统计变量…';
+            var group = document.getElementById('bGroup');
+            group.length = 1;
+            try {
+                // 在独立节点上加载，切换课题后延迟返回的旧清单不能覆盖新选择。
+                var next = host.cloneNode(false);
+                next.open = true;
+                var nextGroup = group.cloneNode(true);
+                var loaded = await CCR.baselinePicker(next, nextGroup, null, null, project);
+                if (version !== pickerVersion) return;
+                loaded.variables.filter(v => v.kind !== 'continuous').forEach(v => {
+                    nextGroup.add(new Option(v.label, v.key));
+                });
+                group.replaceWith(nextGroup);
+                host.replaceWith(next);
+                picker = loaded;
+                pickerProject = project;
+                submit.disabled = !picker.freezeAvailable;
+                if (submit.disabled) showBuildError('快照表不可读，请核对 053 脚本和权限。');
+            } catch (e) {
+                if (version === pickerVersion) host.textContent = '统计变量加载失败，请核对课题权限并重试。';
+            }
+        }
+
         function closeBuildForm() {
             document.getElementById('buildCard').hidden = true;
             document.getElementById('buildForm').reset();
+            if (picker) picker.selectAll();
+            selectType();
             CCR.filterForm.reset(document.getElementById('bFilterBuilder'));
             document.getElementById('bFilterExtra').value = '';
             var note = document.getElementById('buildNote');
@@ -761,7 +832,18 @@
         }
 
         /** 预览、导出、删除的绑定。抽出来是因为它们都依赖刚渲染出的 DOM */
+        var canExportWorkbook = false;
         function bindDatasetActions() {
+            const workbook = document.getElementById('openWorkbook');
+            if (workbook) {
+                const chosen = () => Array.from(document.querySelectorAll('[data-book]:checked'), el => el.value);
+                document.querySelectorAll('[data-book]').forEach(el => el.onchange = () => {
+                    const n = chosen().length;
+                    workbook.disabled = n < 1 || n > 12;
+                    workbook.textContent = n > 12 ? '最多选择 12 个数据集' : '合并导出 Excel · 已选 ' + n + ' 个';
+                });
+                workbook.onclick = () => openExport(chosen()[0], chosen());
+            }
             document.querySelectorAll('[data-preview]').forEach(function (el) {
                 el.addEventListener('click', function () {
                     openPreview(el.getAttribute('data-preview'));
@@ -864,7 +946,7 @@
          * fetch 会把整个文件先读进内存再触发保存，浏览器可能直接卡死。
          * 鉴权走 Cookie（同为 same-origin），故不需要额外带 header。
          */
-        async function openExport(code) {
+        async function openExport(code, codes) {
             var info;
             try {
                 info = await CCR.api('/api/datasets/' + encodeURIComponent(code) + '/export-info');
@@ -882,7 +964,7 @@
             mask.innerHTML =
                 '<div class="modal" style="width:min(640px,92vw)">' +
                 '<div class="modal-head"><span class="t">导出 · '
-                + CCR.escape(info.datasetName || code) + '</span>' +
+                + CCR.escape(codes ? codes.length + ' 个数据集 · 同一工作簿' : info.datasetName || code) + '</span>' +
                 '<button class="link-btn" id="exClose">关闭</button></div>' +
                 '<div style="padding:20px 24px">' +
                 '<p class="caption" style="margin:0 0 18px">' +
@@ -922,6 +1004,12 @@
                     document.body.removeChild(mask);
                 }
             }
+            const formats = mask.querySelector('#exFormat');
+            if (codes) {
+                mask.querySelector('.caption').textContent = '每个数据集独立核验权限并登记审计。工作表内保留来源和患者研究编号。';
+                formats.innerHTML = '<option value="book">Excel · 每个数据集一张表</option>';
+            }
+            formats.add(new Option('Excel · 按项目分表，保留关联键', 'split'));
             mask.querySelector('#exClose').addEventListener('click', close);
             mask.querySelector('#exCancel').addEventListener('click', close);
 
@@ -949,6 +1037,26 @@
                 btn.disabled = true;
                 btn.textContent = '导出中…';
 
+                if (format === 'book' || format === 'split') {
+                    const form = document.createElement('form');
+                    form.method = 'POST';
+                    form.action = '/api/datasets/workbook';
+                    const fields = {codes:codes || [code], split:[String(format === 'split')], recipient:[recipient], purpose:[purpose]};
+                    for (const [key, values] of Object.entries(fields)) {
+                        for (const value of values) {
+                            const field = document.createElement('input');
+                            field.type = 'hidden';
+                            field.name = key;
+                            field.value = value;
+                            form.appendChild(field);
+                        }
+                    }
+                    document.body.appendChild(form);
+                    form.submit();
+                    form.remove();
+                    close();
+                    return;
+                }
                 var url = '/api/datasets/' + encodeURIComponent(code) + '/export'
                     + '?format=' + encodeURIComponent(format)
                     + '&recipient=' + encodeURIComponent(recipient)
@@ -977,7 +1085,10 @@
         }
 
         (async function () {
-            await CCR.shell('datasets');
+            var session = await CCR.shell('datasets');
+            canExportWorkbook = !!session.capabilities?.EXPORT;
+            document.getElementById('bType').addEventListener('change', selectType);
+            document.getElementById('bProject').addEventListener('change', selectType);
             try {
                 var topicData = await CCR.api('/api/topics');
                 var tagSelect = document.getElementById('datasetTagFilter');
@@ -996,9 +1107,12 @@
             // 填完之后再补，用户已经按空白表单开始打字了。
             await CCR.ctx.load();
             renderContext();
-            applyCtxPrefill();
+            if (session.capabilities?.DATASET_BUILD ?? session.capabilities?.WRITE) applyCtxPrefill();
+            else document.getElementById('buildBtn').hidden = true;
 
             await loadAll();
+            const exportCode = new URLSearchParams(location.search).get('exportCode');
+            if (exportCode && session.capabilities?.EXPORT) await openExport(exportCode);
 
             document.getElementById('buildBtn').addEventListener('click', openBuildForm);
             document.getElementById('bCancelBtn').addEventListener('click', closeBuildForm);
@@ -1043,7 +1157,22 @@
                     return;
                 }
 
+                var payload = {
+                    datasetName: name,
+                    projectCode: document.getElementById('bProject').value.trim(),
+                    description: document.getElementById('bDesc').value.trim(),
+                    filter: filter
+                };
+                if (document.getElementById('bType').value === 'baseline') {
+                    if (!picker || pickerProject !== payload.projectCode || !picker.keys().length) {
+                        showBuildError('请至少选择一个分组列以外的统计变量');
+                        return;
+                    }
+                    payload.variables = picker.keys();
+                    payload.groupBy = document.getElementById('bGroup').value;
+                }
                 var btn = document.getElementById('bSaveBtn');
+                if (btn.disabled) return;
                 btn.disabled = true;
                 btn.textContent = '构建中…';
                 showBuildError('');
@@ -1051,19 +1180,15 @@
                     var r = await CCR.api('/api/datasets/build', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({
-                            datasetName: name,
-                            projectCode: document.getElementById('bProject').value.trim(),
-                            description: document.getElementById('bDesc').value.trim(),
-                            filter: filter
-                        })
+                        body: JSON.stringify(payload)
                     });
                     if (r.error) {
                         throw new Error(r.error);
                     }
+                    if (payload.variables && !r.frozenBaseline) throw new Error('服务端未确认冻结，请核对数据集列表');
                     closeBuildForm();
+                    await loadAll();
                     var slot = document.getElementById('noticeSlot');
-                    slot.innerHTML = '';
                     // 构建成功但仍要说清行数：0 行是「构建成功但没有匹配」
                     // 而不是「失败」，两者必须区分开
                     // 批次说明一律附在后面：它是这份宽表能不能被复现的依据，
@@ -1079,10 +1204,17 @@
                     }
                     // 口径分叉单独一条，不并进成功提示：它是「这份数据会出不了包」
                     // 而不是「这份数据不太理想」，两种语气的分量不一样
+                    if (r.frozenBaseline) {
+                        var replay = document.createElement('a');
+                        replay.className = 'btn btn-sm';
+                        replay.textContent = '查看冻结的表 1';
+                        replay.href = '/app/baseline?datasetCode=' + encodeURIComponent(r.datasetCode);
+                        slot.appendChild(replay);
+                    }
                     if (r.scopeWarning) {
                         slot.appendChild(CCR.warnNotice(r.scopeWarning));
                     }
-                    await loadAll();
+                    slot.scrollIntoView({ block: 'center' });
                 } catch (err) {
                     showBuildError('构建失败：' + (err.detail || err.message));
                 } finally {

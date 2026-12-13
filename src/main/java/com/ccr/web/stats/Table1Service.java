@@ -5,6 +5,11 @@ import com.ccr.stats.Descriptive;
 import com.ccr.stats.EffectSize;
 import com.ccr.stats.HypothesisTest;
 import com.ccr.web.QueryDialect;
+import com.ccr.web.ManifestService;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.ObjectWriter;
+import com.fasterxml.jackson.databind.SerializationFeature;
 import com.ccr.web.cohort.CohortFilter;
 import com.ccr.web.cohort.CohortFilterSql;
 import com.ccr.web.cohort.DerivedSnapshot;
@@ -43,16 +48,37 @@ import java.util.Map;
 public class Table1Service {
 
     private static final Logger log = LoggerFactory.getLogger(Table1Service.class);
+    private static final ObjectWriter EVIDENCE_JSON = new ObjectMapper()
+            .writer(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS);
+
+    /** 只对统计结果和口径取摘要，不保存患者明细或原始查询参数。 */
+    static String resultFingerprint(Map<String, Object> table) {
+        Map<String, Object> evidence = new LinkedHashMap<>();
+        for (String key : List.of("snapshotBatch", "unitLabel", "filter", "groupKey",
+                "groupValues", "groupSizes", "total", "rows")) {
+            evidence.put(key, table.get(key));
+        }
+        try {
+            return ManifestService.sha256("table1-v1\n" + EVIDENCE_JSON.writeValueAsString(evidence));
+        } catch (JsonProcessingException e) {
+            log.warn("基线表结果摘要生成失败", e);
+            return null;
+        }
+    }
 
     private final DataSourceRegistry registry;
     private final String db;
+    private final String researchDb;
+    private final String stg;
 
     /** 一次取数的上限。超过则拒绝——Table 1 求的是"准确"，不是"能跑"。 */
-    static final int MAX_ROWS = 50000;
+    public static final int MAX_ROWS = 50000;
 
     public Table1Service(DataSourceRegistry registry, DataSourceProperties props) {
         this.registry = registry;
         this.db = props.getResearch().getSchemas().getCore();
+        this.researchDb = props.getResearch().getSchemas().getResearch();
+        this.stg = props.getResearch().getSchemas().getStg();
     }
 
     /**
@@ -72,27 +98,134 @@ public class Table1Service {
      * @param batch      派生快照批号；null 表示由本方法自行解析
      */
     public Map<String, Object> build(CohortFilter filter, String groupKey, String batch) {
-        Map<String, Object> out = new LinkedHashMap<>();
-        out.put("placeholder", false);
+        return build(filter, groupKey, batch, Table1Variables.all().stream()
+                .map(Table1Variables.Variable::key).toList());
+    }
 
-        Table1Variables.Variable groupVar = null;
-        if (groupKey != null && !groupKey.isBlank()) {
-            groupVar = Table1Variables.byKey(groupKey).orElse(null);
-            if (groupVar == null) {
-                out.put("error", "未知的分组变量：" + groupKey
-                        + "。可选：" + Table1Variables.all().stream()
-                        .filter(v -> v.kind() != Table1Variables.Kind.CONTINUOUS)
-                        .map(Table1Variables.Variable::key).toList());
-                return out;
-            }
-            if (groupVar.kind() == Table1Variables.Kind.CONTINUOUS) {
-                out.put("error", "分组变量不能是连续变量：" + groupKey
-                        + "（连续变量需要先离散化，本版未实现）");
-                return out;
+    public Map<String, Object> build(CohortFilter filter, String groupKey, String batch, List<String> keys) {
+        return build(filter, groupKey, batch, keys, null);
+    }
+
+    private static boolean usesProjectVariables(List<?> keys) {
+        return keys != null && keys.stream().anyMatch(key -> key instanceof String s && s.startsWith("rv_"));
+    }
+
+    public Table1Plan plan(Connection c, List<?> keys, String groupKey, String project) {
+        if (!usesProjectVariables(keys)) return Table1Plan.select(keys, groupKey);
+        try {
+            return Table1Plan.select(keys, groupKey, ProjectVariables.load(c, db, project));
+        } catch (SQLException e) {
+            log.warn("解析课题变量失败", e);
+            throw new IllegalArgumentException("无法读取课题变量，请核对课题步骤和变量字典", e);
+        }
+    }
+
+    public Table1Plan outputPlan(Connection c, List<?> keys, String group, String project, List<?> rules, WideScope scope) throws SQLException {
+        if (rules.isEmpty()) return plan(c, keys, group, project).withScope(scope);
+        List<ProjectVariables.Column> available = new ArrayList<>();
+        if (usesProjectVariables(keys)) available.addAll(ProjectVariables.load(c, db, project));
+        List<Object> selected = new ArrayList<>(keys);
+        for (var column : ProjectVariables.outputColumns(c, db, stg, rules, scope)) {
+            String key = column.variable().key();
+            if (available.stream().noneMatch(a -> a.variable().key().equals(key))) available.add(column);
+            if (selected.contains(key)) throw new IllegalArgumentException("已选择相同的课题变量，请移除重复项");
+            selected.add(key);
+        }
+        return Table1Plan.select(selected, group, available).withScope(scope);
+    }
+
+    public Map<String, Object> previewWide(Connection c, CohortFilter filter, String batch, Table1Plan plan, int page, int size) throws SQLException {
+        return previewWide(c, filter, batch, plan, page, size, "");
+    }
+
+    public Map<String, Object> previewWide(Connection c, CohortFilter filter, String batch, Table1Plan plan,
+                                           int page, int size, String diagnosis) throws SQLException {
+        boolean mysql = QueryDialect.isMysql(c);
+        var where = CohortFilterSql.compile(filter, db, mysql, batch);
+        if (page < 1 || page > 5000 || !List.of(10, 20, 50, 100).contains(size) || (page - 1) * size >= MAX_ROWS) {
+            throw new IllegalArgumentException("无效的预览页码或每页行数");
+        }
+        String sql = selectSql(mysql, where, batch, plan, true);
+        var params = plan.bindParams(where.params());
+        var headers = plan.headers();
+        if (!diagnosis.isEmpty()) {
+            if (diagnosis.length() < 2 || diagnosis.length() > 64) throw new IllegalArgumentException("诊断词限 2 至 64 个字符");
+            // 在已选出的代表停留上匹配，避免同一患者换成另一住院。
+            sql = "SELECT w.stay_id_key, w.subject_id, ds.in_depart_time, MIN(dx.diag_name) AS matched_diagnosis"
+                    + " FROM (" + sql + ") w JOIN " + db + ".dim_stay ds ON ds.id=w.stay_id_key"
+                    + " JOIN " + db + ".fact_diagnosis dx ON dx.encounter_id=ds.encounter_id AND dx.patient_id=ds.patient_id"
+                    + " WHERE dx.del_flag='0' AND dx.diag_name LIKE ? ESCAPE '!'"
+                    + " GROUP BY w.stay_id_key,w.subject_id,ds.in_depart_time";
+            params.add("%" + diagnosis.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%");
+            headers = List.of("停留键", "患者研究编号", "入科时间", "匹配诊断");
+        }
+        sql += " ORDER BY stay_id_key";
+        int offset = (page - 1) * size;
+        int end = offset + size + 1;
+        String limited = mysql ? sql + " LIMIT " + (size + 1) + " OFFSET " + offset
+                : "SELECT * FROM (SELECT page_rows.*, ROWNUM AS page_no FROM (" + sql
+                    + ") page_rows WHERE ROWNUM <= " + end + ") numbered WHERE page_no > " + offset + " ORDER BY page_no";
+        List<List<Object>> rows = new ArrayList<>();
+        try (var ps = c.prepareStatement(limited)) {
+            bindAll(ps, params);
+            ps.setQueryTimeout(20);
+            try (var rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    List<Object> row = new ArrayList<>();
+                    row.add(rs.getString(1));
+                    for (int i = 2; i <= headers.size(); i++) {
+                        Object value = rs.getObject(i);
+                        row.add(value instanceof java.sql.Timestamp ts ? ts.toLocalDateTime().toString() : value);
+                    }
+                    rows.add(row);
+                }
             }
         }
+        boolean more = rows.size() > size;
+        if (more) rows.removeLast();
+        return Map.of("headers", headers, "rows", rows, "batch", batch, "page", page, "size", size,
+                "fields", WideChart.fields(plan),
+                "hasNext", more && offset + size < MAX_ROWS, "overLimit", more && offset + size >= MAX_ROWS);
+    }
 
+    public Map<String, Object> chartWide(Connection c, CohortFilter filter, String batch, Table1Plan plan,
+                                          Map<?, ?> chart) throws SQLException {
+        boolean mysql = QueryDialect.isMysql(c);
+        var where = CohortFilterSql.compile(filter, db, mysql, batch);
+        var summary = new WideChart(plan, chart);
+        try (var ps = c.prepareStatement(wideSelect(mysql, where, batch, plan))) {
+            bindAll(ps, plan.bindParams(where.params()));
+            ps.setQueryTimeout(30);
+            ps.setFetchSize(256);
+            try (var rs = ps.executeQuery()) {
+                return summary.aggregate(rs);
+            }
+        }
+    }
+
+    boolean freezeAvailable() {
         try (Connection c = registry.getResearch().getConnection()) {
+            com.ccr.web.BaselineSnapshots.checkSchema(c, researchDb);
+            return true;
+        } catch (SQLException e) {
+            return false;
+        }
+    }
+
+    List<Table1Variables.Variable> projectVariables(String project) {
+        if (project == null || project.isBlank()) return List.of();
+        try (Connection c = registry.getResearch().getConnection()) {
+            return ProjectVariables.load(c, db, project).stream().map(ProjectVariables.Column::variable).toList();
+        } catch (SQLException e) {
+            log.warn("读取课题变量清单失败", e);
+            throw new IllegalArgumentException("课题变量清单不可读，请核对课题步骤和字典表");
+        }
+    }
+
+    public Map<String, Object> build(CohortFilter filter, String groupKey, String batch,
+                                     List<String> keys, String project) {
+        try (Connection c = registry.getResearch().getConnection()) {
+            Table1Plan plan = plan(c, keys, groupKey, project);
             boolean mysql = QueryDialect.isMysql(c);
             // 【先钉批次，再编译条件、再取数】
             // 顺序不能反：CohortFilterSql 里凡是按派生列筛选的条件（如 sofaMaxMin）
@@ -104,67 +237,100 @@ public class Table1Service {
             String b = batch != null ? batch : DerivedSnapshot.resolve(c, db);
             CohortFilterSql.Compiled where = CohortFilterSql.compile(filter, db, mysql, b);
 
-            List<Map<String, Object>> raw = loadRows(c, where, mysql, groupVar, b);
-            if (raw == null) {
-                out.put("error", "取数行数超过上限 " + MAX_ROWS
-                        + "，请缩小队列范围后再生成 Table 1");
-                out.put("errorCode", ERROR_MAX_ROWS);
-                return out;
-            }
-            if (raw.isEmpty()) {
-                out.put("error", "队列为空，无法生成 Table 1");
-                out.put("errorCode", ERROR_EMPTY_COHORT);
-                out.put("total", 0);
-                return out;
-            }
-
-            List<String> groupLabels = groupVar == null
-                    ? List.of()
-                    : collectGroupLabels(raw, groupVar.key(), groupVar.orderedDisplayLabels());
-
-            // 分组变量自己不作为一行出现。
-            // 【为什么必须排除】把 deceased 分组后，「住院死亡」这一行会变成
-            // 「存活 6455 (100.0%) | 死亡 168 (100.0%)」——每一格都是该组的
-            // 100%，因为它就是分组的定义本身。这种恒值行不提供任何信息，
-            // 却会让读者以为「两组里死亡比例都是 100%」。
-            // 分组变量的信息已经在列标题里（groupValues + groupSizes），
-            // 不需要再占一行。
-            List<Map<String, Object>> rows = new ArrayList<>();
-            for (Table1Variables.Variable v : Table1Variables.all()) {
-                if (groupVar != null && v.key().equals(groupVar.key())) {
-                    continue;
-                }
-                rows.add(buildVariableRow(v, raw, groupVar == null ? null : groupVar.key(), groupLabels));
-            }
-
-            // 【两处「随批次变化」的例数在此实时统计，不写进静态文案】
-            // 派生层按批次累积：同一份 SOFA 口径在三个批次上的可用例数是
-            // 145 / 38 / 38。文案是静态字符串，写死哪一个都会在下次重装后
-            // 与上面的表格自相矛盾——而且是同一次响应里矛盾。
-            appendSofaMissingDistribution(rows, raw);
-            long sofaUsable = overallCount(rows, "sofa");
-
-            out.put("groupKey", groupVar == null ? null : groupVar.key());
-            out.put("groupLabel", groupVar == null ? null : groupVar.label());
-            out.put("groupValues", groupLabels);
-            // 各组 n 必须与整体 n 对得上，这里显式给出以便前端校验
-            out.put("groupSizes", groupSizes(raw, groupVar == null ? null : groupVar.key(), groupLabels));
-            out.put("total", raw.size());
-            out.put("rows", rows);
-            out.put("filter", filter.describe());
-            out.put("filterEmpty", filter.isEmpty());
-            out.put("note", note(raw.size(), groupVar, sofaUsable));
-            // 结构化表注：页面按编号注逐条排，`note` 仍给一整段（导出与旧调用方在用）
-            out.put("notes", notes(raw.size(), groupVar, sofaUsable));
-            // columnCount 必须与真实行数一致：前端与导出按它校验表体行数，
-            // 若仍报「注册表全量」而实际少了一行（排除分组变量自身），
-            // 前端会以为少了数据而报错，或按错的列数分配宽度。
-            out.put("columnCount", rows.size());
+            String sql = selectSql(mysql, where, b, plan, false);
+            var raw = loadRows(c, sql, plan.bindParams(where.params()), plan);
+            return summarize(raw, plan, filter, b, batch == null || batch.isBlank() ? "current" : "specified");
+        } catch (IllegalArgumentException e) {
+            return Map.of("placeholder", false, "error", e.getMessage());
         } catch (SQLException e) {
             log.error("Table 1 取数失败", e);
-            out.put("error", "数据库查询失败：" + e.getMessage());
-            out.put("errorCode", ERROR_SQL);
+            return Map.of("placeholder", false, "error", "数据库查询失败，请联系管理员", "errorCode", ERROR_SQL);
         }
+    }
+
+    public String wideSelect(boolean mysql, CohortFilterSql.Compiled where, String batch, Table1Plan plan) {
+        String sql = selectSql(mysql, where, batch, plan, true);
+        // 只多取一行判断越界，超限版本在写入清单前拒绝。
+        return QueryDialect.limit(sql, MAX_ROWS + 1, mysql);
+    }
+
+    /** 从刚生成的物化表计算，避免在两次查询之间引入新的源数据。 */
+    public Map<String, Object> fromWide(Connection c, String schema, String tableName, Table1Plan plan,
+                                        CohortFilter filter, String batch) throws SQLException {
+        if (!schema.matches("[A-Za-z0-9_]+") || !tableName.matches("research_ds_t1_[a-z0-9_]{1,48}")) {
+            throw new IllegalArgumentException("无效的基线宽表");
+        }
+        String columns = String.join(", ", plan.columns().stream().map(v -> alias(v.key())).toList());
+        String sql = "SELECT " + columns + " FROM " + schema + "." + tableName + " ORDER BY stay_id_key";
+        return summarize(loadRows(c, sql, List.of(), plan), plan, filter, batch, "frozen");
+    }
+
+    // 已按变量字典转换的记录共用统计计算，示例数据无需连接业务库。
+    Map<String, Object> summarize(List<Map<String, Object>> raw, Table1Plan plan,
+                                           CohortFilter filter, String b, String source) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("placeholder", false);
+        var groupVar = plan.group();
+        if (raw == null) {
+            out.put("error", "取数行数超过上限 " + MAX_ROWS
+                    + "，请缩小队列范围后再生成 Table 1");
+            out.put("errorCode", ERROR_MAX_ROWS);
+            return out;
+        }
+        if (raw.isEmpty()) {
+            out.put("error", "队列为空，无法生成 Table 1");
+            out.put("errorCode", ERROR_EMPTY_COHORT);
+            out.put("total", 0);
+            return out;
+        }
+
+        List<String> groupLabels = groupVar == null
+                ? List.of()
+                : collectGroupLabels(raw, groupVar.key(), groupVar.orderedDisplayLabels());
+
+        // 分组变量自己不作为一行出现。
+        // 【为什么必须排除】把 deceased 分组后，「住院死亡」这一行会变成
+        // 「存活 6455 (100.0%) | 死亡 168 (100.0%)」——每一格都是该组的
+        // 100%，因为它就是分组的定义本身。这种恒值行不提供任何信息，
+        // 却会让读者以为「两组里死亡比例都是 100%」。
+        // 分组变量的信息已经在列标题里（groupValues + groupSizes），
+        // 不需要再占一行。
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (Table1Variables.Variable v : plan.columns()) {
+            if (groupVar != null && v.key().equals(groupVar.key())) {
+                continue;
+            }
+            rows.add(buildVariableRow(v, raw, groupVar == null ? null : groupVar.key(), groupLabels));
+        }
+
+        // 【两处「随批次变化」的例数在此实时统计，不写进静态文案】
+        // 派生层按批次累积：同一份 SOFA 口径在三个批次上的可用例数是
+        // 145 / 38 / 38。文案是静态字符串，写死哪一个都会在下次重装后
+        // 与上面的表格自相矛盾——而且是同一次响应里矛盾。
+        appendSofaMissingDistribution(rows, raw);
+        long sofaUsable = overallCount(rows, "sofa");
+
+        out.put("groupKey", groupVar == null ? null : groupVar.key());
+        out.put("groupLabel", groupVar == null ? null : groupVar.label());
+        out.put("groupValues", groupLabels);
+        // 各组 n 必须与整体 n 对得上，这里显式给出以便前端校验
+        out.put("groupSizes", groupSizes(raw, groupVar == null ? null : groupVar.key(), groupLabels));
+        out.put("total", raw.size());
+        out.put("rows", rows);
+        out.put("filter", filter.describe());
+        out.put("filterEmpty", filter.isEmpty());
+        boolean hasSofa = plan.columns().stream().anyMatch(v -> v.key().equals("sofa"));
+        out.put("note", note(raw.size(), groupVar, sofaUsable, hasSofa));
+        // 结构化表注：页面按编号注逐条排，`note` 仍给一整段（导出与旧调用方在用）
+        out.put("notes", notes(raw.size(), groupVar, sofaUsable, hasSofa));
+        // columnCount 必须与真实行数一致：前端与导出按它校验表体行数，
+        // 若仍报「注册表全量」而实际少了一行（排除分组变量自身），
+        // 前端会以为少了数据而报错，或按错的列数分配宽度。
+        out.put("columnCount", rows.size());
+        out.put("snapshotBatch", b);
+        out.put("batchSource", source);
+        out.put("unitLabel", filter.analysisUnit().label());
+        out.put("resultFingerprint", resultFingerprint(out));
         return out;
     }
 
@@ -200,29 +366,23 @@ public class Table1Service {
      * 5 万行的队列本身说明筛选条件没起作用，此时算 p 值已无意义
      * （任何微小差异都会显著）。拒绝比静默给出一个爆炸的表更负责。
      *
-     * @param batch 派生快照批号，原样透传给 {@link #selectSql}；
-     *              null 表示不过滤（reads 混合批次，由调用方声明）
      */
-    private List<Map<String, Object>> loadRows(Connection c,
-                                               CohortFilterSql.Compiled where,
-                                               boolean mysql,
-                                               Table1Variables.Variable groupVar,
-                                               String batch) throws SQLException {
-        String sql = selectSql(mysql, where, batch);
+    private List<Map<String, Object>> loadRows(Connection c, String sql, List<Object> params,
+                                               Table1Plan plan) throws SQLException {
         List<Map<String, Object>> rows = new ArrayList<>();
         try (PreparedStatement ps = c.prepareStatement(sql)) {
-            bindAll(ps, where.params());
+            bindAll(ps, params);
             ps.setMaxRows(MAX_ROWS + 1);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
-                    if (rows.size() > MAX_ROWS) {
-                        return null;
-                    }
                     Map<String, Object> r = new LinkedHashMap<>();
-                    for (Table1Variables.Variable v : Table1Variables.all()) {
+                    for (Table1Variables.Variable v : plan.columns()) {
                         r.put(v.key(), readValue(rs, v));
                     }
                     rows.add(r);
+                    if (rows.size() > MAX_ROWS) {
+                        return null;
+                    }
                 }
             }
         }
@@ -253,16 +413,37 @@ public class Table1Service {
      *
      * @param batch 派生快照批号；null/空白表示不钉批次（退回混合批次口径）
      */
-    String selectSql(boolean mysql, CohortFilterSql.Compiled where, String batch) {
-        StringBuilder sb = new StringBuilder("SELECT ");
+    private String selectSql(boolean mysql, CohortFilterSql.Compiled where, String batch,
+                             Table1Plan plan, boolean wide) {
+        var variables = plan.columns();
+        var scope = plan.scope();
         List<String> cols = new ArrayList<>();
-        for (Table1Variables.Variable v : Table1Variables.all()) {
-            cols.add(expandSql(v.sql(), mysql) + " AS " + alias(v.key()));
+        if (wide) {
+            cols.add("s.id AS stay_id_key");
+            cols.add("p.patient_hash AS subject_id");
+            if (scope.includeTime()) cols.add(scope.anchor() + " AS enrollment_time");
+            if (scope.diagnosis()) cols.add("(SELECT MAX(dx.diag_name) FROM " + db + ".fact_diagnosis dx"
+                    + " WHERE dx.patient_id=s.patient_id AND dx.encounter_id=s.encounter_id"
+                    + " AND dx.del_flag='0' AND dx.is_primary_final='1') AS main_diagnosis");
         }
-        sb.append(String.join(", ", cols));
-        sb.append(cohortFromFull(batch));
-        sb.append(cohortWhere(where));
-        return sb.toString();
+        for (var variable : variables) {
+            cols.add(expandSql(variable.sql(), mysql) + " AS " + alias(variable.key()));
+        }
+        boolean needsScores = variables.stream().anyMatch(v -> Table1Variables.DERIVED_ALIASES.stream()
+                .anyMatch(a -> v.sql().contains(a + ".")));
+        String sql = "SELECT " + String.join(", ", cols)
+                + (needsScores ? cohortFromFull(batch) : cohortFromLite())
+                + plan.joins().replace("{db}", db) + cohortWhere(where);
+        if (scope.enrollment() != null) {
+            sql += " AND s.in_depart_time <= " + scope.anchor() + " AND (s.out_depart_time IS NULL OR s.out_depart_time >= " + scope.anchor() + ")";
+        }
+        if (!scope.selected().isEmpty()) sql += " AND s.id IN ("
+                + String.join(",", java.util.Collections.nCopies(scope.selected().size(), "?")) + ")";
+        return wide ? plan.restrict(sql) : sql + " ORDER BY s.id";
+    }
+
+    String selectSql(boolean mysql, CohortFilterSql.Compiled where, String batch) {
+        return selectSql(mysql, where, batch, Table1Plan.select(Table1Variables.all().stream().map(v -> v.key()).toList(), null), false);
     }
 
     /**
@@ -281,7 +462,8 @@ public class Table1Service {
         String in24h = mysql
                 ? "DATE_ADD(s.in_depart_time, INTERVAL 24 HOUR)"
                 : "DATEADD(HOUR, 24, s.in_depart_time)";
-        return sql.replace("{db}", db).replace("{in24h}", in24h);
+        return sql.replace("{db}", db).replace("{in24h}", in24h)
+                .replace("TIMESTAMPDIFF(", mysql ? "TIMESTAMPDIFF(" : "DATEDIFF(");
     }
 
     /**
@@ -925,8 +1107,8 @@ public class Table1Service {
 
     // ---------- 说明 ----------
 
-    private static String note(int total, Table1Variables.Variable groupVar, long sofaUsable) {
-        return noteBasis(total, groupVar) + noteMethods() + scoreCaliberNote(total, sofaUsable);
+    private static String note(int total, Table1Variables.Variable groupVar, long sofaUsable, boolean hasSofa) {
+        return noteBasis(total, groupVar) + noteMethods() + (hasSofa ? scoreCaliberNote(total, sofaUsable) : "");
     }
 
     /**
@@ -940,11 +1122,13 @@ public class Table1Service {
      * 篇幅不减，只是被编号分开了。
      */
     private static List<Map<String, String>> notes(int total, Table1Variables.Variable groupVar,
-                                                    long sofaUsable) {
+                                                    long sofaUsable, boolean hasSofa) {
         List<Map<String, String>> list = new ArrayList<>();
         list.add(noteItem("分母与取样", noteBasis(total, groupVar)));
         list.add(noteItem("描述与检验", noteMethods()));
-        list.add(noteItem("评分行的完整度过滤", scoreCaliberNote(total, sofaUsable)));
+        if (hasSofa) {
+            list.add(noteItem("评分行的完整度过滤", scoreCaliberNote(total, sofaUsable)));
+        }
         list.add(noteItem("新增临床变量的识别口径", clinicalVariableNote()));
         return list;
     }

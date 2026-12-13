@@ -1250,6 +1250,10 @@ public class PackConsistencyChecker {
                     throw new PackRefused("数据集标记为构建完成，但没有关联的物化宽表。",
                             List.of("research_dataset.table_name 为空而 build_status='ready'"));
                 }
+                if (tableName.startsWith("research_ds_t1_")) {
+                    throw new PackRefused("请在数据集页复现自定义基线表。完整研究包需要标准宽表。",
+                            List.of("研究包的图表与纳排流程需要另行取数，无法从该版本复现。"));
+                }
                 return new DatasetMeta(datasetCode, tableName, status, rowCount, colCount,
                         cohortFilter, snapshotBatch(c, datasetCode, tableName));
             }

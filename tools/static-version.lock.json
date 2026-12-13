@@ -1,16 +1,32 @@
 {
   "assets": {
     "/css/app.css": {
-      "version": "7.2",
-      "hash": "a506122fbb3d"
+      "version": "7.11",
+      "hash": "9dc0fa8c5616"
+    },
+    "/css/baseline-picker.css": {
+      "version": "2",
+      "hash": "c77b638a17c7"
     },
     "/css/gateway.css": {
       "version": "1.0",
       "hash": "a3e84b10f274"
     },
     "/js/app.js": {
-      "version": "7.4",
-      "hash": "8efcf6665eb2"
+      "version": "7.12",
+      "hash": "7e7a5fbbfc5f"
+    },
+    "/js/baseline-picker.js": {
+      "version": "3",
+      "hash": "4fefca8f0a45"
+    },
+    "/js/cohort-logic.js": {
+      "version": "2",
+      "hash": "c8a6ba7053b9"
+    },
+    "/js/cohort-wide.js": {
+      "version": "5",
+      "hash": "a46a3335c89a"
     },
     "/js/gateway-lineage.js": {
       "version": "1.1",
@@ -23,6 +39,10 @@
     "/js/gateway.js": {
       "version": "1.1",
       "hash": "df0c86f3ec06"
+    },
+    "/js/study-examples.js": {
+      "version": "2",
+      "hash": "9ad8f34c2676"
     },
     "/js/vendor/chart.umd.js": {
       "version": "4.7",

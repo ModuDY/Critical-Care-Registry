@@ -145,6 +145,7 @@ class PermissionHttpTest {
         mvc.perform(get("/api/projects/P1").cookie(login("outsider"))).andExpect(status().isForbidden());
         mvc.perform(post("/api/datasets/build").cookie(login("outsider")).contentType("application/json").content("{\"projectCode\":\"P1\"}"))
                 .andExpect(status().isForbidden());
+        mvc.perform(get("/api/datasets/DS1/baseline").cookie(login("outsider"))).andExpect(status().isForbidden());
         verifyNoInteractions(projects, builder);
     }
 

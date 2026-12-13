@@ -44,7 +44,7 @@ function json(res, body, code) {
 const SESSION = {
     authenticated: true, username: 'doctor', role: 'ADMIN', displayName: '张明',
     name: '张明', roles: ['ADMIN'],
-    capabilities: { WRITE: true, PROJECT_WRITE: true, ADMIN: true, EXPORT: true, PACK: true }
+    capabilities: { WRITE: true, DATASET_BUILD: true, PROJECT_WRITE: true, PROJECT_DELETE: true, ADMIN: true, EXPORT: true, PACK_CREATE: true }
 };
 
 /* ---------------- 首页 ---------------- */
@@ -71,21 +71,22 @@ const PROJECTS = {
           projectName: '脓毒症相关急性肾损伤的早期液体复苏策略与肾替代时机',
           description: '比较限制性与宽松液体策略对 AKI 分期进展的影响',
           projectStatus: 'active', stage: 'cohort', progress: 60, ownerName: '张明',
-          cohortSize: 1807, ethicNo: '2026-KY-014', createTime: '2026-10-11 09:20:00',
-          stepKeys: ['pico', 'cohort'] },
+          cohortSize: 1807, cohortFilter: '{"ageMin":18}', snapshotBatch: 'DEMO-01',
+          ethicNo: '2026-KY-014', createTime: '2026-10-11 09:20:00',
+          stepKeys: ['literature', 'pico', 'cohort'] },
         { projectCode: 'PRJ-2026-004', projectName: 'ARDS 俯卧位通气时长与 28 天病死率',
           description: null, projectStatus: 'active', stage: 'vars', progress: 40,
           ownerName: '李静', cohortSize: 623, ethicNo: '2026-KY-021',
-          createTime: '2026-11-02 14:05:00', stepKeys: ['pico', 'cohort'] },
+          createTime: '2026-11-02 14:05:00', stepKeys: ['literature', 'pico', 'cohort', 'vars', 'table'] },
         { projectCode: 'PRJ-2026-007', projectName: 'ICU 获得性衰弱与早期活动剂量反应关系',
           description: '按活动剂量分层观察肌力恢复曲线', projectStatus: 'active',
           stage: 'pico', progress: 20, ownerName: '王海涛', cohortSize: null,
-          ethicNo: null, createTime: '2026-11-28 08:40:00', stepKeys: ['pico'] },
+          ethicNo: null, createTime: '2026-11-28 08:40:00', stepKeys: ['literature'] },
         { projectCode: 'PRJ-2025-019', projectName: '重症患者血糖变异度与预后',
           description: null, projectStatus: 'closed', stage: 'pack', progress: 100,
           ownerName: '张明', cohortSize: 4210, ethicNo: '2025-KY-088',
           createTime: '2025-03-14 10:00:00',
-          stepKeys: ['pico', 'cohort', 'vars', 'table', 'pack'] }
+          stepKeys: ['literature', 'pico', 'cohort', 'vars', 'table', 'fig', 'pack'] }
     ]
 };
 
@@ -192,17 +193,24 @@ const VARIABLES = {
               { code: 'oi_cvp', name: '中心静脉压', displayName: '中心静脉压', unit: 'cmH2O', type: '数值（带单位）' },
               { code: 'oi_dabian', name: '大便性状', displayName: '大便性状', unit: '', type: '文本' }
           ] },
+        { module: 'drug', name: '药品', groupName: '药品', count: 1, statsSupported: true,
+          items: [{ code: 'demo_drug', name: '示例药品', unit: '', type: '未声明' }] },
         { module: 'score', name: '评分', groupName: '评分', count: 2, statsSupported: false,
           items: [
               { code: 'sofa', name: 'SOFA 评分', displayName: 'SOFA 评分', unit: '分', type: '数值' },
               { code: 'apache2', name: 'APACHE II 评分', displayName: 'APACHE II 评分', unit: '分', type: '数值' }
           ] }
     ],
-    total: 8, baseCount: 6623, baseLabel: 'ICU 停留',
+    total: 9, baseCount: 6623, baseLabel: 'ICU 停留',
     defs: [], degraded: false, note: null
 };
 
+for (const group of VARIABLES.groups) {
+    for (const item of group.items) item.sourceUnit = item.unit;
+}
+
 const VAR_STATS = {
+    drug: { items: [{ code: 'demo_drug', covered: 794 }] },
     lab: { items: [{ code: '502227', covered: 3154 }, { code: '502229', covered: 3151 },
                    { code: '502231', covered: 3098 }] },
     observe: { items: [{ code: 'oi_tiwen', covered: 575 }, { code: 'oi_cvp', covered: 268 },
@@ -231,6 +239,14 @@ const COHORT_ROWS = [
 
 const COHORT = {
     total: 523, patientTotal: 498,
+    unitTotal: 523, unitLabel: '条停留',
+    overview: {
+        count: 523,
+        age: [0, 4, 16, 28, 52, 80, 120, 110, 88, 25, 0],
+        los: [158, 160, 105, 65, 31, 4],
+        sex: { 男: 302, 女: 221 },
+        outcome: { discharge: 402, death: 78, transfer_ward: 43 }
+    },
     filter: ['观察项：体温 ≥ 37.2（入科 24h 内）', '年龄 ≥ 18'],
     filterEmpty: false,
     rows: COHORT_ROWS,
@@ -351,7 +367,10 @@ const NOTIFY_CHANNELS = {
 
 const DATASETS = {
     // 前端的 data.datasets.rows 取行；后端 registeredDatasets 也是包一层 rows
-    datasets: { rows: [
+    datasets: { available: true, rows: [
+        { datasetCode: 'DS-DEMO-01', datasetName: '主分析 · 冻结样例', projectCode: 'PRJ-2026-001',
+          tableName: 'research_ds_t1_demo', rowCount: 1807, columnCount: 5, buildStatus: 'ready',
+          lastBuildTime: '2026-12-12T09:30:00', frozenBaseline: true, snapshotBatch: 'DEMO-01' },
         { datasetCode: 'DS-AKI-003', datasetName: '脓毒症 AKI 研究宽表 v3',
           description: '按 PRJ-2026-001 队列构建，含 146 个变量',
           projectCode: 'PRJ-2026-001', rowCount: 1807, columnCount: 146,
@@ -388,42 +407,56 @@ const DATASETS = {
     note: '估计行数来自 information_schema，非精确计数'
 };
 
-const BASELINE = {
-    total: 1807,
-    filter: ['观察项：体温 ≥ 37.2', '年龄 ≥ 18'],
-    filterEmpty: false,
-    group: 'outcome', groupKey: 'outcome',
-    labels: ['全部', '存活出院', '死亡'],
-    groupSizes: [1807, 1629, 178],
-    groupValues: ['ALL', 'discharge', 'death'],
-    overall: { n: 1807 },
-    rows: [
-        { key: 'age', label: '年龄，岁', kind: 'continuous', unit: '岁',
-          values: ['61.4 ± 14.8', '60.9 ± 15.1', '66.2 ± 13.4'], smd: 0.37,
-          notes: null, missing: 0 },
-        { key: 'sex_male', label: '男性', kind: 'binary', unit: '',
-          values: ['1,042 (57.7%)', '945 (58.0%)', '97 (54.5%)'], smd: 0.07,
-          notes: null, missing: 3 },
-        { key: 'sofa', label: 'SOFA 评分，分', kind: 'continuous', unit: '分',
-          values: ['8.2 ± 3.6', '7.8 ± 3.5', '12.1 ± 3.9'], smd: 1.14,
-          notes: null, missing: 1721 },
-        { key: 'los', label: 'ICU 停留，天', kind: 'continuous', unit: '天',
-          values: ['6.4 (3.1–11.8)', '6.6 (3.3–12.0)', '4.9 (2.2–9.7)'], smd: 0.21,
-          notes: '中位数（四分位距）', missing: 0 },
-        { key: 'rrt', label: '肾脏替代治疗', kind: 'binary', unit: '',
-          values: ['286 (15.8%)', '198 (12.2%)', '88 (49.4%)'], smd: 0.88,
-          notes: null, missing: 0 },
-        { key: 'lactate24', label: '24h 乳酸最高值', kind: 'continuous', unit: 'mmol/L',
-          values: ['—', '—', '—'], smd: null, notes: '本批未装载', missing: 1807 }
-    ],
-    notes: ['连续变量以均数±标准差或中位数（四分位距）表示，按分布形态选择。',
-            'SMD 为标准化均数差，绝对值 > 0.1 视为组间不均衡。'],
-    options: [
-        { key: 'outcome', label: '结局' },
-        { key: 'sex', label: '性别' },
-        { key: 'ward', label: '病区' }
-    ]
-};
+const BASELINE_OPTIONS = [{ key: 'outcome', label: '出科结局' }];
+
+// 样例也遵循 Table1Service 契约。整体列单列，分组只包含实际类别。
+function baselineSample(url) {
+    const grouped = url.searchParams.get('groupBy') === 'outcome';
+    const labels = grouped ? ['出院', '死亡'] : [];
+    function continuous(n, mean, sd, missing = 0) {
+        return { n, mean, sd, normal: true, display: mean + ' ± ' + sd, missing,
+            missingRate: Number((missing * 100 / (n + missing)).toFixed(1)) };
+    }
+    function sex(n, male) {
+        return { total: n, n, missing: 0, missingRate: 0, categories: [['男', male], ['女', n - male]].map(([label, count]) => ({
+            label, n: count, pct: 100 * count / n, display: count + ' (' + (100 * count / n).toFixed(1) + '%)'
+        })) };
+    }
+    function row(key, label, group, unit, cells, effect) {
+        return {
+            key, label, group, unit, kind: key === 'sex' ? 'binary' : 'continuous',
+            overall: cells[0], byGroup: grouped ? { 出院: cells[1], 死亡: cells[2] } : {},
+            test: grouped ? { computed: false, note: '样例未做检验' } : null,
+            smd: grouped ? { computed: true, display: effect } : null
+        };
+    }
+    const sample = {
+        total: 1807, filter: ['年龄 ≥ 18 岁'], filterEmpty: false, unitLabel: '条停留',
+        snapshotBatch: 'DEMO-01', batchSource: url.searchParams.has('projectCode') ? 'specified' : 'current',
+        groupKey: grouped ? 'outcome' : null, groupLabel: grouped ? '出科结局' : null,
+        groupValues: labels, groupSizes: grouped ? { 出院: 1629, 死亡: 178 } : {},
+        rows: [
+            row('age', '年龄', '人口学特征', '岁', [continuous(1807, 61.4, 14.8),
+                continuous(1629, 60.9, 15.1), continuous(178, 66.2, 13.4)], '0.37'),
+            row('sex', '性别', '人口学特征', '', [sex(1807, 1042), sex(1629, 945), sex(178, 97)], '0.07'),
+            row('los', 'ICU 停留时间', '入科情况', '天', [continuous(1807, 6.5, 4.3),
+                continuous(1629, 6.6, 4.2), continuous(178, 5.7, 4.9)], '0.20'),
+            row('sofa', 'SOFA 评分', '评分', '分', [continuous(86, 8.2, 3.6, 1721),
+                continuous(78, 7.8, 3.5, 1551), continuous(8, 12.1, 3.9, 170)], '1.16')
+        ],
+        notes: [{title:'样例数据', text:'仅供界面验证。分类变量按非缺失记录计算百分比。'}]
+    };
+    if (!grouped) sample.rows.push({ key: 'outcome', label: '出科结局', group: '结局', kind: 'categorical',
+        overall: { n: 1807, total: 1807, missing: 0, missingRate: 0, categories: [
+            { label: '出院', n: 1629, display: '1629 (90.1%)' }, { label: '死亡', n: 178, display: '178 (9.9%)' }
+        ] }, byGroup: {} });
+    if (url.searchParams.has('variables')) {
+        const keys = url.searchParams.get('variables').split(',');
+        sample.rows = sample.rows.filter(row => keys.includes(row.key));
+    }
+    sample.resultFingerprint = require('node:crypto').createHash('sha256').update(JSON.stringify(sample)).digest('hex');
+    return sample;
+}
 
 /* ---------------- 科研图表 ---------------- */
 
@@ -568,6 +601,8 @@ const PACKS = {
 
 const PACK_PRECHECK = {
     ok: false,
+    blocks: ['样例队列的评分完整性未达到本次研究要求。'],
+    softGaps: ['样例图表仍处于草稿状态。'],
     items: [
         { key: 'dataset', label: '数据集已就绪', status: 'PASS', detail: 'DS-AKI-003 已构建，1,807 行' },
         { key: 'table1', label: 'Table 1 已生成', status: 'PASS', detail: '与数据集同批次 20261205' },
@@ -591,7 +626,8 @@ const PACK_TASKS = {
         { taskId: 'T-001', packId: 'PK-20261205-01', status: 'DONE', active: false,
           startTime: '2026-12-05 22:30:00', costSeconds: 602,
           detail: '7 个文件已打包', lastError: null },
-        { taskId: 'T-002', packId: 'PK-20261206-01', status: 'RUNNING', active: true,
+        { taskId: 'T-002', packId: 'PK-20261206-01', status: 'building', active: true,
+          datasetCode: 'DS-ARDS-001', done: 3, total: 7,
           startTime: '2026-12-06 01:10:00', costSeconds: null,
           detail: '正在生成 table1.xlsx', lastError: null },
         { taskId: 'T-003', packId: 'PK-20261204-02', status: 'FAILED', active: false,
@@ -880,8 +916,8 @@ const HOME_RECOMMENDATIONS = {
 
 const HOME_SEARCHES = {
     rows: [
-        { keyword: '脓毒症 液体复苏', type: 'projects', hitCount: 3, lastUseTime: '2026-12-06 08:20:00' },
-        { keyword: '俯卧位', type: 'projects', hitCount: 1, lastUseTime: '2026-12-04 16:40:00' }
+        { searchCode: 'S-1', searchName: '液体复苏', searchType: 'projects', paramsJson: '{"q":"液体复苏"}' },
+        { searchCode: 'S-2', searchName: '俯卧位', searchType: 'projects', paramsJson: '{"q":"俯卧位"}' }
     ]
 };
 
@@ -895,37 +931,59 @@ const DASH_KPIS = {
 };
 
 const DASH_TREND = {
-    buckets: [
-        { key: '2026-06', count: 522 }, { key: '2026-07', count: 548 },
-        { key: '2026-08', count: 601 }, { key: '2026-09', count: 588 },
-        { key: '2026-10', count: 632 }, { key: '2026-11', count: 674 },
-        { key: '2026-12', count: 288 }
-    ],
-    unit: '人次', total: 3853,
-    note: '按入 ICU 月份统计'
+    months: 7,
+    labels: ['2026-06', '2026-07', '2026-08', '2026-09', '2026-10', '2026-11', '2026-12'],
+    values: [522, 548, 601, 588, 632, 674, 288]
 };
 
 /* ---------------- 数据质量 ---------------- */
 
 const QUALITY = {
+    derivedBatch: '20261128',
     rules: [
         { name: '评分解析成功率', passed: 573533, failed: 2349,
           definition: '成功=coded/numeric/text/coded_partial；失败=empty(空值)、out_of_range(数值越界)' },
         { name: 'SOFA 完整性', passed: 247, failed: 4876,
           definition: '六项齐全为通过；缺项数按 stay_id 去重统计（派生表可能存多个批次）' },
-        { name: 'PaO2/FiO2 配对率', passed: 4812, failed: 311,
+        { name: 'PaO2/FiO2 配对率', passed: 0, failed: 0,
           definition: '同一停留同一时点上两项同时存在，否则算不出氧合指数' },
-        { name: '停留归属唯一性', passed: 5981, failed: 642,
-          definition: '同一患者多次入 ICU 属正常；此处「不通过」数是多停留人次，供交叉核对' },
+        { name: '停留与住院关联', passed: 6623, failed: 0,
+          definition: '每次停留须匹配同一患者的有效住院记录，多次入 ICU 分别核对。' },
         { name: '检验数值解析率', passed: 8142033, failed: 128440,
           definition: 'item_value 非空表示能做数值计算；空的仍然保留 raw_value 原文' },
         { name: '出入量方向完整', passed: 1842, failed: 14,
           definition: 'io_type=i 进入量、o 进出量；其它取值（描述项）不产事实' },
         { name: 'APACHE II 体征完整度', passed: 4902, failed: 221,
           definition: '四项体征（体温/平均动脉压/心率/呼吸）全部取到为通过' }
-    ],
-    note: '每条规则均可对照 SQL 复核；未装载的数据源对应的规则不在此列出，而不是以 0/0 显示为通过'
+    ]
 };
+
+const QUALITY_SOURCES = [
+    ['observe', '观测', 'observation'], ['lab', '检验', 'lab'], ['abs', '血气', 'bloodgas'],
+    ['drug', '用药', 'medication'], ['diagnosis', '诊断', 'diagnosis'], ['score', '评分', 'score']
+].map(([module, label, fact]) => ({
+    module, label, load: 'etl_fact_' + fact,
+    extracts: module === 'drug' ? ['execution', 'detail'] : [module]
+}));
+const QUALITY_PIPELINE = {
+    sources: QUALITY_SOURCES, core: 'etl_core_dims', lastSuccess: {},
+    batches: ['20261129', '20261128'].map(batch => ({ batch, tasks: {} }))
+};
+for (const { batch, tasks } of QUALITY_PIPELINE.batches) {
+    const latest = batch === '20261129';
+    const stamp = (latest ? '2026-11-29' : '2026-11-28') + ' 01:12:45';
+    const task = (label, status, detail, counts) => ({ label, status, ended: stamp, detail, counts });
+    tasks.etl_core_dims = latest ? task('核心维表', 'blocked', '等待前置任务 · 观测抽取') : task('核心维表', 'success');
+    for (const source of QUALITY_SOURCES) {
+        for (const code of source.extracts) {
+            tasks[code] = latest && code === 'observe' ? task('观测抽取', 'imbalance', '未解释差额 8 行', '源有效 4500 · 入仓 4492 · 过滤 0 · 隔离 0')
+                : task(source.label + '抽取', 'success');
+        }
+        tasks[source.load] = latest ? task(source.label + '装载', 'blocked', '等待前置任务 · 核心维表')
+            : task(source.label + '装载', 'success');
+        if (!latest) QUALITY_PIPELINE.lastSuccess[source.load] = stamp;
+    }
+}
 
 /* ---------------- 路由 ---------------- */
 
@@ -946,7 +1004,18 @@ function handle(u, res) {
     if (p === '/api/dashboard/trend') return json(res, DASH_TREND);
 
     if (p === '/api/projects') return json(res, PROJECTS);
-    if (p.startsWith('/api/projects/steps/')) return json(res, { ok: true, rows: [] });
+    const steps = p.match(/^\/api\/projects\/([^/]+)\/steps$/);
+    if (steps) {
+        const row = PROJECTS.rows.find(r => r.projectCode === decodeURIComponent(steps[1]));
+        if (!row) return json(res, { error: '课题不存在' });
+        const rows = row.stepKeys.map(stepKey => ({
+            stepKey, doneAt: row.createTime.replace(' ', 'T'),
+            evidence: stepKey === 'pico' ? JSON.stringify({
+                outcome: row.description || row.projectName, level: 'E2', avoid: '仅描述本院研究队列'
+            }) : ''
+        }));
+        return json(res, { projectCode: row.projectCode, rows, stepKeys: row.stepKeys, topics: [] });
+    }
     if (/^\/api\/projects\/[^/]+$/.test(p)) {
         const code = decodeURIComponent(p.split('/').pop());
         const row = PROJECTS.rows.find(r => r.projectCode === code) || PROJECTS.rows[0];
@@ -965,11 +1034,28 @@ function handle(u, res) {
 
     if (p === '/api/variables') return json(res, VARIABLES);
     if (p === '/api/variables/defs' || p.startsWith('/api/variables/defs/')) return json(res, { rows: [], defs: [] });
-    if (p === '/api/variables/observe/stats') return json(res, VAR_STATS.observe);
-    if (p === '/api/variables/lab/stats') return json(res, VAR_STATS.lab);
+    if (/^\/api\/variables\/(observe|lab|drug)\/stats$/.test(p)) {
+        const module = p.split('/')[3];
+        const project = u.searchParams.get('projectCode');
+        const baseCount = project ? 1807 : 6623;
+        const items = VAR_STATS[module].items.map(item => {
+            const covered = project ? Math.round(item.covered * baseCount / 6623) : item.covered;
+            return { ...item, covered, factRows: covered * 2, missingRate: Math.round((1 - covered / baseCount) * 1000) / 10 };
+        });
+        return json(res, {
+            items, baseCount, baseLabel: module === 'lab' ? '次住院' : '条停留',
+            scopeSource: project ? 'project' : 'global', scope: project ? '样例课题' : '全库',
+            snapshotBatch: project ? 'DEMO-01' : null
+        });
+    }
     if (/^\/api\/variables\/[^/]+\/stats$/.test(p)) return json(res, VAR_STATS.lab);
     if (p.startsWith('/api/variables/')) return json(res, { rows: [], items: [] });
 
+    if (p === '/api/cohort/source-coverage') return json(res, { rows: [
+        { module: 'lab', covered: 3254, total: 5900, unit: '次住院' },
+        { module: 'drug', covered: 910, total: 6623, unit: '次停留' },
+        { module: 'abs', covered: 0, total: 6623, unit: '次停留' }
+    ] });
     if (p === '/api/cohort') return json(res, COHORT);
     if (p === '/api/cohort/funnel') return json(res, COHORT_FUNNEL);
 
@@ -983,10 +1069,24 @@ function handle(u, res) {
 
     if (p === '/api/datasets') return json(res, DATASETS);
     if (p === '/api/datasets/build') return json(res, { ok: true, datasetCode: 'DS-NEW-001' });
+    if (p === '/api/datasets/DS-DEMO-01/baseline') {
+        const sample = baselineSample(new URL('?groupBy=outcome&variables=age,sofa', u));
+        return json(res, { ...sample, ...DATASETS.datasets.rows[0], batchSource: 'frozen',
+            frozenAt: DATASETS.datasets.rows[0].lastBuildTime });
+    }
     if (p.startsWith('/api/datasets/')) return json(res, { ok: true, columns: [], rows: [] });
 
-    if (p === '/api/stats/table1') return json(res, BASELINE);
-    if (p === '/api/stats/table1/groups') return json(res, { options: BASELINE.options });
+    if (p === '/api/stats/table1') return json(res, baselineSample(u));
+    if (p === '/api/stats/table1/variables') {
+        const groups = new Map();
+        for (const row of baselineSample(u).rows) {
+            if (!groups.has(row.group)) groups.set(row.group, []);
+            groups.get(row.group).push({ key: row.key, label: row.label, unit: row.unit,
+                kind: row.key === 'outcome' ? 'categorical' : 'continuous' });
+        }
+        return json(res, { groups: Array.from(groups, ([group, variables]) => ({ group, variables })) });
+    }
+    if (p === '/api/stats/table1/groups') return json(res, { options: BASELINE_OPTIONS });
 
     if (p === '/api/charts/catalog') return json(res, CHART_CATALOG);
     if (p === '/api/charts/los') return json(res, CHART_LOS);
@@ -1002,7 +1102,12 @@ function handle(u, res) {
     if (p === '/api/packs') return json(res, PACKS);
     if (p === '/api/packs/precheck') return json(res, PACK_PRECHECK);
     if (p === '/api/packs/verdicts') return json(res, { verdicts: PACK_PRECHECK.verdicts });
-    if (p === '/api/packs/tasks' || p.startsWith('/api/packs/tasks/')) return json(res, PACK_TASKS);
+    if (p === '/api/packs/tasks') return json(res, PACK_TASKS);
+    if (p.startsWith('/api/packs/tasks/')) {
+        const task = PACK_TASKS.tasks.find(t => t.taskId === p.split('/')[4]);
+        if (!task) return json(res, { message: '未找到样例任务' }, 404);
+        return json(res, { ...task, workerAlive: true, status: task.status === 'DONE' ? 'ready' : task.status.toLowerCase() });
+    }
     if (p === '/api/packs/audits') return json(res, PACK_AUDITS);
 
     if (p === '/api/etl/graph') return json(res, ETL_GRAPH);
@@ -1014,6 +1119,38 @@ function handle(u, res) {
 
     if (p === '/api/lineage') return json(res, LINEAGE);
 
+    if (p === '/api/quality/history-gaps') {
+        const module = u.searchParams.get('module');
+        const recent = u.searchParams.get('position') === 'recent';
+        const sample = {
+            groups: module === 'lab' ? 3 : 1, batch: recent ? '20261129' : '20261128',
+            sampled: module === 'lab' ? 1500 : 500, late: 0, undated: 0, repeated: 0, conflicts: 0,
+            pending: 0, gaps: 0, affected: 0, matched: 0, excluded: 0
+        };
+        if (recent) Object.assign(sample, {pending: 219, unlinked: sample.sampled - 225, excluded: 6});
+        else {
+            sample.ended = '2026-11-28 01:12:45';
+            if (module === 'lab') Object.assign(sample, {matched: 495, gaps: 101, affected: 23, late: 88,
+                undated: 3, repeated: 12, conflicts: 4, unlinked: 879, excluded: 9});
+            if (module === 'observe') Object.assign(sample, {matched: 460, gaps: 7, affected: 3, late: 2, unlinked: 33});
+            if (module === 'drug') Object.assign(sample, {matched: 300, conflicts: 3, repeated: 21,
+                gaps: 65, affected: 12, late: 59, unlinked: 111});
+        }
+        return json(res, sample);
+    }
+    if (p === '/api/quality/lab-review') return json(res, {
+        batch: '20261128', groups: 3, limit: 500, sampled: 1500, candidates: 612,
+        matched: 495, lateUnmatched: 88, ended: '2026-11-28 01:12:45'
+    });
+    if (p === '/api/quality/pipeline') return json(res, QUALITY_PIPELINE);
+    if (p === '/api/quality/coverage') return json(res, { rows: [
+        { module: 'observe', covered: 5961, total: 6623, unit: '次停留' },
+        { module: 'lab', covered: 3254, total: 5900, unit: '次住院' },
+        { module: 'abs', covered: 0, total: 6623, unit: '次停留' },
+        { module: 'drug', covered: 910, total: 6623, unit: '次停留' },
+        { module: 'diagnosis', covered: 5138, total: 5900, unit: '次住院' },
+        { module: 'score', note: '查询失败，覆盖未知' }
+    ] });
     if (p === '/api/quality') return json(res, QUALITY);
 
     if (p === '/api/users' || p.startsWith('/api/users/')) return json(res, USERS);

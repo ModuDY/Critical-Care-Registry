@@ -5,12 +5,13 @@
     <meta name="color-scheme" content="dark">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <!-- 首帧底色兜底：app.css 未到达时，浏览器要能凭这一条把画布直接画成品牌深色。
-         位置必须在 <link rel=stylesheet> 之前。颜色写死为字面量 #0B1118：
+         位置必须在 <link rel=stylesheet> 之前。颜色写死为字面量 #19191B：
          :root{--canvas} 定义在 app.css 里，文件没到时变量根本不存在，写 var() 无意义。
          改色时须同步 app.css 的 --canvas 与此处全部页面，tools/check-inline-canvas.js 会拦住不一致。 -->
-    <style>html{background-color:#0B1118;color-scheme:dark}</style>
+    <style>html{background-color:#19191B;color-scheme:dark}</style>
     <title>自助绘图 · 重症科研数据平台</title>
-    <link rel="stylesheet" href="/css/app.css?v=7.2">
+    <link rel="stylesheet" href="/css/app.css?v=7.11">
+    <script src="/js/app.js?v=7.12"></script>
 </head>
 <body>
 
@@ -18,9 +19,7 @@
     <main class="main">
         <div class="page-head">
             <div>
-                <div class="eyebrow">探索分析</div>
                 <h1 class="page-title">自助绘图</h1>
-                <p class="page-desc">从队列数据选字段出图。</p>
             </div>
             <div class="page-actions" id="pageActions"></div>
         </div>
@@ -180,7 +179,6 @@
 </style>
 
 <script src="/js/vendor/chart.umd.js?v=4.7"></script>
-<script src="/js/app.js?v=7.4"></script>
 <script>
     (function () {
         'use strict';
@@ -889,17 +887,9 @@
         }
 
         /** 只读账号不显示导出：先藏起来，避免填完才被后端 403 拒绝。 */
-        async function loadRole() {
-            try {
-                var s = await CCR.api('/api/auth/status');
-                S.canExport = s.role === 'ADMIN' || s.role === 'RESEARCHER';
-            } catch (e) {
-                S.canExport = true;
-            }
-            if (!S.canExport) {
-                el('exportBar').innerHTML =
-                    '<span class="vz-note">当前角色不可导出</span>';
-            }
+        function loadRole(session) {
+            S.canExport = session?.capabilities?.EXPORT ?? ['ADMIN', 'RESEARCHER'].includes(session?.role);
+            el('exportBar').hidden = !S.canExport;
         }
 
         async function loadCatalog() {
@@ -941,11 +931,11 @@
         }
 
         async function init() {
-            await CCR.shell('visualize');
+            const session = await CCR.shell('visualize');
             await CCR.ctx.load();
             mountContext();
             bindEvents();
-            loadRole();
+            loadRole(session);
             await loadCatalog();
         }
 

@@ -167,18 +167,34 @@ public final class CohortFilterSql {
         if (!f.diagnosisKeywords().isEmpty()) {
             steps.add(diagnosisStep(f, db));
         }
+        if (!f.excludedDiagnosisKeywords().isEmpty()) {
+            // 仅排除有命中记录的住院。无诊断的停留不据此剔除。
+            List<String> matches = new ArrayList<>();
+            List<Object> excluded = new ArrayList<>();
+            for (String word : f.excludedDiagnosisKeywords()) {
+                matches.add("dx.diag_name LIKE ? ESCAPE '!'");
+                String literal = word.replace("!", "!!").replace("%", "!%").replace("_", "!_");
+                excluded.add("%" + literal + "%");
+            }
+            String predicate = "NOT EXISTS (SELECT 1 FROM " + db + ".fact_diagnosis dx"
+                    + " WHERE dx.encounter_id = s.encounter_id AND dx.del_flag = '0'"
+                    + " AND (" + String.join(" OR ", matches) + "))";
+            steps.add(new Condition("排除诊断「" + String.join("」或「", f.excludedDiagnosisKeywords())
+                    + "」", List.of(predicate), excluded));
+        }
 
         // 【观察项】按 stay_id 关联（实测 2,652,361 行全部落在停留窗内）。
         // 【检验】按 encounter_id 关联——该表根本没有 stay_id，见 itemStep 的说明。
+        boolean indexed = f.analysisUnit() != CohortFilter.AnalysisUnit.STAY;
         if (!f.observations().isEmpty()) {
             steps.add(itemStep("观察项", f.observations(), f.observationMatch(), "停留全程",
                     db, mysql, "fact_observation", "o", "o.stay_id = s.id",
-                    "o.item_time", "o.item_value", "observe"));
+                    "o.item_time", "o.item_value", "observe", indexed));
         }
         if (!f.labs().isEmpty()) {
             steps.add(itemStep("检验", f.labs(), f.labMatch(), "住院全程",
                     db, mysql, "fact_lab", "l", "l.encounter_id = s.encounter_id",
-                    "l.check_time", "l.item_value", "lab"));
+                    "l.check_time", "l.item_value", "lab", indexed));
         }
 
         if (f.keyword() != null) {
@@ -319,6 +335,30 @@ public final class CohortFilterSql {
             steps.add(new Condition("仅已故", List.of("p.is_deceased = '1'"), List.of()));
         }
 
+        // 整组在漏斗中只扣减一次。区间上下界必须先用 AND 绑定，再与同层其他条件组合。
+        if (f.logicGroup() != null) {
+            var group = f.logicGroup();
+            List<String> branches = new ArrayList<>();
+            List<Object> values = new ArrayList<>();
+            for (CohortFilter rule : group.rules()) {
+                List<String> fragments = new ArrayList<>();
+                if (!rule.observations().isEmpty() || !rule.labs().isEmpty()) {
+                    Condition item = groupItem(rule, db, mysql);
+                    fragments.addAll(item.fragments());
+                    values.addAll(item.params());
+                } else {
+                    for (Condition child : compileSteps(rule, db, mysql, batch, false)) {
+                        fragments.addAll(child.fragments());
+                        values.addAll(child.params());
+                    }
+                }
+                if (fragments.isEmpty()) throw new IllegalStateException("组合条件未产生有效谓词");
+                branches.add("(" + String.join(" AND ", fragments) + ")");
+            }
+            String join = group.mode() == CohortFilter.MatchMode.ALL ? " AND " : " OR ";
+            steps.add(new Condition(group.describe(), List.of("(" + String.join(join, branches) + ")"), values));
+        }
+
         // 【分析单位与索引病例：作为漏斗的最后一个独立步骤】
         // 必须是独立一步，不能混进某条临床条件：漏斗的语义是「这一步排掉多少人」，
         // 而索引去重排掉的人与任何一条纳排标准都无关——它排掉的是
@@ -392,7 +432,6 @@ public final class CohortFilterSql {
 
         List<String> frags = new ArrayList<>();
         List<Object> params = new ArrayList<>();
-
         // 【FIRST_ELIGIBLE：先筛条件再取索引 —— 子查询里必须重放同一组条件】
         //
         // 【这是本方法最要紧的一句，也是最容易写错的一句】
@@ -435,6 +474,8 @@ public final class CohortFilterSql {
             frags.add(indexExists(db, groupKey, null));
         }
 
+        // 无分组键的行不参与 COUNT(DISTINCT)，入科时间缺失时也无法判断先后。
+        frags.set(0, frags.getFirst() + " AND " + outerCol + " IS NOT NULL AND s.in_depart_time IS NOT NULL");
         steps.add(new Condition(f.unitNote(), frags, params));
     }
 
@@ -593,7 +634,11 @@ public final class CohortFilterSql {
                                       CohortFilter.MatchMode mode, String wholeScope,
                                       String db, boolean mysql, String table, String alias,
                                       String joinPred, String timeCol, String valueCol,
-                                      String module) {
+                                      String module, boolean indexed) {
+        if (indexed) {
+            joinPred += " AND " + alias + ".patient_id = s.patient_id";
+            if (module.equals("observe")) joinPred += " AND o.encounter_id = s.encounter_id";
+        }
         String head = "EXISTS (SELECT 1 FROM " + db + "." + table + " " + alias
                 + "  WHERE " + joinPred + " AND " + alias + ".del_flag = '0'"
                 + "    AND ";
@@ -605,13 +650,13 @@ public final class CohortFilterSql {
             List<String> ors = new ArrayList<>(items.size());
             for (ItemFilter it : items) {
                 ors.add("(" + itemPredicate(it, db, mysql, alias, timeCol, valueCol,
-                        module, params) + ")");
+                        module, params, indexed) + ")");
             }
             frags.add(head + "(" + String.join(" OR ", ors) + "))");
         } else {
             for (ItemFilter it : items) {
                 frags.add(head + itemPredicate(it, db, mysql, alias, timeCol, valueCol,
-                        module, params) + ")");
+                        module, params, indexed) + ")");
             }
         }
 
@@ -643,14 +688,23 @@ public final class CohortFilterSql {
      */
     private static String itemPredicate(ItemFilter it, String db, boolean mysql, String alias,
                                         String timeCol, String valueCol, String module,
-                                        List<Object> params) {
+                                        List<Object> params, boolean indexed) {
         List<String> parts = new ArrayList<>(4);
+        String sameUnit = indexed && it.hasValueBound()
+                ? " AND (di.item_unit IS NULL OR TRIM(di.item_unit) = '' OR "
+                    + (mysql ? "BINARY " : "") + "TRIM(" + alias + ".item_unit) = TRIM(di.item_unit))" : "";
         parts.add(alias + ".item_id IN (SELECT di.id FROM " + db + ".dim_item di"
-                + " WHERE di.source_module = ? AND di.item_code = ?)");
+                + " WHERE di.source_module = ? AND di.item_code = ?" + sameUnit + ")");
         params.add(module);
         params.add(it.itemCode());
 
-        if (it.hasWindow()) {
+        if (indexed && module.equals("lab") && it.hasValueBound()) {
+            parts.add(alias + ".parse_status='numeric' AND " + alias + ".comparator IS NULL");
+        }
+        if (indexed && it.hasWindow()) {
+            parts.add(windowPredicate(timeCol, mysql));
+            params.add(it.withinHours());
+        } else if (it.hasWindow()) {
             // 「入科 N 小时内」= 距入科时间的小时数落在 [0, N]。
             // 用 TIMESTAMPDIFF / DATEDIFF 而不是 DATE_ADD(INTERVAL ? HOUR)：
             // 后者要让占位符出现在 INTERVAL 里，两种方言写法还不一样；
@@ -682,6 +736,44 @@ public final class CohortFilterSql {
         return mysql
                 ? "TIMESTAMPDIFF(HOUR, s.in_depart_time, " + timeCol + ")"
                 : "DATEDIFF(HOUR, s.in_depart_time, " + timeCol + ")";
+    }
+
+    private static String windowPredicate(String time, boolean mysql) {
+        String end = mysql ? "DATE_ADD(s.in_depart_time, INTERVAL ? HOUR)" : "DATEADD(HOUR, ?, s.in_depart_time)";
+        return time + " >= s.in_depart_time AND " + time + " <= " + end
+                + " AND (s.out_depart_time IS NULL OR " + time + " <= s.out_depart_time)";
+    }
+
+    /** 组合规则的窗口按精确时间戳比较，出科后同一住院的检验不能落入早期窗口。 */
+    private static Condition groupItem(CohortFilter rule, String db, boolean mysql) {
+        boolean lab = !rule.labs().isEmpty();
+        ItemFilter item = lab ? rule.labs().get(0) : rule.observations().get(0);
+        String table = lab ? "fact_lab" : "fact_observation";
+        String time = lab ? "v.check_time" : "v.item_time";
+        List<Object> values = new ArrayList<>();
+        StringBuilder sql = new StringBuilder("EXISTS (SELECT 1 FROM ").append(db).append('.').append(table)
+                .append(" v WHERE v.del_flag='0' AND v.patient_id=s.patient_id AND v.encounter_id=s.encounter_id");
+        if (!lab) sql.append(" AND v.stay_id=s.id");
+        sql.append(" AND v.item_id IN (SELECT di.id FROM ").append(db)
+                .append(".dim_item di WHERE di.source_module=? AND di.item_code=?)");
+        values.add(lab ? "lab" : "observe");
+        values.add(item.itemCode());
+        if (item.hasWindow()) {
+            sql.append(" AND ").append(windowPredicate(time, mysql));
+            values.add(item.withinHours());
+        }
+        if (lab && (item.min() != null || item.max() != null)) {
+            sql.append(" AND v.parse_status='numeric' AND v.comparator IS NULL");
+        }
+        if (item.min() != null) {
+            sql.append(" AND v.item_value >= ?");
+            values.add(item.min());
+        }
+        if (item.max() != null) {
+            sql.append(" AND v.item_value <= ?");
+            values.add(item.max());
+        }
+        return new Condition(rule.describe().get(0), List.of(sql.append(')').toString()), values);
     }
 
     /** 区间的中文回显：两端都空时为"不限"，只有一端时写开区间 */
